@@ -185,6 +185,11 @@
         }
       },
       "additionalProperties": false
+    },
+    "teamName": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+$",
+      "description": "Shared workspace branch. User branches are <username>/<mac|linux|windows>."
     }
   },
   "additionalProperties": false,

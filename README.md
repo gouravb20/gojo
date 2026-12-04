@@ -236,6 +236,27 @@ The lock provides deterministic **source resolution** for covered inputs. It
 does not claim byte-identical OS packages, registry artifacts, native modules,
 or machines.
 
+## Workspace identity and branches
+
+gojo detects the logged-in username with the operating system and maps
+`darwin`/`linux`/`win32` to `mac`/`linux`/`windows`. Set the shared team branch
+in `domain.json` (`teamName`) or with `--team`:
+
+```bash
+gojo identity                    # no changes: username, OS and branch names
+gojo branch --team enterprise    # shared enterprise, user <username>/<os>
+gojo branch                     # select the user branch
+gojo branch --common            # select the shared team branch
+gojo new myws --team enterprise # apply this while creating ~/myws
+```
+
+A new repository starts on `<teamName>`; the first commit materializes the
+currently selected branch. In an existing repository gojo creates a missing
+team branch at the current HEAD without renaming or rewriting the original
+branch. It never commits, pushes, resets or force-updates refs, and refuses a
+detached HEAD. This workspace-branch model is separate from task-worktree
+branch naming inside registered repositories.
+
 ## Worktrees
 
 ```bash
@@ -243,6 +264,10 @@ gojo worktree create <group> <repo> <task> [--base ref]
 gojo worktree path <group> <repo> <task>
 gojo worktree list
 ```
+
+These are basic creation/inspection commands. They do not yet implement the
+Projects policy's ownership markers, safe removal, session-start base merges,
+active-context directories or agent command guards.
 
 The source is `repos/<group>/<repo>/`; the default destination is
 `.worktrees/<group>/<repo>/<task>/`. Without a lock, base selection tries

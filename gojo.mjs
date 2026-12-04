@@ -13,10 +13,12 @@ import path from 'node:path';
 import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline/promises';
+import { workspaceIdentity } from './src/identity.mjs';
+import { inspectBranches, selectWorkspaceBranch } from './src/branches.mjs';
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
 
-const VERSION = '0.2.1';
+const VERSION = '0.2.2';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ENV_FILE = path.join(HERE, '.env');
 const EXAMPLE_FILE = path.join(HERE, '.env.example');
@@ -398,6 +400,40 @@ function cmdSkills(opts) {
   return fail('usage: gojo skills [list] | gojo skills install [name...]');
 }
 
+function cmdIdentity(opts) {
+  const ws = opts.workspacePath || workspaceDir();
+  const domain = rawDomain(ws) || {};
+  const identity = workspaceIdentity(domain);
+  say(`user:     ${identity.username}`);
+  note(`os:       ${identity.os}`);
+  note(`team:     ${identity.teamName || '(not configured; use gojo branch --team <teamName>)'}`);
+  note(`common:   ${identity.commonBranch || '(not configured)'}`);
+  note(`user:     ${identity.userBranch || '(not configured)'}`);
+}
+
+function cmdBranch(opts) {
+  const ws = opts.workspacePath || workspaceDir();
+  const domain = rawDomain(ws) || fail(`${domainFile(ws)} is missing; create the workspace first`);
+  if (opts.team) {
+    const team = opts.team.trim();
+    if (domain.teamName && domain.teamName !== team) fail(`teamName is already '${domain.teamName}' in ${domainFile(ws)}`);
+    if (!domain.teamName) {
+      // Reuse the identity validator before changing the shared domain file.
+      workspaceIdentity({ ...domain, teamName: team });
+      domain.teamName = team;
+      writeJson(domainFile(ws), domain);
+      note(`teamName=${team} recorded in ${domainFile(ws)}`);
+    }
+  }
+  const state = selectWorkspaceBranch(ws, domain, { common: Boolean(opts.common) });
+  say(`${state.changed ? 'switched to' : 'already on'} ${state.target}`);
+  note(`user:     ${state.username}`);
+  note(`os:       ${state.os}`);
+  note(`common:   ${state.commonBranch}${state.commonExists ? '' : state.commits ? ' (created at HEAD)' : ' (unborn until the first commit)'}`);
+  note(`user:     ${state.userBranch}${state.userExists ? '' : state.commits ? '' : ' (unborn until the first commit)'}`);
+  if (!state.commits) note('no commit was created; the first commit will materialize the current branch');
+}
+
 async function cmdNew(opts) {
   const name = opts.positionals[0] || DEFAULT_WORKSPACE_NAME;
   if (!/^[A-Za-z0-9._-]+$/.test(name) || name.startsWith('.')) fail('workspace name must be one simple path segment, e.g. gojo');
@@ -436,6 +472,10 @@ async function cmdNew(opts) {
   const scaffold = readJson(path.join(HERE, 'domain.example.json'), null);
   if (!scaffold) fail('packaged domain.example.json is invalid');
   scaffold.profile = profile;
+  if (opts.team) {
+    workspaceIdentity({ ...scaffold, teamName: opts.team }); // validate before writing
+    scaffold.teamName = opts.team;
+  }
   writeJson(domainFile(ws), scaffold, false);
   fs.copyFileSync(path.join(HERE, 'domain.schema.json'), path.join(ws, 'domain.schema.json'));
   note(`created ${domainFile(ws)} with profile ${profile}`);
@@ -443,6 +483,10 @@ async function cmdNew(opts) {
 
   setDefaultWorkspace(ws);
   await syncDomain({ ...opts, workspacePath: ws });
+  if (opts.team) {
+    const state = selectWorkspaceBranch(ws, scaffold);
+    note(`branches: common ${state.commonBranch}, user ${state.userBranch}; now on ${state.target}`);
+  }
   say(`workspace ${name} ready: ${ws}`);
   note('next: gojo configure, then gojo doctor');
 }
@@ -1455,6 +1499,17 @@ async function initDomain(opts) {
     const schemaDest = path.join(ws, 'domain.schema.json');
     if (!fs.existsSync(schemaDest)) fs.copyFileSync(path.join(HERE, 'domain.schema.json'), schemaDest);
     note(`created ${domainFile(ws)} with profile ${scaffold.profile}; review the repository declarations`);
+  }
+  if (opts.team || rawDomain(ws)?.teamName) {
+    const domain = rawDomain(ws);
+    if (opts.team) {
+      if (domain.teamName && domain.teamName !== opts.team) fail(`teamName is already '${domain.teamName}' in ${domainFile(ws)}`);
+      workspaceIdentity({ ...domain, teamName: opts.team });
+      domain.teamName = opts.team;
+      writeJson(domainFile(ws), domain);
+    }
+    const state = selectWorkspaceBranch(ws, domain);
+    note(`branches: common ${state.commonBranch}, user ${state.userBranch}; now on ${state.target}`);
   }
   await syncDomain(opts);
 }
@@ -2951,12 +3006,16 @@ function help() {
 Usage: gojo <command> [options]   (gojo --version prints the version)
 
 Domain workspace:
-  new [name] [--env-from DIR] [--profile NAME] [--path DIR] [--no-plugins] [--no-mcp]
+  new [name] [--team NAME] [--env-from DIR] [--profile NAME] [--path DIR] [--no-plugins] [--no-mcp]
                      create a fresh workspace at ~/<name> (default ~/gojo), copy an
                      environment in, install gojo's skills, record it as the
                      default workspace and run the first sync
-  init <workspace-repo> [--scaffold]
+  init <workspace-repo> [--scaffold] [--team NAME]
                      clone the domain and run the first sync
+  identity             show detected username and OS, plus branch names
+  branch [--team NAME]|--common
+                     create/switch to <username>/<mac|linux|windows>,
+                     or back to the shared <teamName> branch; no push/commit
   sync [--no-plugins] [--no-mcp] [--update-lock|--frozen]
                      reconcile the domain; create/update or enforce its lock
   configure [--profile NAME] [--git-ssh URL] [-y]
@@ -3041,6 +3100,8 @@ async function main(argv) {
     else if (a === '--path') opts.path = rest[++i] || '';
     else if (a === '--in-domain') opts.inDomain = true;
     else if (a === '--env-from') opts.envFrom = rest[++i] || '';
+    else if (a === '--team') opts.team = rest[++i] || '';
+    else if (a === '--common') opts.common = true;
     else if (a === '--profile') opts.profile = rest[++i] || '';
     else if (a === '--name') opts.name = rest[++i] || '';
     else if (a === '--set') (opts.set ||= []).push(rest[++i] || '');
@@ -3075,6 +3136,8 @@ async function main(argv) {
     case 'herdr': return installHerdr();
     case 'init': return initDomain(opts);
     case 'new': return cmdNew(opts);
+    case 'identity': return cmdIdentity(opts);
+    case 'branch': return cmdBranch(opts);
     case 'skills': return cmdSkills(opts);
     case undefined: help(); return;
     default: fail(`unknown command: ${cmd} (see gojo --help)`);
