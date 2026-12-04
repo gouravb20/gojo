@@ -69,6 +69,64 @@ if G worktree create group local agent/claude/128-no-base > "$R/nobase.log" 2>&1
 grep -q 'no origin remote' "$R/nobase.log" && ok 'local-only source requires an explicit base' || fail 'no origin guard'
 G worktree create group local agent/claude/129-local --base HEAD >/dev/null 2>&1
 [[ "$(git -C "$WS/.worktrees/group/local/agent-claude-129-local" rev-parse HEAD)" == "$(git -C "$LOCAL" rev-parse HEAD)" ]] && ok 'explicit base supports local-only repositories' || fail 'explicit base'
+# Base precedence is explicit, fresh policy remote, then an explicitly enabled lock.
+node --input-type=module - "$B/src/worktrees/lifecycle.mjs" "$WS" "$WS/repos/group/code" "$LOCAL" \
+  "$(git -C "$SEED" rev-parse release)" "$(git -C "$SEED" rev-parse develop)" "$(git -C "$LOCAL" rev-parse HEAD)" <<'JSEOF'
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+const { createLifecycleWorktree } = await import(process.argv[2]);
+const [ws, source, local, release, oldDevelop, localHead] = process.argv.slice(3);
+const policy = {
+  repositoryGroups: [], masterFirstPatterns: [], developmentBranchPriority: ['develop', 'main', 'master'],
+  masterBranchPriority: ['master', 'main', 'develop'], baseBranchOverrides: {},
+  taskDirectory: 'dash', contextRoot: '.gojo/context/active',
+};
+const gitDir = (repo) => spawnSync('git', ['-C', repo, 'rev-parse', '--absolute-git-dir'], { encoding: 'utf8' }).stdout.trim();
+const make = (name, sourceRepo, baseOverride, lockedCommit, useLockedBase) => createLifecycleWorktree({
+  ws, source: sourceRepo, sourceGitDir: gitDir(sourceRepo), group: 'group', repoName: 'direct', branch: `agent/claude/${name}`,
+  destination: `${ws}/.worktrees/direct/${name}`, baseOverride, lockedCommit, useLockedBase, policy,
+});
+assert.equal(make('base-explicit', source, 'origin/release', oldDevelop, true).commit, release);
+assert.equal(make('base-policy', source, '', oldDevelop, false).commit, spawnSync('git', ['-C', source, 'rev-parse', 'origin/develop'], { encoding: 'utf8' }).stdout.trim());
+assert.equal(make('base-policy-before-lock', source, '', release, true).commit, spawnSync('git', ['-C', source, 'rev-parse', 'origin/develop'], { encoding: 'utf8' }).stdout.trim());
+assert.equal(make('base-lock', local, '', localHead, true).commit, localHead);
+const invalidDestination = `${ws}/.worktrees/direct/base-invalid-lock`;
+assert.throws(() => make('base-invalid-lock', local, '', '0'.repeat(40), true), /locked base.*not a commit/);
+assert.equal(fs.existsSync(invalidDestination), false);
+JSEOF
+ok 'explicit, fresh-policy and validated locked bases follow the required precedence'
+# Existing symlinks in the context destination are refused before Git mutation.
+mv "$WS/.gojo/context" "$R/context-real"
+mkdir "$R/context-outside"
+ln -s "$R/context-outside" "$WS/.gojo/context"
+if G worktree create group code agent/claude/130-context-link > "$R/context-link.log" 2>&1; then fail 'symlinked context root accepted'; fi
+grep -q 'must not contain symlinks' "$R/context-link.log" && ok 'context policy rejects symlinked destination components' || { cat "$R/context-link.log"; fail 'context symlink validation'; }
+[[ ! -e "$R/context-outside/active/group" ]] && ok 'context symlink refusal writes nothing outside the workspace' || fail 'context escape write'
+[[ ! -e "$WS/.worktrees/group/code/agent-claude-130-context-link" \
+  && -z "$(git -C "$WS/repos/group/code" branch --list 'agent/claude/130-context-link')" \
+  && -z "$(find "$WS/repos/group/code/.git/gojo-worktrees" -type f -name '*.json' -exec grep -l '130-context-link' {} + 2>/dev/null)" ]] \
+  && ok 'invalid context leaves no worktree, branch or ownership marker' || fail 'context preflight Git artifacts'
+node --input-type=module - "$B/src/worktrees/lifecycle.mjs" "$WS" "$LOCAL" <<'JSEOF'
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+const { createLifecycleWorktree, markerPath } = await import(process.argv[2]);
+const [ws, source] = process.argv.slice(3);
+const sourceGitDir = spawnSync('git', ['-C', source, 'rev-parse', '--absolute-git-dir'], { encoding: 'utf8' }).stdout.trim();
+const branch = 'agent/claude/direct-context-link';
+const destination = `${ws}/.worktrees/direct/direct-context-link`;
+const policy = { repositoryGroups: [], contextRoot: '.gojo/context/active', taskDirectory: 'dash' };
+assert.throws(() => createLifecycleWorktree({
+  ws, source, sourceGitDir, group: 'group', repoName: 'direct', branch, destination,
+  baseOverride: 'HEAD', lockedCommit: '', policy,
+}), /must not contain symlinks/);
+assert.equal(fs.existsSync(destination), false);
+assert.notEqual(spawnSync('git', ['-C', source, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`]).status, 0);
+assert.equal(fs.existsSync(markerPath(sourceGitDir, destination)), false);
+JSEOF
+ok 'direct lifecycle context validation precedes every Git mutation'
+rm "$WS/.gojo/context"; mv "$R/context-real" "$WS/.gojo/context"
 # Direct module guard: the workspace itself can never be a source.
 node --input-type=module - "$B/src/worktrees/lifecycle.mjs" "$WS" <<'JSEOF'
 const { createLifecycleWorktree } = await import(process.argv[2]);
@@ -89,4 +147,15 @@ if G worktree guard group code fetch origin > "$R/guard-fetch.log" 2>&1; then fa
 grep -q 'main clone is read-only' "$R/guard-fetch.log" && ok 'guard denies every other fetch form' || fail 'fetch form guard'
 if G worktree guard group code commit -m no > "$R/guard-commit.log" 2>&1; then fail 'guard allowed commit in main clone'; fi
 grep -q 'use a task worktree' "$R/guard-commit.log" && ok 'guard directs writes to a task worktree' || fail 'commit guard'
+# The real CLI uses a valid locked commit only with --locked-base and no fresh remote base.
+python3 -I - "$WS/domain.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d.setdefault('repositories',{})['items']=[{'path':'repos/group/local'}]; json.dump(d,open(p,'w'),indent=2)
+PY
+G sync --no-plugins --no-mcp --update-lock > "$R/lock-sync.log" 2>&1 || { cat "$R/lock-sync.log"; fail 'lock generation for CLI fallback'; }
+if G worktree create group local agent/claude/131-cli-without-lock > "$R/without-lock.log" 2>&1; then fail 'local-only CLI create used lock without opt-in'; fi
+grep -q 'no origin remote' "$R/without-lock.log" && ok 'CLI does not use a locked commit without --locked-base' || { cat "$R/without-lock.log"; fail 'CLI lock opt-in guard'; }
+G worktree create group local agent/claude/132-cli-locked --locked-base > "$R/with-lock.log" 2>&1 || { cat "$R/with-lock.log"; fail 'CLI locked-base fallback'; }
+[[ "$(git -C "$WS/.worktrees/group/local/agent-claude-132-cli-locked" rev-parse HEAD)" == "$(git -C "$LOCAL" rev-parse HEAD)" ]] \
+  && ok 'CLI --locked-base falls back to the validated lock when no policy remote exists' || fail 'CLI locked-base commit'
 echo "PASS: $pass worktree lifecycle tests"

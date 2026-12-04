@@ -59,7 +59,7 @@ function workspace(label, { repos = [], lock = true, teamName = null, cloned = [
   fs.mkdirSync(path.join(ws, 'docs'), { recursive: true });
   fs.writeFileSync(path.join(ws, 'docs', 'guide.md'), '# guide\n');
   const domain = {
-    schemaVersion: 1, name: label, profile: 'base',
+    schemaVersion: 1, profile: 'base',
     repositories: { root: 'repos', wiki: [], items: repos.map((r) => ({ path: r.path, repo: r.url, ref: 'main' })), submodules: true },
     context: { source: 'docs' },
   };
@@ -75,7 +75,7 @@ function workspace(label, { repos = [], lock = true, teamName = null, cloned = [
 }
 const baseOptions = (ws, repos, extra = {}) => ({
   ws,
-  declared: repos.map((r) => ({ path: r.path, repo: r.url, ref: 'main' })),
+  declared: repos.map((r) => ({ path: r.path, repo: r.url, ref: r.ref || 'main' })),
   repositoriesRoot: 'repos',
   lock: fs.existsSync(path.join(ws, 'domain.lock.json'))
     ? JSON.parse(fs.readFileSync(path.join(ws, 'domain.lock.json'), 'utf8')) : null,
@@ -388,7 +388,7 @@ test('missing git identity blocks before any mutation', () => {
   assert.equal(fs.existsSync(path.join(ws, '.git')), false);
 });
 // ── CLI-level tests through the real `node gojo.mjs publish` wiring ──
-const GOJO = path.join(process.env.SOURCE, 'gojo.mjs');
+let GOJO = path.join(process.env.SOURCE, 'gojo.mjs');
 function cliWorkspace(label) {
   const ws = workspace(label, { repos: declared, cloned: [declared[0]] });
   const profileDir = path.join(ws, '.gojo', 'profiles', 'base');
@@ -428,6 +428,213 @@ test('CLI --push publishes only the target branch to a bare origin', () => {
   const refs = git(origin, ['for-each-ref', '--format=%(refname)']);
   assert.equal(refs, 'refs/heads/cli-target');
   assert.equal(git(ws, ['symbolic-ref', '--short', 'HEAD']), 'main');
+});
+test('.gitmodules symlink is refused; the target file is never written', () => {
+  const ws = workspace('symlinkmod', { repos: declared });
+  const outside = path.join(R, 'outside.txt');
+  fs.writeFileSync(outside, 'precious\n');
+  fs.symlinkSync(outside, path.join(ws, '.gitmodules'));
+  const plan = planSuperproject(baseOptions(ws, declared));
+  assert.equal(plan.ok, false);
+  assert.ok(plan.blocking.some((l) => l.includes('.gitmodules') && l.includes('symlink')));
+  assert.throws(() => applySuperproject(ws, plan, { push: false }), /publish is blocked/);
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'precious\n');
+});
+test('.git/info/exclude symlink is refused', () => {
+  const ws = workspace('symlinkexc', { repos: declared });
+  git(ws, ['init', '-qb', 'main', '.']);
+  const outside = path.join(R, 'exclude-target.txt');
+  fs.writeFileSync(outside, 'precious\n');
+  fs.rmSync(path.join(ws, '.git', 'info', 'exclude'));
+  fs.symlinkSync(outside, path.join(ws, '.git', 'info', 'exclude'));
+  const plan = planSuperproject(baseOptions(ws, declared));
+  assert.equal(plan.ok, false);
+  assert.ok(plan.blocking.some((l) => l.includes('.git/info/exclude')));
+});
+test('credential-bearing existing origin is blocked and masked everywhere', () => {
+  const credUrl = 'https://user:pw123456789@example.invalid/repo.git';
+  const ws = workspace('credorigin', { repos: declared });
+  git(ws, ['init', '-qb', 'main', '.']);
+  git(ws, ['remote', 'add', 'origin', credUrl]);
+  const plan = planSuperproject(baseOptions(ws, declared, { origin: '' }));
+  assert.equal(plan.ok, false);
+  assert.ok(plan.blocking.some((l) => l.includes('existing origin URL')));
+  const report = `${formatPlan(plan)}\n${JSON.stringify(plan)}`;
+  assert.ok(!report.includes('pw123456789'), 'existing origin password leaked');
+  assert.ok(!report.includes('user:pw'), 'existing origin userinfo leaked');
+  assert.ok(report.includes('***@example.invalid'), 'masked origin not shown');
+});
+test('retained foreign .gitmodules sections are URL-validated and scanned', () => {
+  const ws = workspace('foreignmod', { repos: declared });
+  git(ws, ['init', '-qb', 'main', '.']);
+  fs.writeFileSync(path.join(ws, '.gitmodules'),
+    '[submodule "vendor/x"]\n\tpath = vendor/x\n\turl = https://user:pw123456789@example.invalid/x.git\n');
+  const plan = planSuperproject(baseOptions(ws, declared));
+  assert.equal(plan.ok, false);
+  const report = `${formatPlan(plan)}\n${JSON.stringify(plan)}\n${plan.blocking.join('\n')}`;
+  assert.ok(!report.includes('pw123456789'), 'retained section credential leaked');
+});
+test('tracked files outside the allowlist are content-scanned', () => {
+  const secret = 'ghp_abcdefghijklmnopqrstuvwxyz012345';
+  const ws = workspace('trackedsecret', { repos: declared });
+  git(ws, ['init', '-qb', 'main', '.']);
+  fs.writeFileSync(path.join(ws, 'notes.txt'), `token ${secret}\n`);
+  git(ws, ['add', 'notes.txt']); git(ws, ['commit', '-qm', 'notes']);
+  const plan = planSuperproject(baseOptions(ws, declared));
+  assert.equal(plan.ok, false);
+  assert.ok(plan.blocking.some((l) => l.includes('notes.txt')));
+  assert.ok(!plan.blocking.join('\n').includes(secret));
+  const clean = workspace('trackedclean', { repos: declared });
+  git(clean, ['init', '-qb', 'main', '.']);
+  fs.writeFileSync(path.join(clean, 'notes.txt'), 'harmless notes\n');
+  git(clean, ['add', 'notes.txt']); git(clean, ['commit', '-qm', 'notes']);
+  const cleanPlan = planSuperproject(baseOptions(clean, declared));
+  assert.equal(cleanPlan.ok, true, cleanPlan.blocking.join('\n'));
+});
+test('generic secret scan catches JSON and unquoted forms, skips placeholders', () => {
+  const ws = workspace('jsonsecret', { repos: declared });
+  fs.writeFileSync(path.join(ws, 'docs', 'config.json'), '{"password":"correct-horse-123"}\n');
+  const plan = planSuperproject(baseOptions(ws, declared));
+  assert.equal(plan.ok, false);
+  assert.ok(!plan.blocking.join('\n').includes('correct-horse-123'));
+  const ws2 = workspace('shellsecret', { repos: declared });
+  fs.writeFileSync(path.join(ws2, 'docs', 'settings.sh'), 'TOKEN=unquotedvalue\n');
+  assert.equal(planSuperproject(baseOptions(ws2, declared)).ok, false);
+  const ws3 = workspace('placeholder', { repos: declared });
+  fs.writeFileSync(path.join(ws3, 'docs', 'config.json'), '{"password":"changeme","token":"example-value"}\n');
+  assert.equal(planSuperproject(baseOptions(ws3, declared)).ok, true);
+});
+test('ignored allowlisted files are force-staged deliberately and committed', () => {
+  const ws = workspace('ignored', { repos: declared });
+  fs.writeFileSync(path.join(ws, '.gitignore'), 'domain.json\ndocs/ignored.md\n');
+  fs.writeFileSync(path.join(ws, 'docs', 'ignored.md'), 'ignored but declared\n');
+  const plan = planSuperproject(baseOptions(ws, declared));
+  assert.equal(plan.ok, true, plan.blocking.join('\n'));
+  applySuperproject(ws, plan, { push: false });
+  const tracked = git(ws, ['ls-files']);
+  assert.ok(tracked.includes('domain.json'));
+  assert.ok(tracked.includes('docs/ignored.md'));
+});
+test('domain strings cannot inject gitmodules sections or git options', () => {
+  assert.throws(() => assertCleanRemoteUrl('--upload-pack=/bin/echo'), /must not start/);
+  assert.throws(() => assertCleanRemoteUrl('https://example.invalid/repo.git\ninjected'), /control characters|whitespace/);
+  const evil = [{ path: 'repos/group/a\n[submodule "foreign"]', url: a.bare, commit: a.head }];
+  const ws = workspace('inject', { repos: declared });
+  assert.throws(() => planSuperproject(baseOptions(ws, evil)), /control characters/);
+  const badRef = [{ path: 'repos/group/a', url: a.bare, commit: a.head, ref: 'main\ninjected' }];
+  const ws2 = workspace('badref', { repos: declared });
+  const plan = planSuperproject(baseOptions(ws2, badRef));
+  assert.equal(plan.ok, false);
+  assert.ok(plan.blocking.some((l) => l.includes('unsafe ref')));
+});
+// ── consumer round-trip: publish -> clone -> sync --frozen + doctor ──
+// The lock pins the engine hash; use a private engine copy so concurrent
+// edits to the working repo cannot change it mid-test.
+const ENGINE = dir('engine');
+fs.copyFileSync(GOJO, path.join(ENGINE, 'gojo.mjs'));
+for (const f of ['domain.schema.json', 'domain.lock.schema.json']) {
+  fs.copyFileSync(path.join(process.env.SOURCE, f), path.join(ENGINE, f));
+}
+for (const d of ['src', 'profiles', 'mcp', 'skills']) {
+  const src = path.join(process.env.SOURCE, d);
+  if (fs.existsSync(src)) fs.cpSync(src, path.join(ENGINE, d), { recursive: true });
+}
+GOJO = path.join(ENGINE, 'gojo.mjs');
+function lockedWorkspace(label, submodules) {
+  const ws = cliWorkspace(label);
+  const domainFile = path.join(ws, 'domain.json');
+  const domain = JSON.parse(fs.readFileSync(domainFile, 'utf8'));
+  domain.repositories.submodules = submodules;
+  fs.writeFileSync(domainFile, `${JSON.stringify(domain, null, 2)}\n`);
+  const sync = spawnSync(process.execPath, [GOJO, 'sync', '--update-lock', '--no-plugins'], {
+    encoding: 'utf8', env: { ...process.env, GOJO_WORKSPACE: ws },
+  });
+  assert.equal(sync.status, 0, `source sync --update-lock: ${sync.stdout}\n${sync.stderr}`);
+  return ws;
+}
+function publishTo(ws, origin) {
+  const r = gojoCli(ws, ['--origin', origin, '--push']);
+  assert.equal(r.status, 0, `publish --push: ${r.stdout}\n${r.stderr}`);
+  // A fresh bare repo's HEAD defaults to master; point it at what we published.
+  git(origin, ['symbolic-ref', 'HEAD', `refs/heads/${git(ws, ['symbolic-ref', '--short', 'HEAD'])}`]);
+}
+function consumerEnv(home, ws) {
+  fs.mkdirSync(home, { recursive: true });
+  return {
+    ...process.env, HOME: home, GOJO_WORKSPACE: ws,
+    GOJO_CONFIG_HOME: path.join(home, '.gojo'), GOJO_STATE_DIR: path.join(home, 'state'),
+    GOJO_SECRETS_FILE: path.join(home, 'secrets.json'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
+    GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'),
+  };
+}
+function consumerChecks(consumer, env, recursive) {
+  for (const [name, seed] of [['a', a], ['b', b]]) {
+    const gitlink = git(consumer, ['ls-tree', 'HEAD', `repos/group/${name}`]);
+    assert.ok(gitlink.includes(seed.head), `${name} gitlink != seed HEAD`);
+    assert.equal(git(path.join(consumer, 'repos/group', name), ['rev-parse', 'HEAD']), seed.head,
+      `${name} checkout != gitlink (${recursive ? 'recursive' : 'inventory'} clone)`);
+  }
+  const sync = spawnSync(process.execPath, [GOJO, 'sync', '--frozen', '--no-plugins'], { encoding: 'utf8', env });
+  assert.equal(sync.status, 0, `consumer sync --frozen: ${sync.stdout}\n${sync.stderr}`);
+  const doctor = spawnSync(process.execPath, [GOJO, 'doctor'], { encoding: 'utf8', env });
+  assert.equal(doctor.status, 0, `consumer doctor: ${doctor.stdout}\n${doctor.stderr}`);
+}
+test('consumer round-trip (submodules=true): recursive clone passes sync --frozen and doctor', () => {
+  const ws = lockedWorkspace('rt-sub', true);
+  const origin = `${dir('rt-sub-origin')}.git`;
+  git(R, ['init', '-q', '--bare', origin]);
+  publishTo(ws, origin);
+  const home = dir('rt-sub-home');
+  const consumer = path.join(home, 'consumer');
+  const env = consumerEnv(home, consumer);
+  const clone = spawnSync('git', ['clone', '--recurse-submodules', origin, consumer], { encoding: 'utf8', env });
+  assert.equal(clone.status, 0, `recursive clone: ${clone.stdout}\n${clone.stderr}`);
+  consumerChecks(consumer, env, true);
+});
+test('consumer round-trip (inventory-only): plain clone + sync --frozen passes doctor', () => {
+  const ws = lockedWorkspace('rt-inv', false);
+  const origin = `${dir('rt-inv-origin')}.git`;
+  git(R, ['init', '-q', '--bare', origin]);
+  publishTo(ws, origin);
+  const home = dir('rt-inv-home');
+  const consumer = path.join(home, 'consumer');
+  const env = consumerEnv(home, consumer);
+  const clone = spawnSync('git', ['clone', origin, consumer], { encoding: 'utf8', env });
+  assert.equal(clone.status, 0, `plain clone: ${clone.stdout}\n${clone.stderr}`);
+  const sync = spawnSync(process.execPath, [GOJO, 'sync', '--frozen', '--no-plugins'], { encoding: 'utf8', env });
+  assert.equal(sync.status, 0, `inventory consumer sync --frozen: ${sync.stdout}\n${sync.stderr}`);
+  consumerChecks(consumer, env, false);
+});
+test('index blobs are scanned even when the working copy is clean or deleted', () => {
+  const secret = 'ghp_abcdefghijklmnopqrstuvwxyz012345';
+  const ws = workspace('wt-clean', { repos: declared });
+  git(ws, ['init', '-qb', 'main', '.']);
+  fs.writeFileSync(path.join(ws, 'notes.txt'), `token ${secret}\n`);
+  git(ws, ['add', 'notes.txt']); git(ws, ['commit', '-qm', 'notes']);
+  fs.writeFileSync(path.join(ws, 'notes.txt'), 'clean working copy\n'); // unstaged
+  const plan = planSuperproject(baseOptions(ws, declared));
+  assert.equal(plan.ok, false, 'unstaged clean copy hid the index blob');
+  assert.ok(plan.blocking.some((l) => l.includes('notes.txt')));
+  const ws2 = workspace('wt-deleted', { repos: declared });
+  git(ws2, ['init', '-qb', 'main', '.']);
+  fs.writeFileSync(path.join(ws2, 'notes.txt'), `token ${secret}\n`);
+  git(ws2, ['add', 'notes.txt']); git(ws2, ['commit', '-qm', 'notes']);
+  fs.rmSync(path.join(ws2, 'notes.txt')); // deleted in the working tree only
+  const plan2 = planSuperproject(baseOptions(ws2, declared));
+  assert.equal(plan2.ok, false, 'deleted working copy hid the index blob');
+  assert.ok(plan2.blocking.some((l) => l.includes('notes.txt')));
+});
+test('symlinked .git/info parent directory is refused, nothing written outside', () => {
+  const ws = workspace('info-parent', { repos: declared });
+  git(ws, ['init', '-qb', 'main', '.']);
+  const external = dir('external-info');
+  fs.rmSync(path.join(ws, '.git', 'info'), { recursive: true });
+  fs.symlinkSync(external, path.join(ws, '.git', 'info'));
+  const plan = planSuperproject(baseOptions(ws, declared));
+  assert.equal(plan.ok, false);
+  assert.ok(plan.blocking.some((l) => l.includes('.git/info')));
+  assert.throws(() => applySuperproject(ws, plan, { push: false }), /publish is blocked/);
+  assert.equal(fs.existsSync(path.join(external, 'exclude')), false);
 });
 console.log(`PASS: ${pass} superproject tests`);
 JSEOF

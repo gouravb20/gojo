@@ -26,10 +26,48 @@ const strings = (value, label) => {
   return value;
 };
 
+const inside = (candidate, root) => {
+  const relative = path.relative(root, candidate);
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+};
+
+/** Resolve and validate the context destination without following symlinks. */
+export function resolveContextRoot(ws, root) {
+  if (typeof root !== 'string' || !root || path.isAbsolute(root) || root.split(/[\\/]/).includes('..')) {
+    fail('worktree context root must be a safe workspace-relative path');
+  }
+  const workspace = path.resolve(ws);
+  const base = path.resolve(workspace, root);
+  if (base === workspace || !inside(base, workspace)) fail('worktree context root escapes the workspace');
+  const workspaceReal = fs.realpathSync(workspace);
+  let current = workspaceReal;
+  for (const segment of path.relative(workspace, base).split(path.sep)) {
+    current = path.join(current, segment);
+    let stat;
+    try { stat = fs.lstatSync(current); } catch (error) {
+      if (error?.code === 'ENOENT') break;
+      throw error;
+    }
+    if (stat.isSymbolicLink()) fail(`worktree context root must not contain symlinks: ${current}`);
+    if (!stat.isDirectory()) fail(`worktree context root is not a directory: ${current}`);
+  }
+  let existing = base;
+  while (!fs.existsSync(existing)) {
+    const parent = path.dirname(existing);
+    if (parent === existing) break;
+    existing = parent;
+  }
+  if (!inside(fs.realpathSync(existing), workspaceReal)) fail('worktree context root resolves outside the workspace');
+  return base;
+}
+
 export function loadWorktreePolicy(ws, environmentDir) {
   const candidates = [path.join(ws, '.gojo', 'worktree-policy.json'), path.join(environmentDir || '', 'worktree-policy.json')];
   const file = candidates.find((candidate) => fs.existsSync(candidate));
-  if (!file) return { ...DEFAULTS, file: null };
+  if (!file) {
+    resolveContextRoot(ws, DEFAULTS.contextRoot);
+    return { ...DEFAULTS, file: null };
+  }
   let raw;
   try { raw = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { fail(`${file}: invalid JSON: ${e.message}`); }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail(`${file}: expected a JSON object`);
@@ -44,9 +82,7 @@ export function loadWorktreePolicy(ws, environmentDir) {
   for (const key of ['repositoryGroups', 'masterFirstPatterns', 'developmentBranchPriority', 'masterBranchPriority']) strings(policy[key], `${file}: ${key}`);
   if (!policy.developmentBranchPriority.length || !policy.masterBranchPriority.length) fail(`${file}: branch priorities cannot be empty`);
   if (!['dash', 'preserve'].includes(policy.taskDirectory)) fail(`${file}: task_directory must be dash or preserve`);
-  if (typeof policy.contextRoot !== 'string' || !policy.contextRoot || path.isAbsolute(policy.contextRoot) || policy.contextRoot.split(/[\\/]/).includes('..')) {
-    fail(`${file}: context_root must be a safe workspace-relative path`);
-  }
+  try { resolveContextRoot(ws, policy.contextRoot); } catch (error) { fail(`${file}: ${error.message}`); }
   if (!policy.baseBranchOverrides || typeof policy.baseBranchOverrides !== 'object' || Array.isArray(policy.baseBranchOverrides)) {
     fail(`${file}: base_branch_overrides must be an object`);
   }

@@ -37,9 +37,54 @@ const SECRET_PATTERNS = [
   { name: 'Google API key', re: /\bAIza[0-9A-Za-z_-]{35}\b/ },
   { name: 'OpenAI-style key', re: /\bsk-[A-Za-z0-9_-]{20,}\b/ },
   { name: 'bearer token', re: /\bvlrsso_[A-Za-z0-9_-]{8,}\b/ },
-  { name: 'assigned credential', re: /\b(?:api[_-]?key|api[_-]?secret|secret|token|password|passwd|access[_-]?key)\b\s*[:=]\s*["'][^"'\s]{8,}["']/i },
+  // Quoted or bare keys, quoted or bare values; obvious placeholders excluded
+  // in scanContent. The mask only ever shows the key prefix, never the value.
+  { name: 'assigned credential', re: /["']?\b(?:api[_-]?key|api[_-]?secret|secret|token|password|passwd|access[_-]?key)\b["']?\s*[:=]\s*["']?([A-Za-z0-9][A-Za-z0-9_/+\-.=]{7,})["']?/i },
   { name: 'credential URL', re: /[a-z][a-z0-9+.-]*:\/\/[^\s/'":]+:[^\s/'"@]+@/i },
 ];
+
+const PLACEHOLDER_VALUE = /^(?:example|sample|placeholder|dummy|changeme|change-me|your[-_]|xxx+|test[-_]?|not-a-|redacted|\*+|<|\$\{|todo)/i;
+
+/** Never write through a symlink or a non-regular generated file. */
+function generatedPathProblem(file) {
+  let stat;
+  try { stat = fs.lstatSync(file); } catch { return null; }
+  if (stat.isSymbolicLink()) return 'is a symlink';
+  if (!stat.isFile()) return 'is not a regular file';
+  return null;
+}
+
+/** lstat every existing parent component; symlinked parents are never followed. */
+function parentSymlinkProblem(base, rel) {
+  const parts = rel.split('/');
+  let current = base;
+  for (const part of parts.slice(0, -1)) {
+    current = path.join(current, part);
+    let stat;
+    try { stat = fs.lstatSync(current); } catch { return null; } // missing parents are created later
+    if (stat.isSymbolicLink()) return `${rel}: parent ${current} is a symlink`;
+    if (!stat.isDirectory()) return `${rel}: parent ${current} is not a directory`;
+  }
+  return null;
+}
+
+function generatedFileProblem(root, rel) {
+  return parentSymlinkProblem(root, rel) || generatedPathProblem(path.join(root, rel));
+}
+
+function writeNoFollow(file, text) {
+  const problem = generatedPathProblem(file);
+  if (problem) throw new Error(`${file} ${problem}; refusing to write through it`);
+  const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW);
+  try { fs.writeFileSync(fd, text); } finally { fs.closeSync(fd); }
+}
+
+/** Mask userinfo and credential query params for plan/report display. */
+function maskRemoteUrl(value) {
+  return String(value)
+    .replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/@]+@/, '$1***@')
+    .replace(/([?&][^=&\s]*(?:token|secret|key|password|sig|credential)[^=&\s]*=)[^&\s]*/gi, '$1***');
+}
 
 const mask = (value) => {
   const text = String(value);
@@ -84,6 +129,10 @@ export function normalizeRemoteUrl(value) {
 export function assertCleanRemoteUrl(value, label = 'remote URL') {
   const raw = String(value || '').trim();
   if (!raw) throw new Error(`${label} must be non-empty`);
+  if (raw.startsWith('-')) throw new Error(`${label} must not start with '-' (option injection)`);
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f\x7f"\\]/.test(raw)) throw new Error(`${label} contains control characters or quotes`);
+  if (raw.includes('://') && /\s/.test(raw)) throw new Error(`${label} contains whitespace`);
   const scp = /^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:.+$/.test(raw) && !raw.includes('://');
   if (scp) return raw;
   if (!/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(raw)) return raw; // local path / bare repo
@@ -106,6 +155,8 @@ export function assertCleanRemoteUrl(value, label = 'remote URL') {
 
 function safeRelative(ws, value, label) {
   if (typeof value !== 'string' || !value.trim()) throw new Error(`${label} must be a non-empty path`);
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f\x7f"\\]/.test(value)) throw new Error(`${label} contains control characters, quotes or backslashes`);
   if (path.isAbsolute(value)) throw new Error(`${label} must be relative to the workspace`);
   const root = path.resolve(ws);
   const resolved = path.resolve(root, value);
@@ -145,6 +196,7 @@ function scanContent(rel, buffer, findings, declaredUrls = []) {
     for (const pattern of SECRET_PATTERNS) {
       const hit = pattern.re.exec(lines[i]);
       if (!hit) continue;
+      if (pattern.name === 'assigned credential' && hit[1] && PLACEHOLDER_VALUE.test(hit[1])) continue;
       // Declared repository URLs are handled separately (placeholder in
       // .gitmodules + warning); don't double-report them as content secrets.
       if (declaredUrls.some((u) => u.includes(hit[0]))) continue;
@@ -224,7 +276,7 @@ const validBranchName = (name) => spawnSync('git', ['check-ref-format', `refs/he
 function resolveRemoteCommit(url, ref) {
   const candidates = ref ? [`refs/heads/${ref}`, ref] : ['HEAD'];
   for (const candidate of candidates) {
-    const r = spawnSync('git', ['ls-remote', url, candidate], {
+    const r = spawnSync('git', ['ls-remote', '--', url, candidate], {
       encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
     });
     if (r.status !== 0) throw new Error(`git ls-remote failed: ${(r.stderr || '').trim()}`);
@@ -298,6 +350,10 @@ export function planSuperproject(opts = {}) {
   for (const repo of declaredRepos) {
     const rel = safeRelative(root, repo.path, 'repository path');
     const entry = { path: rel, url: repo.repo, commit: null, cloned: false, dirty: false, source: 'lock', ref: repo.ref || null };
+    if (entry.ref && !/^[A-Za-z0-9._/-]+$/.test(entry.ref)) {
+      blocking.push(`${rel}: unsafe ref (only letters, digits, dot, slash, underscore and dash are allowed)`);
+      continue;
+    }
     try { assertCleanRemoteUrl(repo.repo, `${rel} URL`); }
     catch (e) {
       // Blocking, and the raw URL never enters the plan, .gitmodules or output.
@@ -374,10 +430,40 @@ export function planSuperproject(opts = {}) {
     const existing = existingGitlinks.find((g) => g.path === entry.path);
     entry.action = !existing ? 'add' : existing.sha === entry.commit ? 'keep' : 'update';
   }
-  const keptSections = fs.existsSync(path.join(root, '.gitmodules'))
-    ? parseGitmodules(fs.readFileSync(path.join(root, '.gitmodules'), 'utf8'))
-      .filter((s) => s.path && !declaredPaths.has(s.path) && (skippedPaths.has(s.path) || !underRoot(s.path)))
-    : [];
+  // Generated files are never written through symlinks or non-regular paths,
+  // including symlinked PARENT directories such as .git/info.
+  const gitmodulesProblem = generatedFileProblem(root, '.gitmodules');
+  if (gitmodulesProblem) blocking.push(`.gitmodules ${gitmodulesProblem}; refusing to write through it`);
+  const gitignoreProblem = generatedFileProblem(root, '.gitignore');
+  if (gitignoreProblem) blocking.push(`.gitignore ${gitignoreProblem}; refusing to write through it`);
+  let gitMetaStat = null;
+  try { gitMetaStat = fs.lstatSync(path.join(root, '.git')); } catch { /* no repo yet */ }
+  if (gitMetaStat?.isSymbolicLink()) blocking.push('.git is a symlink; refusing to publish through it');
+  if (gitMetaStat?.isDirectory()) {
+    const excludeProblem = generatedFileProblem(root, '.git/info/exclude');
+    if (excludeProblem) blocking.push(`.git/info/exclude ${excludeProblem}; refusing to write through it`);
+  }
+  const keptSections = [];
+  if (!gitmodulesProblem && fs.existsSync(path.join(root, '.gitmodules'))) {
+    const candidates = parseGitmodules(fs.readFileSync(path.join(root, '.gitmodules'), 'utf8'))
+      .filter((s) => s.path && !declaredPaths.has(s.path) && (skippedPaths.has(s.path) || !underRoot(s.path)));
+    for (const section of candidates) {
+      // Tainted sections are reported AND dropped, never carried into the plan.
+      let bad = false;
+      const urlLine = /^\s*url\s*=\s*(.+?)\s*$/m.exec(section.text);
+      if (urlLine) {
+        try { assertCleanRemoteUrl(urlLine[1], `${section.path} retained .gitmodules URL`); }
+        catch (e) { blocking.push(e.message); bad = true; }
+      }
+      const findings = [];
+      scanContent(`.gitmodules (${section.path})`, Buffer.from(section.text), findings);
+      if (findings.length) {
+        bad = true;
+        for (const finding of findings) blocking.push(`secret scan: ${finding}`);
+      }
+      if (!bad) keptSections.push(section);
+    }
+  }
 
   for (const key of Object.keys(lockEntries)) {
     if (!repoPaths.includes(key)) warnings.push(`${key}: lock entry is not declared in domain.json; not published`);
@@ -404,12 +490,14 @@ export function planSuperproject(opts = {}) {
   if (existingOrigin) {
     try { assertCleanRemoteUrl(existingOrigin, 'existing origin URL'); } catch (e) { blocking.push(e.message); }
     if (existingPush) {
+      try { assertCleanRemoteUrl(existingPush, 'existing origin push URL'); } catch (e) { blocking.push(e.message); }
       let samePush = false;
       try { samePush = normalizeRemoteUrl(existingPush) === normalizeRemoteUrl(existingOrigin); }
       catch { samePush = existingPush === existingOrigin; }
       if (!samePush) blocking.push('origin pushurl differs from its URL; fix the remote before publishing');
     }
   }
+  const displayExisting = existingOrigin ? maskRemoteUrl(existingOrigin) : '';
   let originAction = 'none';
   if (existingOrigin) {
     if (!originUrl) originAction = 'keep';
@@ -428,12 +516,12 @@ export function planSuperproject(opts = {}) {
 
   // Fail closed: never publish on top of a dirty index or tracked denylisted
   // paths (history is never rewritten by gojo publish).
+  const trackedFiles = !init ? (git(root, ['ls-files', '-z']).stdout || '').split('\0').filter(Boolean) : [];
   if (!init) {
     if (git(root, ['diff', '--cached', '--quiet']).status !== 0) {
       blocking.push('index has staged changes; commit or reset them before publishing');
     }
-    const tracked = (git(root, ['ls-files', '-z']).stdout || '').split('\0').filter(Boolean);
-    for (const p of tracked.filter((f) => deniedReason(f)).slice(0, 5)) {
+    for (const p of trackedFiles.filter((f) => deniedReason(f)).slice(0, 5)) {
       blocking.push(`${p}: denylisted path is already tracked (${deniedReason(p)}); untrack it before publishing`);
     }
   }
@@ -451,6 +539,43 @@ export function planSuperproject(opts = {}) {
   if (gitmodules !== null && !files.includes('.gitmodules')) files.push('.gitmodules');
   if (!files.includes('.gitignore')) files.push('.gitignore');
   files.sort();
+
+  // The final .gitmodules (including retained foreign sections) is scanned too.
+  if (gitmodules) {
+    const findings = [];
+    scanContent('.gitmodules', Buffer.from(gitmodules), findings, declaredRepos.map((r) => String(r.repo)));
+    for (const finding of findings) blocking.push(`secret scan: ${finding}`);
+  }
+  // Tracked files outside the allowlist stay in the published tree, so both
+  // their INDEX blob (what the commit retains, even when the working copy is
+  // clean or deleted) and their working-tree contents must be scanned.
+  const declaredUrls = declaredRepos.map((r) => String(r.repo));
+  const fileSet = new Set(files);
+  const gitlinkPaths = new Set(existingGitlinks.map((g) => g.path));
+  for (const f of trackedFiles) {
+    if (fileSet.has(f) || gitlinkPaths.has(f)) continue;
+    const findings = [];
+    const size = git(root, ['cat-file', '-s', `:${f}`]);
+    if (size.status !== 0) {
+      blocking.push(`${f}: could not read its index blob for secret scanning`);
+    } else if (Number(size.stdout.trim()) > MAX_FILE_BYTES) {
+      blocking.push(`${f}: tracked blob exceeds the 10 MiB publish cap`);
+    } else {
+      const blob = spawnSync('git', ['-C', root, 'cat-file', 'blob', `:${f}`], {
+        encoding: 'buffer', maxBuffer: MAX_FILE_BYTES + 1024,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      });
+      if (blob.status !== 0 || !blob.stdout) blocking.push(`${f}: could not read its index blob for secret scanning`);
+      else scanContent(f, blob.stdout, findings, declaredUrls);
+    }
+    let stat;
+    try { stat = fs.lstatSync(path.join(root, f)); } catch { stat = null; }
+    if (stat?.isSymbolicLink()) blocking.push(`${f}: tracked symlink outside the publish allowlist`);
+    else if (stat?.isFile() && stat.size <= MAX_FILE_BYTES) {
+      scanContent(f, fs.readFileSync(path.join(root, f)), findings, declaredUrls);
+    }
+    for (const finding of new Set(findings)) blocking.push(`secret scan: ${finding}`);
+  }
   const refspec = `HEAD:refs/heads/${target}`;
   const lockSha = (lock?.domainSha256 || '').slice(0, 8) || 'unknown';
   const commitMessage = `gojo publish: ${repos.length} repositories, lock ${lockSha}`;
@@ -472,7 +597,7 @@ export function planSuperproject(opts = {}) {
   return {
     ws: root, workspace: root, ok: blocking.length === 0, blocking, warnings, notes,
     files, repos, removals, skippedRepositories, plannedSteps,
-    origin: { requested: originUrl || existingOrigin, url: originUrl || existingOrigin, existing: existingOrigin || null, action: originAction },
+    origin: { requested: originUrl || displayExisting, url: originUrl || displayExisting, existing: displayExisting || null, action: originAction },
     init, currentBranch: branch || null, startBranch, targetBranch: target, refspec,
     submodulesMode, skipUncloned, resolveRemote, commitMessage,
     gitmodules,
@@ -506,6 +631,8 @@ export function formatPlan(plan) {
 }
 
 function ensureIgnoreRules(file, rules) {
+  const problem = generatedPathProblem(file);
+  if (problem) throw new Error(`${file} ${problem}; refusing to write through it`);
   let text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
   const lines = text.split(/\r?\n/);
   const missing = rules.filter((r) => !lines.includes(r));
@@ -513,7 +640,7 @@ function ensureIgnoreRules(file, rules) {
   if (text && !text.endsWith('\n')) text += '\n';
   if (!text.includes('# gojo: generated local state')) text += '# gojo: generated local state\n';
   text += `${missing.join('\n')}\n`;
-  fs.writeFileSync(file, text);
+  writeNoFollow(file, text);
 }
 
 /**
@@ -551,17 +678,25 @@ export function applySuperproject(ws, plan, { push = false, message = null } = {
 
   const release = acquirePublishLock(path.join(root, '.git'));
   try {
+    // Revalidate generated paths (including parents) at mutation time.
+    for (const rel of ['.gitignore', '.gitmodules']) {
+      const problem = generatedFileProblem(root, rel);
+      if (problem) throw new Error(`${rel} ${problem}; refusing to write through it`);
+    }
     ensureIgnoreRules(path.join(root, '.gitignore'), plan.ignoreRules);
     const gitDir = path.join(root, '.git');
-    if (fs.statSync(gitDir).isDirectory()) {
+    if (fs.lstatSync(gitDir).isDirectory()) {
+      const excludeProblem = generatedFileProblem(root, '.git/info/exclude');
+      if (excludeProblem) throw new Error(`.git/info/exclude ${excludeProblem}; refusing to write through it`);
       fs.mkdirSync(path.join(gitDir, 'info'), { recursive: true });
       ensureIgnoreRules(path.join(gitDir, 'info', 'exclude'), plan.ignoreRules);
     }
-    if (plan.gitmodules !== null) fs.writeFileSync(path.join(root, '.gitmodules'), plan.gitmodules);
+    if (plan.gitmodules !== null) writeNoFollow(path.join(root, '.gitmodules'), plan.gitmodules);
 
     const paths = [...plan.files];
     for (let i = 0; i < paths.length; i += 200) {
-      gitOutput(root, ['add', '--', ...paths.slice(i, i + 200)], 'git add failed');
+      // -f is safe here: the list is the scanned allowlist, nothing else.
+      gitOutput(root, ['add', '-f', '--', ...paths.slice(i, i + 200)], 'git add failed');
     }
     for (const repo of plan.repos) {
       gitOutput(root, ['update-index', '--add', '--cacheinfo', `160000,${repo.commit},${repo.path}`], `gitlink for ${repo.path} failed`);
@@ -578,6 +713,12 @@ export function applySuperproject(ws, plan, { push = false, message = null } = {
       git(root, ['reset', '-q']);
       throw new Error(`refusing to commit paths outside the publish allowlist: ${outside.join(', ')}`);
     }
+    const indexSet = new Set((git(root, ['ls-files', '-z']).stdout || '').split('\0').filter(Boolean));
+    const missing = plan.files.filter((f) => !indexSet.has(f));
+    if (missing.length) {
+      git(root, ['reset', '-q']);
+      throw new Error(`allowlisted files were not staged: ${missing.join(', ')}`);
+    }
 
     if (plan.submodulesMode) {
       for (const repo of plan.repos.filter((r) => r.cloned)) {
@@ -593,8 +734,8 @@ export function applySuperproject(ws, plan, { push = false, message = null } = {
       committed = true;
     }
 
-    if (plan.origin.action === 'add') gitOutput(root, ['remote', 'add', 'origin', plan.origin.requested], 'git remote add failed');
-    else if (plan.origin.action === 'replace') gitOutput(root, ['remote', 'set-url', 'origin', plan.origin.requested], 'git remote set-url failed');
+    if (plan.origin.action === 'add') gitOutput(root, ['remote', 'add', '--', 'origin', plan.origin.requested], 'git remote add failed');
+    else if (plan.origin.action === 'replace') gitOutput(root, ['remote', 'set-url', '--', 'origin', plan.origin.requested], 'git remote set-url failed');
 
     let pushed = false;
     if (push) {
