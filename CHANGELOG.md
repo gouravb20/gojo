@@ -9,7 +9,9 @@
   warn about non-Markdown files.
 - `artifacts` in `domain.json`: HTML and Markdown outputs shared through a Git
   submodule of the workspace (`artifacts.repo`). Cloned on its branch, not
-  locked; `gojo publish` records the current commit as the gitlink. Without a
+  locked; `gojo sync` registers the submodule (`.gitmodules` + gitlink, local
+  commit) so a plain `git add` never embeds the folder; `gojo publish` records
+  the current commit as the gitlink. Without a
   repository the folder is local, ignored, and every `sync` and `doctor`
   warns that it may be lost.
 - `gojo wiki` and `gojo artifacts` (`show`, `set <url> [--ref]`, `unset`);

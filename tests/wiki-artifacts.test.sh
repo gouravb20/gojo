@@ -164,4 +164,17 @@ G new plain --team t --user u --profile base --no-plugins --no-mcp --yes > "$R/n
 grep -q 'artifacts are not tracked by Git' "$R/n2.log" && [[ -d $HOME/gojo/plain/wiki && -d $HOME/gojo/plain/artifacts ]] && ok 'gojo new without URLs creates local folders and warns' || { tail -8 "$R/n2.log"; fail 'new plain'; }
 G new bad --team t --user u --artifacts "ext::sh -c evil" --profile base --no-plugins --no-mcp --yes > "$R/n3.log" 2>&1 && fail 'unsafe --artifacts accepted' || ok 'gojo new rejects an unsafe --artifacts URL'
 
+# 13. a configured artifacts repository is registered as a workspace submodule during sync
+W=$(ws register "\"artifacts\":{\"path\":\"artifacts\",\"repo\":\"$ART\",\"ref\":\"trunk\"}")
+git -C "$W" init -qb main && echo '# workspace' > "$W/README.md" && git -C "$W" add README.md && git -C "$W" commit -qm init
+S "$W" > "$R/r1.log" 2>&1 || { cat "$R/r1.log"; fail 'registering artifacts sync failed'; }
+grep -q 'registered as a submodule on trunk' "$R/r1.log" && ok 'sync registers configured artifacts as a submodule' || { cat "$R/r1.log"; fail 'no registration notice'; }
+grep -q 'artifacts' "$W/.gitmodules" && grep -q "branch = trunk" "$W/.gitmodules" && ok '.gitmodules records the artifacts submodule and branch' || { cat "$W/.gitmodules" 2>/dev/null; fail '.gitmodules missing artifacts'; }
+[[ $(git -C "$W" ls-files --stage -- artifacts | cut -c1-6) == 160000 ]] && ok 'the artifacts gitlink is staged in the workspace repository' || fail 'artifacts gitlink missing'
+[[ -z $(git -C "$W" status --porcelain -- .gitmodules artifacts) ]] && ok 'the registration is committed (clean tree)' || { git -C "$W" status --short; fail 'registration uncommitted'; }
+git -C "$W" submodule status -- artifacts > /dev/null 2>&1 && ok 'git submodule status recognises the artifacts entry' || fail 'submodule status'
+S "$W" > "$R/r2.log" 2>&1 && [[ $(git -C "$W" log --oneline | wc -l | tr -d ' ') == 2 ]] && ok 'a second sync does not register twice' || { cat "$R/r2.log"; fail 'registration not idempotent'; }
+G doctor --workspace "$W" > "$R/r3.log" 2>&1
+! grep -q 'run gojo publish to record it' "$R/r3.log" && ok 'doctor no longer asks for a publish to record the gitlink' || { cat "$R/r3.log"; fail 'doctor still asks to publish'; }
+
 echo "all $pass wiki/artifacts tests passed"

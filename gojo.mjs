@@ -1800,6 +1800,38 @@ function gitText(cwd, args) {
   return r.status === 0 ? (r.stdout || '').trim() : null;
 }
 
+/**
+ * Register a configured artifacts clone as a Git submodule of the workspace
+ * straight away, so .gitmodules and the gitlink exist before the first
+ * publish. Without it, a plain `git add` offers to record the directory as an
+ * embedded repository. Only edits this workspace's own repository: the
+ * workspace may be an inventory-only superproject for its declared repos,
+ * which keeps their submodules disabled; artifacts are shared by design, so
+ * their submodule is enabled here. Local commit only; never pushes.
+ */
+function registerArtifactsSubmodule(ws, domain) {
+  const artifacts = domain.artifacts;
+  if (!artifacts?.repo) return;
+  const rel = artifacts.path.replace(/^\/+|\/+$/g, ''); // e.g. 'artifacts', relative to the workspace root
+  if (!rel) return;
+  if (gitText(ws, ['rev-parse', '--git-dir']) === null) return; // no workspace repository yet; publish initialises it
+  if ((gitText(ws, ['ls-files', '--stage', '--', rel]) || '').startsWith('160000 ')) return;
+  if (gitText(ws, ['ls-files', '--', rel])) {
+    warn(`${rel} is tracked as normal files in the workspace repository; refusing to turn it into a submodule`);
+    return;
+  }
+  const branch = artifacts.ref || artifactsBranch(path.resolve(ws, rel), null);
+  const r = spawnSync('git', ['-C', ws, 'submodule', 'add', '--force', ...(branch ? ['--branch', branch] : []), '--', artifacts.repo, rel], { encoding: 'utf8' });
+  if (r.status !== 0) { warn(`could not register ${rel} as a submodule: ${maskTextUrls((r.stderr || '').trim().slice(-300))}`); return; }
+  const message = `gojo: register ${rel} as the artifacts submodule`;
+  const commit = spawnSync('git', ['-C', ws, 'commit', '--no-verify', '-q', '-m', message, '--', '.gitmodules', rel], { encoding: 'utf8' });
+  if (commit.status !== 0) {
+    warn(`${rel} submodule is staged but not committed; commit .gitmodules and ${rel} before publishing`);
+    return;
+  }
+  note(`${rel}: registered as a submodule${branch ? ` on ${branch}` : ''}`);
+}
+
 /** The branch an artifacts clone should be on: the declared ref, else origin's default. */
 function artifactsBranch(dest, declared) {
   if (declared) return declared;
@@ -1830,6 +1862,7 @@ function reconcileArtifacts(ws, domain) {
     args.push('--', artifacts.repo, dest);
     const r = spawnSync('git', args, { encoding: 'utf8' });
     if (r.status !== 0) fail(`could not clone artifacts ${maskGitUrl(artifacts.repo)}: ${maskTextUrls((r.stderr || '').trim().slice(-500))}`);
+    registerArtifactsSubmodule(ws, domain);
     return;
   }
   if (!fs.existsSync(path.join(dest, '.git'))) {
@@ -1837,6 +1870,7 @@ function reconcileArtifacts(ws, domain) {
   }
   const origin = repositoryOriginProblem(ws, artifacts, dest);
   if (origin && !origin.missing) warn(`${artifacts.path}: ${origin.text}; the remote was not changed`);
+  else if (!origin) registerArtifactsSubmodule(ws, domain);
   if (gitText(dest, ['symbolic-ref', '-q', '--short', 'HEAD'])) return;
   // A recursive submodule update leaves the checkout detached at the gitlink;
   // commits made there would be lost, so move a clean checkout onto its branch.

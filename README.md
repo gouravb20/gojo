@@ -220,8 +220,10 @@ only needed when the folder has its own repository.
 - **`artifacts`** holds HTML and Markdown outputs that the team shares through
   Git: rendered reports, dashboards, generated pages. With `artifacts.repo` the
   folder is a Git submodule of the workspace: `gojo sync` clones it on its
-  branch (not detached, not locked, since artifacts change often) and
-  `gojo publish` records its current commit as the gitlink. Without
+  branch and registers the submodule (`.gitmodules` plus the gitlink, committed
+  locally) right away, so `git add` never offers to embed the folder; it is not
+  detached and not locked, since artifacts change often, and `gojo publish`
+  records its current commit as the gitlink. Without
   `artifacts.repo` the folder is local to this machine, ignored by Git, and may
   be lost: `gojo sync` and `gojo doctor` warn about that every time.
 
