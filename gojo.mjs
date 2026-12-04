@@ -18,7 +18,7 @@ import { inspectBranches, selectWorkspaceBranch } from './src/branches.mjs';
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
 
-const VERSION = '0.2.2';
+const VERSION = '0.2.3';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ENV_FILE = path.join(HERE, '.env');
 const EXAMPLE_FILE = path.join(HERE, '.env.example');
@@ -435,6 +435,10 @@ function cmdBranch(opts) {
 }
 
 async function cmdNew(opts) {
+  // Team comes first in interactive setup: it names the shared workspace branch.
+  if (!opts.team && !opts.yes && process.stdin.isTTY) {
+    opts.team = await askText('Team name (shared branch)', DEFAULT_WORKSPACE_NAME);
+  }
   const name = opts.positionals[0] || DEFAULT_WORKSPACE_NAME;
   if (!/^[A-Za-z0-9._-]+$/.test(name) || name.startsWith('.')) fail('workspace name must be one simple path segment, e.g. gojo');
   const ws = posixPath(opts.path ? path.resolve(opts.path) : path.join(os.homedir(), name));
@@ -486,9 +490,19 @@ async function cmdNew(opts) {
   if (opts.team) {
     const state = selectWorkspaceBranch(ws, scaffold);
     note(`branches: common ${state.commonBranch}, user ${state.userBranch}; now on ${state.target}`);
+  } else {
+    note('team not set; run gojo branch --team <teamName> when ready');
   }
   say(`workspace ${name} ready: ${ws}`);
   note('next: gojo configure, then gojo doctor');
+}
+
+async function askText(question, fallback = '') {
+  if (!process.stdin.isTTY) return fallback;
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const answer = (await rl.question(`${question}${fallback ? ` [${fallback}]` : ''} `)).trim();
+  rl.close();
+  return answer || fallback;
 }
 
 async function askChoice(question, options, fallback) {

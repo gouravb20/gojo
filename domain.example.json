@@ -36,6 +36,5 @@
   },
   "runtime": {
     "target": "host"
-  },
-  "teamName": "gojo"
+  }
 }

@@ -250,6 +250,9 @@ gojo branch --common            # select the shared team branch
 gojo new myws --team enterprise # apply this while creating ~/myws
 ```
 
+Interactive `gojo new` asks for the team before creating anything; automation
+should always pass `--team` (or `--yes` to skip all prompts).
+
 A new repository starts on `<teamName>`; the first commit materializes the
 currently selected branch. In an existing repository gojo creates a missing
 team branch at the current HEAD without renaming or rewriting the original
