@@ -265,17 +265,40 @@ branch naming inside registered repositories.
 ```bash
 gojo worktree create <group> <repo> <task> [--base ref]
 gojo worktree path <group> <repo> <task>
+gojo worktree context-path <group> <repo> <task>
+gojo worktree guard <group> <repo> <git-subcommand> [args...]
 gojo worktree list
 ```
 
-These are basic creation/inspection commands. They do not yet implement the
-Projects policy's ownership markers, safe removal, session-start base merges,
-active-context directories or agent command guards.
+The source is `repos/<group>/<repo>/`. Creation fetches `origin --prune`, cuts
+from the fresh remote base (or the commit pinned by `domain.lock.json`), refuses
+to reuse an existing branch/destination, and records an ownership marker in the
+main clone's `.git/gojo-worktrees/`. It never moves the main clone's HEAD.
+`guard` is the decision API for later agent hooks: read-only Git inspection and
+exactly `fetch origin --prune` are allowed in a main clone; writes are denied.
+It does not execute the guarded command.
 
-The source is `repos/<group>/<repo>/`; the default destination is
-`.worktrees/<group>/<repo>/<task>/`. Without a lock, base selection tries
-`origin/develop`, `origin/main`, `origin/master`, then `HEAD`. Existing
-worktrees are never removed by sync.
+An optional `.gojo/worktree-policy.json` (or the same file in the active
+environment) controls the organization policy:
+
+```json
+{
+  "version": 1,
+  "repository_groups": ["TeamA"],
+  "master_first_patterns": ["*infra*"],
+  "development_branch_priority": ["develop", "master", "main"],
+  "master_branch_priority": ["master", "main", "develop"],
+  "base_branch_overrides": {"TeamA/wiki": "wiki"},
+  "task_directory": "dash",
+  "context_root": ".gojo/context/active"
+}
+```
+
+With a policy file, `agent/team/123-task` maps by default to
+`.worktrees/<group>/<repo>/agent-team-123-task/`; without one, gojo preserves
+its original nested task path. Active notes go to `context_root` and are local
+only. Removal, session-start base merges and hook cutover remain later migration
+stages; existing worktrees are never removed by sync.
 
 ## Profiles
 
@@ -363,8 +386,8 @@ way to prepare a machine and workspace around the profile:
                "missing": "install vpnctl", "failing": "run vpnctl up"}]}
   ```
 
-`settings.json` currently accepts only `defaultProfile`. It is a new-domain
-default: an existing `domain.json` always wins. The separate `~/.gojo.json`
+`settings.json` accepts `defaultProfile` (new-domain default) and `workspace`
+(default workspace path). An existing `domain.json` always wins for its workspace. The separate `~/.gojo.json`
 credential store is unchanged.
 
 ## Host MCP management
@@ -450,6 +473,43 @@ gojo mcp bundle remove ROUTE
   "allow_tools": ["find", "count", "aggregate"]
 }}}
 ```
+
+### Git-backed bundle repositories
+
+Bundles can also live in a separate Git repository instead of inside the
+environment. Declare sources in the environment's `gojo.json`:
+
+```json
+{
+  "bundleSources": [
+    {"repository": "git@example.com:team/mcp-bundles.git", "ref": "main", "path": "bundles"}
+  ]
+}
+```
+
+or in a workspace's `domain.json` under `mcp`:
+
+```json
+{
+  "mcp": {
+    "enabled": true,
+    "servers": ["mongo-qa"],
+    "bundleSources": [
+      {"repository": "git@example.com:team/mcp-bundles.git", "commit": "<40-char-sha>", "path": "."}
+    ]
+  }
+}
+```
+
+Run `gojo mcp bundle sync`; `gojo new` and `gojo configure` also synchronize
+ declared sources. The repository is cloned/fetched in gojo's state dir, its
+`path` is searched recursively for `.mcpb` files, and each file is materialized
+by content hash under `~/.local/share/gojo/bundle-files/`. Nothing is written
+back into a workspace, home, bundled or Git-backed environment. The engine
+searches the environment's own `bundles/` first, then this cache. A `ref`
+tracks updates; a full `commit` pins the source. Old versions are never pruned
+by sync because `mcp-catalog.json` may still pin their SHA-256. Changing a
+route's version remains an explicit catalog update.
 
 The engine unpacks each bundle once into `~/.local/share/gojo/mcp/bundles/<sha256>/`
 and launches `server.mcp_config` with `platform_overrides`, `${__dirname}`,

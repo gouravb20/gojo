@@ -1,0 +1,54 @@
+#!/bin/bash
+set -uo pipefail
+
+R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-test.XXXXXX")
+R="$(dirname "$R")/$(basename "$R")" # normalize TMPDIR trailing slash
+trap 'rm -rf "$R"' EXIT
+B=$R/bundle; mkdir -p "$B" "$R/home"
+SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd); export SOURCE
+cd "$SOURCE" || exit 1
+cp gojo.mjs domain.example.json domain.schema.json domain.lock.schema.json .env.example "$B/"
+cp -R profiles mcp skills src "$B/"
+export HOME="$R/home" GOJO_STATE_DIR="$R/state" GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$R/home/.claude"
+unset GOJO_WORKSPACE GOJO_PROFILE GOJO_CONFIG_HOME
+OS_NAME=$(node -p "process.platform==='darwin'?'mac':process.platform==='win32'?'windows':'linux'")
+
+G() { node "$B/gojo.mjs" "$@"; }
+pass=0; ok() { pass=$((pass+1)); echo "ok $pass - $1"; }; fail() { echo "not ok - $1"; exit 1; }
+cd "$HOME"
+G new --no-plugins > $R/new1.log 2>&1 || { cat $R/new1.log; fail 'gojo new (default) failed'; }
+[[ -f $HOME/gojo/domain.json ]] && ok 'gojo new creates ~/gojo/domain.json' || fail 'no domain.json'
+grep -q "\"workspace\": \"$HOME/gojo\"" $HOME/.gojo/settings.json && ok 'workspace recorded in ~/.gojo/settings.json' || { cat $HOME/.gojo/settings.json; fail 'workspace not recorded'; }
+[[ -f $HOME/gojo/.gojo/skills/gojo-setup/SKILL.md ]] && ok 'gojo-setup copied into workspace .gojo/skills' || fail 'skill not copied'
+[[ -f $HOME/gojo/.claude/skills/gojo-setup/SKILL.md ]] && ok 'sync materialized gojo-setup into workspace .claude/skills' || fail 'skill not materialized'
+G settings show 2>&1 | grep -q "active: $HOME/gojo" && ok 'settings show reports active workspace' || fail 'settings show'
+G new > $R/new2.log 2>&1 && fail 'non-empty target accepted' || grep -q 'already exists and is not empty' $R/new2.log && ok 'refuses non-empty target'
+mkdir -p "$R/test-env/mcp"
+printf '%s\n' '{"schemaVersion":1,"name":"test-env","version":"1","features":{},"sync":{"plugins":false,"mcp":false}}' > "$R/test-env/gojo.json"
+printf '%s\n' '{"servers":{"one":{"url":"https://one.invalid/mcp"},"two":{"url":"https://two.invalid/mcp"}}}' > "$R/test-env/mcp-catalog.json"
+printf '%s\n' '{"plugins":[]}' > "$R/test-env/plugins.json"
+printf '%s\n' 'placeholder=not-a-credential' > "$R/test-env/mcp/.env"
+G new work --env-from "$R/test-env" --no-plugins > $R/new3.log 2>&1 || { tail -5 $R/new3.log; fail 'gojo new work --env-from failed'; }
+[[ -f $HOME/work/.gojo/profiles/test-env/mcp-catalog.json ]] && ok 'environment copied with --env-from' || fail 'env not copied'
+[[ ! -e $HOME/work/.gojo/profiles/test-env/mcp/.env ]] && ok 'environment credentials (.env) not copied' || fail 'mcp/.env copied'
+grep -q '"workspace": "'"$HOME"'/work"' $HOME/.gojo/settings.json && ok 'second new switches the default workspace' || fail 'workspace not switched'
+G profile list 2>&1 | grep -q "test-env *workspace $HOME/work/.gojo/profiles/test-env" && ok 'copied environment resolves as workspace env' || { G profile list; fail 'profile list'; }
+G mcps 2>&1 | head -1 | grep -q ': 2 available,' && ok 'copied environment: 2 MCPs available from new workspace' || { G mcps | head -2; fail 'mcps'; }
+mkdir $HOME/work/.claude-home
+G doctor > $R/doc.log 2>&1; grep -q 'FAIL .*claude-home' $R/doc.log && ok 'doctor fails on workspace .claude-home' || { cat $R/doc.log; fail 'doctor guard'; }
+G configure -y > $R/cfg.log 2>&1 && fail 'configure accepted .claude-home' || grep -q 'gojo does not use .claude-home' $R/cfg.log && ok 'configure refuses workspace .claude-home'
+rmdir $HOME/work/.claude-home
+CLAUDE_CONFIG_DIR=$R/x/.claude-home G skills install > $R/sk.log 2>&1 && fail 'skills install accepted .claude-home' || grep -q 'points at a .claude-home' $R/sk.log && ok 'skills install refuses CLAUDE_CONFIG_DIR=.claude-home'
+G skills install > /dev/null 2>&1 && [[ -f $HOME/.claude/skills/gojo-setup/SKILL.md ]] && ok 'skills install -> CLAUDE_CONFIG_DIR/skills' || fail 'skills install'
+G new ../evil > $R/bad.log 2>&1 && fail 'bad name accepted' || grep -q 'one simple path segment' $R/bad.log && ok 'rejects unsafe workspace names'
+V=$(node -p "JSON.parse(require('fs').readFileSync('$SOURCE/package.json','utf8')).version")
+G --version | grep -qx "gojo $V" && ok "CLI version matches package.json ($V)" || fail "version mismatch: $(G --version) vs package.json $V"
+cd "$HOME"
+if command -v expect >/dev/null 2>&1; then
+expect -c "set timeout 60; log_file -noappend $R/prompt.log; spawn node $B/gojo.mjs new promptws --no-plugins; expect \"Team name\"; send \"prompt-team\r\"; expect eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1
+grep -q '"teamName": "prompt-team"' "$HOME/promptws/domain.json" && ok 'interactive setup asks for team before creating the workspace' || { cat "$R/prompt.log"; fail 'interactive team prompt'; }
+[[ "$(git -C "$HOME/promptws" symbolic-ref --short HEAD)" == "$(id -un)/$OS_NAME" ]] && ok 'prompted team initializes the user OS branch' || fail 'prompted team branch'
+else
+  echo 'skip - interactive prompt test needs expect(1)'
+fi
+echo "PASS: $pass gojo-new tests"

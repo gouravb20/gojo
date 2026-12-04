@@ -15,10 +15,13 @@ import { fileURLToPath } from 'node:url';
 import readline from 'node:readline/promises';
 import { workspaceIdentity } from './src/identity.mjs';
 import { inspectBranches, selectWorkspaceBranch } from './src/branches.mjs';
+import { loadWorktreePolicy, taskDirectoryName } from './src/worktrees/policy.mjs';
+import { createLifecycleWorktree, ensureActiveContext } from './src/worktrees/lifecycle.mjs';
+import { bundleSourceProblems, declaredBundleSources, bundleCacheRoot, syncBundleSources, bundleSearchPath } from './src/mcpb-sources.mjs';
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
 
-const VERSION = '0.2.3';
+const VERSION = '0.3.0';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ENV_FILE = path.join(HERE, '.env');
 const EXAMPLE_FILE = path.join(HERE, '.env.example');
@@ -487,6 +490,7 @@ async function cmdNew(opts) {
 
   setDefaultWorkspace(ws);
   await syncDomain({ ...opts, workspacePath: ws });
+  syncDeclaredBundleSources(ws);
   if (opts.team) {
     const state = selectWorkspaceBranch(ws, scaffold);
     note(`branches: common ${state.commonBranch}, user ${state.userBranch}; now on ${state.target}`);
@@ -610,6 +614,7 @@ async function cmdSetup(opts) {
   if (url) setEnvKey('AGENT_WORKSPACE_GIT_SSH', url);
 
   await configureProfile(ws, opts);
+  syncDeclaredBundleSources(ws);
 
   printTools();
   runEnvironmentChecks(ws);
@@ -709,7 +714,7 @@ const DOMAIN_FILE = 'domain.json';
 const DOMAIN_LOCAL_FILE = 'domain.local.json';
 const DOMAIN_LOCK_FILE = 'domain.lock.json';
 const DOMAIN_LOCK_SCHEMA_FILE = 'domain.lock.schema.json';
-const DOMAIN_IGNORES = ['/.claude/', '/.worktrees/', '/domain.local.json'];
+const DOMAIN_IGNORES = ['/.claude/', '/.worktrees/', '/domain.local.json', '/.gojo/context/active/'];
 
 const domainFile = (ws) => path.join(ws, DOMAIN_FILE);
 const gojoConfigHome = () => cfg('GOJO_CONFIG_HOME', path.join(os.homedir(), '.gojo'));
@@ -921,6 +926,7 @@ function loadDomain(ws = workspaceDir(), required = true) {
   if (!['auto', 'bundled', 'home', 'workspace'].includes(declaration.source) && !declaration.source.trim()) {
     fail(`${domainFile(ws)}: Git profile source must be non-empty`);
   }
+  for (const problem of bundleSourceProblems(raw.mcp?.bundleSources, 'domain.json mcp.bundleSources')) fail(`${domainFile(ws)}: ${problem}`);
   const profileDir = activeProfileDir(ws);
   if (!fs.existsSync(path.join(profileDir, 'gojo.json'))) fail(`unknown gojo profile '${raw.profile}' (${profileDir} is missing)`);
   const local = readDomainLocal(ws);
@@ -1332,11 +1338,11 @@ function worktreeParts(group, repo, task) {
   }
 }
 
-function worktreeDestination(ws, domain, group, repo, task) {
+function worktreeDestination(ws, domain, group, repo, task, taskDir = task) {
   worktreeParts(group, repo, task);
   const layout = domain.worktrees.layout || '{group}/{repo}/{task}';
   for (const token of ['{group}', '{repo}', '{task}']) if (!layout.includes(token)) fail(`worktrees.layout must contain ${token}`);
-  const relative = layout.replaceAll('{group}', group).replaceAll('{repo}', repo).replaceAll('{task}', task);
+  const relative = layout.replaceAll('{group}', group).replaceAll('{repo}', repo).replaceAll('{task}', taskDir);
   const root = safeDomainPath(ws, domain.worktrees.root, 'worktrees.root', true);
   const dest = path.resolve(root, relative);
   if (dest !== root && !dest.startsWith(`${root}${path.sep}`)) fail('worktrees.layout escapes worktrees.root');
@@ -1348,17 +1354,27 @@ function worktreeSource(ws, domain, group, repo) {
   return safeDomainPath(ws, `${domain.repositories.root}/${group}/${repo}`, 'worktree source');
 }
 
-function defaultWorktreeBase(source) {
-  for (const candidate of ['origin/develop', 'origin/main', 'origin/master']) {
-    if (spawnSync('git', ['-C', source, 'show-ref', '--verify', '--quiet', `refs/remotes/${candidate}`]).status === 0) return candidate;
-  }
-  return 'HEAD';
-}
-
 function cmdWorktree(opts) {
   const sub = opts.positionals[0] || 'list';
   const ws = opts.workspacePath || workspaceDir();
   const domain = loadDomain(ws);
+  const policy = loadWorktreePolicy(ws, activeProfileDir(ws));
+  if (sub === 'guard') {
+    const group = opts.positionals[1];
+    const repo = opts.positionals[2];
+    const gitArgs = opts.positionals.slice(3);
+    if (!group || !repo || !gitArgs.length) fail('usage: gojo worktree guard <group> <repo> <git-subcommand> [args...]');
+    const source = worktreeSource(ws, domain, group, repo);
+    if (!fs.existsSync(path.join(source, '.git'))) fail(`main clone is not a Git repository: ${source}`);
+    if (policy.repositoryGroups.length && !policy.repositoryGroups.includes(group)) fail(`${group}/${repo}: group is not allowed by worktree policy`);
+    const readOnly = new Set(['status', 'diff', 'log', 'show', 'rev-parse', 'rev-list', 'describe', 'shortlog', 'reflog', 'cat-file', 'name-rev', 'grep', 'count-objects', 'ls-files', 'ls-tree', 'for-each-ref', 'show-ref', 'merge-base', 'blame', 'annotate']);
+    const allowed = readOnly.has(gitArgs[0])
+      || (gitArgs[0] === 'worktree' && gitArgs[1] === 'list')
+      || (gitArgs.length === 3 && gitArgs[0] === 'fetch' && gitArgs[1] === 'origin' && gitArgs[2] === '--prune');
+    if (!allowed) fail(`main clone is read-only: git ${gitArgs.join(' ')} is not allowed in ${source}; use a task worktree`);
+    note(`allowed: git ${gitArgs.join(' ')} (read-only main-clone operation)`);
+    return;
+  }
   if (sub === 'create') {
     const group = opts.positionals[1];
     const repo = opts.positionals[2];
@@ -1373,25 +1389,33 @@ function cmdWorktree(opts) {
     }
     const repoPath = `${domain.repositories.root}/${group}/${repo}`.replaceAll(path.sep, '/');
     const lockedBase = lock?.repositories?.[repoPath]?.commit;
-    const dest = worktreeDestination(ws, domain, group, repo, task);
-    if (fs.existsSync(dest)) fail(`worktree already exists: ${dest}`);
+    const taskDir = taskDirectoryName(task, policy);
+    const dest = worktreeDestination(ws, domain, group, repo, task, taskDir);
     ensureDomainIgnores(ws, domain);
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    const base = opts.base || lockedBase || defaultWorktreeBase(source);
-    const branchExists = spawnSync('git', ['-C', source, 'show-ref', '--verify', '--quiet', `refs/heads/${task}`]).status === 0;
-    const args = ['-C', source, 'worktree', 'add'];
-    if (!branchExists) args.push('-b', task);
-    args.push(dest, branchExists ? task : base);
-    say(`creating worktree ${dest}${branchExists ? '' : ` from ${base}`}`);
-    const r = spawnSync('git', args, { encoding: 'utf8' });
-    if (r.status !== 0) fail(`git worktree add failed: ${(r.stderr || '').trim().slice(-500)}`);
-    note(dest);
+    const sourceGitDir = gitOutput(source, ['rev-parse', '--absolute-git-dir'], `could not resolve Git directory for ${source}`);
+    const result = createLifecycleWorktree({
+      ws, source, sourceGitDir, group, repoName: repo, branch: task, destination: dest,
+      baseOverride: opts.base || '', lockedCommit: lockedBase || '', policy,
+    });
+    say(`created worktree ${result.destination}`);
+    note(`branch:  ${result.branch}`);
+    note(`base:    ${result.baseRef} (${result.commit})`);
+    note(`owner:   ${result.marker}`);
+    note(`context: ${result.context}`);
     return;
   }
   if (sub === 'path') {
     const [, group, repo, task] = opts.positionals;
     if (!group || !repo || !task) fail('usage: gojo worktree path <group> <repo> <task>');
-    process.stdout.write(`${worktreeDestination(ws, domain, group, repo, task)}\n`);
+    process.stdout.write(`${worktreeDestination(ws, domain, group, repo, task, taskDirectoryName(task, policy))}\n`);
+    return;
+  }
+  if (sub === 'context-path') {
+    const [, group, repo, task] = opts.positionals;
+    if (!group || !repo || !task) fail('usage: gojo worktree context-path <group> <repo> <task>');
+    const taskDir = taskDirectoryName(task, policy);
+    worktreeParts(group, repo, task);
+    process.stdout.write(`${ensureActiveContext(ws, policy.contextRoot, group, repo, taskDir)}\n`);
     return;
   }
   if (sub === 'list') {
@@ -1409,7 +1433,7 @@ function cmdWorktree(opts) {
     }
     return;
   }
-  return fail(`unknown worktree subcommand: ${sub} (create|path|list)`);
+  return fail(`unknown worktree subcommand: ${sub} (guard|create|path|context-path|list)`);
 }
 
 function syncDomainApmPackages(domain) {
@@ -1789,6 +1813,7 @@ function mcpTarget() {
   }
   const pkgs = packagesDir();
   if (pkgs) env.GOJO_MCP_PACKAGES = pkgs;
+  env.GOJO_MCP_BUNDLE_PATH = bundleSearchPath(activeProfileDir(), bundleCacheRoot(stateDir(), workspaceDir(), activeProfileDir()));
   const catalogs = catalogFiles();
   if (!catalogs.length) fail(`environment '${activeProfileName()}' has no mcp-catalog.json`);
   const baseArgs = [...catalogs.flatMap((c) => ['--catalog', c]), ...control.controlArgs,
@@ -2175,6 +2200,15 @@ function parseSets(list) {
 /** Bundle files are shared by every route with the same build: <name>-<version>-<sha8>.mcpb. */
 const bundleFileName = (b) => `${String(b.name).replace(/[^A-Za-z0-9._-]+/g, '-')}-${String(b.version).replace(/[^A-Za-z0-9._-]+/g, '-')}-${b.sha256.slice(0, 8)}.mcpb`;
 
+function syncDeclaredBundleSources(ws) {
+  const sources = declaredBundleSources(ws, readJson(path.join(activeProfileDir(ws), 'gojo.json'), {}), rawDomain(ws) || {});
+  if (!sources.length) return [];
+  return syncBundleSources({
+    sources, stateDir: stateDir(), cacheRoot: bundleCacheRoot(stateDir(), ws, activeProfileDir(ws)),
+    inspectBundle, bundleFileName, log: note,
+  });
+}
+
 /** Delete bundle files no route references any more (only *.mcpb directly inside bundles/). */
 function pruneBundleFiles(envDir, doc) {
   const dir = path.join(envDir, 'bundles');
@@ -2236,6 +2270,12 @@ async function cmdMcpBundle(opts) {
       note(`config:    ${k} (${flags.join(', ')})`);
     }
     if (b.tools.length) note(`tools:     ${b.tools.join(', ')}`);
+    return;
+  }
+
+  if (sub === 'sync') {
+    const resolutions = syncDeclaredBundleSources(workspaceDir());
+    if (!resolutions.length) note('no bundleSources declared in the environment or workspace');
     return;
   }
 
@@ -2631,6 +2671,7 @@ function profilePackageProblems(dir) {
     const doc = readJson(plugins, null);
     if (!doc || !Array.isArray(doc.plugins)) problems.push('plugins.json must contain a plugins array');
   }
+  problems.push(...bundleSourceProblems(manifest.bundleSources, 'gojo.json bundleSources'));
   const catalog = path.join(dir, 'mcp-catalog.json');
   if (fs.existsSync(catalog) && !readJson(catalog, null)) problems.push('mcp-catalog.json must contain a JSON object');
   if (fs.existsSync(path.join(dir, 'mcp', '.env'))) problems.push('mcp/.env is runtime credential state and must not be packaged');
@@ -3039,6 +3080,10 @@ Domain workspace:
   worktree create <group> <repo> <task> [--base ref]
   worktree path <group> <repo> <task>
   worktree list        create or inspect configured Git worktrees
+  worktree context-path <group> <repo> <task>
+                     local notes directory for one task worktree
+  worktree guard <group> <repo> <git-args...>
+                     allow/deny a Git command in a read-only main clone
 
 Agent capabilities (host processes only):
   mcps [available|needed|configured|missing]
@@ -3057,6 +3102,7 @@ Agent capabilities (host processes only):
                      <environment>/bundles, pin its sha256, map user_config
                      (--replace turns an existing stdio route into the bundle)
   mcp bundle list|inspect <file>|remove <route>
+  mcp bundle sync       fetch Git bundleSources and cache their .mcpb files
   profile list|create|validate|use
                      manage environments: workspace (.gojo/profiles/<name>,
                      several per workspace; create --in-domain), bundled,
@@ -3090,7 +3136,9 @@ async function main(argv) {
   if (cmd && cmd.startsWith('-')) { rest = argv; cmd = undefined; }
 
   const opts = { hostCreds: false, up: false, noLink: false, workdir: '', follow: false, print: false, positionals: [] };
+  const rawGuardArgs = cmd === 'worktree' && rest[0] === 'guard';
   for (let i = 0; i < rest.length; i++) {
+    if (rawGuardArgs) { opts.positionals = rest; break; } // Git flags belong to the guarded command
     const a = rest[i];
     if (a === '-f' || a === '--follow') opts.follow = true;
     else if (a === '--git-ssh') opts.gitSsh = rest[++i] || '';

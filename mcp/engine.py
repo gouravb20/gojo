@@ -336,7 +336,20 @@ def _bundle_path(value: str, base: str) -> Path:
         return Path(os.path.expanduser(value)).resolve()
     if os.path.isabs(value):
         return Path(value).resolve()
-    return Path(base, value[2:] if value.startswith("./") else value).resolve()
+    relative = value[2:] if value.startswith("./") else value
+    candidate = Path(base, relative).resolve()
+    if candidate.is_file():
+        return candidate
+    # Remote bundle repositories are materialized outside the environment.
+    # The catalog remains portable and keeps its sha256 pin; the environment's
+    # own file always wins over a cached copy.
+    for root in os.environ.get("GOJO_MCP_BUNDLE_PATH", "").split(os.pathsep):
+        if not root:
+            continue
+        alternate = Path(root, relative).resolve()
+        if alternate.is_file():
+            return alternate
+    return candidate
 
 
 def _member_parts(filename: str) -> list[str]:
