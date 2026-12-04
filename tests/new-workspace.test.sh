@@ -45,9 +45,17 @@ V=$(node -p "JSON.parse(require('fs').readFileSync('$SOURCE/package.json','utf8'
 G --version | grep -qx "gojo $V" && ok "CLI version matches package.json ($V)" || fail "version mismatch: $(G --version) vs package.json $V"
 cd "$HOME"
 if command -v expect >/dev/null 2>&1; then
-expect -c "set timeout 60; log_file -noappend $R/prompt.log; spawn node $B/gojo.mjs new promptws --no-plugins; expect \"Team name\"; send \"prompt-team\r\"; expect eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1
+expect -c "set timeout 60; log_file -noappend $R/prompt.log; spawn node $B/gojo.mjs new promptws --no-plugins; expect \"Team name\"; send \"prompt-team\r\"; expect \"Username\"; send \"prompt-user\r\"; expect eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1
 grep -q '"teamName": "prompt-team"' "$HOME/gojo/promptws/domain.json" && ok 'interactive setup asks for team before creating the workspace' || { cat "$R/prompt.log"; fail 'interactive team prompt'; }
-[[ "$(git -C "$HOME/gojo/promptws" symbolic-ref --short HEAD)" == "$(id -un)/$OS_NAME" ]] && ok 'prompted team initializes the user OS branch' || fail 'prompted team branch'
+grep -q '"username": "prompt-user"' "$HOME/.gojo/settings.json" && ok 'interactive setup asks for the username and stores it machine-locally' || { cat "$R/prompt.log" "$HOME/.gojo/settings.json"; fail 'interactive username prompt'; }
+grep -q 'prompt-user' "$HOME/gojo/promptws/domain.json" && fail 'username leaked into shared domain.json' || ok 'username is not written into domain.json'
+[[ "$(git -C "$HOME/gojo/promptws" symbolic-ref --short HEAD)" == "prompt-user/$OS_NAME" ]] && ok 'prompted username initializes the user OS branch' || fail 'prompted user branch'
+G identity > "$R/identity-user.log" 2>&1 && grep -q "user:     prompt-user" "$R/identity-user.log" && ok 'identity reports the remembered username' || { cat "$R/identity-user.log"; fail 'remembered username identity'; }
+G settings set username another-user > "$R/set-user.log" 2>&1 && G identity > "$R/identity-user2.log" 2>&1 && grep -q "user:     another-user" "$R/identity-user2.log" && ok 'settings set username changes the remembered username' || { cat "$R/set-user.log" "$R/identity-user2.log"; fail 'settings set username'; }
+G identity --user cli-user > "$R/identity-cli.log" 2>&1 && grep -q "user:     cli-user" "$R/identity-cli.log" && ok 'identity --user overrides without persisting' || { cat "$R/identity-cli.log"; fail 'identity --user'; }
+grep -q '"username": "another-user"' "$HOME/.gojo/settings.json" && ok 'identity --user does not overwrite the remembered username' || { cat "$HOME/.gojo/settings.json"; fail 'identity --user persisted'; }
+G new flagged --team flag-team --user flag-user --no-plugins > "$R/new-user.log" 2>&1 || { tail -5 "$R/new-user.log"; fail 'gojo new --user failed'; }
+[[ "$(git -C "$HOME/gojo/flagged" symbolic-ref --short HEAD)" == "flag-user/$OS_NAME" ]] && ok 'gojo new --user selects that user branch' || fail 'new --user branch'
 else
   echo 'skip - interactive prompt test needs expect(1)'
 fi

@@ -18,7 +18,7 @@ project settings, hooks or MCP config that could leak into the new workspace.
 - Never print credentials. They live in `~/.gojo.json` (0600) and are entered by
   the user through `gojo add-mcp` or `gojo mcp import`.
 - Do not start the MCP gateway (`gojo mcp up`) unless the user asks.
-- Show the plan (team, workspace name/path, environment) and get a yes before step 3.
+- Show the plan (team, username, workspace name/path, environment) and get a yes before step 3.
 
 ## Steps
 
@@ -32,14 +32,17 @@ project settings, hooks or MCP config that could leak into the new workspace.
    If `GOJO_WORKSPACE` is exported in the shell profile, tell the user: it
    overrides the workspace recorded by `gojo new`.
 3. **Create the workspace.** Ask for the **team name first**. It becomes the
-   shared `<teamName>` branch; the user's branch is `<username>/<os>`. Then ask
-   for the workspace name; default `gojo` (path `~/gojo/gojo`). Pass the team
-   explicitly with `--team <teamName>` in every example/non-interactive run.
+   shared `<teamName>` branch. Then ask for the **username**: it becomes the
+   `<username>/<os>` branch (default: `gojo settings show` username, else the OS
+   account). The username is machine-local and stored in `~/.gojo/settings.json`,
+   never in the shared `domain.json`. Then ask for the workspace name; default
+   `gojo` (path `~/gojo/gojo`). Pass the team and username explicitly with
+   `--team <teamName> --user <username>` in every example/non-interactive run.
    - With an existing environment directory to copy in:
-     `gojo new <name> --team <teamName> --env-from <environment-dir>`
+     `gojo new <name> --team <teamName> --user <username> --env-from <environment-dir>`
    - With a named environment already known to gojo:
-     `gojo new <name> --team <teamName> --profile <environment>`
-   - Otherwise: `gojo new <name> --team <teamName>` (uses the bundled `base` environment).
+     `gojo new <name> --team <teamName> --user <username> --profile <environment>`
+   - Otherwise: `gojo new <name> --team <teamName> --user <username>` (uses the bundled `base` environment).
    `gojo new` refuses a non-empty target, records the workspace in
    `~/.gojo/settings.json`, installs gojo's skills into the workspace and runs
    the first sync. Add `--no-plugins` when the environment's mandatory plugins
@@ -62,5 +65,7 @@ project settings, hooks or MCP config that could leak into the new workspace.
 - `gojo doctor` fails on `.claude-home`: remove the shim directory or symlink
   after the user confirms nothing still uses it (`ps eww -ax | grep .claude-home`).
 - Team was not set: `gojo branch --team <teamName>`.
+- Wrong username branch: `gojo settings set username <username>`, then
+  `gojo branch` (or `gojo branch --user <username>` to switch once).
 - Wrong workspace is active: `gojo settings set workspace <path>`, and unset any
   exported `GOJO_WORKSPACE`.

@@ -14,8 +14,8 @@ const localBranchExists = (ws, name) => ok(ws, ['show-ref', '--verify', '--quiet
 const hasCommits = (ws) => ok(ws, ['rev-parse', '--verify', 'HEAD']);
 const currentBranch = (ws) => run(ws, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout?.trim() || '';
 
-export function inspectBranches(ws, domain) {
-  const identity = workspaceIdentity(domain);
+export function inspectBranches(ws, domain, overrides = {}) {
+  const identity = workspaceIdentity(domain, overrides);
   const repo = fs.existsSync(path.join(ws, '.git'));
   if (!repo) return { ...identity, repo: false, currentBranch: null, commonExists: false, userExists: false, commits: false };
   return {
@@ -50,9 +50,10 @@ function ensureCommonBranch(ws, state) {
  * Ensure <teamName> and <username>/<os>, then select the requested one.
  * Never commits, pushes, resets, cleans or force-updates a ref.
  */
-export function selectWorkspaceBranch(ws, domain, { common = false } = {}) {
+export function selectWorkspaceBranch(ws, domain, { common = false, username } = {}) {
   if (!domain?.teamName) throw new Error('domain.json teamName is not set; use gojo branch --team <teamName>');
-  let state = ensureCommonBranch(ws, inspectBranches(ws, domain));
+  // username comes from `gojo settings set username` (machine-local), never from domain.json.
+  let state = ensureCommonBranch(ws, inspectBranches(ws, domain, username ? { username } : {}));
   const target = common ? state.commonBranch : state.userBranch;
   if (state.currentBranch === target) return { ...state, target, changed: false };
 
@@ -64,5 +65,5 @@ export function selectWorkspaceBranch(ws, domain, { common = false } = {}) {
   } else {
     output(ws, ['switch', target]);
   }
-  return { ...inspectBranches(ws, domain), target, changed: true };
+  return { ...inspectBranches(ws, domain, username ? { username } : {}), target, changed: true };
 }

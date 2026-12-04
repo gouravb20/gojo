@@ -13,7 +13,7 @@ import path from 'node:path';
 import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline/promises';
-import { workspaceIdentity } from './src/identity.mjs';
+import { workspaceIdentity, currentUsername, normalizeUsername, platformName } from './src/identity.mjs';
 import { inspectBranches, selectWorkspaceBranch } from './src/branches.mjs';
 import { loadWorktreePolicy, taskDirectoryName } from './src/worktrees/policy.mjs';
 import { createLifecycleWorktree, ensureActiveContext } from './src/worktrees/lifecycle.mjs';
@@ -22,7 +22,7 @@ import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, v
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
 
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ENV_FILE = path.join(HERE, '.env');
 const EXAMPLE_FILE = path.join(HERE, '.env.example');
@@ -432,9 +432,10 @@ function cmdSkills(opts) {
 function cmdIdentity(opts) {
   const ws = opts.workspacePath || workspaceDir();
   const domain = rawDomain(ws) || {};
-  const identity = workspaceIdentity(domain);
+  const identity = workspaceIdentity(domain, { username: usernameOverride(opts) });
   say(`user:     ${identity.username}`);
   note(`os:       ${identity.os}`);
+  note(`source:   ${usernameSource(opts)}`);
   note(`team:     ${identity.teamName || '(not configured; use gojo branch --team <teamName>)'}`);
   note(`common:   ${identity.commonBranch || '(not configured)'}`);
   note(`user:     ${identity.userBranch || '(not configured)'}`);
@@ -454,7 +455,8 @@ function cmdBranch(opts) {
       note(`teamName=${team} recorded in ${domainFile(ws)}`);
     }
   }
-  const state = selectWorkspaceBranch(ws, domain, { common: Boolean(opts.common) });
+  const state = selectWorkspaceBranch(ws, domain, { common: Boolean(opts.common), username: usernameOverride(opts) });
+  if (opts.user) note(`username=${rememberUsername(opts.user)} recorded in ${gojoSettingsFile()}`);
   say(`${state.changed ? 'switched to' : 'already on'} ${state.target}`);
   note(`user:     ${state.username}`);
   note(`os:       ${state.os}`);
@@ -467,6 +469,12 @@ async function cmdNew(opts) {
   // Team comes first in interactive setup: it names the shared workspace branch.
   if (!opts.team && !opts.yes && process.stdin.isTTY) {
     opts.team = await askText('Team name (shared branch)', DEFAULT_WORKSPACE_NAME);
+  }
+  // The user branch is <username>/<os>. The username is asked once and stored
+  // machine-locally, so a person cloning their own workspace keeps their branch.
+  if (opts.user) opts.user = normalizeUsername(opts.user);
+  if (!opts.user && !opts.yes && process.stdin.isTTY) {
+    opts.user = await askText(`Username (user branch <user>/${platformName()})`, settingsUsername() || currentUsername());
   }
   const name = opts.positionals[0] || DEFAULT_WORKSPACE_NAME;
   if (!/^[A-Za-z0-9._-]+$/.test(name) || name.startsWith('.')) fail('workspace name must be one simple path segment, e.g. gojo');
@@ -515,10 +523,11 @@ async function cmdNew(opts) {
   if (!namedProfile(ws, profile)) fail(`environment '${profile}' is not available (use --env-from DIR or gojo profile list)`);
 
   setDefaultWorkspace(ws, { name, teamName: scaffold.teamName });
+  if (opts.user) rememberUsername(opts.user);
   await syncDomain({ ...opts, workspacePath: ws });
   syncDeclaredBundleSources(ws);
   if (opts.team) {
-    const state = selectWorkspaceBranch(ws, scaffold);
+    const state = selectWorkspaceBranch(ws, scaffold, { username: usernameOverride(opts) });
     note(`branches: common ${state.commonBranch}, user ${state.userBranch}; now on ${state.target}`);
   } else {
     note('team not set; run gojo branch --team <teamName> when ready');
@@ -753,7 +762,7 @@ function readGojoSettings() {
   try { settings = JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (e) { fail(`${file} is invalid JSON: ${e.message}`); }
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) fail(`${file} must contain a JSON object`);
-  for (const key of Object.keys(settings)) if (!['defaultProfile', 'workspace', 'workspaces'].includes(key)) fail(`${file}: unsupported setting '${key}'`);
+  for (const key of Object.keys(settings)) if (!['defaultProfile', 'workspace', 'workspaces', 'username'].includes(key)) fail(`${file}: unsupported setting '${key}'`);
   try { validateWorkspaceRegistry(settings.workspaces); }
   catch (e) { fail(`${file}: ${e.message}`); }
   if (settings.workspace !== undefined && (typeof settings.workspace !== 'string' || !path.isAbsolute(settings.workspace))) {
@@ -762,7 +771,35 @@ function readGojoSettings() {
   if (settings.defaultProfile !== undefined && !/^[A-Za-z0-9._-]+$/.test(settings.defaultProfile)) {
     fail(`${file}: defaultProfile must be a simple profile name`);
   }
+  if (settings.username !== undefined) {
+    if (typeof settings.username !== 'string') fail(`${file}: username must be a string`);
+    try { normalizeUsername(settings.username); } catch (e) { fail(`${file}: ${e.message}`); }
+  }
   return settings;
+}
+
+// Identity is machine-local. The username names the `<user>/<os>` branch inside
+// every workspace, so it lives in ~/.gojo/settings.json and never in a shared
+// domain.json. An empty value means "use the OS account".
+function settingsUsername() {
+  return readGojoSettings().username || '';
+}
+
+function usernameOverride(opts = {}) {
+  return opts.user ? normalizeUsername(opts.user) : settingsUsername();
+}
+
+function rememberUsername(value) {
+  const username = normalizeUsername(value);
+  const settings = readGojoSettings();
+  if (settings.username !== username) writeGojoSettings({ ...settings, username });
+  return username;
+}
+
+function usernameSource(opts = {}) {
+  if (opts.user) return 'command line (--user)';
+  if (settingsUsername()) return `${gojoSettingsFile()} (username)`;
+  return 'detected from the operating system (gojo settings set username to change it)';
 }
 
 function rawDomain(ws) {
@@ -2848,12 +2885,20 @@ function cmdSettings(opts) {
     note('defaultProfile is used only when scaffolding a new domain');
     note(`workspace: ${settings.workspace || '(not set)'}  (active: ${workspaceDir()})`);
     note(`workspaces: ${workspaceEntries(settings).length} registered (gojo workspaces list)`);
+    note(`username: ${settings.username || `(detected: ${currentUsername()})`}  (branch <user>/${platformName()})`);
     return;
   }
   if (sub === 'set' && opts.positionals[1] === 'workspace') {
     const dir = opts.positionals[2];
     if (!dir) fail('usage: gojo settings set workspace <path>');
     setDefaultWorkspace(path.resolve(dir), { name: path.basename(path.resolve(dir)) });
+    return;
+  }
+  if (sub === 'set' && opts.positionals[1] === 'username') {
+    const name = opts.positionals[2];
+    if (!name) fail('usage: gojo settings set username <name>');
+    const username = rememberUsername(name);
+    note(`username=${username} (${gojoSettingsFile()}); branches will use ${username}/${platformName()}`);
     return;
   }
   if (sub === 'set' && opts.positionals[1] === 'defaultProfile') {
@@ -2863,7 +2908,7 @@ function cmdSettings(opts) {
     note(`defaultProfile=${name} (${gojoSettingsFile()})`);
     return;
   }
-  return fail('usage: gojo settings [show] | gojo settings set defaultProfile <name> | gojo settings set workspace <path>');
+  return fail('usage: gojo settings [show] | gojo settings set defaultProfile <name> | gojo settings set username <name> | gojo settings set workspace <path>');
 }
 
 function cmdPlugins(opts) {
@@ -3161,7 +3206,7 @@ function help() {
 Usage: gojo <command> [options]   (gojo --version prints the version)
 
 Domain workspace:
-  new [name] [--team NAME] [--env-from DIR] [--profile NAME] [--path DIR] [--no-plugins] [--no-mcp]
+  new [name] [--team NAME] [--user NAME] [--env-from DIR] [--profile NAME] [--path DIR] [--no-plugins] [--no-mcp]
                      create ~/gojo/<name> (default ~/gojo/gojo), copy an
                      environment in, install gojo's skills, record it as the
                      default workspace and run the first sync
@@ -3174,8 +3219,10 @@ Domain workspace:
                      register an existing workspace without switching
   workspaces remove <name|path>
                      forget an inactive workspace; never deletes its files
-  identity             show detected username and OS, plus branch names
-  branch [--team NAME]|--common
+  identity [--user NAME]
+                     show the username (settings, --user or OS), the OS,
+                     and the <user>/<os> and team branch names
+  branch [--team NAME] [--user NAME]|--common
                      create/switch to <username>/<mac|linux|windows>,
                      or back to the shared <teamName> branch; no push/commit
   sync [--no-plugins] [--no-mcp] [--update-lock|--frozen]
@@ -3214,8 +3261,9 @@ Agent capabilities (host processes only):
                      manage environments: workspace (.gojo/profiles/<name>,
                      several per workspace; create --in-domain), bundled,
                      home and Git-backed; use <name> switches the workspace
-  settings [show]|set defaultProfile <name>|set workspace <path>
-                     inspect or set defaults (~/.gojo/settings.json)
+  settings [show]|set defaultProfile <name>|set username <name>|set workspace <path>
+                     inspect or set machine defaults (~/.gojo/settings.json);
+                     username names the <user>/<os> branch and is never shared
   skills [list]|install [name...]
                      skills bundled with gojo (gojo-setup); install copies
                      them into the Claude config home's skills directory
@@ -3270,6 +3318,7 @@ async function main(argv) {
     else if (a === '--in-domain') opts.inDomain = true;
     else if (a === '--env-from') opts.envFrom = rest[++i] || '';
     else if (a === '--team') opts.team = rest[++i] || '';
+    else if (a === '--user') opts.user = rest[++i] || '';
     else if (a === '--common') opts.common = true;
     else if (a === '--profile') opts.profile = rest[++i] || '';
     else if (a === '--name') opts.name = rest[++i] || '';

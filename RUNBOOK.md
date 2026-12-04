@@ -38,11 +38,14 @@ node gojo/gojo.mjs --help
 ## 2. Create the first workspace
 
 Start from your home directory. Setup asks for the **team first**, because the
-team names the shared Git branch. Use `--team` for non-interactive setup.
+team names the shared Git branch, then for the **username**, which names your
+`<username>/<mac|linux|windows>` branch. The username is stored only on this
+machine (`~/.gojo/settings.json`). Use `--team` and `--user` for
+non-interactive setup.
 
 ```bash
 cd "$HOME"
-gojo new team1 --team your-team
+gojo new team1 --team your-team --user your-username
 cd "$HOME/gojo/team1"
 gojo configure -y
 gojo doctor
@@ -156,6 +159,7 @@ submodule checkout or update.
 
 ```bash
 gojo identity
+gojo settings set username you  # remember this machine's username
 gojo branch --team your-team   # set team once, then select your user branch
 gojo branch                    # select <username>/<mac|linux|windows>
 gojo branch --common           # select the shared <teamName> branch

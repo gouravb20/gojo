@@ -269,20 +269,26 @@ or machines.
 
 ## Workspace identity and branches
 
-gojo detects the logged-in username with the operating system and maps
-`darwin`/`linux`/`win32` to `mac`/`linux`/`windows`. Set the shared team branch
-in `domain.json` (`teamName`) or with `--team`:
+The **team** names the shared branch. The **username** names the
+`<username>/<os>` branch (with `darwin`/`linux`/`win32` mapped to
+`mac`/`linux`/`windows`). The team lives in the shared `domain.json`
+(`teamName`); the username is machine-local in `~/.gojo/settings.json`, so two
+people sharing one workspace keep their own branches:
 
 ```bash
-gojo identity                    # no changes: username, OS and branch names
-gojo branch --team enterprise    # shared enterprise, user <username>/<os>
-gojo branch                     # select the user branch
-gojo branch --common            # select the shared team branch
-gojo new myws --team enterprise # apply this while creating ~/myws
+gojo identity                     # no changes: username source, OS, branch names
+gojo settings set username alice  # remember this machine's username
+gojo branch --team enterprise     # shared enterprise, user alice/<os>
+gojo branch --user bob            # switch once as bob/<os> (and remember it)
+gojo branch                       # select the remembered user branch
+gojo branch --common              # select the shared team branch
+gojo new myws --team enterprise --user alice   # apply while creating ~/myws
 ```
 
-Interactive `gojo new` asks for the team before creating anything; automation
-should always pass `--team` (or `--yes` to skip all prompts).
+Without a remembered username gojo falls back to the logged-in OS account.
+Interactive `gojo new` asks for the team and then the username before creating
+anything; automation should pass `--team` and `--user` (or `--yes` to skip all
+prompts).
 
 A new repository starts on `<teamName>`; the first commit materializes the
 currently selected branch. In an existing repository gojo creates a missing
