@@ -5,6 +5,9 @@ one person's global agent configuration. It manages repositories, submodules,
 wiki, agent documentation, worktrees, skills, hooks, APM packages, MCP servers,
 and reproducibility locks.
 
+For installation, daily operation, workspaces, MCP bundles, and recovery, see the
+[operator runbook](RUNBOOK.md).
+
 **This distribution is CLI-only.** It does not include Dockerfiles, container
 images, Orca/herdr binaries, or other downloaded tool artifacts. MCP servers
 run as host processes. Docker is not required.
