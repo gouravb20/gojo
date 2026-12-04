@@ -6,7 +6,7 @@ wiki, agent documentation, worktrees, skills, hooks, APM packages, MCP servers,
 and reproducibility locks.
 
 For installation, daily operation, workspaces, MCP bundles, and recovery, see the
-[operator runbook](RUNBOOK.md).
+[operator runbook](docs/runbook.md) and [MCP client setup guide](docs/mcp-clients.md).
 
 **This distribution is CLI-only.** It does not include Dockerfiles, container
 images, Orca/herdr binaries, or other downloaded tool artifacts. MCP servers
@@ -18,7 +18,7 @@ Homebrew (macOS or Linux):
 
     brew install gouravb20/tap/gojo
 
-npm or pnpm (Node 18+; the MCP gateway also needs Python 3):
+npm or pnpm (Node 18+; MCP setup and the gateway also need Python 3):
 
     npm install -g @gouravb20/gojo
     pnpm add -g @gouravb20/gojo
@@ -26,7 +26,7 @@ npm or pnpm (Node 18+; the MCP gateway also needs Python 3):
 Install it one way only: npm's and Homebrew's global `bin/gojo` can be the
 same path, and a pnpm global bin directory usually precedes Homebrew on PATH.
 
-or clone the repo and run it in place (Node 18+; Python 3 for the gateway):
+or clone the repo and run it in place (Node 18+; Python 3 for MCP setup and the gateway):
 
     git clone https://github.com/gouravb20/gojo
     node gojo/gojo.mjs --help
@@ -35,7 +35,7 @@ or clone the repo and run it in place (Node 18+; Python 3 for the gateway):
 
 - Node.js 18+
 - Git
-- Python 3 for the MCP gateway
+- Python 3 for MCP setup and the gateway
 - APM only when profile/domain packages are enabled
 
 ```bash
@@ -279,10 +279,10 @@ people sharing one workspace keep their own branches:
 gojo identity                     # no changes: username source, OS, branch names
 gojo settings set username alice  # remember this machine's username
 gojo branch --team enterprise     # shared enterprise, user alice/<os>
-gojo branch --user bob            # switch once as bob/<os> (and remember it)
+gojo branch --user bob            # switch to bob/<os> and remember bob
 gojo branch                       # select the remembered user branch
 gojo branch --common              # select the shared team branch
-gojo new myws --team enterprise --user alice   # apply while creating ~/myws
+gojo new myws --team enterprise --user alice   # apply while creating ~/gojo/myws
 ```
 
 Without a remembered username gojo falls back to the logged-in OS account.
@@ -424,7 +424,8 @@ way to prepare a machine and workspace around the profile:
   ```
 
 `settings.json` accepts `defaultProfile` (new-domain default), `workspace`
-(default workspace path), and `workspaces` (the named workspace registry). An
+(default workspace path), `workspaces` (the named workspace registry), and
+`username` (the personal branch prefix). An
 existing `domain.json` always wins for its workspace. The separate `~/.gojo.json`
 credential store is unchanged.
 
@@ -453,15 +454,19 @@ config.
 ```bash
 gojo mcps                      # every MCP: kind, needed?, bundle, configured/unavailable
 gojo mcps needed|configured|missing|available
-gojo add-mcp <name>            # mark it needed (domain.json), store credentials, .mcp.json, start, verify
+gojo add-mcp <name>            # mark it needed (domain.json), store credentials, register clients, start, verify
 gojo doctor                    # fails when a needed MCP is missing, unconfigured or unavailable here
 gojo mcp up|down|restart|status
+gojo mcp clients                # configure Claude Code, Claude Desktop and Cursor without starting
 gojo mcp check [name...]       # real initialize handshakes
 gojo mcp logs [-f]
 gojo mcp import --from <gateway.env> [--overwrite]
 gojo env                       # credential NAMES only
 gojo run <command>             # inject stored credentials into a child
 ```
+
+See the [MCP client setup guide](docs/mcp-clients.md) for config paths,
+existing entry handling, and managed Desktop restrictions.
 
 `gojo mcp up` restarts the gateway when the catalog, hooks, pinned bundles or
 the engine build differ from what is running. `mcp down` only stops a process

@@ -17,6 +17,7 @@
     "domain.lock.schema.json",
     ".env.example",
     "README.md",
+    "docs/",
     "RUNBOOK.md",
     "LICENSE"
   ],

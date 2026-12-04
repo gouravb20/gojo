@@ -1527,6 +1527,82 @@ def _sync_one_config(path: str, kind: str, create_if_missing: bool) -> None:
     log.info("synced MCP routes into %s", path)
 
 
+def sync_workspace_clients(workspace: Path, base: str, names: list[str], skip_code: bool = False) -> int:
+    """Configure the standard clients without launching a gateway or a profile hook."""
+    from urllib.parse import urlsplit
+
+    try:
+        url = urlsplit(base)
+        port = url.port
+    except ValueError:
+        fail("invalid loopback gateway URL")
+    if (url.scheme != "http" or url.hostname not in ("127.0.0.1", "localhost", "::1")
+            or url.username is not None or url.password is not None
+            or url.path not in ("", "/") or url.query or url.fragment):
+        fail("client sync requires a loopback HTTP gateway URL without credentials or a path")
+    host = "[::1]" if url.hostname == "::1" else url.hostname
+    base = f"http://{host}{f':{port}' if port is not None else ''}"
+    desktop = Path(_claude_desktop_config_path())
+    targets = [("Claude Code", workspace / ".mcp.json", "code"),
+               ("Cursor", Path.home() / ".cursor" / "mcp.json", "url"),
+               ("Claude Desktop", desktop, "desktop")]
+    failures = 0
+    for label, path, kind in targets:
+        if kind == "code" and skip_code:
+            continue
+        try:
+            if path.is_symlink():
+                raise ValueError("config is a symbolic link; left untouched")
+            try:
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
+            except FileNotFoundError:
+                data = {}
+            if not isinstance(data, dict) or not isinstance(data.get("mcpServers", {}), dict):
+                raise ValueError("expected a JSON object with an mcpServers object; left untouched")
+            if kind == "desktop":
+                preferences = data.get("preferences")
+                restrictions = preferences.get("orgRestrictions") if isinstance(preferences, dict) else None
+                off = restrictions.get("off") if isinstance(restrictions, dict) else None
+                if isinstance(off, list) and "local_mcp" in off:
+                    print(f"{label}: skipped (organization policy disables local MCPs)")
+                    continue
+            servers = data.get("mcpServers", {})
+            conflicts = []
+            changed = 0
+            for name in names:
+                route = f"{base}/{'mcp/' if kind != 'code' else ''}{name}"
+                if kind == "code":
+                    desired = {"type": "http", "url": route}
+                elif kind == "url":
+                    desired = _entry_url(name, route)
+                else:
+                    desired = _entry_mcp_remote(name, route)
+                if name in servers and servers[name] != desired:
+                    conflicts.append(name)
+                elif name not in servers:
+                    servers[name] = desired
+                    changed += 1
+            if changed:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                data["mcpServers"] = servers
+                fd, tmp = tempfile.mkstemp(prefix=".gojo-", dir=path.parent)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as f:
+                        json.dump(data, f, indent=2, ensure_ascii=False)
+                        f.write("\n")
+                    os.replace(tmp, path)
+                finally:
+                    Path(tmp).unlink(missing_ok=True)
+            print(f"{label}: {len(names) - len(conflicts)}/{len(names)} routes configured ({changed} added) — {path}")
+            if conflicts:
+                failures += 1
+                print(f"{label}: kept conflicting entries: {', '.join(conflicts)}")
+        except (OSError, ValueError) as exc:
+            failures += 1
+            print(f"{label}: could not configure {path}: {exc}")
+    return int(bool(failures))
+
+
 def _hook_sync_clients() -> None:
     hook = _hook("sync_clients")
     if callable(hook):
@@ -1590,6 +1666,10 @@ def main() -> int:
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--check", nargs="*", metavar="ROUTE")
     ap.add_argument("--sync-clients", action="store_true")
+    ap.add_argument("--client-workspace", type=Path)
+    ap.add_argument("--skip-code-client", action="store_true")
+    ap.add_argument("--client-base-url", default="http://127.0.0.1:3100")
+    ap.add_argument("--client-routes", nargs="+", metavar="ROUTE")
     ap.add_argument("--catalog", action="append", default=None,
                     help="catalog JSON; repeat to add routes (default: GOJO_MCP_CATALOG, os.pathsep-separated)")
     ap.add_argument("--bundle-cache", default="", help="where .mcpb bundles are unpacked")
@@ -1605,6 +1685,12 @@ def main() -> int:
     args = ap.parse_args()
     if args.catalog is None:
         args.catalog = [p for p in os.environ.get("GOJO_MCP_CATALOG", "").split(os.pathsep) if p]
+
+    if args.client_workspace is not None:
+        names = sorted(set(args.client_routes or []))
+        if not names or not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) for name in names):
+            fail("client sync requires valid route names")
+        return sync_workspace_clients(args.client_workspace, args.client_base_url, names, args.skip_code_client)
 
     if args.inspect_bundle:
         try:

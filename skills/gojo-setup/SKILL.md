@@ -52,8 +52,11 @@ project settings, hooks or MCP config that could leak into the new workspace.
 5. **Verify.** `gojo doctor` (every line `ok`, including "no .claude-home
    shim"), `gojo mcps` (available / needed / configured counts) and
    `gojo profile list` (the environment resolves as `workspace`).
-6. **MCPs (optional).** For each MCP the user needs: `gojo add-mcp <name>`;
-   the user enters credentials interactively.
+6. **MCPs (optional).** `gojo configure` registers declared MCPs in Claude Code,
+   Cursor, and Claude Desktop where local MCPs are permitted. For an existing
+   setup, run `gojo mcp clients` to register them without starting the gateway.
+   To add a route, use `gojo add-mcp <name> --no-start`; the user enters credentials
+   interactively.
 7. **Report.** Workspace path, environment, doctor result, MCP counts, and
    anything skipped (plugins, gateway, credentials) with the command that
    finishes it.
@@ -66,6 +69,6 @@ project settings, hooks or MCP config that could leak into the new workspace.
   after the user confirms nothing still uses it (`ps eww -ax | grep .claude-home`).
 - Team was not set: `gojo branch --team <teamName>`.
 - Wrong username branch: `gojo settings set username <username>`, then
-  `gojo branch` (or `gojo branch --user <username>` to switch once).
+  `gojo branch` (or `gojo branch --user <username>` to switch and remember it).
 - Wrong workspace is active: `gojo settings set workspace <path>`, and unset any
   exported `GOJO_WORKSPACE`.

@@ -610,7 +610,9 @@ async function cmdSetup(opts) {
   const url = opts.gitSsh || cfg('AGENT_WORKSPACE_GIT_SSH');
   say(`workspace: ${ws}`);
 
-  if (fs.existsSync(path.join(ws, '.git'))) {
+  if (fs.existsSync(path.join(ws, '.git')) && rawDomain(ws)?.repositories?.submodules === false) {
+    note('inventory-only workspace; skipping submodule checkout');
+  } else if (fs.existsSync(path.join(ws, '.git'))) {
     note('already a git clone; initialising submodules');
     const r = spawnSync('git', ['-C', ws, 'submodule', 'update', '--init', '--recursive'], { stdio: 'inherit' });
     if (r.status !== 0) warn('submodule update failed; re-run later with git submodule update --init --recursive');
@@ -649,6 +651,7 @@ async function cmdSetup(opts) {
   if (url) setEnvKey('AGENT_WORKSPACE_GIT_SSH', url);
 
   await configureProfile(ws, opts);
+  if (!opts.noMcp && !syncClients(ws)) process.exitCode = 1;
   syncDeclaredBundleSources(ws);
 
   printTools();
@@ -1564,7 +1567,7 @@ async function syncDomain(opts = {}) {
   materializeDomainAssets(ws, domain);
   if (!opts.noPlugins) syncDomainApmPackages(domain);
   const resolutions = profile.sync?.plugins && !opts.noPlugins ? syncPlugins({ lock: updateLock ? null : previous }) : {};
-  if (domain.mcp.enabled && !opts.noMcp) await mcpUp();
+  if (domain.mcp.enabled && !opts.noMcp) await mcpUp({ ws });
 
   if (updateLock) {
     const lock = buildDomainLock(ws, domain, previous, resolutions || {});
@@ -1617,7 +1620,7 @@ async function initDomain(opts) {
       domain.teamName = opts.team;
       writeJson(domainFile(ws), domain);
     }
-    const state = selectWorkspaceBranch(ws, domain);
+    const state = selectWorkspaceBranch(ws, domain, { username: settingsUsername() });
     note(`branches: common ${state.commonBranch}, user ${state.userBranch}; now on ${state.target}`);
   }
   await syncDomain(opts);
@@ -1667,7 +1670,7 @@ function doctorDomain(opts = {}) {
     }
   }
   if (domain.mcp.enabled) {
-    const t = mcpTarget();
+    const t = mcpTarget(ws);
     report(gwRunning(t), `MCP gateway ${gatewayBase()}`);
     // domain.json mcp.servers is what this workspace needs to work.
     const { rows, unknown } = mcpInventory(ws);
@@ -1696,13 +1699,13 @@ const catalogServers = (doc) => {
   const { hooks, ...flat } = doc;
   return flat;
 };
-const environmentCatalogFile = () => {
-  const file = profileAsset('mcp-catalog.json');
+const environmentCatalogFile = (ws = workspaceDir()) => {
+  const file = profileAsset('mcp-catalog.json', ws);
   return fs.existsSync(file) ? file : path.join(HERE, 'mcp-catalog.json');
 };
-const catalogFiles = () => [environmentCatalogFile()].filter((f) => fs.existsSync(f));
-const environmentCatalog = () => catalogServers(readJson(environmentCatalogFile(), {}));
-const catalog = () => environmentCatalog();
+const catalogFiles = (ws = workspaceDir()) => [environmentCatalogFile(ws)].filter((f) => fs.existsSync(f));
+const environmentCatalog = (ws = workspaceDir()) => catalogServers(readJson(environmentCatalogFile(ws), {}));
+const catalog = environmentCatalog;
 const routeKind = (def) => (def.mcpb ? 'mcpb' : def.url ? 'http' : 'stdio');
 
 function resolveMcp(arg) {
@@ -1735,13 +1738,13 @@ async function promptSecret(varName) {
  * whether this machine can serve it (platform / runtime / required values).
  */
 function mcpInventory(ws = workspaceDir()) {
-  const cat = catalog();
-  const needed = new Set(manifestMcps());
+  const cat = catalog(ws);
+  const needed = new Set(manifestMcps(ws));
   const store = readJson(secretsFile(), {});
   const claude = readJson(path.join(ws, '.mcp.json'), {}).mcpServers || {};
   let unavailable = {};
   let bundles = {};
-  try { ({ unavailable, bundles } = mcpTarget().describe()); } catch { /* no python / bad catalog: columns stay blank */ }
+  try { ({ unavailable, bundles } = mcpTarget(ws).describe()); } catch { /* no python / bad catalog: columns stay blank */ }
   const rows = Object.entries(cat).sort(([a], [b]) => a.localeCompare(b)).map(([name, def]) => {
     const missing = (def.requiredEnv || []).filter((v) => !store[v] && !process.env[v]);
     return {
@@ -1797,15 +1800,15 @@ const gatewayRunDir = () => path.join(stateDir(), 'mcp');
 const gatewayLogDir = () => path.join(gatewayRunDir(), 'logs');
 const gatewayPidFile = () => path.join(gatewayLogDir(), 'custom-mcps.pid');
 
-const manifestMcps = () => {
-  const raw = rawDomain(workspaceDir());
+const manifestMcps = (ws = workspaceDir()) => {
+  const raw = rawDomain(ws);
   if (raw) {
-    const domain = deepMerge(raw, readDomainLocal(workspaceDir()));
+    const domain = deepMerge(raw, readDomainLocal(ws));
     if (domain.mcp?.servers) return domain.mcp.servers;
   }
   return [];
 };
-const neededVars = (names) => [...new Set(names.flatMap((n) => (catalog()[n] || {}).requiredEnv || []))].sort();
+const neededVars = (names, cat) => [...new Set(names.flatMap((n) => (cat[n] || {}).requiredEnv || []))].sort();
 
 function hostPython() {
   for (const c of winNative ? ['python', 'py'] : ['python3', 'python']) if (hasCmd(c)) return c;
@@ -1874,7 +1877,7 @@ function gatewayControl() {
 }
 
 /** The gateway with its catalogs, credentials and expected identity. */
-function mcpTarget() {
+function mcpTarget(ws = workspaceDir()) {
   const control = gatewayControl();
   const { engine, dir } = control;
   const envPath = path.join(dir, '.env');
@@ -1887,9 +1890,9 @@ function mcpTarget() {
   }
   const pkgs = packagesDir();
   if (pkgs) env.GOJO_MCP_PACKAGES = pkgs;
-  env.GOJO_MCP_BUNDLE_PATH = bundleSearchPath(activeProfileDir(), bundleCacheRoot(stateDir(), workspaceDir(), activeProfileDir()));
-  const catalogs = catalogFiles();
-  if (!catalogs.length) fail(`environment '${activeProfileName()}' has no mcp-catalog.json`);
+  env.GOJO_MCP_BUNDLE_PATH = bundleSearchPath(activeProfileDir(ws), bundleCacheRoot(stateDir(), ws, activeProfileDir(ws)));
+  const catalogs = catalogFiles(ws);
+  if (!catalogs.length) fail(`environment '${activeProfileName(ws)}' has no mcp-catalog.json`);
   const baseArgs = [...catalogs.flatMap((c) => ['--catalog', c]), ...control.controlArgs,
     '--bundle-cache', path.join(dir, 'bundles')];
   if (pkgs) baseArgs.push('--package-dir', pkgs);
@@ -1902,7 +1905,7 @@ function mcpTarget() {
     ...control,
     catalog: catalogs[0],
     catalogs,
-    profileDir: activeProfileDir(),
+    profileDir: activeProfileDir(ws),
     envPath,
     env,
     packages: pkgs,
@@ -2004,9 +2007,9 @@ async function checkRoute(t, name) {
 }
 
 /** Credentials from ~/.gojo.json -> the gateway's runtime .env (0600). */
-function syncGatewayEnv(t, names) {
+function syncGatewayEnv(t, names, cat) {
   const store = readJson(secretsFile(), {});
-  const need = neededVars(names);
+  const need = neededVars(names, cat);
   const cur = t.readEnv();
   const have = new Set(envKeys(cur));
   const vars = Object.fromEntries(need.filter((v) => store[v]).map((v) => [v, store[v]]));
@@ -2029,9 +2032,9 @@ function packagesState(t) {
   return { ok: Boolean(t.packages), target: t.packages };
 }
 
-function repairPackages(t) {
+function repairPackages(t, cat = catalog()) {
   const st = packagesState(t);
-  if (!st.ok && needsPackages(catalog())) warn(`no MCP runtime packages directory found (set GOJO_MCP_PACKAGES); stdio routes that need one will fail`);
+  if (!st.ok && needsPackages(cat)) warn(`no MCP runtime packages directory found (set GOJO_MCP_PACKAGES); stdio routes that need one will fail`);
   return st;
 }
 
@@ -2056,27 +2059,52 @@ function pidIsGateway(pid) {
   return known && (cmd.includes(gatewayHome()) || cmd.includes('--catalog') || cmd.includes('--serve') || cmd.includes('custom-mcps.py'));
 }
 
-/** Point Cursor / Claude Desktop (and any profile hook targets) at the gateway. */
-function syncClients(t) {
-  if (['0', 'false', 'no'].includes(String(process.env.GOJO_MCP_SYNC_CLIENTS || '').toLowerCase())) {
+// Register only routes selected by this workspace. Configuring clients never launches the gateway.
+function syncClients(ws) {
+  if (['0', 'false', 'no'].includes(cfg('GOJO_MCP_SYNC_CLIENTS', '1').toLowerCase())) {
     note('client configs: not synced (GOJO_MCP_SYNC_CLIENTS=0)');
-    return;
+    return true;
   }
-  const r = t.run(['--sync-clients', ...t.baseArgs]);
-  if (r.status === 0) note('client configs: synced (Cursor, Claude Desktop, profile hooks)');
-  else warn(`client config sync failed: ${(r.stderr || r.stdout || '').trim().split(/\r?\n/).pop()}`);
+  const selected = [...new Set(manifestMcps(ws))].sort();
+  if (!selected.length) { note('client configs: no MCPs declared by the workspace'); return true; }
+  const available = environmentCatalog(ws);
+  const names = selected.filter((name) => Object.hasOwn(available, name) && !available[name]?.profile);
+  const skipped = selected.filter((name) => !names.includes(name));
+  if (skipped.length) warn(`not configured (missing or disabled in environment): ${skipped.join(', ')}`);
+  if (!names.length) return false;
+
+  // For Git workspaces, keep new machine-local Claude Code settings out of Git.
+  // A tracked .mcp.json is user-managed; still configure the two GUI clients.
+  const git = (...args) => spawnSync('git', ['-C', ws, ...args], { encoding: 'utf8' });
+  let skipCode = false;
+  if (fs.existsSync(path.join(ws, '.git'))) {
+    if (git('ls-files', '--error-unmatch', '--', '.mcp.json').status === 0) {
+      skipCode = true;
+      warn('Claude Code: tracked .mcp.json left untouched');
+    } else if (git('check-ignore', '-q', '--', '.mcp.json').status !== 0) {
+      const exclude = git('rev-parse', '--path-format=absolute', '--git-path', 'info/exclude');
+      if (exclude.status !== 0) fail('cannot locate Git exclude file for .mcp.json');
+      fs.mkdirSync(path.dirname(exclude.stdout.trim()), { recursive: true });
+      ensureIgnoreRules(exclude.stdout.trim(), ['/.mcp.json']);
+    }
+  }
+  const r = spawnSync(hostPython(), ['-I', engineSource(), '--client-workspace', ws,
+    '--client-base-url', gatewayBase(), ...(skipCode ? ['--skip-code-client'] : []), '--client-routes', ...names], { stdio: 'inherit' });
+  if (r.error) warn(`client config sync failed: ${r.error.message}`);
+  return !skipCode && !skipped.length && r.status === 0;
 }
 
-async function mcpUp({ force = false, verify = false } = {}) {
-  const t = mcpTarget();
+async function mcpUp({ force = false, verify = false, ws = workspaceDir() } = {}) {
+  const t = mcpTarget(ws);
+  const cat = catalog(ws);
   say(`MCP gateway: ${t.dir}`);
   note(`engine:  ${t.engine}`);
-  note(`profile: ${activeProfileName()} (${t.profileDir})`);
-  const names = manifestMcps();
+  note(`profile: ${activeProfileName(ws)} (${t.profileDir})`);
+  const names = manifestMcps(ws);
   ensureNodeRuntime();
-  const sync = syncGatewayEnv(t, names.length ? names : Object.keys(catalog()));
-  repairPackages(t);
-  if (!t.packages && needsPackages(catalog())) fail('no MCP runtime packages directory: install them under ~/.claude/mcp-servers or set GOJO_MCP_PACKAGES');
+  const sync = syncGatewayEnv(t, names.length ? names : Object.keys(cat), cat);
+  repairPackages(t, cat);
+  if (!t.packages && needsPackages(cat)) fail('no MCP runtime packages directory: install them under ~/.claude/mcp-servers or set GOJO_MCP_PACKAGES');
 
   const was = gwRunning(t);
   const info = was ? await gwInfo(t) : null;
@@ -2099,12 +2127,12 @@ async function mcpUp({ force = false, verify = false } = {}) {
     let up = false;
     for (let i = 0; i < 60 && !up; i++) { up = gwRunning(t); if (!up) sleep(500); }
     if (!up) fail(`gateway did not come up on ${gatewayBase()}; see ${path.join(t.logDir, 'custom-mcps.log')}`);
-    syncClients(t);
   }
   note(`gateway: running at ${gatewayBase()}${was && !force ? ' (already up)' : ''}`);
 
   const live = await gwInfo(t);
   if (!sameGateway(live, t)) fail(`gateway is up but serves a different catalog (gateway ${String(live?.fingerprint || 'none').slice(0, 12)}, profile ${t.fingerprint.slice(0, 12)})`);
+  if (!syncClients(ws)) process.exitCode = 1;
   const routes = live.servers || [];
   const unavailable = live.unavailable || {};
   const missing = names.filter((n) => !routes.includes(n));
@@ -2218,6 +2246,12 @@ async function cmdMcp(opts) {
   if (sub === 'restart') return mcpUp({ force: true, verify: opts.verify });
   if (sub === 'down') return mcpDown();
   if (sub === 'status') return mcpStatus();
+  if (sub === 'clients') {
+    const ws = opts.workspacePath || workspaceDir();
+    if (!rawDomain(ws)) fail(`no domain.json in ${ws}`);
+    if (!syncClients(ws)) process.exitCode = 1;
+    return;
+  }
   if (sub === 'import') return cmdMcpImport(opts);
   if (sub === 'logs') {
     const file = path.join(gatewayLogDir(), 'custom-mcps.log');
@@ -2241,7 +2275,7 @@ async function cmdMcp(opts) {
     return mcpCheck(t, names);
   }
   if (sub === 'bundle') return cmdMcpBundle(opts);
-  return fail(`unknown mcp subcommand: ${sub} (up|down|restart|status|check|logs|import|bundle)`);
+  return fail(`unknown mcp subcommand: ${sub} (up|down|restart|status|clients|check|logs|import|bundle)`);
 }
 
 // ── MCP Bundles (.mcpb) ─────────────────────────────────────────────────────
@@ -2493,34 +2527,25 @@ async function cmdAddMcp(opts) {
     if (secrets[v]) note(`${v}: already stored`);
     else { secrets[v] = await promptSecret(v); changed = true; }
   }
-  writeJson(secPath, secrets, false);
-  tryChmod(secPath, 0o600);
-  note(`credentials: ${secPath} (outside the workspace, mode 0600)`);
-
-  // 2. Claude Code entry. Always the gateway, single-segment form: Claude
-  //    Code's managed allowlist rejects /mcp/<name>. No credentials in this
-  //    file - the gateway holds them. Cursor and Claude Desktop are written by
-  //    the gateway itself (sync_client_configs) whenever it (re)starts.
-  const claudeFile = path.join(ws, '.mcp.json');
-  const doc = readJson(claudeFile, {});
-  doc.mcpServers = { ...(doc.mcpServers || {}), [name]: { type: 'http', url: `${gatewayBase()}/${name}` } };
-  writeJson(claudeFile, doc);
-  note(`claude code: ${claudeFile} -> ${gatewayBase()}/${name}`);
-  const exclude = path.join(ws, '.git', 'info', 'exclude');
-  if (fs.existsSync(path.dirname(exclude))) {
-    const cur = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
-    if (!cur.split(/\r?\n/).includes('.claude/')) fs.appendFileSync(exclude, '\n.claude/\n');
+  if (changed) {
+    writeJson(secPath, secrets, false);
+    tryChmod(secPath, 0o600);
   }
+  if (def.requiredEnv?.length) note(`credentials: ${secPath} (outside the workspace, mode 0600)`);
 
-  // 3. shared domain: route names only, never credentials.
+  // 2. Shared domain: route names only, never credentials.
   const manifestPath = domainFile(ws);
   const manifest = rawDomain(ws);
   manifest.mcp = { ...(manifest.mcp || {}), servers: [...new Set([...(manifest.mcp?.servers || []), name])].sort() };
   writeJson(manifestPath, manifest, false);
   note(`domain: ${manifestPath} (run gojo sync --update-lock after this shared change)`);
 
-  // 4. make sure it is actually running; new credentials need a restart to load
-  if (opts.noStart) { note('not starting the gateway (--no-start)'); return; }
+  // 3. Register clients even if the user does not want to start the gateway.
+  if (opts.noStart) {
+    if (!syncClients(ws)) process.exitCode = 1;
+    note('not starting the gateway (--no-start)');
+    return;
+  }
   await mcpUp({ force: changed });
   const t = mcpTarget();
   const r = await checkRoute(t, name);
@@ -3247,6 +3272,8 @@ Agent capabilities (host processes only):
                      configure Claude Code, start the gateway
   mcp up|down|restart|status
                      run the gateway on this machine
+  mcp clients          register declared MCPs in Claude Code, Cursor and Claude
+                       Desktop without starting the gateway
   mcp check [name...]  MCP initialize handshake for manifest/named routes
   mcp logs [-f]        gateway log
   mcp import --from <file> [--overwrite]
