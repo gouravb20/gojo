@@ -197,6 +197,13 @@ function scanContent(rel, buffer, findings, declaredUrls = []) {
       const hit = pattern.re.exec(lines[i]);
       if (!hit) continue;
       if (pattern.name === 'assigned credential' && hit[1] && PLACEHOLDER_VALUE.test(hit[1])) continue;
+      // A function call (api_key = os.getenv(...), token = rest.pop(0)) or an
+      // environment reference (const apiKey = process.env.FOO_KEY) names where
+      // a credential is read from; the literal text is not the credential.
+      if (pattern.name === 'assigned credential' && hit[1]) {
+        if (/^(?:process\.env|os\.environ)\./i.test(hit[1])) continue;
+        if (lines[i][hit.index + hit[0].length] === '(') continue;
+      }
       // Declared repository URLs are handled separately (placeholder in
       // .gitmodules + warning); don't double-report them as content secrets.
       if (declaredUrls.some((u) => u.includes(hit[0]))) continue;

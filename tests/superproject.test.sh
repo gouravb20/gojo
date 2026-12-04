@@ -504,6 +504,25 @@ test('generic secret scan catches JSON and unquoted forms, skips placeholders', 
   fs.writeFileSync(path.join(ws3, 'docs', 'config.json'), '{"password":"changeme","token":"example-value"}\n');
   assert.equal(planSuperproject(baseOptions(ws3, declared)).ok, true);
 });
+test('secret scan does not flag function calls or environment references', () => {
+  const cases = [
+    'token = rest.pop(0)\n',
+    'api_key = os.getenv("CORALOGIX_API_KEY")\n',
+    'var apiKey = Environment.GetEnvironmentVariable("CORALOGIX_API_KEY");\n',
+    'const apiKey = process.env.CORALOGIX_API_KEY;\n',
+    'api_key = os.environ.CORALOGIX_API_KEY\n',
+  ];
+  for (const [i, content] of cases.entries()) {
+    const ws = workspace(`codecredential${i}`, { repos: declared });
+    fs.writeFileSync(path.join(ws, 'docs', 'example.md'), content);
+    const plan = planSuperproject(baseOptions(ws, declared));
+    assert.equal(plan.ok, true, plan.blocking.join('\n'));
+  }
+  // A literal after the same keys still fails closed.
+  const ws = workspace('literalcredential', { repos: declared });
+  fs.writeFileSync(path.join(ws, 'docs', 'example.md'), 'password: hunter2secret99\n');
+  assert.equal(planSuperproject(baseOptions(ws, declared)).ok, false);
+});
 test('ignored allowlisted files are force-staged deliberately and committed', () => {
   const ws = workspace('ignored', { repos: declared });
   fs.writeFileSync(path.join(ws, '.gitignore'), 'domain.json\ndocs/ignored.md\n');
