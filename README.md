@@ -593,11 +593,86 @@ gojo plugins sync              # respects domain.lock.json when one exists
 
 Existing unmanaged skills are backed up before replacement.
 
-## Optional legacy host helpers
+## Publish a hand-built workspace as a superproject
 
-The CLI still exposes `setup`, `orca`, and `herdr` compatibility commands for
-host installations. They are not required for domain workspaces, and no
-Orca/herdr binaries or image assets are bundled.
+A workspace made with `gojo new`, or written by hand, can be shared as a Git
+superproject. Each repository declared in `domain.json` becomes a submodule
+gitlink whose `.gitmodules` URL is the declared `repo` URL.
+
+```sh
+gojo sync --update-lock                         # clone what's missing and pin commits (required)
+gojo publish --origin git@host:team/workspace.git            # dry run: prints the plan, changes nothing
+gojo publish --origin git@host:team/workspace.git --apply    # commit locally
+gojo publish --origin git@host:team/workspace.git --push     # commit and push the current branch
+```
+
+- **Dry run by default.** A plain `gojo publish` writes nothing and uses no
+  network. `--apply` makes local changes only. `--push` also pushes the current
+  branch to `origin`. `--branch NAME` pushes it as `NAME` and never switches
+  your local branch.
+- **Pinned commits.** Gitlinks equal `domain.lock.json`. A clone whose HEAD
+  differs from the lock blocks the run. A repository that isn't cloned uses its
+  locked commit; with no lock entry it blocks, unless you pass `--skip-uncloned`
+  or `--resolve-remote` (which runs `git ls-remote`).
+- **Allowlisted files only.** gojo commits:
+  - the domain files, lock and schemas;
+  - `.gitignore` and `.gitmodules`;
+  - the local assets the lock hashes;
+  - the worktree policy;
+  - the active workspace profile.
+
+  It never commits `.env` files, `domain.local.json`, `.claude/`, worktrees,
+  active task notes, keys or symlinks, and it refuses files over 10 MiB.
+- **Secret checks.** URLs with embedded credentials and secret-looking content
+  block the run, and they are masked in its output.
+- **Origin.** A different existing `origin` is refused unless you pass
+  `--force-origin`.
+- **Pushes are minimal.** gojo never force-pushes, never pushes tags and never
+  pushes the child repositories.
+
+Teammates clone the superproject and run `gojo sync`. Inventory-only workspaces
+(`repositories.submodules: false`) publish the same way.
+
+## Optional host tools
+
+`gojo configure` (also `gojo setup`) does not run a general version check or
+prompt to install Orca or herdr. Neither is required. If you want one later,
+use `gojo orca install` or `gojo herdr`. Gojo still runs checks explicitly
+declared by the active environment, such as checking whether a VPN is connected.
+
+### herdr spaces and tabs (optional)
+
+If you use the [herdr](https://herdr.dev) terminal workspace manager, gojo can
+lay out its spaces for you. Each declared repository gets one herdr space,
+labelled `<group>/<repo>`, rooted at the main clone. Each task worktree opens as
+a tab in that space, rooted at the worktree. Gojo still owns the worktrees, and
+herdr only displays them.
+
+```sh
+gojo herdr sync                                  # one space per cloned repository; never focuses
+gojo herdr open <group> <repo> [task]            # focus the space or an existing task tab
+gojo worktree create <group> <repo> <task> --herdr   # create the worktree, then open its tab
+```
+
+Rules:
+
+- **Explicit only.** Herdr runs only when you invoke these commands. `gojo
+  herdr` with no subcommand still installs it. Gojo never starts a herdr server
+  and never runs commands, agents or keystrokes inside panes.
+- **Gojo-owned objects only.** Gojo records the IDs of the spaces and tabs it
+  created in `$GOJO_STATE_DIR/herdr/mapping.json` and checks them against a
+  fresh snapshot each run. It never adopts a space or tab you made by hand, even
+  if the label or directory matches.
+- **Stale records are not changed.** If a recorded object no longer matches,
+  gojo reports `needs-attention`, changes nothing and exits non-zero. Run again
+  with `--recreate` to replace the record.
+- **Session selection.** Inside a herdr pane, gojo targets that pane's
+  session. Elsewhere it uses `HERDR_SESSION` or `HERDR_SOCKET_PATH` if set, and
+  herdr's default session otherwise. If a named session or socket is missing,
+  the command fails and never falls back to the default session.
+- **`--herdr` checks first.** `worktree create --herdr` checks herdr before
+  any Git change. If the tab then fails to open, the worktree is kept and gojo
+  prints the `gojo herdr open` command to retry.
 
 ## Current limits
 

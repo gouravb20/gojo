@@ -1,6 +1,6 @@
 ---
 name: gojo-setup
-description: Set up a machine and a fresh gojo workspace from the home directory - install or upgrade the gojo CLI, create a named workspace (default ~/gojo/gojo), copy or select its environment, sync, configure and verify it. Use for "set up gojo", "new gojo workspace", "onboard this machine with gojo", "/gojo-setup", or when gojo doctor reports a broken setup. Never creates or uses a .claude-home directory.
+description: Set up a machine and a fresh gojo workspace from the home directory - reuse or install the gojo CLI, create a named workspace (default ~/gojo/gojo), copy or select its environment, sync, configure and verify it. Use for "set up gojo", "new gojo workspace", "onboard this machine with gojo", "/gojo-setup", or when gojo doctor reports a broken setup. Never creates or uses a .claude-home directory.
 ---
 
 # gojo setup
@@ -22,10 +22,11 @@ project settings, hooks or MCP config that could leak into the new workspace.
 
 ## Steps
 
-1. **CLI.** `command -v gojo && gojo --version`. If missing:
+1. **CLI.** Reuse Gojo if it is already on `PATH` (`command -v gojo`). If missing:
    `brew install gouravb20/tap/gojo` (macOS/Linux) or clone
    https://github.com/gouravb20/gojo and run `node gojo/gojo.mjs`.
-   If an older version is installed, `brew upgrade gojo`.
+   Do not recheck the version or upgrade during normal setup. If the user asks
+   to upgrade a Homebrew installation, use `brew upgrade gojo`.
 2. **Check the machine.** `gojo settings show` (current default workspace and
    environment), `gojo profile list` (available environments), and
    `echo "${CLAUDE_CONFIG_DIR:-unset}"`.
@@ -48,7 +49,9 @@ project settings, hooks or MCP config that could leak into the new workspace.
    the first sync. Add `--no-plugins` when the environment's mandatory plugins
    cannot be installed yet.
 4. **Configure.** `cd ~/gojo/<name> && gojo configure -y`. Read the environment
-   checks it reports; fix or report each failing one.
+   checks it reports; fix or report each failing one. Orca and herdr are
+   optional: mention `gojo orca install` and `gojo herdr` as available commands,
+   but do not prompt for them, probe them, or install them during setup.
 5. **Verify.** `gojo doctor` (every line `ok`, including "no .claude-home
    shim"), `gojo mcps` (available / needed / configured counts) and
    `gojo profile list` (the environment resolves as `workspace`).

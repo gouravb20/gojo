@@ -2,7 +2,7 @@
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
 status=0
-for suite in new-workspace workspace-branches worktree-lifecycle mcpb-sources workspaces-registry mcp-clients; do
+for suite in new-workspace workspace-branches worktree-lifecycle mcpb-sources workspaces-registry mcp-clients setup-optional-tools herdr superproject; do
   echo "== $suite"
   bash "./$suite.test.sh" || status=1
 done

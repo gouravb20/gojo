@@ -1,0 +1,66 @@
+#!/bin/bash
+set -euo pipefail
+R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-test.XXXXXX")
+trap 'rm -rf "$R"' EXIT
+SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+B=$R/bundle
+export HOME="$R/home" GOJO_WORKSPACE="$R/workspace" GOJO_CONFIG_HOME="$R/config" GOJO_PROFILE=test
+export CALLS="$R/calls" PATH="$R/bin:$PATH"
+P="$GOJO_WORKSPACE/.gojo/profiles/test"
+mkdir -p "$B" "$HOME" "$R/bin" "$P"
+cp "$SOURCE"/{gojo.mjs,.env.example} "$B/"
+cp -R "$SOURCE/src" "$B/"
+printf '%s\n' '{}' > "$GOJO_WORKSPACE/domain.json"
+cat > "$P/gojo.json" <<'JSON'
+{"schemaVersion":1,"name":"test","checks":[{"name":"test service","command":["setup-check","status"]}]}
+JSON
+: > "$CALLS"
+for name in orca herdr brew apm claude gh az setup-check; do
+  cat > "$R/bin/$name" <<'SCRIPT'
+#!/bin/sh
+printf '%s %s\n' "${0##*/}" "$*" >> "$CALLS"
+printf 'ok\n'
+SCRIPT
+  chmod +x "$R/bin/$name"
+done
+G() { node "$B/gojo.mjs" "$@"; }
+G configure --no-mcp > "$R/setup.log" 2>&1
+[[ $(cat "$CALLS") == 'setup-check status' ]]
+grep -Fq 'Orca (gojo orca install), herdr (gojo herdr)' "$R/setup.log"
+echo 'ok 1 - setup lists optional tools without probing them and runs only the declared environment check'
+if command -v expect >/dev/null 2>&1; then
+  export B
+  expect <<'EXPECT'
+set timeout 15
+spawn node $env(B)/gojo.mjs setup --no-mcp
+expect {
+    -re {Set up (Orca|herdr)} { exit 1 }
+    timeout { exit 1 }
+    eof { exit [lindex [wait] 3] }
+}
+EXPECT
+  [[ $(cat "$CALLS") == $'setup-check status\nsetup-check status' ]]
+  echo 'ok 2 - interactive setup never prompts for or invokes the optional tools'
+else
+  echo 'skip - interactive setup test needs expect(1)'
+fi
+: > "$CALLS"
+G orca install | grep -Fq 'orca: already installed'
+G herdr | grep -Fq 'herdr: already installed'
+[[ $(cat "$CALLS") == $'orca --version\nherdr --version' ]]
+echo 'ok 3 - explicit install commands reuse installed tools without calling Homebrew'
+: > "$CALLS"
+G setup --no-mcp --orca --herdr > "$R/legacy.log" 2>&1
+grep -Fq 'orca: already installed' "$R/legacy.log" && grep -Fq 'herdr: already installed' "$R/legacy.log"
+! grep -q '^brew' "$CALLS"
+echo 'ok 4 - legacy setup --orca/--herdr opt-ins reuse installed tools'
+printf '#!/bin/sh\nexit 3\n' > "$R/bin/failing-check"; chmod +x "$R/bin/failing-check"
+cat > "$P/gojo.json" <<'JSON'
+{"schemaVersion":1,"name":"test","checks":[
+ {"name":"absent tool","command":["gojo-test-no-such-binary"],"missing":"install the absent tool"},
+ {"name":"broken tool","command":["failing-check"],"failing":"run broken-tool login"}]}
+JSON
+G configure --no-mcp > "$R/checks.log" 2>&1
+grep -Fq 'absent tool: gojo-test-no-such-binary not found - install the absent tool' "$R/checks.log"
+grep -Fq 'broken tool: run broken-tool login' "$R/checks.log"
+echo 'ok 5 - missing (ENOENT) and failing environment checks report their guidance without aborting setup'

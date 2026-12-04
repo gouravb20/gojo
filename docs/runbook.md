@@ -55,6 +55,19 @@ This creates `~/gojo/team1`, scaffolds `domain.json`, installs gojo's skills,
 registers the workspace, makes it active, and performs the first sync. With no
 name, the default is `~/gojo/gojo`.
 
+Setup reuses installed tools without a blanket version check. It still runs
+checks declared by the environment, such as VPN status. Orca and herdr are not
+required; setup only lists their install commands (`gojo orca install` and
+`gojo herdr`) for anyone who wants them later.
+
+If you use herdr, `gojo herdr sync` creates one space per cloned repository.
+`gojo herdr open <group> <repo> [task]` focuses a space or an existing task tab,
+and `gojo worktree create ... --herdr` creates a worktree and then opens it as a
+tab. Gojo reuses only the herdr objects it created itself. When a recorded
+object no longer matches, gojo reports `needs-attention` and changes nothing;
+run again with `--recreate` to replace it. See the README section "herdr spaces
+and tabs".
+
 To copy an existing environment without copying its credentials:
 
 ```bash

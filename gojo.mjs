@@ -16,7 +16,7 @@ import readline from 'node:readline/promises';
 import { workspaceIdentity, currentUsername, normalizeUsername, platformName } from './src/identity.mjs';
 import { inspectBranches, selectWorkspaceBranch } from './src/branches.mjs';
 import { loadWorktreePolicy, taskDirectoryName } from './src/worktrees/policy.mjs';
-import { createLifecycleWorktree, ensureActiveContext } from './src/worktrees/lifecycle.mjs';
+import { createLifecycleWorktree, ensureActiveContext, markerPath } from './src/worktrees/lifecycle.mjs';
 import { bundleSourceProblems, declaredBundleSources, bundleCacheRoot, syncBundleSources, bundleSearchPath } from './src/mcpb-sources.mjs';
 import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, validateWorkspaceRegistry, workspaceEntries } from './src/workspaces.mjs';
 
@@ -262,30 +262,6 @@ const workspaceDir = () => posixPath(cfg('GOJO_WORKSPACE', '') || readGojoSettin
 const orcaPidFile = () => path.join(stateDir(), 'orca-serve.pid');
 const orcaLogFile = () => path.join(stateDir(), 'orca-serve.log');
 
-const TOOL_CHECKS = [
-  ['git', ['git', '--version']],
-  ['node', ['node', '--version']],
-  ['apm', ['apm', '--version']],
-  ['claude', ['claude', '--version']],
-  ['herdr', ['herdr', '--version']],
-  ['orca', ['orca', '--version']],
-  ['gh', ['gh', '--version']],
-  ['az', ['az', '--version']],
-];
-
-function detectTools() {
-  return TOOL_CHECKS.map(([name, argv]) => {
-    const r = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8' });
-    const ok = !r.error && r.status === 0;
-    return { name, ok, version: ok ? (r.stdout || r.stderr || '').split('\n')[0].trim() : 'not installed' };
-  });
-}
-
-function printTools() {
-  say('host tools');
-  for (const t of detectTools()) note(`${t.ok ? 'ok  ' : '--  '}${t.name.padEnd(7)} ${t.version}`);
-}
-
 const hasBrew = () => process.platform === 'darwin' && !spawnSync('brew', ['--version'], { stdio: 'ignore' }).error;
 const orcaCli = () => (hasCmd('orca') ? 'orca' : null);
 
@@ -308,14 +284,6 @@ function installOrca() {
   if (spawnSync('brew', ['install', '--cask', 'stablyai/orca/orca'], { stdio: 'inherit' }).status !== 0) {
     fail('brew install failed; alternative: https://github.com/stablyai/orca/releases/latest/download/orca-macos-arm64.dmg');
   }
-}
-
-async function ask(question) {
-  if (!process.stdin.isTTY) return false;
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const a = (await rl.question(`${question} [y/N] `)).trim().toLowerCase();
-  rl.close();
-  return a === 'y' || a === 'yes';
 }
 
 function profileRows(ws = workspaceDir()) {
@@ -567,8 +535,11 @@ const profileFeature = (ws, key) =>
 function runEnvironmentChecks(ws) {
   const checks = readJson(path.join(activeProfileDir(ws), 'gojo.json'), {}).checks || [];
   for (const c of checks) {
-    if (!hasCmd(c.command[0])) { warn(`${c.name}: ${c.command[0]} is not installed${c.missing ? ` - ${c.missing}` : ''}`); continue; }
     const st = spawnSync(c.command[0], c.command.slice(1), { encoding: 'utf8', timeout: 20000 });
+    if (st.error?.code === 'ENOENT') {
+      warn(`${c.name}: ${c.command[0]} not found${c.missing ? ` - ${c.missing}` : ''}`);
+      continue;
+    }
     note(`${c.name}: ${st.status === 0 ? ((st.stdout || '').trim().split('\n')[0] || 'ok') : (c.failing || `'${c.command.join(' ')}' failed`)}`);
   }
 }
@@ -654,36 +625,27 @@ async function cmdSetup(opts) {
   if (!opts.noMcp && !syncClients(ws)) process.exitCode = 1;
   syncDeclaredBundleSources(ws);
 
-  printTools();
   runEnvironmentChecks(ws);
 
-  let wantOrca = opts.orca;
-  let wantHerdr = opts.herdr;
-  if (!wantOrca && !wantHerdr && !opts.yes) {
-    wantOrca = await ask('Set up Orca on this machine?');
-    wantHerdr = await ask('Set up herdr on this machine?');
-  }
-  if (wantOrca) installOrca();
-  if (wantHerdr) installHerdr();
+  // The compatibility flags are explicit opt-ins; normal setup never probes or installs these tools.
+  if (opts.orca) installOrca();
+  if (opts.herdr) installHerdr();
 
   if (rawDomain(ws)) ensureDomainIgnores(ws);
-  if (haveCmd('apm')) {
+  if (!opts.noPlugins && pluginConfig().plugins?.length) {
     softErrors = true;
     try { syncPlugins(); } catch (e) { warn(`mandatory plugins not synced: ${e.message}`); } finally { softErrors = false; }
-  } else {
-    warn('APM is not installed; mandatory plugins were not synced (run gojo plugins sync after installing APM)');
   }
 
   process.stdout.write(`
 Done. Workspace: ${ws}
-  Orca server:   gojo orca start   (then gojo orca status)
-  Docker mode:   gojo init && gojo up   (optional, independent of this)
+  Optional tools (not required): Orca (gojo orca install), herdr (gojo herdr)
 `);
 }
 
 function cmdOrcaStart() {
   const cli = orcaCli();
-  if (!cli) fail('orca CLI not found — run `gojo setup --orca` first');
+  if (!cli) fail('orca CLI not found — run `gojo orca install` first');
   const existing = readPid(orcaPidFile());
   if (existing) fail(`orca serve already running (pid ${existing}); use \`gojo orca stop\` first`);
   const port = cfg('GOJO_ORCA_PORT', '6768');
@@ -1428,9 +1390,212 @@ function worktreeSource(ws, domain, group, repo) {
   return safeDomainPath(ws, `${domain.repositories.root}/${group}/${repo}`, 'worktree source');
 }
 
-function cmdWorktree(opts) {
+// Herdr only opens declared repositories; it neither clones nor creates Git worktrees.
+function herdrRepoDeclarations(ws, domain) {
+  const root = safeDomainPath(ws, domain.repositories.root, 'repositories.root');
+  const repos = new Map();
+  for (const item of [...(domain.repositories.items || []), ...(domain.repositories.wiki || [])]) {
+    const source = safeDomainPath(ws, normalizeRepo(item).path, 'repository path');
+    const parts = path.relative(root, source).split(path.sep);
+    if (parts.length !== 2 || !parts.every((p) => /^[A-Za-z0-9._-]+$/.test(p) && p !== '..' && p !== '.')) continue;
+    const [group, repo] = parts;
+    repos.set(`${group}/${repo}`, { group, repo, source });
+  }
+  return repos;
+}
+
+function gitInspect(dir, ...args) {
+  const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+  return r.status === 0 ? r.stdout.replace(/\r?\n$/, '') : null;
+}
+
+function isMainCheckout(source) {
+  if (!fs.existsSync(path.join(source, '.git'))) return false;
+  const root = gitInspect(source, 'rev-parse', '--show-toplevel');
+  const own = gitInspect(source, 'rev-parse', '--absolute-git-dir');
+  const common = gitInspect(source, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+  return Boolean(root && own && common && fs.realpathSync(root) === fs.realpathSync(source)
+    && fs.realpathSync(own) === fs.realpathSync(common));
+}
+
+function samePathReal(a, b) {
+  try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return false; }
+}
+
+function herdrExistingTask(ws, domain, repo, task) {
+  const policy = loadWorktreePolicy(ws, activeProfileDir(ws));
+  const destination = worktreeDestination(ws, domain, repo.group, repo.repo, task, taskDirectoryName(task, policy));
+  const common = gitInspect(repo.source, 'rev-parse', '--absolute-git-dir');
+  const taskRoot = gitInspect(destination, 'rev-parse', '--show-toplevel');
+  const taskCommon = gitInspect(destination, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+  const taskGitDir = gitInspect(destination, 'rev-parse', '--absolute-git-dir');
+  const branch = gitInspect(destination, 'symbolic-ref', '--quiet', 'HEAD');
+  // The marker name hashes the path used at creation; a symlinked workspace path hashes differently, so fall back
+  // to scanning this clone's markers for one whose recorded path is the same directory.
+  let marker = common && readJson(markerPath(common, destination), null);
+  if (common && !marker) {
+    const dir = path.join(common, 'gojo-worktrees');
+    for (const name of fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n.endsWith('.json')) : []) {
+      const candidate = readJson(path.join(dir, name), null);
+      if (candidate?.path && samePathReal(candidate.path, destination)) { marker = candidate; break; }
+    }
+  }
+  const listed = gitInspect(repo.source, 'worktree', 'list', '--porcelain', '-z') || '';
+  const registered = listed.split('\0\0').some((entry) => {
+    const fields = entry.split('\0');
+    if (!fields[0].startsWith('worktree ') || !fields.includes(`branch refs/heads/${task}`)) return false;
+    const listedPath = fields[0].slice('worktree '.length);
+    try { return fs.realpathSync(listedPath) === fs.realpathSync(destination); } catch { return false; }
+  });
+  if (!registered || !marker || marker.created_by !== 'gojo' || !samePathReal(marker.path, destination)
+      || marker.branch !== task || branch !== `refs/heads/${task}` || !taskRoot || !taskCommon || !taskGitDir
+      || fs.realpathSync(taskRoot) !== fs.realpathSync(destination)
+      || fs.realpathSync(taskCommon) !== fs.realpathSync(common)
+      || fs.realpathSync(taskGitDir) === fs.realpathSync(common)) {
+    fail(`not an existing Gojo-owned task worktree: ${destination}`);
+  }
+  return { ...repo, task, destination };
+}
+
+// The native herdr adapter is loaded lazily so plain worktree commands never touch herdr.
+async function herdrClient() {
+  const { createHerdrClient } = await import('./src/herdr.mjs');
+  const dir = path.join(stateDir(), 'herdr');
+  return createHerdrClient({ lockDir: path.join(dir, 'locks'), stateFile: path.join(dir, 'mapping.json') });
+}
+
+async function herdrPreflight(client) {
+  const status = await client.available();
+  if (!status?.ok) fail(`herdr is not available: ${status?.reason || 'unknown reason'} (gojo never installs or starts herdr implicitly)`);
+}
+
+function herdrOwnedCwds(repo) {
+  const listed = gitInspect(repo.source, 'worktree', 'list', '--porcelain', '-z') || '';
+  const cwds = new Set([fs.realpathSync(repo.source)]);
+  for (const field of listed.split('\0')) {
+    if (field.startsWith('worktree ') && fs.existsSync(field.slice(9))) cwds.add(fs.realpathSync(field.slice(9)));
+  }
+  return [...cwds];
+}
+
+function herdrSpaceRequest(repo) {
+  return { label: `${repo.group}/${repo.repo}`, cwd: fs.realpathSync(repo.source), ownedCwds: herdrOwnedCwds(repo) };
+}
+
+async function herdrOpenTask(client, repo, task, opts) {
+  const space = herdrSpaceRequest(repo);
+  return client.openTask({
+    spaceLabel: space.label, spaceCwd: space.cwd, ownedCwds: space.ownedCwds,
+    taskLabel: path.basename(task.destination), cwd: fs.realpathSync(task.destination),
+  }, { focus: opts.focus !== false, recreate: Boolean(opts.recreate) });
+}
+
+function reportHerdr(results, opts) {
+  if (opts.json) process.stdout.write(`${JSON.stringify(results, null, 2)}\n`);
+  let attention = 0;
+  for (const r of results) {
+    for (const w of r.warnings || []) warn(`herdr ${r.target}: ${w}`);
+    if (r.status === 'needs-attention' || r.status === 'error') attention++;
+    if (opts.json) continue;
+    const ids = [r.workspaceId, r.tabId].filter(Boolean).join(' ');
+    note(`${r.status.padEnd(15)} ${r.target}${ids ? `  (${ids})` : ''}${r.reason ? `  - ${r.reason}` : ''}`);
+  }
+  if (attention) {
+    warn(`${attention} herdr object(s) need attention; nothing was changed for them (rerun with --recreate to replace Gojo's record)`);
+    process.exitCode = 1;
+  }
+}
+
+function herdrDeclaredRepo(ws, domain, group, repo) {
+  const found = herdrRepoDeclarations(ws, domain).get(`${group}/${repo}`);
+  if (!found) fail(`${group}/${repo}: not a repository declared in domain.json`);
+  if (!isMainCheckout(found.source)) fail(`${group}/${repo}: main checkout missing or not a Git main clone (${found.source}); run gojo sync`);
+  return found;
+}
+
+async function cmdHerdr(opts) {
+  const sub = opts.positionals[0];
+  if (!sub || sub === 'install') return installHerdr();
+  if (sub !== 'sync' && sub !== 'open') return fail(`unknown herdr subcommand: ${sub} (install|sync|open)`);
+  const ws = opts.workspacePath || workspaceDir();
+  const domain = loadDomain(ws);
+  const client = await herdrClient();
+  await herdrPreflight(client);
+  const results = [];
+  if (sub === 'sync') {
+    if (opts.focus) fail('gojo herdr sync never focuses; use gojo herdr open <group> <repo> [task]');
+    if (!opts.json) say(`herdr: one space per declared repository (${ws})`);
+    for (const repo of herdrRepoDeclarations(ws, domain).values()) {
+      const target = `${repo.group}/${repo.repo}`;
+      if (!isMainCheckout(repo.source)) { results.push({ target, status: 'skipped', reason: 'not cloned (run gojo sync)' }); continue; }
+      try {
+        results.push({ target, ...(await client.ensureSpace(herdrSpaceRequest(repo), { focus: false, recreate: Boolean(opts.recreate) })) });
+      } catch (e) {
+        results.push({ target, status: 'error', reason: e.message });
+      }
+    }
+    return reportHerdr(results, opts);
+  }
+  const [, group, repoName, task] = opts.positionals;
+  if (!group || !repoName) fail('usage: gojo herdr open <group> <repo> [task] [--no-focus] [--recreate] [--json]');
+  const repo = herdrDeclaredRepo(ws, domain, group, repoName);
+  if (task) {
+    const owned = herdrExistingTask(ws, domain, repo, task);
+    const target = `${group}/${repoName}:${path.basename(owned.destination)}`;
+    try { results.push({ target, ...(await herdrOpenTask(client, repo, owned, opts)) }); }
+    catch (e) { results.push({ target, status: 'error', reason: e.message }); }
+  } else {
+    const target = `${group}/${repoName}`;
+    try { results.push({ target, ...(await client.ensureSpace(herdrSpaceRequest(repo), { focus: opts.focus !== false, recreate: Boolean(opts.recreate) })) }); }
+    catch (e) { results.push({ target, status: 'error', reason: e.message }); }
+  }
+  return reportHerdr(results, opts);
+}
+
+// Publish the workspace as a Git superproject (declared repos as submodule gitlinks). Dry run unless --apply/--push.
+async function cmdPublish(opts) {
+  const ws = opts.workspacePath || workspaceDir();
+  const domain = loadDomain(ws);
+  const sp = await import('./src/superproject.mjs');
+  const lock = readDomainLock(ws, false);
+  const assetPaths = new Set(['.gojo/worktree-policy.json', '.gojo/mcp/catalog.json']);
+  for (const asset of domainAssetLocks(ws, domain)) assetPaths.add(asset.path);
+  const info = activeProfileInfo(ws);
+  if (info.kind === 'workspace') assetPaths.add(path.relative(ws, activeProfileDir(ws)).split(path.sep).join('/'));
+  else if (info.kind === 'home') warn('profile comes from this machine (home); consumers of the published workspace will not have it');
+  const plan = sp.planSuperproject({
+    ws, declared: declaredRepositories(domain), repositoriesRoot: domain.repositories.root, lock,
+    assetPaths: [...assetPaths], submodulesMode: domain.repositories.submodules !== false,
+    teamName: domain.teamName || null, branchTarget: opts.branch || null, origin: opts.origin || '',
+    forceOrigin: Boolean(opts.forceOrigin), skipUncloned: Boolean(opts.skipUncloned),
+    resolveRemote: Boolean(opts.resolveRemote), ignoreRules: domainIgnoreRules(domain, ws),
+  });
+  if (opts.json && !(opts.apply || opts.push)) process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
+  else process.stdout.write(`${sp.formatPlan(plan)}\n`);
+  for (const w of plan.warnings || []) warn(w);
+  if (plan.blocking?.length) {
+    for (const problem of plan.blocking) process.stderr.write(`error: ${problem}\n`);
+    process.exitCode = 1;
+    return;
+  }
+  if (!opts.apply && !opts.push) { note('dry run: nothing was changed. Add --apply to commit locally, --push to also push.'); return; }
+  const report = sp.applySuperproject(ws, plan, { push: Boolean(opts.push) });
+  if (opts.json) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  else {
+    say(report.commit ? `committed ${String(report.commit).slice(0, 12)} on ${report.branch}` : 'superproject already up to date');
+    if (opts.push) note(report.pushed ? `pushed ${plan.targetBranch || report.branch} to origin` : 'not pushed');
+  }
+}
+
+async function cmdWorktree(opts) {
   const sub = opts.positionals[0] || 'list';
   const ws = opts.workspacePath || workspaceDir();
+  let herdr = null;
+  if (sub === 'create' && opts.herdr) {
+    // Preflight before anything that can touch Git, including Git-backed profile resolution in loadDomain.
+    herdr = await herdrClient();
+    await herdrPreflight(herdr);
+  }
   const domain = loadDomain(ws);
   const policy = loadWorktreePolicy(ws, activeProfileDir(ws));
   if (sub === 'guard') {
@@ -1453,8 +1618,11 @@ function cmdWorktree(opts) {
     const group = opts.positionals[1];
     const repo = opts.positionals[2];
     const task = opts.positionals[3];
-    if (!group || !repo || !task) fail('usage: gojo worktree create <group> <repo> <task> [--base ref]');
+    if (!group || !repo || !task) fail('usage: gojo worktree create <group> <repo> <task> [--base ref] [--herdr]');
     const source = worktreeSource(ws, domain, group, repo);
+    if (herdr && (!herdrRepoDeclarations(ws, domain).has(`${group}/${repo}`) || !isMainCheckout(source))) {
+      fail(`${group}/${repo}: --herdr requires a declared main checkout`);
+    }
     if (!fs.existsSync(path.join(source, '.git'))) fail(`worktree source is not a Git repository: ${source}`);
     const lock = readDomainLock(ws, false);
     if (lock) {
@@ -1476,6 +1644,15 @@ function cmdWorktree(opts) {
     note(`base:    ${result.baseRef} (${result.commit})`);
     note(`owner:   ${result.marker}`);
     note(`context: ${result.context}`);
+    if (herdr) {
+      const repoInfo = herdrRepoDeclarations(ws, domain).get(`${group}/${repo}`);
+      const target = `${group}/${repo}:${path.basename(result.destination)}`;
+      let opened;
+      try { opened = { target, ...(await herdrOpenTask(herdr, repoInfo, { destination: result.destination }, opts)) }; }
+      catch (e) { opened = { target, status: 'error', reason: e.message }; }
+      reportHerdr([opened], opts);
+      if (process.exitCode) warn(`the worktree was created; retry the herdr tab with: gojo herdr open ${group} ${repo} ${task}`);
+    }
     return;
   }
   if (sub === 'path') {
@@ -2708,9 +2885,9 @@ function syncAskPayoAlias(plugin) {
 
 function syncPlugins(opts = {}) {
   const resolutions = {};
-  if (!haveCmd('apm')) fail('apm CLI not found; install APM before syncing mandatory plugins');
   const cfgPlugins = pluginConfig().plugins || [];
   if (!cfgPlugins.length) { note('no mandatory plugins configured'); return resolutions; }
+  if (!haveCmd('apm')) fail('apm CLI not found; install APM before syncing mandatory plugins');
   fs.mkdirSync(claudeSkillsDir(), { recursive: true });
   ensureMarketplace();
 
@@ -3254,9 +3431,15 @@ Domain workspace:
                      reconcile the domain; create/update or enforce its lock
   configure [--profile NAME] [--git-ssh URL] [-y]
                      prepare this machine/workspace: select + verify the profile,
-                     check tools, sync mandatory plugins (alias: setup)
+                     run declared environment checks and sync mandatory plugins
+                     (alias: setup; no optional tool prompts)
   doctor               validate domain state and local ignore invariants
-  worktree create <group> <repo> <task> [--base ref]
+  publish [--origin URL] [--branch NAME] [--apply] [--push]
+                     publish the workspace as a Git superproject: declared repos
+                     become submodule gitlinks. Dry run by default; --apply commits
+                     locally, --push also pushes (never forces, never pushes child
+                     repos). Run gojo sync --update-lock first.
+  worktree create <group> <repo> <task> [--base ref] [--herdr [--no-focus]]
   worktree path <group> <repo> <task>
   worktree list        create or inspect configured Git worktrees
   worktree context-path <group> <repo> <task>
@@ -3299,10 +3482,14 @@ Agent capabilities (host processes only):
   env [--export]       list stored credential names (--export prints values)
   run <command>        run a command with those credentials in its environment
 
-Optional legacy host components:
-  setup --orca/--herdr  (same as configure)
+Optional host tools (not required by setup):
   orca install|start|stop|status
-  herdr              install herdr (Homebrew on macOS)
+  herdr [install]      install herdr (Homebrew on macOS)
+  herdr sync [--recreate] [--json]
+                     one herdr space per cloned, declared repository (never focuses)
+  herdr open <group> <repo> [task] [--no-focus] [--recreate] [--json]
+                     open (and focus) the repository space or an existing Gojo
+                     task worktree as a tab; never clones or creates worktrees
 
 Environment (also readable from .env): GOJO_PROFILE, GOJO_WORKSPACE, GOJO_WORKSPACE_HOME,
 GOJO_CONFIG_HOME, GOJO_STATE_DIR, GOJO_SECRETS_FILE, GOJO_MCP_GATEWAY,
@@ -3327,6 +3514,17 @@ async function main(argv) {
     else if (a === '--workspace') { opts.workspacePath = rest[++i] || ''; setEnvKey('GOJO_WORKSPACE', opts.workspacePath); }
     else if (a === '--orca') opts.orca = true;
     else if (a === '--herdr') opts.herdr = true;
+    else if (a === '--origin') opts.origin = rest[++i] || '';
+    else if (a === '--branch') opts.branch = rest[++i] || '';
+    else if (a === '--apply') opts.apply = true;
+    else if (a === '--push') opts.push = true;
+    else if (a === '--force-origin') opts.forceOrigin = true;
+    else if (a === '--skip-uncloned') opts.skipUncloned = true;
+    else if (a === '--resolve-remote') opts.resolveRemote = true;
+    else if (a === '--focus') opts.focus = true;
+    else if (a === '--no-focus') opts.focus = false;
+    else if (a === '--recreate') opts.recreate = true;
+    else if (a === '--json') opts.json = true;
     else if (a === '-y' || a === '--yes') opts.yes = true;
     else if (a === '--export') opts.export = true;
     else if (a === '--scaffold') opts.scaffold = true;
@@ -3362,6 +3560,7 @@ async function main(argv) {
     case 'sync': return syncDomain(opts);
     case 'doctor': return doctorDomain(opts);
     case 'worktree': return cmdWorktree(opts);
+    case 'publish': return cmdPublish(opts);
     case 'mcps': return cmdMcps(opts);
     case 'mcp': return cmdMcp(opts);
     case 'profile': return cmdProfile(opts);
@@ -3380,7 +3579,7 @@ async function main(argv) {
       if (sub === 'status' || !sub) return cmdOrcaStatus();
       return fail(`unknown orca subcommand: ${sub} (install|start|stop|status)`);
     }
-    case 'herdr': return installHerdr();
+    case 'herdr': return cmdHerdr(opts);
     case 'init': return initDomain(opts);
     case 'new': return cmdNew(opts);
     case 'identity': return cmdIdentity(opts);
