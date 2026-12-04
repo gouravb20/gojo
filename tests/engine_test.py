@@ -1741,7 +1741,12 @@ class EngineSubprocessTests(unittest.TestCase):
                     self.process.wait(timeout=3)
             self.output.close()
             self.process = None
-        self.fail(f"engine did not bind on {attempts} attempts: {(self.root / 'process-output.log').read_text()}")
+        logfile = self.logs / "custom-mcps.log"
+        self.fail(
+            "engine did not bind on "
+            f"{attempts} attempts: stdout={(self.root / 'process-output.log').read_text()} "
+            f"log={logfile.read_text() if logfile.exists() else '<no gateway log>'}"
+        )
 
     def test_authenticated_shutdown_token_and_process_files(self):
         port = self.start()

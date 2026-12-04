@@ -162,7 +162,7 @@ unset GOJO_WORKSPACE
 for i in 1 2 3 4 5 6 7 8; do mkdir -p "$R/reg$i"; printf '%s\n' '{"schemaVersion":1,"profile":"base"}' > "$R/reg$i/domain.json"; done
 for i in 1 2 3 4 5 6 7 8; do G workspaces add "w$i" "$R/reg$i" > "$R/reg$i.log" 2>&1 & done; wait
 n=$(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["workspaces"]))' "$GOJO_CONFIG_HOME/settings.json")
-[[ $n == 8 ]] && ok '7: 8 concurrent registry updates are all kept (settings lock)' || { cat "$GOJO_CONFIG_HOME/settings.json"; fail "lost updates: $n/8"; }
+[[ $n == 8 ]] && ok '7: 8 concurrent registry updates are all kept (settings lock)' || { cat "$GOJO_CONFIG_HOME/settings.json"; for f in "$R"/reg*.log; do echo "== $f"; cat "$f"; done; fail "lost updates: $n/8"; }
 mkdir "$GOJO_CONFIG_HOME/settings.json.lock"
 node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({pid: 2147483646, host: require("os").hostname()}))' "$GOJO_CONFIG_HOME/settings.json.lock/owner"
 G settings set username stale-ok > "$R/stale.log" 2>&1 && grep -q '"username": "stale-ok"' "$GOJO_CONFIG_HOME/settings.json" && ok '7: a lock left by a dead process is reclaimed' || { cat "$R/stale.log"; fail 'stale lock'; }
