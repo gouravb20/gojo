@@ -147,7 +147,10 @@ Review `domain.lock.json` changes before committing them. Use `gojo sync
 --frozen` in verification or CI when the lock must not change.
 
 Normal sync does not pull, reset, or clean existing repository clones. Main
-clones are reference checkouts; make task changes in task worktrees.
+clones are reference checkouts; make task changes in task worktrees. For an
+inventory-only superproject, set `repositories.submodules` to `false`: gojo
+clones into empty gitlink directories independently and never runs recursive
+submodule checkout or update.
 
 ## 6. Team and user branches
 
@@ -301,6 +304,8 @@ gojo doctor
 ## Current limits
 
 Workspace creation, registry, sync, profiles, bundle sources, and safe worktree
-creation are supported. Session-start worktree synchronization, guarded
+creation are supported. Local worktrees and their ownership metadata stay local
+and ignored; migration does not move or publish them. Session-start worktree
+synchronization, guarded
 worktree removal, hook cutover, and full legacy `.agent-workspace` retirement
 are later migration stages. Do not assume those are automated yet.

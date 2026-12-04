@@ -22,7 +22,7 @@ import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, v
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
 
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ENV_FILE = path.join(HERE, '.env');
 const EXAMPLE_FILE = path.join(HERE, '.env.example');
@@ -978,7 +978,7 @@ function loadDomain(ws = workspaceDir(), required = true) {
     if (!['local', 'apm'].includes(item.source)) fail(`unsupported skill source '${item.source}'`);
     if (item.source === 'local') {
       safeDomainPath(ws, item.path, `skills path ${item.path}`);
-      if (!['skills', 'hooks'].includes(item.target || 'skills')) fail(`unsupported local asset target '${item.target}'`);
+      if (!['skills', 'hooks', 'claude'].includes(item.target || 'skills')) fail(`unsupported local asset target '${item.target}'`);
     } else if (typeof item.package !== 'string' || !item.package.trim()) {
       fail('APM skill entries require a non-empty package');
     }
@@ -1218,7 +1218,7 @@ function repositoryLock(ws, repo, defaultSubmodules) {
 function assertLockableRepositories(ws, domain, allowMissing = true) {
   for (const repo of declaredRepositories(domain)) {
     const dest = safeDomainPath(ws, repo.path, 'repository path');
-    if (!fs.existsSync(dest)) {
+    if (repositoryDestinationMissing(dest)) {
       if (!allowMissing) fail(`locked repository is missing: ${repo.path}`);
       continue;
     }
@@ -1234,7 +1234,7 @@ function lockedRepositoryProblems(ws, domain, lock, allowMissing = false) {
     const entry = entries[repo.path];
     if (!entry?.commit) { problems.push(`${repo.path}: no locked commit`); continue; }
     const dest = safeDomainPath(ws, repo.path, 'repository path');
-    if (!fs.existsSync(dest)) {
+    if (repositoryDestinationMissing(dest)) {
       if (!allowMissing) problems.push(`${repo.path}: repository is missing`);
       continue;
     }
@@ -1289,10 +1289,16 @@ function syncSubmodules(ws, label = 'workspace') {
 
 function normalizeRepo(item) { return typeof item === 'string' ? { path: item } : item; }
 
+function repositoryDestinationMissing(dest) {
+  if (!fs.existsSync(dest)) return true;
+  // An uninitialized gitlink is an empty placeholder directory, not a clone.
+  return fs.statSync(dest).isDirectory() && fs.readdirSync(dest).filter((name) => name !== '.DS_Store').length === 0;
+}
+
 function reconcileRepository(ws, item, defaultSubmodules = true, locked = null) {
   const repo = normalizeRepo(item);
   const dest = safeDomainPath(ws, repo.path, 'repository path');
-  if (!fs.existsSync(dest)) {
+  if (repositoryDestinationMissing(dest)) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     if (!repo.repo) { fs.mkdirSync(dest, { recursive: true }); note(`created ${repo.path}`); return; }
     say(`cloning ${repo.path}${locked?.commit ? ` at ${locked.commit.slice(0, 12)}` : ''}`);
@@ -1345,10 +1351,10 @@ function materializeDomainAssets(ws, domain) {
   for (const item of domain.skills || []) {
     if (item.source !== 'local') continue;
     const targetKind = item.target || 'skills';
-    if (!['skills', 'hooks'].includes(targetKind)) fail(`unsupported local asset target '${targetKind}'`);
+    if (!['skills', 'hooks', 'claude'].includes(targetKind)) fail(`unsupported local asset target '${targetKind}'`);
     const source = safeDomainPath(ws, item.path, `skills path ${item.path}`);
     if (!fs.existsSync(source)) continue;
-    const destRoot = path.join(ws, '.claude', targetKind);
+    const destRoot = targetKind === 'claude' ? path.join(ws, '.claude') : path.join(ws, '.claude', targetKind);
     fs.mkdirSync(destRoot, { recursive: true });
     for (const name of fs.readdirSync(source)) {
       if (name === '.DS_Store') continue;
@@ -1599,10 +1605,12 @@ function doctorDomain(opts = {}) {
     ['docs', safeDomainPath(ws, domain.context.source, 'context.source')],
     ['worktrees', safeDomainPath(ws, domain.worktrees.root, 'worktrees.root', true)],
   ]) report(fs.existsSync(p), `${label} directory: ${p}`);
-  if (fs.existsSync(path.join(ws, '.gitmodules'))) {
+  if (domain.repositories.submodules && fs.existsSync(path.join(ws, '.gitmodules'))) {
     const r = spawnSync('git', ['-C', ws, 'submodule', 'status', '--recursive'], { encoding: 'utf8' });
     const bad = (r.stdout || '').split(/\r?\n/).filter((l) => /^[-U]/.test(l));
     report(r.status === 0 && bad.length === 0, bad.length ? `${bad.length} uninitialized/conflicted submodule(s)` : 'submodules initialized');
+  } else if (fs.existsSync(path.join(ws, '.gitmodules'))) {
+    report(true, 'submodule reconciliation disabled (inventory-only superproject)');
   }
   const lock = readDomainLock(ws, false);
   report(Boolean(lock), 'domain.lock.json exists');

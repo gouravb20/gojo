@@ -33,7 +33,7 @@ G new work --env-from "$R/test-env" --no-plugins > $R/new3.log 2>&1 || { tail -5
 [[ ! -e $HOME/gojo/work/.gojo/profiles/test-env/mcp/.env ]] && ok 'environment credentials (.env) not copied' || fail 'mcp/.env copied'
 grep -q '"workspace": "'"$HOME"'/gojo/work"' $HOME/.gojo/settings.json && ok 'second new switches the default workspace' || fail 'workspace not switched'
 G profile list 2>&1 | grep -q "test-env *workspace $HOME/gojo/work/.gojo/profiles/test-env" && ok 'copied environment resolves as workspace env' || { G profile list; fail 'profile list'; }
-G mcps 2>&1 | head -1 | grep -q ': 2 available,' && ok 'copied environment: 2 MCPs available from new workspace' || { G mcps | head -2; fail 'mcps'; }
+G mcps > "$R/mcps.log" 2>&1 && head -1 "$R/mcps.log" | grep -q ': 2 available,' && ok 'copied environment: 2 MCPs available from new workspace' || { head -2 "$R/mcps.log"; fail 'mcps'; }
 mkdir $HOME/gojo/work/.claude-home
 G doctor > $R/doc.log 2>&1; grep -q 'FAIL .*claude-home' $R/doc.log && ok 'doctor fails on workspace .claude-home' || { cat $R/doc.log; fail 'doctor guard'; }
 G configure -y > $R/cfg.log 2>&1 && fail 'configure accepted .claude-home' || grep -q 'gojo does not use .claude-home' $R/cfg.log && ok 'configure refuses workspace .claude-home'
@@ -51,4 +51,34 @@ grep -q '"teamName": "prompt-team"' "$HOME/gojo/promptws/domain.json" && ok 'int
 else
   echo 'skip - interactive prompt test needs expect(1)'
 fi
+# Full Claude configuration can be sourced from .gojo and materialized locally.
+export GOJO_WORKSPACE="$HOME/gojo/work"
+mkdir -p "$HOME/gojo/work/.gojo/claude/agents"
+printf '%s\n' '# Test agent' > "$HOME/gojo/work/.gojo/claude/agents/test-agent.md"
+python3 -I - "$HOME/gojo/work/domain.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d['skills']=[{'source':'local','path':'.gojo/claude','target':'claude'}]; json.dump(d,open(p,'w'),indent=2)
+PY
+G sync --update-lock --no-plugins > "$R/claude-assets.log" 2>&1 || { cat "$R/claude-assets.log"; fail 'claude asset sync'; }
+[[ -f $HOME/gojo/work/.claude/agents/test-agent.md ]] && ok 'target claude materializes shared agents and configuration' || fail 'claude target'
+# An inventory-only superproject never requires recursive submodule checkout.
+mkdir "$R/child" && git -C "$R/child" init -qb main && printf 'child\n' > "$R/child/README.md"
+git -C "$R/child" add README.md && git -C "$R/child" -c user.name=Test -c user.email=test@example.invalid commit -qm child
+cd "$HOME/gojo/work"
+git init -qb main .
+git -c protocol.file.allow=always submodule add "$R/child" repos/child > "$R/submodule-add.log" 2>&1 || { cat "$R/submodule-add.log"; fail 'submodule fixture add'; }
+git submodule deinit -f repos/child > /dev/null 2>&1
+[[ -f .gitmodules ]] || fail 'submodule fixture .gitmodules missing'
+python3 -I - "$HOME/gojo/work/domain.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d['repositories']['submodules']=False; json.dump(d,open(p,'w'),indent=2)
+PY
+G sync --update-lock --no-plugins > "$R/inventory.log" 2>&1 || { cat "$R/inventory.log"; fail 'inventory-only sync'; }
+G doctor > "$R/inventory-doctor.log" 2>&1 && grep -q 'submodule reconciliation disabled (inventory-only superproject)' "$R/inventory-doctor.log" && ! grep -q 'FAIL' "$R/inventory-doctor.log" && ok 'doctor accepts uninitialized inventory-only submodules' || { cat "$R/inventory-doctor.log"; fail 'inventory-only doctor'; }
+python3 -I - "$HOME/gojo/work/domain.json" "$R/child" <<'PY'
+import json,sys
+p,repo=sys.argv[1:]; d=json.load(open(p)); d['repositories']['items']=[{'path':'repos/child','repo':repo,'ref':'main','submodules':False}]; json.dump(d,open(p,'w'),indent=2)
+PY
+G sync --update-lock --no-plugins > "$R/gitlink-clone.log" 2>&1 || { cat "$R/gitlink-clone.log"; fail 'empty gitlink clone'; }
+[[ -e $HOME/gojo/work/repos/child/.git ]] && G doctor > "$R/gitlink-doctor.log" 2>&1 && ok 'empty inventory gitlinks are cloned without submodule checkout' || { cat "$R/gitlink-clone.log" "$R/gitlink-doctor.log" 2>/dev/null; fail 'gitlink clone'; }
 echo "PASS: $pass gojo-new tests"

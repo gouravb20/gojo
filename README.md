@@ -114,8 +114,11 @@ gojo uses `~/.gojo/settings.json` `defaultProfile`, then the bundled default
 it (`profiles/<name>/`, `~/.gojo/profiles/<name>/`) or come from Git.
 `--no-plugins` and `--no-mcp` defer those reconcilers.
 
-Gojo clones missing declared repositories and synchronizes submodules
-recursively. It does **not** pull, reset, or clean existing repository clones.
+Gojo clones missing declared repositories. When `repositories.submodules` is
+true (the default), it also synchronizes submodules recursively. Set it to
+`false` for an inventory-only superproject: existing empty gitlink directories
+are cloned into independently, but no submodule checkout or update is run.
+Gojo does **not** pull, reset, or clean existing repository clones.
 
 ## `domain.json` versus `gojo.json`
 
@@ -159,6 +162,7 @@ migration has been performed beyond the `gojo.json` profile manifest.
     hooks/                 team-authored hooks
     plugins/               future local plugin sources
     mcp/                   optional workspace gateway and policy
+    claude/                optional complete shared Claude configuration
 
   docs/                    curated agent-related context
   wiki/                    documentation for humans and agents
@@ -189,9 +193,13 @@ access. Never put secrets in the manifest, local override, `.gojo/`, `docs/`, or
 `gojo sync` currently:
 
 - creates the layout and missing repository/wiki clones;
-- initializes and synchronizes submodules recursively;
-- materializes `.gojo/skills` and `.gojo/hooks` into `.claude`, backing up a
-  changed managed asset while preserving unrelated personal assets;
+- initializes and synchronizes submodules recursively only when
+  `repositories.submodules` is true;
+- materializes `.gojo/skills` and `.gojo/hooks` into their `.claude`
+  subdirectories. A local asset entry with `target: "claude"` instead
+  materializes every top-level item from its source into `.claude` (for example
+  `.gojo/claude/agents` and `.gojo/claude/settings.json`);
+- backs up a changed managed asset while preserving unrelated personal assets;
 - installs `skills` entries with `source: "apm"` through APM;
 - installs mandatory profile plugins when enabled by the profile;
 - reconciles MCP state when `mcp.enabled` is true.
@@ -229,7 +237,7 @@ fail closed. Credentials do not belong there.
 The first complete sync writes deterministic `domain.lock.json`, with no
 timestamp or machine-local source paths. It records:
 
-- declared repository and recursive submodule commits;
+- declared repository commits, plus recursive submodule commits when enabled;
 - context, skill, hook, and shared MCP-source hashes;
 - the selected profile's name, source kind, ref, commit, and asset hash;
 - profile and gojo CLI content hashes;
