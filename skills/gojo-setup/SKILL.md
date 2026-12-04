@@ -1,0 +1,62 @@
+---
+name: gojo-setup
+description: Set up a machine and a fresh gojo workspace from the home directory - install or upgrade the gojo CLI, create a named workspace (default ~/gojo), copy or select its environment, sync, configure and verify it. Use for "set up gojo", "new gojo workspace", "onboard this machine with gojo", "/gojo-setup", or when gojo doctor reports a broken setup. Never creates or uses a .claude-home directory.
+---
+
+# gojo setup
+
+Sets up gojo from scratch. Always start from the home directory: it carries no
+project settings, hooks or MCP config that could leak into the new workspace.
+
+## Rules
+
+- Work from `$HOME`. If the session started elsewhere, `cd ~` first and say so.
+- Never create, use or point anything at a `.claude-home` directory. Claude Code
+  keeps its state in `~/.claude` (or `CLAUDE_CONFIG_DIR`); workspace skills go to
+  `<workspace>/.claude/skills`. If `CLAUDE_CONFIG_DIR` points at a `.claude-home`,
+  stop and ask the user to unset it.
+- Never print credentials. They live in `~/.gojo.json` (0600) and are entered by
+  the user through `gojo add-mcp` or `gojo mcp import`.
+- Do not start the MCP gateway (`gojo mcp up`) unless the user asks.
+- Show the plan (name, path, environment) and get a yes before step 3.
+
+## Steps
+
+1. **CLI.** `command -v gojo && gojo --version`. If missing:
+   `brew install gouravb20/tap/gojo` (macOS/Linux) or clone
+   https://github.com/gouravb20/gojo and run `node gojo/gojo.mjs`.
+   If an older version is installed, `brew upgrade gojo`.
+2. **Check the machine.** `gojo settings show` (current default workspace and
+   environment), `gojo profile list` (available environments), and
+   `echo "${CLAUDE_CONFIG_DIR:-unset}"`.
+   If `GOJO_WORKSPACE` is exported in the shell profile, tell the user: it
+   overrides the workspace recorded by `gojo new`.
+3. **Create the workspace.** Ask for the name; default `gojo` (path `~/gojo`).
+   - With an existing environment directory to copy in:
+     `gojo new <name> --env-from <environment-dir>`
+   - With a named environment already known to gojo:
+     `gojo new <name> --profile <environment>`
+   - Otherwise: `gojo new <name>` (uses the bundled `base` environment).
+   `gojo new` refuses a non-empty target, records the workspace in
+   `~/.gojo/settings.json`, installs gojo's skills into the workspace and runs
+   the first sync. Add `--no-plugins` when the environment's mandatory plugins
+   cannot be installed yet.
+4. **Configure.** `cd ~/<name> && gojo configure -y`. Read the environment
+   checks it reports; fix or report each failing one.
+5. **Verify.** `gojo doctor` (every line `ok`, including "no .claude-home
+   shim"), `gojo mcps` (available / needed / configured counts) and
+   `gojo profile list` (the environment resolves as `workspace`).
+6. **MCPs (optional).** For each MCP the user needs: `gojo add-mcp <name>`;
+   the user enters credentials interactively.
+7. **Report.** Workspace path, environment, doctor result, MCP counts, and
+   anything skipped (plugins, gateway, credentials) with the command that
+   finishes it.
+
+## Recovery
+
+- `gojo new` says the directory is not empty: pick another name, or have the
+  user move the old directory aside. Never delete it yourself.
+- `gojo doctor` fails on `.claude-home`: remove the shim directory or symlink
+  after the user confirms nothing still uses it (`ps eww -ax | grep .claude-home`).
+- Wrong workspace is active: `gojo settings set workspace <path>`, and unset any
+  exported `GOJO_WORKSPACE`.

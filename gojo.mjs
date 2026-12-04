@@ -16,7 +16,7 @@ import readline from 'node:readline/promises';
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ENV_FILE = path.join(HERE, '.env');
 const EXAMPLE_FILE = path.join(HERE, '.env.example');
@@ -242,7 +242,9 @@ const stateDir = () => {
   fs.mkdirSync(d, { recursive: true });
   return d;
 };
-const workspaceDir = () => posixPath(cfg('GOJO_WORKSPACE', path.join(os.homedir(), 'gojo')));
+const DEFAULT_WORKSPACE_NAME = 'gojo';
+const workspaceDir = () => posixPath(cfg('GOJO_WORKSPACE', '') || readGojoSettings().workspace
+  || path.join(os.homedir(), DEFAULT_WORKSPACE_NAME));
 const orcaPidFile = () => path.join(stateDir(), 'orca-serve.pid');
 const orcaLogFile = () => path.join(stateDir(), 'orca-serve.log');
 
@@ -332,6 +334,119 @@ function setDefaultProfile(name) {
   writeJson(gojoSettingsFile(), settings, false);
 }
 
+function setDefaultWorkspace(dir) {
+  const settings = readGojoSettings();
+  settings.workspace = posixPath(dir);
+  fs.mkdirSync(gojoConfigHome(), { recursive: true });
+  writeJson(gojoSettingsFile(), settings, false);
+  note(`workspace=${settings.workspace} (${gojoSettingsFile()})`);
+  const override = process.env.GOJO_WORKSPACE || readEnv().GOJO_WORKSPACE;
+  if (override && path.resolve(override) !== path.resolve(dir)) {
+    warn(`GOJO_WORKSPACE=${override} (environment or ${ENV_FILE}) still takes precedence; unset it to use this workspace`);
+  }
+}
+
+// gojo never uses a per-workspace Claude config home: Claude Code keeps its
+// own state in ~/.claude (or CLAUDE_CONFIG_DIR), and workspace skills go to
+// <workspace>/.claude/skills. A `.claude-home` shim is a leftover of the old
+// container layout and is refused.
+function claudeHomeShimProblems(ws) {
+  const problems = [];
+  const dir = cfg('CLAUDE_CONFIG_DIR', '');
+  if (dir && path.basename(path.resolve(dir)) === '.claude-home') {
+    problems.push(`CLAUDE_CONFIG_DIR=${dir} points at a .claude-home shim; unset it (Claude Code defaults to ~/.claude)`);
+  }
+  if (ws && fs.existsSync(path.join(ws, '.claude-home'))) {
+    problems.push(`${path.join(ws, '.claude-home')} exists; remove it (gojo does not use .claude-home)`);
+  }
+  return problems;
+}
+function assertNoClaudeHomeShim(ws) {
+  const problems = claudeHomeShimProblems(ws);
+  if (problems.length) fail(problems.join('\n  '));
+}
+
+const bundledSkillsDir = () => path.join(HERE, 'skills');
+const bundledSkillNames = () => (fs.existsSync(bundledSkillsDir())
+  ? fs.readdirSync(bundledSkillsDir()).filter((n) => fs.existsSync(path.join(bundledSkillsDir(), n, 'SKILL.md')))
+  : []);
+
+function cmdSkills(opts) {
+  const sub = opts.positionals[0] || 'list';
+  const names = bundledSkillNames();
+  if (sub === 'list') {
+    say(`skills bundled with gojo ${VERSION} (${names.length})`);
+    for (const n of names) {
+      const installed = fs.existsSync(path.join(claudeSkillsDir(), n, 'SKILL.md'));
+      note(`${n.padEnd(24)} ${installed ? `installed in ${claudeSkillsDir()}` : 'not installed (gojo skills install)'}`);
+    }
+    return;
+  }
+  if (sub === 'install') {
+    assertNoClaudeHomeShim(null);
+    const wanted = opts.positionals.slice(1);
+    for (const n of wanted) if (!names.includes(n)) fail(`unknown bundled skill '${n}' (gojo skills list)`);
+    for (const n of (wanted.length ? wanted : names)) {
+      const dest = path.join(claudeSkillsDir(), n);
+      fs.rmSync(dest, { recursive: true, force: true });
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.cpSync(path.join(bundledSkillsDir(), n), dest, { recursive: true });
+      note(`installed skill ${n} -> ${dest}`);
+    }
+    return;
+  }
+  return fail('usage: gojo skills [list] | gojo skills install [name...]');
+}
+
+async function cmdNew(opts) {
+  const name = opts.positionals[0] || DEFAULT_WORKSPACE_NAME;
+  if (!/^[A-Za-z0-9._-]+$/.test(name) || name.startsWith('.')) fail('workspace name must be one simple path segment, e.g. gojo');
+  const ws = posixPath(opts.path ? path.resolve(opts.path) : path.join(os.homedir(), name));
+  if (fs.existsSync(ws) && fs.readdirSync(ws).filter((n) => n !== '.DS_Store').length) {
+    fail(`${ws} already exists and is not empty; choose another name or remove it first`);
+  }
+  assertNoClaudeHomeShim(ws);
+  say(`creating workspace ${name} at ${ws}`);
+  fs.mkdirSync(ws, { recursive: true });
+
+  // environment: copy one in (--env-from DIR) or use a named one
+  let profile = opts.profile || '';
+  if (opts.envFrom) {
+    const src = path.resolve(opts.envFrom);
+    if (!fs.existsSync(path.join(src, 'gojo.json'))) fail(`${src} is not an environment (no gojo.json)`);
+    profile ||= path.basename(src);
+    if (!/^[A-Za-z0-9._-]+$/.test(profile)) fail('environment name must be one simple path segment');
+    const dest = path.join(ws, '.gojo', 'profiles', profile);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.cpSync(src, dest, {
+      recursive: true,
+      filter: (f) => !/(^|\/)(\.DS_Store|out|__pycache__|logs)$/.test(f) && !/\/mcp\/\.env(\..*)?$/.test(f),
+    });
+    note(`copied environment ${profile} from ${src} (credentials stay in ${secretsFile()})`);
+  }
+  profile ||= cfg('GOJO_PROFILE', '') || readGojoSettings().defaultProfile || DEFAULT_PROFILE;
+
+  // gojo's bundled skills (gojo-setup, ...) become workspace skills
+  for (const n of bundledSkillNames()) {
+    const dest = path.join(ws, '.gojo', 'skills', n);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.cpSync(path.join(bundledSkillsDir(), n), dest, { recursive: true });
+  }
+
+  const scaffold = readJson(path.join(HERE, 'domain.example.json'), null);
+  if (!scaffold) fail('packaged domain.example.json is invalid');
+  scaffold.profile = profile;
+  writeJson(domainFile(ws), scaffold, false);
+  fs.copyFileSync(path.join(HERE, 'domain.schema.json'), path.join(ws, 'domain.schema.json'));
+  note(`created ${domainFile(ws)} with profile ${profile}`);
+  if (!namedProfile(ws, profile)) fail(`environment '${profile}' is not available (use --env-from DIR or gojo profile list)`);
+
+  setDefaultWorkspace(ws);
+  await syncDomain({ ...opts, workspacePath: ws });
+  say(`workspace ${name} ready: ${ws}`);
+  note('next: gojo configure, then gojo doctor');
+}
+
 async function askChoice(question, options, fallback) {
   if (!process.stdin.isTTY) return fallback;
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -394,6 +509,7 @@ async function configureProfile(ws, opts) {
 async function cmdSetup(opts) {
   if (inMsys) fail('Git Bash/MSYS is not supported; use WSL2 or PowerShell/cmd.');
   const ws = workspaceDir();
+  assertNoClaudeHomeShim(ws);
   const url = opts.gitSsh || cfg('AGENT_WORKSPACE_GIT_SSH');
   say(`workspace: ${ws}`);
 
@@ -548,7 +664,10 @@ function readGojoSettings() {
   try { settings = JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (e) { fail(`${file} is invalid JSON: ${e.message}`); }
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) fail(`${file} must contain a JSON object`);
-  for (const key of Object.keys(settings)) if (key !== 'defaultProfile') fail(`${file}: unsupported setting '${key}'`);
+  for (const key of Object.keys(settings)) if (!['defaultProfile', 'workspace'].includes(key)) fail(`${file}: unsupported setting '${key}'`);
+  if (settings.workspace !== undefined && (typeof settings.workspace !== 'string' || !path.isAbsolute(settings.workspace))) {
+    fail(`${file}: workspace must be an absolute path`);
+  }
   if (settings.defaultProfile !== undefined && !/^[A-Za-z0-9._-]+$/.test(settings.defaultProfile)) {
     fail(`${file}: defaultProfile must be a simple profile name`);
   }
@@ -1345,6 +1464,8 @@ function doctorDomain(opts = {}) {
   let failures = 0;
   const report = (ok, text) => { note(`${ok ? 'ok  ' : 'FAIL'} ${text}`); if (!ok) failures++; };
   say(`domain doctor: ${ws}`);
+  const shim = claudeHomeShimProblems(ws);
+  report(shim.length === 0, shim.length ? shim.join('; ') : 'no .claude-home shim (Claude config: ' + claudeConfigDir() + ')');
   const domain = loadDomain(ws);
   report(fs.existsSync(path.join(activeProfileDir(ws), 'gojo.json')), `profile ${activeProfileName(ws)} (${activeProfileInfo(ws).kind})`);
   const gitignore = fs.existsSync(path.join(ws, '.gitignore')) ? fs.readFileSync(path.join(ws, '.gitignore'), 'utf8').split(/\r?\n/) : [];
@@ -2252,8 +2373,8 @@ function cmdRun(opts) {
 }
 
 // ── mandatory plugins (APM) ─────────────────────────────────────────────────
-// APM deploys to the active Claude config home. In this setup the host and the
-// container share .claude-home/skills, so one install serves both.
+// APM deploys to the active Claude config home (CLAUDE_CONFIG_DIR, default
+// ~/.claude). gojo never uses a per-workspace .claude-home.
 const pluginConfig = () => {
   const file = profileAsset('plugins.json');
   return readJson(fs.existsSync(file) ? file : path.join(HERE, 'plugins.json'), { plugins: [] });
@@ -2516,6 +2637,13 @@ function cmdSettings(opts) {
     say(`settings: ${gojoSettingsFile()}`);
     note(`defaultProfile: ${settings.defaultProfile || '(not set)'}`);
     note('defaultProfile is used only when scaffolding a new domain');
+    note(`workspace: ${settings.workspace || '(not set)'}  (active: ${workspaceDir()})`);
+    return;
+  }
+  if (sub === 'set' && opts.positionals[1] === 'workspace') {
+    const dir = opts.positionals[2];
+    if (!dir) fail('usage: gojo settings set workspace <path>');
+    setDefaultWorkspace(path.resolve(dir));
     return;
   }
   if (sub === 'set' && opts.positionals[1] === 'defaultProfile') {
@@ -2525,7 +2653,7 @@ function cmdSettings(opts) {
     note(`defaultProfile=${name} (${gojoSettingsFile()})`);
     return;
   }
-  return fail('usage: gojo settings [show] | gojo settings set defaultProfile <name>');
+  return fail('usage: gojo settings [show] | gojo settings set defaultProfile <name> | gojo settings set workspace <path>');
 }
 
 function cmdPlugins(opts) {
@@ -2823,6 +2951,10 @@ function help() {
 Usage: gojo <command> [options]   (gojo --version prints the version)
 
 Domain workspace:
+  new [name] [--env-from DIR] [--profile NAME] [--path DIR] [--no-plugins] [--no-mcp]
+                     create a fresh workspace at ~/<name> (default ~/gojo), copy an
+                     environment in, install gojo's skills, record it as the
+                     default workspace and run the first sync
   init <workspace-repo> [--scaffold]
                      clone the domain and run the first sync
   sync [--no-plugins] [--no-mcp] [--update-lock|--frozen]
@@ -2856,8 +2988,11 @@ Agent capabilities (host processes only):
                      manage environments: workspace (.gojo/profiles/<name>,
                      several per workspace; create --in-domain), bundled,
                      home and Git-backed; use <name> switches the workspace
-  settings [show]|set defaultProfile <name>
-                     inspect or set new-domain defaults
+  settings [show]|set defaultProfile <name>|set workspace <path>
+                     inspect or set defaults (~/.gojo/settings.json)
+  skills [list]|install [name...]
+                     skills bundled with gojo (gojo-setup); install copies
+                     them into the Claude config home's skills directory
   plugins [status|sync]
                      install mandatory APM plugins into Claude
   env [--export]       list stored credential names (--export prints values)
@@ -2905,6 +3040,7 @@ async function main(argv) {
     else if (a === '--from') opts.from = rest[++i] || '';
     else if (a === '--path') opts.path = rest[++i] || '';
     else if (a === '--in-domain') opts.inDomain = true;
+    else if (a === '--env-from') opts.envFrom = rest[++i] || '';
     else if (a === '--profile') opts.profile = rest[++i] || '';
     else if (a === '--name') opts.name = rest[++i] || '';
     else if (a === '--set') (opts.set ||= []).push(rest[++i] || '');
@@ -2938,6 +3074,8 @@ async function main(argv) {
     }
     case 'herdr': return installHerdr();
     case 'init': return initDomain(opts);
+    case 'new': return cmdNew(opts);
+    case 'skills': return cmdSkills(opts);
     case undefined: help(); return;
     default: fail(`unknown command: ${cmd} (see gojo --help)`);
   }

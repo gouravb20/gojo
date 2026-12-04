@@ -37,6 +37,30 @@ gojo.cmd --help               # native Windows shim
 supported variables. Credentials live outside this folder and outside the
 workspace in a mode-0600 store (default `~/.gojo.json`).
 
+## Fresh workspace (start from your home directory)
+
+```bash
+cd ~
+gojo new                                   # creates ~/gojo (the default name)
+gojo new work --env-from <environment-dir> # ~/work with that environment copied in
+cd ~/gojo && gojo configure -y && gojo doctor
+```
+
+`gojo new [name]` refuses a non-empty target, scaffolds `domain.json`, copies the
+environment (`--env-from DIR`, never its `mcp/.env` credentials) or selects one
+(`--profile NAME`), installs gojo's bundled skills into the workspace, records
+it as the default workspace in `~/.gojo/settings.json` (`workspace`) and runs the
+first sync. Workspace resolution: `GOJO_WORKSPACE` (environment or `.env`), then
+`settings.json` `workspace`, then `~/gojo`.
+
+gojo ships the **`gojo-setup`** skill, which walks an agent through this whole
+flow from `$HOME`. `gojo skills install` puts it in the Claude config home
+(`~/.claude/skills`); `gojo new` puts it in the workspace (`.claude/skills`).
+
+gojo never uses a per-workspace Claude config home. `gojo configure` and
+`gojo skills install` refuse, and `gojo doctor` fails, when `CLAUDE_CONFIG_DIR`
+points at a `.claude-home` or the workspace contains one.
+
 ## Domain quick start
 
 ```bash
