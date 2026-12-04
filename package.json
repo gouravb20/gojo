@@ -1,0 +1,51 @@
+{
+  "name": "@gouravb20/gojo",
+  "version": "0.2.1",
+  "description": "Declarative agent-workspace CLI with a local MCP gateway",
+  "type": "module",
+  "bin": {
+    "gojo": "gojo.mjs"
+  },
+  "files": [
+    "gojo.mjs",
+    "mcp/engine.py",
+    "profiles/",
+    "skills/",
+    "domain.example.json",
+    "domain.schema.json",
+    "domain.lock.schema.json",
+    ".env.example",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "os": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "keywords": [
+    "cli",
+    "agent",
+    "workspace",
+    "mcp",
+    "mcpb",
+    "claude-code"
+  ],
+  "license": "MIT",
+  "author": "Gourav Bansal",
+  "homepage": "https://github.com/gouravb20/gojo#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gouravb20/gojo.git"
+  },
+  "bugs": {
+    "url": "https://github.com/gouravb20/gojo/issues"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  }
+}

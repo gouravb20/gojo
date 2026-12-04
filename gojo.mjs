@@ -16,7 +16,7 @@ import readline from 'node:readline/promises';
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
 
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ENV_FILE = path.join(HERE, '.env');
 const EXAMPLE_FILE = path.join(HERE, '.env.example');

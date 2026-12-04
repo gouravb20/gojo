@@ -15,6 +15,14 @@ Homebrew (macOS or Linux):
 
     brew install gouravb20/tap/gojo
 
+npm or pnpm (Node 18+; the MCP gateway also needs Python 3):
+
+    npm install -g @gouravb20/gojo
+    pnpm add -g @gouravb20/gojo
+
+Install it one way only: npm's and Homebrew's global `bin/gojo` can be the
+same path, and a pnpm global bin directory usually precedes Homebrew on PATH.
+
 or clone the repo and run it in place (Node 18+; Python 3 for the gateway):
 
     git clone https://github.com/gouravb20/gojo
