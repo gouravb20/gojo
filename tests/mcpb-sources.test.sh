@@ -67,6 +67,19 @@ printf 'corrupt' >> "$CACHE/beta-1.0.0-${B1:0:8}.mcpb"
 if G mcp bundle list > "$R/corrupt.log" 2>&1; then fail 'corrupt cached bundle accepted'; fi
 grep -q 'catalog pins' "$R/corrupt.log" && ok 'cached bundle SHA-256 mismatch is rejected' || { cat "$R/corrupt.log"; fail 'sha validation'; }
 G mcp bundle sync >/dev/null 2>&1
+# A source path can name one exact bundle file; non-bundle files are refused.
+python3 -I - "$PROF/gojo.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d['bundleSources'][0]['path']='packages/nested/alpha.mcpb'; json.dump(d,open(p,'w'))
+PY
+G mcp bundle sync > "$R/file.log" 2>&1 && grep -q 'repo-one' "$R/file.log" && ok 'source path can point at one exact .mcpb file' || { cat "$R/file.log"; fail 'single-file source'; }
+printf 'not a bundle' > "$R1/README.txt"; commit "$R1" readme
+python3 -I - "$PROF/gojo.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d['bundleSources'][0]['path']='README.txt'; json.dump(d,open(p,'w'))
+PY
+if G mcp bundle sync > "$R/notbundle.log" 2>&1; then fail 'non-bundle file accepted'; fi
+grep -q 'is not a .mcpb file' "$R/notbundle.log" && ok 'single-file source must be a .mcpb' || { cat "$R/notbundle.log"; fail 'non-bundle validation'; }
 # A missing source path fails rather than silently installing zero bundles.
 python3 -I - "$PROF/gojo.json" <<'PY'
 import json,sys

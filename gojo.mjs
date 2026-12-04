@@ -18,10 +18,11 @@ import { inspectBranches, selectWorkspaceBranch } from './src/branches.mjs';
 import { loadWorktreePolicy, taskDirectoryName } from './src/worktrees/policy.mjs';
 import { createLifecycleWorktree, ensureActiveContext } from './src/worktrees/lifecycle.mjs';
 import { bundleSourceProblems, declaredBundleSources, bundleCacheRoot, syncBundleSources, bundleSearchPath } from './src/mcpb-sources.mjs';
+import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, validateWorkspaceRegistry, workspaceEntries } from './src/workspaces.mjs';
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
 
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ENV_FILE = path.join(HERE, '.env');
 const EXAMPLE_FILE = path.join(HERE, '.env.example');
@@ -248,8 +249,16 @@ const stateDir = () => {
   return d;
 };
 const DEFAULT_WORKSPACE_NAME = 'gojo';
-const workspaceDir = () => posixPath(cfg('GOJO_WORKSPACE', '') || readGojoSettings().workspace
-  || path.join(os.homedir(), DEFAULT_WORKSPACE_NAME));
+const workspaceHome = () => posixPath(cfg('GOJO_WORKSPACE_HOME', path.join(os.homedir(), DEFAULT_WORKSPACE_NAME)));
+const defaultWorkspaceDir = () => {
+  const home = workspaceHome();
+  const nested = path.join(home, DEFAULT_WORKSPACE_NAME);
+  // Keep pre-registry installations at ~/gojo working until they are moved or
+  // explicitly registered at another path. New installations use ~/gojo/gojo.
+  if (fs.existsSync(path.join(home, 'domain.json')) && !fs.existsSync(path.join(nested, 'domain.json'))) return home;
+  return nested;
+};
+const workspaceDir = () => posixPath(cfg('GOJO_WORKSPACE', '') || readGojoSettings().workspace || defaultWorkspaceDir());
 const orcaPidFile = () => path.join(stateDir(), 'orca-serve.pid');
 const orcaLogFile = () => path.join(stateDir(), 'orca-serve.log');
 
@@ -339,16 +348,33 @@ function setDefaultProfile(name) {
   writeJson(gojoSettingsFile(), settings, false);
 }
 
-function setDefaultWorkspace(dir) {
-  const settings = readGojoSettings();
-  settings.workspace = posixPath(dir);
+function writeGojoSettings(settings) {
   fs.mkdirSync(gojoConfigHome(), { recursive: true });
   writeJson(gojoSettingsFile(), settings, false);
-  note(`workspace=${settings.workspace} (${gojoSettingsFile()})`);
+}
+
+function warnWorkspaceOverride(dir) {
   const override = process.env.GOJO_WORKSPACE || readEnv().GOJO_WORKSPACE;
   if (override && path.resolve(override) !== path.resolve(dir)) {
     warn(`GOJO_WORKSPACE=${override} (environment or ${ENV_FILE}) still takes precedence; unset it to use this workspace`);
   }
+}
+
+function rememberWorkspace(dir, { name, teamName, activate = true } = {}) {
+  try {
+    const domain = rawDomain(dir);
+    const settings = registerWorkspace(readGojoSettings(), {
+      name, directory: posixPath(dir), teamName: teamName || domain?.teamName,
+    }, { activate });
+    writeGojoSettings(settings);
+    return settings;
+  } catch (e) { fail(e.message); }
+}
+
+function setDefaultWorkspace(dir, options = {}) {
+  const settings = rememberWorkspace(dir, options);
+  note(`workspace=${settings.workspace} (${gojoSettingsFile()})`);
+  warnWorkspaceOverride(dir);
 }
 
 // gojo never uses a per-workspace Claude config home: Claude Code keeps its
@@ -444,7 +470,7 @@ async function cmdNew(opts) {
   }
   const name = opts.positionals[0] || DEFAULT_WORKSPACE_NAME;
   if (!/^[A-Za-z0-9._-]+$/.test(name) || name.startsWith('.')) fail('workspace name must be one simple path segment, e.g. gojo');
-  const ws = posixPath(opts.path ? path.resolve(opts.path) : path.join(os.homedir(), name));
+  const ws = posixPath(opts.path ? path.resolve(opts.path) : path.join(workspaceHome(), name));
   if (fs.existsSync(ws) && fs.readdirSync(ws).filter((n) => n !== '.DS_Store').length) {
     fail(`${ws} already exists and is not empty; choose another name or remove it first`);
   }
@@ -488,7 +514,7 @@ async function cmdNew(opts) {
   note(`created ${domainFile(ws)} with profile ${profile}`);
   if (!namedProfile(ws, profile)) fail(`environment '${profile}' is not available (use --env-from DIR or gojo profile list)`);
 
-  setDefaultWorkspace(ws);
+  setDefaultWorkspace(ws, { name, teamName: scaffold.teamName });
   await syncDomain({ ...opts, workspacePath: ws });
   syncDeclaredBundleSources(ws);
   if (opts.team) {
@@ -727,7 +753,9 @@ function readGojoSettings() {
   try { settings = JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (e) { fail(`${file} is invalid JSON: ${e.message}`); }
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) fail(`${file} must contain a JSON object`);
-  for (const key of Object.keys(settings)) if (!['defaultProfile', 'workspace'].includes(key)) fail(`${file}: unsupported setting '${key}'`);
+  for (const key of Object.keys(settings)) if (!['defaultProfile', 'workspace', 'workspaces'].includes(key)) fail(`${file}: unsupported setting '${key}'`);
+  try { validateWorkspaceRegistry(settings.workspaces); }
+  catch (e) { fail(`${file}: ${e.message}`); }
   if (settings.workspace !== undefined && (typeof settings.workspace !== 'string' || !path.isAbsolute(settings.workspace))) {
     fail(`${file}: workspace must be an absolute path`);
   }
@@ -1550,6 +1578,7 @@ async function initDomain(opts) {
     note(`branches: common ${state.commonBranch}, user ${state.userBranch}; now on ${state.target}`);
   }
   await syncDomain(opts);
+  rememberWorkspace(ws, { activate: false });
 }
 
 function doctorDomain(opts = {}) {
@@ -2740,6 +2769,68 @@ function cmdProfile(opts) {
   return fail(`unknown profile subcommand: ${sub} (list|create|validate|use)`);
 }
 
+function cmdWorkspaces(opts) {
+  const sub = opts.positionals[0] || 'list';
+  const settings = readGojoSettings();
+  if (sub === 'list') {
+    const entries = workspaceEntries(settings);
+    say(`workspaces (${entries.length})`);
+    const active = workspaceDir();
+    for (const entry of entries) {
+      const domain = rawDomain(entry.path);
+      const marker = path.resolve(active) === path.resolve(entry.path) ? '*' : ' ';
+      const team = domain?.teamName || entry.teamName || '-';
+      const missing = domain ? '' : '  (missing domain.json)';
+      const current = settings.workspace && path.resolve(settings.workspace) === path.resolve(entry.path) ? '  [default]' : '';
+      note(`${marker} ${entry.name.padEnd(20)} ${team.padEnd(20)} ${entry.path}${current}${missing}`);
+    }
+    if (!entries.length) note('none registered; gojo new [name] creates and registers one');
+    note(`registry: ${gojoSettingsFile()}`);
+    const override = process.env.GOJO_WORKSPACE || readEnv().GOJO_WORKSPACE;
+    if (override) note(`override: GOJO_WORKSPACE=${override}`);
+    return;
+  }
+  try {
+    if (sub === 'use' || sub === 'switch') {
+      const selector = opts.positionals[1];
+      if (!selector) fail('usage: gojo workspaces use <name|path>');
+      const entry = findWorkspace(settings, selector);
+      if (!entry) fail(`unknown workspace '${selector}'; run gojo workspaces list`);
+      if (!rawDomain(entry.path)) fail(`${entry.path} has no domain.json; register another path or restore the workspace`);
+      const next = activateWorkspace(settings, selector);
+      writeGojoSettings(next);
+      say(`active workspace: ${entry.name}`);
+      note(`team: ${rawDomain(entry.path)?.teamName || '(not set)'}`);
+      note(`path: ${entry.path}`);
+      warnWorkspaceOverride(entry.path);
+      return;
+    }
+    if (sub === 'add' || sub === 'register') {
+      const name = opts.positionals[1];
+      const dir = opts.positionals[2];
+      if (!name || !dir) fail('usage: gojo workspaces add <name> <path>');
+      const resolved = path.resolve(dir);
+      const domain = rawDomain(resolved);
+      if (!domain) fail(`${resolved} has no domain.json; only existing workspaces can be registered`);
+      const next = registerWorkspace(settings, { name, directory: resolved, teamName: domain.teamName }, { activate: false });
+      writeGojoSettings(next);
+      note(`registered ${name}: ${resolved} (files unchanged)`);
+      note(`switch with: gojo workspaces use ${name}`);
+      return;
+    }
+    if (sub === 'remove' || sub === 'forget') {
+      const selector = opts.positionals[1];
+      if (!selector) fail('usage: gojo workspaces remove <name|path>');
+      const entry = findWorkspace(settings, selector);
+      const next = removeWorkspace(settings, selector);
+      writeGojoSettings(next);
+      note(`forgot ${entry.name}: ${entry.path} (files were not deleted)`);
+      return;
+    }
+    fail('usage: gojo workspaces [list] | use <name|path> | add <name> <path> | remove <name|path>');
+  } catch (e) { fail(e.message); }
+}
+
 function cmdSettings(opts) {
   const sub = opts.positionals[0] || 'show';
   if (sub === 'show') {
@@ -2748,12 +2839,13 @@ function cmdSettings(opts) {
     note(`defaultProfile: ${settings.defaultProfile || '(not set)'}`);
     note('defaultProfile is used only when scaffolding a new domain');
     note(`workspace: ${settings.workspace || '(not set)'}  (active: ${workspaceDir()})`);
+    note(`workspaces: ${workspaceEntries(settings).length} registered (gojo workspaces list)`);
     return;
   }
   if (sub === 'set' && opts.positionals[1] === 'workspace') {
     const dir = opts.positionals[2];
     if (!dir) fail('usage: gojo settings set workspace <path>');
-    setDefaultWorkspace(path.resolve(dir));
+    setDefaultWorkspace(path.resolve(dir), { name: path.basename(path.resolve(dir)) });
     return;
   }
   if (sub === 'set' && opts.positionals[1] === 'defaultProfile') {
@@ -3062,11 +3154,18 @@ Usage: gojo <command> [options]   (gojo --version prints the version)
 
 Domain workspace:
   new [name] [--team NAME] [--env-from DIR] [--profile NAME] [--path DIR] [--no-plugins] [--no-mcp]
-                     create a fresh workspace at ~/<name> (default ~/gojo), copy an
+                     create ~/gojo/<name> (default ~/gojo/gojo), copy an
                      environment in, install gojo's skills, record it as the
                      default workspace and run the first sync
   init <workspace-repo> [--scaffold] [--team NAME]
                      clone the domain and run the first sync
+  workspaces [list]    list registered workspaces, teams, and the active one
+  workspaces use <name|path>
+                     switch the default workspace (alias: workspace use)
+  workspaces add <name> <path>
+                     register an existing workspace without switching
+  workspaces remove <name|path>
+                     forget an inactive workspace; never deletes its files
   identity             show detected username and OS, plus branch names
   branch [--team NAME]|--common
                      create/switch to <username>/<mac|linux|windows>,
@@ -3122,7 +3221,7 @@ Optional legacy host components:
   orca install|start|stop|status
   herdr              install herdr (Homebrew on macOS)
 
-Environment (also readable from .env): GOJO_PROFILE, GOJO_WORKSPACE,
+Environment (also readable from .env): GOJO_PROFILE, GOJO_WORKSPACE, GOJO_WORKSPACE_HOME,
 GOJO_CONFIG_HOME, GOJO_STATE_DIR, GOJO_SECRETS_FILE, GOJO_MCP_GATEWAY,
 GOJO_MCP_PACKAGES, CLAUDE_CONFIG_DIR.
 `);
@@ -3183,6 +3282,8 @@ async function main(argv) {
     case 'mcp': return cmdMcp(opts);
     case 'profile': return cmdProfile(opts);
     case 'settings': return cmdSettings(opts);
+    case 'workspace':
+    case 'workspaces': return cmdWorkspaces(opts);
     case 'plugins': return cmdPlugins(opts);
     case 'env': return cmdEnv(opts);
     case 'run': return cmdRun(opts);

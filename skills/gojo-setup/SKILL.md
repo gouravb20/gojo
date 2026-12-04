@@ -1,6 +1,6 @@
 ---
 name: gojo-setup
-description: Set up a machine and a fresh gojo workspace from the home directory - install or upgrade the gojo CLI, create a named workspace (default ~/gojo), copy or select its environment, sync, configure and verify it. Use for "set up gojo", "new gojo workspace", "onboard this machine with gojo", "/gojo-setup", or when gojo doctor reports a broken setup. Never creates or uses a .claude-home directory.
+description: Set up a machine and a fresh gojo workspace from the home directory - install or upgrade the gojo CLI, create a named workspace (default ~/gojo/gojo), copy or select its environment, sync, configure and verify it. Use for "set up gojo", "new gojo workspace", "onboard this machine with gojo", "/gojo-setup", or when gojo doctor reports a broken setup. Never creates or uses a .claude-home directory.
 ---
 
 # gojo setup
@@ -33,7 +33,7 @@ project settings, hooks or MCP config that could leak into the new workspace.
    overrides the workspace recorded by `gojo new`.
 3. **Create the workspace.** Ask for the **team name first**. It becomes the
    shared `<teamName>` branch; the user's branch is `<username>/<os>`. Then ask
-   for the workspace name; default `gojo` (path `~/gojo`). Pass the team
+   for the workspace name; default `gojo` (path `~/gojo/gojo`). Pass the team
    explicitly with `--team <teamName>` in every example/non-interactive run.
    - With an existing environment directory to copy in:
      `gojo new <name> --team <teamName> --env-from <environment-dir>`
@@ -44,7 +44,7 @@ project settings, hooks or MCP config that could leak into the new workspace.
    `~/.gojo/settings.json`, installs gojo's skills into the workspace and runs
    the first sync. Add `--no-plugins` when the environment's mandatory plugins
    cannot be installed yet.
-4. **Configure.** `cd ~/<name> && gojo configure -y`. Read the environment
+4. **Configure.** `cd ~/gojo/<name> && gojo configure -y`. Read the environment
    checks it reports; fix or report each failing one.
 5. **Verify.** `gojo doctor` (every line `ok`, including "no .claude-home
    shim"), `gojo mcps` (available / needed / configured counts) and

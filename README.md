@@ -49,17 +49,37 @@ workspace in a mode-0600 store (default `~/.gojo.json`).
 
 ```bash
 cd ~
-gojo new                                   # creates ~/gojo (the default name)
-gojo new work --env-from <environment-dir> # ~/work with that environment copied in
-cd ~/gojo && gojo configure -y && gojo doctor
+gojo new                                   # creates ~/gojo/gojo (the default name)
+gojo new work --env-from <environment-dir> # ~/gojo/work with that environment copied in
+cd ~/gojo/gojo && gojo configure -y && gojo doctor
 ```
 
 `gojo new [name]` refuses a non-empty target, scaffolds `domain.json`, copies the
 environment (`--env-from DIR`, never its `mcp/.env` credentials) or selects one
 (`--profile NAME`), installs gojo's bundled skills into the workspace, records
-it as the default workspace in `~/.gojo/settings.json` (`workspace`) and runs the
-first sync. Workspace resolution: `GOJO_WORKSPACE` (environment or `.env`), then
-`settings.json` `workspace`, then `~/gojo`.
+it in the named workspace registry in `~/.gojo/settings.json`, makes it the
+default (`workspace`), and runs the first sync. Workspace resolution:
+`GOJO_WORKSPACE` (environment or `.env`), then `settings.json` `workspace`, then
+`~/gojo/gojo`. Set `GOJO_WORKSPACE_HOME` to use a different parent directory.
+Existing installations whose settings still point at `~/gojo` remain valid.
+
+Multiple workspaces coexist in the same registry. Each has a unique local name,
+an absolute path, and optional team metadata read from its `domain.json`:
+
+```bash
+gojo workspaces                    # list all; * marks the effective workspace
+gojo workspaces use work           # switch by registered name
+gojo workspace use ~/gojo/gojo    # singular alias; paths work too
+gojo workspaces add client ~/client-workspace
+gojo workspaces remove client      # forget only; never deletes files
+```
+
+`gojo new` and `gojo settings set workspace` register automatically. `add`
+requires an existing `domain.json` and does not switch. The active workspace must
+be switched away from before it can be forgotten. Older settings containing only
+`workspace` are shown as a registry entry and migrated on the next registry
+write. `GOJO_WORKSPACE` remains an explicit override, so switching the default
+cannot override it.
 
 gojo ships the **`gojo-setup`** skill, which walks an agent through this whole
 flow from `$HOME`. `gojo skills install` puts it in the Claude config home
@@ -386,8 +406,9 @@ way to prepare a machine and workspace around the profile:
                "missing": "install vpnctl", "failing": "run vpnctl up"}]}
   ```
 
-`settings.json` accepts `defaultProfile` (new-domain default) and `workspace`
-(default workspace path). An existing `domain.json` always wins for its workspace. The separate `~/.gojo.json`
+`settings.json` accepts `defaultProfile` (new-domain default), `workspace`
+(default workspace path), and `workspaces` (the named workspace registry). An
+existing `domain.json` always wins for its workspace. The separate `~/.gojo.json`
 credential store is unchanged.
 
 ## Host MCP management
@@ -500,6 +521,10 @@ or in a workspace's `domain.json` under `mcp`:
   }
 }
 ```
+
+`path` is either a directory (scanned recursively for `.mcpb` files) or one
+exact bundle file such as `bundles/atlassian-0.24.8-33751bc6.mcpb`. Declare
+several sources to combine a public collection with a private one.
 
 Run `gojo mcp bundle sync`; `gojo new` and `gojo configure` also synchronize
  declared sources. The repository is cloned/fetched in gojo's state dir, its

@@ -95,7 +95,13 @@ function materializeSource(source, stateDir) {
       else if (entry.isFile() && entry.name.endsWith('.mcpb')) files.push(full);
     }
   };
-  walk(root);
+  const stat = fs.lstatSync(root);
+  if (stat.isSymbolicLink()) fail(`bundle source path ${source.path} is a symlink`);
+  if (stat.isFile()) {
+    // A source can name one exact bundle instead of a directory to scan.
+    if (!root.endsWith('.mcpb')) fail(`bundle source path ${source.path} is not a .mcpb file`);
+    files.push(root);
+  } else walk(root);
   return { checkout, commit, files: files.sort() };
 }
 

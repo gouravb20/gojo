@@ -37,7 +37,7 @@ console.log('identity matrix ok');
 JSEOF
 [[ $? -eq 0 ]] && ok 'username normalization and mac/linux/windows branch matrix' || fail 'identity matrix'
 G new teamws --team enterprise --no-plugins > "$R/new.log" 2>&1 || { tail -5 "$R/new.log"; fail 'gojo new --team failed'; }
-cd "$HOME/teamws"
+cd "$HOME/gojo/teamws"
 [[ "$(git symbolic-ref --short HEAD)" == "$CURRENT_USER/$OS_NAME" ]] && ok 'new workspace selects <user>/<os> before first commit' || fail 'new branch HEAD'
 grep -q '"teamName": "enterprise"' domain.json && ok 'teamName recorded in domain.json' || fail 'teamName missing'
 G branch --common > "$R/common.log" 2>&1 && [[ "$(git symbolic-ref --short HEAD)" == enterprise ]] && ok 'switch to unborn common branch without committing' || { cat "$R/common.log"; fail 'common switch'; }
@@ -48,7 +48,7 @@ G branch > /dev/null 2>&1 && [[ "$(git branch --show-current)" == "$CURRENT_USER
 # Existing repository with only main: create common at the same commit, then user.
 mkdir "$HOME/existing" && cd "$HOME/existing" && git init -q -b main .
 export GOJO_WORKSPACE="$HOME/existing"
-cp "$HOME/teamws/domain.json" . && python3 -I -c "import json; p='domain.json'; d=json.load(open(p)); d.pop('teamName',None); json.dump(d,open(p,'w'))"
+cp "$HOME/gojo/teamws/domain.json" . && python3 -I -c "import json; p='domain.json'; d=json.load(open(p)); d.pop('teamName',None); json.dump(d,open(p,'w'))"
 git add domain.json && git -c user.name=Test -c user.email=test@example.invalid commit -qm initial
 BASE=$(git rev-parse HEAD)
 G branch --team enterprise > "$R/existing.log" 2>&1 || { cat "$R/existing.log"; fail 'existing repo branch setup'; }
