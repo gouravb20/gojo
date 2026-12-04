@@ -7,10 +7,8 @@
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline/promises';
 import { workspaceIdentity, currentUsername, normalizeUsername, platformName } from './src/identity.mjs';
@@ -22,11 +20,10 @@ import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, v
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
 
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ENV_FILE = path.join(HERE, '.env');
 const EXAMPLE_FILE = path.join(HERE, '.env.example');
-const HOST_CREDS_FILE = 'docker-compose.host-creds.yml';
 
 const say = (m) => process.stdout.write(`==> ${m}\n`);
 const note = (m) => process.stdout.write(`  ${m}\n`);
@@ -42,9 +39,6 @@ const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
 // ── platform ────────────────────────────────────────────────────────────────
 const winNative = process.platform === 'win32';
 const inMsys = Boolean(process.env.MSYSTEM); // Git Bash / MSYS sets this
-const inWsl = (() => {
-  try { return /microsoft/i.test(fs.readFileSync('/proc/version', 'utf8')); } catch { return false; }
-})();
 
 // ── .env ────────────────────────────────────────────────────────────────────
 function readEnv() {
@@ -71,178 +65,33 @@ function cfg(key, def = '') {
 
 /** Set KEY in .env (creates it from .env.example). LF endings, no BOM. */
 function setEnvKey(key, value) {
-  let text = fs.existsSync(ENV_FILE)
-    ? fs.readFileSync(ENV_FILE, 'utf8')
-    : (fs.existsSync(EXAMPLE_FILE) ? fs.readFileSync(EXAMPLE_FILE, 'utf8') : '');
-  const line = `${key}=${value}`;
-  const re = new RegExp(`^${key}=.*$`, 'm');
-  if (re.test(text)) text = text.replace(re, line);
-  else {
-    if (text && !text.endsWith('\n')) text += '\n';
-    text += `${line}\n`;
-  }
-  fs.writeFileSync(ENV_FILE, text, 'utf8');
+  if (!ENV_NAME_RE.test(key) || /[\r\n\0]/.test(String(value))) fail(`refusing to write ${key} to ${ENV_FILE}: invalid name or multi-line value`);
+  withFileLock(ENV_FILE, () => {
+    let text = fs.existsSync(ENV_FILE)
+      ? fs.readFileSync(ENV_FILE, 'utf8')
+      : (fs.existsSync(EXAMPLE_FILE) ? fs.readFileSync(EXAMPLE_FILE, 'utf8') : '');
+    const line = `${key}=${value}`;
+    const re = new RegExp(`^${key}=.*$`, 'm');
+    if (re.test(text)) text = text.replace(re, line);
+    else {
+      if (text && !text.endsWith('\n')) text += '\n';
+      text += `${line}\n`;
+    }
+    writeFileAtomic(ENV_FILE, text);
+  });
 }
 
 /** Compose accepts forward slashes on Windows and avoids backslash escaping. */
 const posixPath = (p) => String(p).replace(/\\/g, '/');
 
-// ── docker ──────────────────────────────────────────────────────────────────
 function hasCmd(cmd, args = ['--version']) {
   return !spawnSync(cmd, args, { stdio: 'ignore' }).error;
 }
 
-function childEnv() {
-  const e = { ...process.env };
-  delete e.DOCKER_HOST; // stale values must not override --context
-  delete e.DOCKER_CONTEXT;
-  return e;
-}
-
-function docker(args, opts = {}) {
-  return spawnSync('docker', args, { cwd: HERE, env: childEnv(), encoding: 'utf8', ...opts });
-}
-
-function dockerRun(args) { // inherit stdio; returns exit code
-  const r = spawnSync('docker', args, { cwd: HERE, env: childEnv(), stdio: 'inherit' });
-  return r.status === null ? 1 : r.status;
-}
-
-function detectContext() {
-  const explicit = cfg('GOJO_DOCKER_CONTEXT');
-  if (explicit) return explicit;
-  if (docker(['context', 'inspect', 'colima'], { stdio: 'ignore' }).status === 0) return 'colima';
-  const cur = docker(['context', 'show'], { encoding: 'utf8' }).stdout || '';
-  return cur.trim() || 'default';
-}
-
-const compose = (ctx, args, opts = {}) => docker(['--context', ctx, 'compose', ...args], opts);
-
-function ensureEngine(ctx) {
-  if (ctx === 'colima' && hasCmd('colima', ['status'])) {
-    if (spawnSync('colima', ['status'], { stdio: 'ignore' }).status !== 0) {
-      say('starting colima VM…');
-      if (spawnSync('colima', ['start'], { stdio: 'inherit' }).status !== 0) fail('colima start failed');
-    }
-  }
-  for (let i = 0; i < 120; i++) {
-    if (docker(['--context', ctx, 'info'], { stdio: 'ignore' }).status === 0) return;
-    sleep(1000);
-  }
-  fail(`docker engine not reachable on context '${ctx}'${ctx === 'colima' ? " — run 'colima start'" : ''}`);
-}
-
-function requireDocker() {
-  if (inMsys) fail('Git Bash/MSYS is not supported. On Windows use WSL2 (run this inside it) or PowerShell/cmd.');
-  if (!hasCmd('docker')) fail('docker CLI not found (macOS: brew install docker colima docker-compose; Windows: Docker Desktop)');
-}
-
-const containerName = () => cfg('GOJO_CONTAINER', 'gojo');
-const containerUser = () => cfg('GOJO_USER', 'gojo');
-const homeDir = () => posixPath(cfg('GOJO_HOME', path.join(os.homedir(), 'gojo')));
-const hostCredsOn = () => /host-creds/.test(cfg('COMPOSE_FILE'));
-
-function ensureVolumes(ctx) {
-  for (const v of ['gojo-orca', 'gojo-herdr']) {
-    if (docker(['--context', ctx, 'volume', 'inspect', v], { stdio: 'ignore' }).status === 0) {
-      note(`volume ${v}: exists`);
-    } else {
-      docker(['--context', ctx, 'volume', 'create', v], { stdio: 'ignore' });
-      note(`volume ${v}: created`);
-    }
-  }
-}
-
-function waitForExec(ctx, name, user, tries = 30) {
-  for (let i = 0; i < tries; i++) {
-    if (docker(['--context', ctx, 'exec', '--user', user, name, 'true'], { stdio: 'ignore' }).status === 0) return true;
-    sleep(1000);
-  }
-  return false;
-}
-
 function tryChmod(p, mode) { try { fs.chmodSync(p, mode); } catch { /* not supported (Windows) */ } }
 
-// ── Orca .deb (git-ignored: fetched, never committed) ────────────────────────
-function dockerfileArg(name, def = '') {
-  const m = new RegExp(`^ARG ${name}=(.*)$`, 'm').exec(fs.readFileSync(path.join(HERE, 'Dockerfile'), 'utf8'));
-  return m ? m[1].trim() : def;
-}
-const hostArch = () => ({ arm64: 'arm64', x64: 'amd64' }[process.arch] ||
-  fail(`unsupported host architecture '${process.arch}' (build supports arm64/amd64)`));
-const orcaVersion = () => cfg('ORCA_VERSION', dockerfileArg('ORCA_VERSION', '1.4.284'));
-const orcaSha = (arch) => cfg(`ORCA_DEB_SHA256_${arch.toUpperCase()}`, dockerfileArg(`ORCA_DEB_SHA256_${arch.toUpperCase()}`));
-const orcaDebFile = (arch) => path.join(HERE, `orca-ide_${orcaVersion()}_${arch}.deb`);
-
-function sha256File(file) {
-  return new Promise((resolve, reject) => {
-    const h = crypto.createHash('sha256');
-    fs.createReadStream(file).on('data', (d) => h.update(d)).on('error', reject).on('end', () => resolve(h.digest('hex')));
-  });
-}
-
-// Extra CA bundle for TLS-intercepting networks: GOJO_EXTRA_CA=/path/to/root.pem
-function caCerts() {
-  const pem = cfg('GOJO_EXTRA_CA', '');
-  if (!pem || !fs.existsSync(pem)) return undefined;
-  return [...tls.rootCertificates, fs.readFileSync(pem, 'utf8')];
-}
-
-function download(url, dest, redirects = 0) {
-  return new Promise((resolve, reject) => {
-    if (redirects > 5) return reject(new Error('too many redirects'));
-    const req = https.get(url, { ca: caCerts() }, (res) => {
-      const loc = res.headers.location;
-      if ([301, 302, 303, 307, 308].includes(res.statusCode) && loc) {
-        res.resume();
-        return resolve(download(new URL(loc, url).href, dest, redirects + 1));
-      }
-      if (res.statusCode !== 200) { res.resume(); return reject(new Error(`HTTP ${res.statusCode} from ${url}`)); }
-      const tmp = `${dest}.part`;
-      const out = fs.createWriteStream(tmp);
-      res.on('error', reject);
-      out.on('error', reject);
-      res.pipe(out);
-      out.on('finish', () => out.close(() => { fs.renameSync(tmp, dest); resolve(); }));
-    });
-    req.on('error', reject);
-    req.setTimeout(180000, () => req.destroy(new Error('download timed out')));
-  });
-}
-
-/** Make sure the Orca .deb for this architecture exists and matches its hash. */
-async function ensureDeb() {
-  const arch = hostArch();
-  const file = orcaDebFile(arch);
-  const expected = orcaSha(arch);
-  if (!expected) {
-    fail(`no SHA-256 known for the ${arch} Orca .deb. Set ORCA_DEB_SHA256_${arch.toUpperCase()} in .env ` +
-      '(get the .deb and its sha256 from your Orca release source).');
-  }
-  if (fs.existsSync(file)) {
-    const actual = await sha256File(file);
-    if (actual !== expected) fail(`${path.basename(file)} does not match its pinned SHA-256; delete it and re-run 'gojo build'.`);
-    note(`orca .deb: ${path.basename(file)} (sha256 verified)`);
-    return;
-  }
-  const template = cfg('ORCA_DEB_URL');
-  if (!template) {
-    fail(`missing ${path.basename(file)}. The .deb is not committed (it is ~190 MB).\n` +
-      '  Either download the Orca .deb from your release source and drop the file here,\n' +
-      '  or set ORCA_DEB_URL in .env (supports {version} and {arch}), then re-run.\n' +
-      '  Users who pull a prebuilt image (GOJO_IMAGE=registry/...) never need it.');
-  }
-  const url = template.replaceAll('{version}', orcaVersion()).replaceAll('{arch}', arch);
-  say(`fetching Orca .deb for ${arch}`);
-  await download(url, file);
-  const actual = await sha256File(file);
-  if (actual !== expected) { fs.rmSync(file, { force: true }); fail('downloaded .deb failed the SHA-256 check (removed)'); }
-  note(`fetched ${path.basename(file)} (sha256 verified)`);
-}
-
 // ── host mode: workspace, tools, Orca and herdr on this machine ─────────────
-// Nothing here needs Docker. `gojo setup` prepares the host; the docker
-// subcommands below remain available for people who want the container too.
+// Nothing here needs Docker. `gojo setup` prepares the host.
 const stateDir = () => {
   const d = cfg('GOJO_STATE_DIR', path.join(os.homedir(), '.local', 'share', 'gojo'));
   fs.mkdirSync(d, { recursive: true });
@@ -258,12 +107,30 @@ const defaultWorkspaceDir = () => {
   if (fs.existsSync(path.join(home, 'domain.json')) && !fs.existsSync(path.join(nested, 'domain.json'))) return home;
   return nested;
 };
-const workspaceDir = () => posixPath(cfg('GOJO_WORKSPACE', '') || readGojoSettings().workspace || defaultWorkspaceDir());
+let workspaceOverride = ''; // --workspace: per-invocation, never persisted
+let warnedEnvShadow = false;
+function workspaceDir() {
+  if (workspaceOverride) return workspaceOverride;
+  if (process.env.GOJO_WORKSPACE) return posixPath(process.env.GOJO_WORKSPACE);
+  const settings = readGojoSettings();
+  const persisted = readEnv().GOJO_WORKSPACE;
+  if (persisted) {
+    // Older gojo versions wrote GOJO_WORKSPACE into the install .env. It is
+    // honoured for compatibility, but it hides the workspace registry.
+    if (!warnedEnvShadow && settings.workspace && path.resolve(persisted) !== path.resolve(settings.workspace)) {
+      warnedEnvShadow = true;
+      warn(`GOJO_WORKSPACE=${persisted} in ${ENV_FILE} shadows the registry's workspace ${settings.workspace}; remove that line to use the registry`);
+    }
+    return posixPath(persisted);
+  }
+  return posixPath(settings.workspace || defaultWorkspaceDir());
+}
 const orcaPidFile = () => path.join(stateDir(), 'orca-serve.pid');
 const orcaLogFile = () => path.join(stateDir(), 'orca-serve.log');
 
 const hasBrew = () => process.platform === 'darwin' && !spawnSync('brew', ['--version'], { stdio: 'ignore' }).error;
 const orcaCli = () => (hasCmd('orca') ? 'orca' : null);
+const orcaVersion = () => cfg('ORCA_VERSION', '1.4.284');
 
 function installHerdr() {
   if (hasCmd('herdr')) { note('herdr: already installed'); return; }
@@ -298,27 +165,52 @@ function profileRows(ws = workspaceDir()) {
   return rows;
 }
 
+/**
+ * Locked read-modify-write of a workspace domain.json. `mutate` receives the
+ * file as parsed under the lock and returns the next object, or null to leave
+ * the file untouched; the effective domain is returned either way. Never write
+ * a domain object that was read before the lock was taken.
+ */
+function updateDomain(ws, mutate, { backup = false } = {}) {
+  const file = domainFile(ws);
+  return withFileLock(file, () => {
+    const domain = readJsonStrict(file, null);
+    if (!domain) fail(`${file} is missing; create the workspace first`);
+    const next = mutate(domain);
+    if (!next) return domain;
+    writeJson(file, next, backup);
+    return next;
+  });
+}
+
 function selectDomainProfile(ws, name) {
-  if (!rawDomain(ws)) fail(`no domain.json in ${ws}`);
   if (!namedProfile(ws, name)) fail(`unknown profile '${name}' (not in ${workspaceProfilesRoot(ws)}, bundled or home)`);
-  const domain = rawDomain(ws);
-  const same = domain.profile === name;
-  domain.profile = name;
-  if (!same) writeJson(domainFile(ws), domain, false);
+  let same = false;
+  updateDomain(ws, (domain) => {
+    same = domain.profile === name;
+    if (same) return null;
+    domain.profile = name;
+    return domain;
+  });
   return !same;
 }
 
 function setDefaultProfile(name) {
   if (!namedProfile(workspaceDir(), name)) fail(`unknown bundled/home profile '${name}'`);
-  const settings = readGojoSettings();
-  settings.defaultProfile = name;
-  fs.mkdirSync(gojoConfigHome(), { recursive: true });
-  writeJson(gojoSettingsFile(), settings, false);
+  updateGojoSettings((settings) => ({ ...settings, defaultProfile: name }));
 }
 
-function writeGojoSettings(settings) {
+/**
+ * Locked read-modify-write of ~/.gojo/settings.json: `mutate` receives the
+ * current (validated) settings and returns the next object, written atomically.
+ */
+function updateGojoSettings(mutate) {
   fs.mkdirSync(gojoConfigHome(), { recursive: true });
-  writeJson(gojoSettingsFile(), settings, false);
+  return withFileLock(gojoSettingsFile(), () => {
+    const next = mutate(readGojoSettings());
+    writeJson(gojoSettingsFile(), next, false);
+    return next;
+  });
 }
 
 function warnWorkspaceOverride(dir) {
@@ -331,11 +223,9 @@ function warnWorkspaceOverride(dir) {
 function rememberWorkspace(dir, { name, teamName, activate = true } = {}) {
   try {
     const domain = rawDomain(dir);
-    const settings = registerWorkspace(readGojoSettings(), {
+    return updateGojoSettings((current) => registerWorkspace(current, {
       name, directory: posixPath(dir), teamName: teamName || domain?.teamName,
-    }, { activate });
-    writeGojoSettings(settings);
-    return settings;
+    }, { activate }));
   } catch (e) { fail(e.message); }
 }
 
@@ -386,11 +276,10 @@ function cmdSkills(opts) {
     const wanted = opts.positionals.slice(1);
     for (const n of wanted) if (!names.includes(n)) fail(`unknown bundled skill '${n}' (gojo skills list)`);
     for (const n of (wanted.length ? wanted : names)) {
-      const dest = path.join(claudeSkillsDir(), n);
-      fs.rmSync(dest, { recursive: true, force: true });
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.cpSync(path.join(bundledSkillsDir(), n), dest, { recursive: true });
-      note(`installed skill ${n} -> ${dest}`);
+      const dest = skillDir(n);
+      // A differing install (local edits, another version) is backed up first.
+      const changed = replaceTree(claudeSkillsDir(), path.join(bundledSkillsDir(), n), dest, `skill-${n}`);
+      note(changed ? `installed skill ${n} -> ${dest}` : `skill ${n} already up to date in ${dest}`);
     }
     return;
   }
@@ -411,15 +300,19 @@ function cmdIdentity(opts) {
 
 function cmdBranch(opts) {
   const ws = opts.workspacePath || workspaceDir();
-  const domain = rawDomain(ws) || fail(`${domainFile(ws)} is missing; create the workspace first`);
+  let domain = rawDomain(ws) || fail(`${domainFile(ws)} is missing; create the workspace first`);
   if (opts.team) {
     const team = opts.team.trim();
     if (domain.teamName && domain.teamName !== team) fail(`teamName is already '${domain.teamName}' in ${domainFile(ws)}`);
     if (!domain.teamName) {
       // Reuse the identity validator before changing the shared domain file.
       workspaceIdentity({ ...domain, teamName: team });
-      domain.teamName = team;
-      writeJson(domainFile(ws), domain);
+      domain = updateDomain(ws, (current) => {
+        if (current.teamName && current.teamName !== team) fail(`teamName is already '${current.teamName}' in ${domainFile(ws)}`);
+        if (current.teamName) return null;
+        current.teamName = team;
+        return current;
+      });
       note(`teamName=${team} recorded in ${domainFile(ws)}`);
     }
   }
@@ -595,7 +488,8 @@ async function cmdSetup(opts) {
       fail(`${ws} exists and is not empty but is not a git clone. Move it aside or set GOJO_WORKSPACE elsewhere.`);
     }
     say(`cloning agent workspace (with submodules): ${url}`);
-    const r = spawnSync('git', ['clone', '--recurse-submodules', url, ws], {
+    assertGitSource(url, 'agent workspace');
+    const r = spawnSync('git', ['clone', '--recurse-submodules', '--', url, ws], {
       stdio: 'inherit', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
     });
     if (r.status !== 0) fail('git clone failed (check SSH access and that the URL is the SSH form)');
@@ -618,7 +512,8 @@ async function cmdSetup(opts) {
     if (!name) note("git identity not set in this workspace; set user.name/user.email before committing");
   }
 
-  setEnvKey('GOJO_WORKSPACE', ws);
+  // The workspace is machine state (~/.gojo/settings.json registry) or a
+  // per-invocation override; it is never persisted into the install .env.
   if (url) setEnvKey('AGENT_WORKSPACE_GIT_SSH', url);
 
   await configureProfile(ws, opts);
@@ -684,7 +579,7 @@ function cmdOrcaStop() {
 function cmdOrcaStatus() {
   const pid = readPid(orcaPidFile());
   const port = cfg('GOJO_ORCA_PORT', '6768');
-  say(`orca cli: ${orcaCli() || 'not installed'}`);
+  say(`orca cli: ${orcaCli() || `not installed (pinned release ${orcaVersion()})`}`);
   say(`serve:    ${pid ? `running (pid ${pid})` : 'not running'}`);
   note(`port ${port}, log ${orcaLogFile()}`);
 }
@@ -698,13 +593,131 @@ function cmdOrcaStatus() {
 const secretsFile = () => cfg('GOJO_SECRETS_FILE', path.join(os.homedir(), '.gojo.json'));
 const gatewayBase = () => cfg('GOJO_MCP_GATEWAY', `http://127.0.0.1:${cfg('GOJO_MCP_PORT', '3100')}`);
 
+/**
+ * Read a JSON file. A missing file yields `fallback`; a file that exists but
+ * does not parse is reported (warning) and also yields `fallback`. Callers that
+ * will write the file back must use readJsonStrict instead, so a corrupt file is
+ * never silently replaced by a default.
+ */
 function readJson(file, fallback) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); }
+  catch (e) {
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return fallback;
+    warn(`cannot read ${file}: ${e.message}`);
+    return fallback;
+  }
+  try { return JSON.parse(text); }
+  catch (e) { warn(`${file} is invalid JSON (ignored): ${e.message}`); return fallback; }
 }
-function writeJson(file, obj, backup = true) {
+
+/** Like readJson, but a parse or read error (anything except ENOENT) is fatal. */
+function readJsonStrict(file, fallback, { object = true } = {}) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); }
+  catch (e) {
+    if (e.code === 'ENOENT') return fallback;
+    return fail(`cannot read ${file}: ${e.message}`);
+  }
+  let doc;
+  try { doc = JSON.parse(text); }
+  catch (e) { return fail(`${file} is invalid JSON; fix or move it aside (nothing was changed): ${e.message}`); }
+  if (object && (!doc || typeof doc !== 'object' || Array.isArray(doc))) fail(`${file} must contain a JSON object`);
+  return doc;
+}
+
+/**
+ * Atomic replace: write a sibling temp file (created exclusively), fsync it,
+ * then rename over the target. `mode` defaults to the target's current mode.
+ */
+function writeFileAtomic(file, data, { mode } = {}) {
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true });
+  let want = mode;
+  if (want === undefined) {
+    try { want = fs.statSync(file).mode & 0o777; } catch { want = 0o666; }
+  }
+  const tmp = path.join(dir, `.${path.basename(file)}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
+  const fd = fs.openSync(tmp, 'wx', want);
+  try {
+    fs.writeFileSync(fd, data);
+    fs.fsyncSync(fd);
+  } catch (e) {
+    fs.closeSync(fd);
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
+  fs.closeSync(fd);
+  if (mode !== undefined) tryChmod(tmp, mode); // umask must not widen nor narrow an explicit mode
+  try { fs.renameSync(tmp, file); }
+  catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+  try { const d = fs.openSync(dir, 'r'); try { fs.fsyncSync(d); } finally { fs.closeSync(d); } } catch { /* not supported (Windows) */ }
+}
+
+function writeJson(file, obj, backup = true, options = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   if (backup && fs.existsSync(file)) fs.copyFileSync(file, `${file}.bak`);
-  fs.writeFileSync(file, `${JSON.stringify(obj, null, 2)}\n`);
+  writeFileAtomic(file, `${JSON.stringify(obj, null, 2)}\n`, options);
+}
+
+/**
+ * Cross-process mutual exclusion for read-modify-write of one file: an atomic
+ * mkdir of `<file>.lock` holding the owner's pid and host. A lock whose owner
+ * is a dead process on this host is reclaimed; any other lock is waited for.
+ */
+function withFileLock(file, fn, { timeoutMs = Number(cfg('GOJO_LOCK_TIMEOUT_MS', '15000')) } = {}) {
+  const lock = `${file}.lock`;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const owner = path.join(lock, 'owner');
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      fs.mkdirSync(lock, { mode: 0o700 });
+      fs.writeFileSync(owner, JSON.stringify({ pid: process.pid, host: os.hostname() }));
+      break;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      let info = null;
+      try { info = JSON.parse(fs.readFileSync(owner, 'utf8')); } catch { /* being written */ }
+      if (info?.host === os.hostname() && Number.isInteger(info.pid) && !pidAlive(info.pid)) {
+        fs.rmSync(lock, { recursive: true, force: true });
+        continue;
+      }
+      if (Date.now() > deadline) fail(`${file} is locked by ${info ? `pid ${info.pid} on ${info.host}` : 'another gojo process'}; retry, or remove ${lock} if no gojo is running`);
+      sleep(50);
+    }
+  }
+  heldLocks.add(lock); // fail() exits without running finally blocks
+  try { return fn(); }
+  finally { fs.rmSync(lock, { recursive: true, force: true }); heldLocks.delete(lock); }
+}
+const heldLocks = new Set();
+process.on('exit', () => { for (const lock of heldLocks) { try { fs.rmSync(lock, { recursive: true, force: true }); } catch { /* best effort */ } } });
+
+function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** The local credential store (~/.gojo.json): a flat object of string values. */
+function readSecrets() {
+  const doc = readJsonStrict(secretsFile(), {});
+  for (const [k, v] of Object.entries(doc)) {
+    if (typeof v !== 'string') fail(`${secretsFile()}: value of ${k} must be a string`);
+  }
+  return doc;
+}
+
+/** Locked read-modify-write of the credential store; written atomically at 0600. */
+function updateSecrets(mutate) {
+  const file = secretsFile();
+  return withFileLock(file, () => {
+    const store = readSecrets();
+    const result = mutate(store);
+    writeJson(file, store, false, { mode: 0o600 });
+    return result;
+  });
 }
 // ── domain and profiles ─────────────────────────────────────────────────────
 // domain.json is desired state for ONE workspace. A profile supplies reusable
@@ -714,6 +727,9 @@ const DOMAIN_FILE = 'domain.json';
 const DOMAIN_LOCAL_FILE = 'domain.local.json';
 const DOMAIN_LOCK_FILE = 'domain.lock.json';
 const DOMAIN_LOCK_SCHEMA_FILE = 'domain.lock.schema.json';
+// Layout version of domain.lock.json. 1: engine.cliSha256 (pre-0.7);
+// 2: lockFormat + engine.version, engine content no longer pinned.
+const LOCK_FORMAT = 2;
 const DOMAIN_IGNORES = ['/.claude/', '/.worktrees/', '/domain.local.json', '/.gojo/context/active/'];
 
 const domainFile = (ws) => path.join(ws, DOMAIN_FILE);
@@ -756,8 +772,7 @@ function usernameOverride(opts = {}) {
 
 function rememberUsername(value) {
   const username = normalizeUsername(value);
-  const settings = readGojoSettings();
-  if (settings.username !== username) writeGojoSettings({ ...settings, username });
+  if (readGojoSettings().username !== username) updateGojoSettings((settings) => ({ ...settings, username }));
   return username;
 }
 
@@ -798,6 +813,7 @@ let refreshProfileSources = false;
 
 function copyProfileContents(source, dest) {
   fs.mkdirSync(dest, { recursive: true });
+  const sourceReal = fs.realpathSync(source);
   fs.cpSync(source, dest, {
     recursive: true,
     dereference: true,
@@ -805,7 +821,13 @@ function copyProfileContents(source, dest) {
       const rel = path.relative(source, item);
       if (!rel) return true;
       const parts = rel.split(path.sep);
-      return !parts.some((part) => ['.git', '.env', 'logs', 'mcp-servers', '__pycache__'].includes(part));
+      if (parts.some((part) => ['.git', '.env', 'logs', 'mcp-servers', '__pycache__'].includes(part))) return false;
+      // Links are dereferenced, so one pointing outside the profile (e.g. at
+      // ~/.ssh) would copy foreign files into the profile cache: skip it.
+      let real;
+      try { real = fs.realpathSync(item); } catch { warn(`profile ${source}: skipped dangling link ${rel}`); return false; }
+      if (!isWithin(sourceReal, real)) { warn(`profile ${source}: skipped ${rel} (links outside the profile)`); return false; }
+      return true;
     },
   });
 }
@@ -825,11 +847,13 @@ function namedProfile(ws, name) {
 
 function gitProfile(ws, declaration) {
   const name = declaration.name;
-  const repository = declaration.source;
+  const repository = assertGitSource(declaration.source, `profile ${name}`);
   const ref = declaration.ref || 'HEAD';
+  const refProblem = gitRefProblem(ref);
+  if (refProblem) fail(`profile ${name}: ref ${refProblem}`);
   const lock = readDomainLock(ws, false);
   const locked = !refreshProfileSources && lock?.profile?.name === name &&
-    lock.profile.source === 'git' && lock.profile.ref === ref ? lock.profile.commit : null;
+    lock.profile.source === 'git' && lock.profile.ref === ref ? assertCommit(lock.profile.commit, 'domain.lock.json profile.commit') : null;
   const sourceKey = `${repository}#${ref}`;
   const slug = `${name}-${crypto.createHash('sha256').update(sourceKey).digest('hex').slice(0, 12)}`;
   const stage = path.join(stateDir(), 'profile-sources', slug);
@@ -842,17 +866,17 @@ function gitProfile(ws, declaration) {
     if (!fs.existsSync(path.join(stage, '.git'))) {
       fs.rmSync(stage, { recursive: true, force: true });
       fs.mkdirSync(path.dirname(stage), { recursive: true });
-      const clone = spawnSync('git', ['clone', '--no-checkout', repository, stage], { encoding: 'utf8' });
-      if (clone.status !== 0) fail(`could not clone profile ${name}: ${(clone.stderr || '').trim().slice(-400)}`);
+      const clone = spawnSync('git', ['clone', '--no-checkout', '--', repository, stage], { encoding: 'utf8' });
+      if (clone.status !== 0) fail(`could not clone profile ${name}: ${maskTextUrls((clone.stderr || '').trim().slice(-400))}`);
     }
     if (spawnSync('git', ['-C', stage, 'cat-file', '-e', `${locked}^{commit}`], { encoding: 'utf8' }).status !== 0) {
-      const fetch = spawnSync('git', ['-C', stage, 'fetch', '--depth', '1', 'origin', locked], { encoding: 'utf8' });
+      const fetch = spawnSync('git', ['-C', stage, 'fetch', '--depth', '1', '--', 'origin', locked], { encoding: 'utf8' });
       if (fetch.status !== 0) fail(`locked profile commit ${locked} is unavailable: ${(fetch.stderr || '').trim().slice(-400)}`);
     }
     const checkout = spawnSync('git', ['-C', stage, 'checkout', '--detach', locked], { encoding: 'utf8' });
     if (checkout.status !== 0) fail(`could not check out locked profile ${name}: ${(checkout.stderr || '').trim().slice(-400)}`);
   } else if (fs.existsSync(path.join(stage, '.git'))) {
-    const fetch = spawnSync('git', ['-C', stage, 'fetch', '--depth', '1', 'origin', ref], { encoding: 'utf8' });
+    const fetch = spawnSync('git', ['-C', stage, 'fetch', '--depth', '1', '--', 'origin', ref], { encoding: 'utf8' });
     if (fetch.status !== 0) fail(`could not fetch profile ${name}: ${(fetch.stderr || '').trim().slice(-400)}`);
     const reset = spawnSync('git', ['-C', stage, 'reset', '--hard', 'FETCH_HEAD'], { encoding: 'utf8' });
     if (reset.status !== 0) fail(`could not update profile ${name}: ${(reset.stderr || '').trim().slice(-400)}`);
@@ -860,12 +884,12 @@ function gitProfile(ws, declaration) {
     fs.mkdirSync(path.dirname(stage), { recursive: true });
     const args = ['clone', '--depth', '1'];
     if (declaration.ref) args.push('--branch', ref);
-    args.push(repository, stage);
+    args.push('--', repository, stage);
     const clone = spawnSync('git', args, { encoding: 'utf8' });
-    if (clone.status !== 0) fail(`could not clone profile ${name}: ${(clone.stderr || '').trim().slice(-400)}`);
+    if (clone.status !== 0) fail(`could not clone profile ${name}: ${maskTextUrls((clone.stderr || '').trim().slice(-400))}`);
   }
 
-  const commit = repositoryHead(stage);
+  const commit = assertCommit(repositoryHead(stage), `profile ${name} HEAD`);
   if (!fs.existsSync(path.join(stage, 'gojo.json'))) fail(`Git profile ${name} has no gojo.json at its repository root`);
   const cache = path.join(gojoConfigHome(), 'cache', 'profiles', commit);
   if (!fs.existsSync(path.join(cache, 'gojo.json'))) {
@@ -880,6 +904,8 @@ function resolveProfile(ws = workspaceDir()) {
   const cached = resolvedProfiles.get(key);
   if (cached && cached.refresh === refreshProfileSources) return cached;
   const declaration = profileDeclaration(ws) || { name: activeProfileName(ws), source: 'auto' };
+  // The name becomes a directory under several roots; never a path.
+  if (!simpleName(declaration.name)) fail(`profile name ${JSON.stringify(declaration.name)} must be a simple name`);
   let resolved;
   if (declaration.source === 'auto') {
     resolved = namedProfile(ws, declaration.name) ||
@@ -918,14 +944,358 @@ function deepMerge(base, override) {
   return out;
 }
 
+const isWithin = (root, target) => {
+  const rel = path.relative(root, target);
+  return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel));
+};
+
+/** realpath of `target`, or of its deepest existing ancestor joined with the rest. */
+function realpathLoose(target) {
+  let cur = path.resolve(target);
+  const rest = [];
+  for (;;) {
+    try { return path.join(fs.realpathSync(cur), ...rest.reverse()); }
+    catch (e) {
+      if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.join(cur, ...rest.reverse());
+      rest.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
 function safeDomainPath(ws, value, label, allowAbsolute = false) {
   if (typeof value !== 'string' || !value.trim()) fail(`${label} must be a non-empty path`);
   if (allowAbsolute && path.isAbsolute(value)) return path.normalize(value);
   if (path.isAbsolute(value)) fail(`${label} must be relative to the workspace (use domain.local.json for machine paths)`);
   const root = path.resolve(ws);
   const resolved = path.resolve(root, value);
-  if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) fail(`${label} escapes the workspace`);
+  if (!isWithin(root, resolved)) fail(`${label} escapes the workspace`);
+  // Lexical containment is not enough: a tracked symlink inside the workspace
+  // (e.g. repos -> ../..) must not redirect writes outside it.
+  if (!isWithin(realpathLoose(root), realpathLoose(resolved))) fail(`${label} escapes the workspace through a symbolic link`);
   return resolved;
+}
+
+/**
+ * Refuse to write at `target` when any existing path component strictly below
+ * `root` (including `target` itself) is a symbolic link, and verify that the
+ * realpath stays inside `root`. `root` itself may be reached through links.
+ */
+function assertNoSymlinkBelow(root, target, label) {
+  const base = path.resolve(root);
+  const full = path.resolve(target);
+  if (!isWithin(base, full)) fail(`${label}: ${full} is outside ${base}`);
+  let cur = base;
+  for (const part of path.relative(base, full).split(path.sep).filter(Boolean)) {
+    cur = path.join(cur, part);
+    let st;
+    try { st = fs.lstatSync(cur); }
+    catch (e) { if (e.code === 'ENOENT') break; throw e; }
+    if (st.isSymbolicLink()) fail(`${label}: ${cur} is a symbolic link; refusing to write through it`);
+  }
+  if (!isWithin(realpathLoose(base), realpathLoose(full))) fail(`${label}: ${full} resolves outside ${base}`);
+  return full;
+}
+
+/** A relative path that stays inside its base: no absolute, no '..', no empty segments. */
+function containedRelative(value) {
+  if (typeof value !== 'string' || !value || value.includes('\0') || value.includes('\\')) return false;
+  if (path.isAbsolute(value) || /^[A-Za-z]:/.test(value)) return false;
+  return value.split('/').every((part) => part !== '..' && part !== '') || value === '.';
+}
+
+const SIMPLE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const simpleName = (value) => typeof value === 'string' && SIMPLE_NAME_RE.test(value) && value !== '.' && value !== '..';
+
+// ── Git sources ─────────────────────────────────────────────────────────────
+// Every repository URL gojo hands to Git comes from shared, possibly untrusted
+// files (domain.json, profile plugins.json). Only plain transports are allowed:
+// https, ssh, scp-like user@host:path, and local paths/file:// (with a warning).
+const warnedLocalSources = new Set();
+
+/**
+ * Mask the secret-bearing parts of a URL before it reaches any output: the
+ * userinfo becomes '***' and every query-string value becomes '***'. Error and
+ * warning paths must always pass URLs through this.
+ */
+function maskGitUrl(url) {
+  const s = String(url ?? '');
+  if (!/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(s)) return s; // scp-like and plain paths carry no password
+  let u;
+  try { u = new URL(s); } catch { return '<unparseable URL>'; }
+  if (u.username || u.password) { u.username = '***'; u.password = u.password ? '***' : ''; }
+  for (const key of [...new Set(u.searchParams.keys())]) u.searchParams.set(key, '***');
+  return u.toString();
+}
+
+/** maskGitUrl for every URL-looking token inside free text (e.g. Git stderr). */
+function maskTextUrls(text) {
+  return String(text ?? '').replace(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"`<>]+/g, (m) => maskGitUrl(m));
+}
+
+/** maskTextUrls applied to every string in a JSON-like value (plan/report output). */
+function maskDeepUrls(value) {
+  if (typeof value === 'string') return maskTextUrls(value);
+  if (Array.isArray(value)) return value.map(maskDeepUrls);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, maskDeepUrls(v)]));
+  }
+  return value;
+}
+
+// Query parameters that conventionally smuggle credentials (?access_token=…).
+const CREDENTIAL_QUERY_RE = /token|secret|key|password|sig|credential/i;
+
+function gitSourceProblem(url) {
+  if (typeof url !== 'string' || !url.trim()) return 'must be a non-empty string';
+  if (url.startsWith('-')) return "must not start with '-'";
+  if (/^[A-Za-z][A-Za-z0-9+.-]*::/.test(url)) return 'must not use a Git remote helper (<transport>::)';
+  if (/[\s\0-\x1f\x7f]/.test(url)) return 'must not contain whitespace or control characters';
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(url)?.[1]?.toLowerCase();
+  if (scheme) {
+    if (!['https', 'ssh', 'file'].includes(scheme)) return `transport ${scheme}:// is not allowed (use https, ssh or file)`;
+    let parsed;
+    try { parsed = new URL(url); } catch { return 'is not a valid URL'; }
+    if (scheme === 'file') {
+      if (parsed.username || parsed.password) return 'file:// URLs must not embed credentials';
+      if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') return 'file:// URLs must reference a local absolute path, not a remote host';
+      if (!parsed.pathname.startsWith('/')) return 'file:// URLs must reference an absolute local path';
+      if (parsed.search || parsed.hash) return 'file:// URLs must not carry a query string or fragment';
+      return 'file';
+    }
+    if (parsed.password || (scheme === 'https' && parsed.username)) return 'must not embed credentials';
+    for (const key of parsed.searchParams.keys()) {
+      if (CREDENTIAL_QUERY_RE.test(key)) return `must not carry credentials in the query string (remove '${key}'; the value is not shown)`;
+    }
+    if (!parsed.hostname) return 'needs a host';
+    return null;
+  }
+  const scp = /^(?:([A-Za-z0-9._~-]+)@)?([A-Za-z0-9][A-Za-z0-9.-]*):(.+)$/.exec(url);
+  if (scp && !/^[A-Za-z]$/.test(scp[2])) { // C:\path is a Windows drive, not a host
+    if (scp[3].startsWith('-')) return "path must not start with '-'";
+    return null;
+  }
+  return 'file'; // a local path
+}
+
+/**
+ * Compare an existing clone's `remote.origin.url` with the URL domain.json
+ * declares: trailing '/' and '.git' are ignored, local paths compare by real
+ * path (relative declarations resolve against the workspace) and equivalent
+ * https/ssh/scp-like forms compare by host and path. A mismatch is reported,
+ * never repaired - gojo does not rewrite a remote.
+ */
+function gitOriginUrl(dest) {
+  const r = spawnSync('git', ['-C', dest, 'config', '--get', 'remote.origin.url'], { encoding: 'utf8' });
+  if (r.status !== 0) return null;
+  return (r.stdout || '').trim() || null;
+}
+
+function normalizeOriginUrl(url, base) {
+  let s = String(url || '').trim();
+  if (!s) return '';
+  let local = null;
+  if (/^file:\/\//i.test(s)) { try { local = fileURLToPath(s); } catch { return `raw:${s}`; } }
+  else if (gitSourceProblem(s) === 'file') local = s;
+  if (local !== null) {
+    const p = path.isAbsolute(local) ? local : path.join(base || process.cwd(), local);
+    return `local:${realpathLoose(p)}`;
+  }
+  s = s.replace(/\/+$/, '').replace(/\.git$/i, '').replace(/\/+$/, '');
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/]*)(\/.*)?$/.exec(s);
+  if (scheme) {
+    let host = scheme[2].replace(/^[^@]*@/, '').toLowerCase(); // drop userinfo
+    if (scheme[1].toLowerCase() === 'ssh') host = host.replace(/:22$/, '');
+    return `remote:${host}${(scheme[3] || '').replace(/\/+$/, '')}`;
+  }
+  const scp = /^(?:[A-Za-z0-9._~-]+@)?([A-Za-z0-9][A-Za-z0-9.-]*):(.+)$/.exec(s);
+  if (scp && !/^[A-Za-z]$/.test(scp[1])) return `remote:${scp[1].toLowerCase()}/${scp[2].replace(/^\/+/, '').replace(/\/+$/, '')}`;
+  return `raw:${s}`;
+}
+
+/**
+ * The origin of an existing clone that disagrees with domain.json. `missing`
+ * marks a clone with no origin remote (informational: cp'd fixtures and
+ * local-only repos have none); anything else is a real mismatch.
+ */
+function repositoryOriginProblem(ws, repo, dest) {
+  if (!repo.repo) return null; // a path-only declaration has no URL to verify
+  const actual = gitOriginUrl(dest);
+  const declared = normalizeOriginUrl(repo.repo, ws);
+  if (!actual) return { path: repo.path, missing: true, text: 'no origin remote to verify against domain.json' };
+  if (normalizeOriginUrl(actual, ws) === declared) return null;
+  return { path: repo.path, missing: false, text: `origin ${maskGitUrl(actual)} does not match domain.json (${maskGitUrl(repo.repo)})` };
+}
+
+function existingRepositoryOriginProblems(ws, domain) {
+  const problems = [];
+  for (const repo of declaredRepositories(domain)) {
+    if (!repo.repo) continue;
+    const dest = safeDomainPath(ws, repo.path, 'repository path');
+    if (repositoryDestinationMissing(dest) || !fs.existsSync(path.join(dest, '.git'))) continue;
+    const problem = repositoryOriginProblem(ws, repo, dest);
+    if (problem) problems.push(problem);
+  }
+  return problems;
+}
+
+function assertGitSource(url, label) {
+  const problem = gitSourceProblem(url);
+  if (problem === 'file') {
+    if (!warnedLocalSources.has(url)) {
+      warnedLocalSources.add(url);
+      warn(`${label} uses a local/file repository (${maskGitUrl(url)}); fine for tests and mirrors, not for shared workspaces`);
+    }
+    return url;
+  }
+  if (problem) fail(`${label}: repository URL ${problem}`);
+  return url;
+}
+
+/** A branch/tag name gojo passes to Git: no option-looking or path-escaping values. */
+function gitRefProblem(ref) {
+  if (typeof ref !== 'string' || !ref) return 'must be a non-empty string';
+  if (ref.startsWith('-')) return "must not start with '-'";
+  if (!/^[A-Za-z0-9._\/@+-]+$/.test(ref) || ref.includes('..') || ref.includes('@{') || ref.endsWith('/') || ref.endsWith('.lock')) {
+    return 'is not a valid Git ref name';
+  }
+  return null;
+}
+
+const COMMIT_RE = /^[0-9a-f]{40,64}$/;
+function assertCommit(commit, label) {
+  if (typeof commit !== 'string' || !COMMIT_RE.test(commit)) fail(`${label}: '${commit}' is not a full commit id`);
+  return commit;
+}
+
+// ── domain.json structural validation (stdlib subset of JSON Schema) ───────
+// Supports exactly the keywords domain.schema.json uses; an unknown keyword is
+// a packaging error, so a schema change can never be silently unenforced.
+const SCHEMA_ANNOTATIONS = new Set(['$schema', '$id', 'title', 'description', 'default', '$comment', 'examples', '$defs']);
+const SCHEMA_KEYWORDS = new Set(['type', 'const', 'enum', 'pattern', 'minLength', 'required', 'properties',
+  'additionalProperties', 'items', 'anyOf', 'allOf', 'if', 'then', 'else', '$ref']);
+
+function jsonType(value) {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  if (typeof value === 'number') return Number.isInteger(value) ? 'integer' : 'number';
+  return typeof value;
+}
+
+function schemaErrors(value, schema, root, at = '') {
+  const errors = [];
+  const where = at || '/';
+  for (const key of Object.keys(schema)) {
+    if (!SCHEMA_KEYWORDS.has(key) && !SCHEMA_ANNOTATIONS.has(key)) throw new Error(`domain.schema.json uses unsupported keyword '${key}' at ${where}`);
+  }
+  if (schema.$ref) {
+    if (!schema.$ref.startsWith('#/')) throw new Error(`domain.schema.json: unsupported $ref ${schema.$ref}`);
+    const target = schema.$ref.slice(2).split('/').reduce((node, part) => node?.[part], root);
+    if (!target) throw new Error(`domain.schema.json: unresolved $ref ${schema.$ref}`);
+    errors.push(...schemaErrors(value, target, root, at));
+  }
+  const type = jsonType(value);
+  if (schema.type !== undefined) {
+    const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+    const ok = types.some((t) => t === type || (t === 'number' && type === 'integer'));
+    if (!ok) { errors.push(`${where}: must be ${types.join(' or ')}`); return errors; }
+  }
+  if (schema.const !== undefined && JSON.stringify(value) !== JSON.stringify(schema.const)) errors.push(`${where}: must be ${JSON.stringify(schema.const)}`);
+  if (schema.enum && !schema.enum.some((v) => JSON.stringify(v) === JSON.stringify(value))) {
+    errors.push(`${where}: must be one of ${schema.enum.map((v) => JSON.stringify(v)).join(', ')}`);
+  }
+  if (type === 'string') {
+    if (schema.minLength !== undefined && value.length < schema.minLength) errors.push(`${where}: must not be empty`);
+    if (schema.pattern && !new RegExp(schema.pattern, 'u').test(value)) errors.push(`${where}: ${JSON.stringify(value)} does not match ${schema.pattern}`);
+  }
+  if (type === 'object') {
+    for (const key of schema.required || []) if (!Object.hasOwn(value, key)) errors.push(`${where}: missing required property '${key}'`);
+    const props = schema.properties || {};
+    for (const [key, child] of Object.entries(value)) {
+      const childAt = `${at}/${key}`;
+      if (Object.hasOwn(props, key)) errors.push(...schemaErrors(child, props[key], root, childAt));
+      else if (schema.additionalProperties === false) errors.push(`${where}: unexpected property '${key}'`);
+      else if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
+        errors.push(...schemaErrors(child, schema.additionalProperties, root, childAt));
+      }
+    }
+  }
+  if (type === 'array' && schema.items) value.forEach((item, i) => errors.push(...schemaErrors(item, schema.items, root, `${at}/${i}`)));
+  if (schema.anyOf) {
+    const branches = schema.anyOf.map((s) => schemaErrors(value, s, root, at));
+    if (!branches.some((b) => !b.length)) errors.push(...branches.reduce((a, b) => (b.length < a.length ? b : a)));
+  }
+  for (const s of schema.allOf || []) errors.push(...schemaErrors(value, s, root, at));
+  if (schema.if) {
+    const branch = schemaErrors(value, schema.if, root, at).length ? schema.else : schema.then;
+    if (branch) errors.push(...schemaErrors(value, branch, root, at));
+  }
+  return errors;
+}
+
+let domainSchemaCache = null;
+function domainSchemaProblems(doc) {
+  if (!domainSchemaCache) {
+    const file = path.join(HERE, 'domain.schema.json');
+    domainSchemaCache = readJsonStrict(file, null) || fail(`packaged ${file} is missing; reinstall gojo`);
+  }
+  try { return schemaErrors(doc, domainSchemaCache, domainSchemaCache); }
+  catch (e) { return fail(e.message); }
+}
+
+// Paths a declared repository/context/root may never occupy: gojo's own state
+// and the domain contract files.
+const RESERVED_TOP_LEVEL = ['.git', '.gojo', '.claude', '.claude-home', '.agent-workspace', '.mcp.json', '.gitignore',
+  '.gitmodules', DOMAIN_FILE, DOMAIN_LOCAL_FILE, DOMAIN_LOCK_FILE, 'domain.schema.json', DOMAIN_LOCK_SCHEMA_FILE];
+
+function reservedDestinationProblem(ws, resolved, worktreeRoot) {
+  const root = path.resolve(ws);
+  if (resolved === root) return 'is the workspace root';
+  const first = path.relative(root, resolved).split(path.sep)[0].toLowerCase();
+  if (RESERVED_TOP_LEVEL.some((r) => r.toLowerCase() === first)) return `is inside gojo's reserved '${first}'`;
+  if (worktreeRoot && isWithin(path.resolve(worktreeRoot), resolved)) return 'is inside worktrees.root';
+  return null;
+}
+
+/** Semantic checks schema validation cannot express. */
+function validateDomainSemantics(ws, raw, local, domain) {
+  if (raw.worktrees?.root !== undefined && path.isAbsolute(String(raw.worktrees.root))) {
+    fail(`${domainFile(ws)}: worktrees.root must be relative to the workspace; put a machine path in ${DOMAIN_LOCAL_FILE}`);
+  }
+  if (local.worktrees?.root !== undefined && typeof local.worktrees.root !== 'string') fail(`${DOMAIN_LOCAL_FILE}: worktrees.root must be a string`);
+  const worktreeRoot = safeDomainPath(ws, domain.worktrees.root, 'worktrees.root', path.isAbsolute(String(local.worktrees?.root || '')));
+  if (!path.isAbsolute(String(domain.worktrees.root))) {
+    const problem = reservedDestinationProblem(ws, worktreeRoot, null);
+    if (problem) fail(`worktrees.root ${problem}`);
+  }
+  for (const [label, value] of [['repositories.root', domain.repositories.root], ['context.source', domain.context.source]]) {
+    const problem = reservedDestinationProblem(ws, safeDomainPath(ws, value, label), worktreeRoot);
+    if (problem) fail(`${label} ${problem}`);
+  }
+  const seen = new Set();
+  for (const item of [...(domain.repositories.wiki || []), ...(domain.repositories.items || [])]) {
+    const repo = normalizeRepo(item);
+    const dest = safeDomainPath(ws, repo.path, `repository path ${repo.path}`);
+    const problem = reservedDestinationProblem(ws, dest, worktreeRoot);
+    if (problem) fail(`repository path ${repo.path} ${problem}`);
+    if (seen.has(dest)) fail(`repository path ${repo.path} is declared twice`);
+    seen.add(dest);
+    if (repo.repo !== undefined) assertGitSource(repo.repo, `repository ${repo.path}`);
+    if (repo.ref !== undefined) { const p = gitRefProblem(repo.ref); if (p) fail(`repository ${repo.path}: ref ${p}`); }
+  }
+  const declaration = profileDeclaration(ws);
+  if (declaration && !['auto', 'bundled', 'home', 'workspace'].includes(declaration.source)) {
+    assertGitSource(declaration.source, `profile ${declaration.name}`);
+    if (declaration.ref !== undefined) { const p = gitRefProblem(declaration.ref); if (p) fail(`profile ${declaration.name}: ref ${p}`); }
+  }
+  for (const src of raw.mcp?.bundleSources || []) {
+    if (src && typeof src.repository === 'string') assertGitSource(src.repository, 'mcp.bundleSources');
+  }
+  for (const item of domain.skills || []) {
+    if (item.source === 'apm' && String(item.package).startsWith('-')) fail(`APM package '${item.package}' must not start with '-'`);
+  }
 }
 
 function validateDomainLocal(local) {
@@ -947,6 +1317,8 @@ function loadDomain(ws = workspaceDir(), required = true) {
     return null;
   }
   if (raw.schemaVersion !== 1) fail(`${domainFile(ws)}: schemaVersion must be 1`);
+  const structural = domainSchemaProblems(raw);
+  if (structural.length) fail(`${domainFile(ws)} does not match domain.schema.json:\n  - ${structural.join('\n  - ')}`);
   const declaration = profileDeclaration(ws);
   if (!declaration || !/^[A-Za-z0-9._-]+$/.test(declaration.name || '')) fail(`${domainFile(ws)}: profile must be a simple name or a named source object`);
   if (declaration.source === 'workspace') safeDomainPath(ws, declaration.path || '.gojo/profile', 'profile.path');
@@ -973,9 +1345,7 @@ function loadDomain(ws = workspaceDir(), required = true) {
     runtime: { target: 'host' },
   }, deepMerge(raw, local));
   // Validate every path before any command can write through it.
-  safeDomainPath(ws, domain.repositories.root, 'repositories.root');
-  safeDomainPath(ws, domain.context.source, 'context.source');
-  safeDomainPath(ws, domain.worktrees.root, 'worktrees.root', true);
+  validateDomainSemantics(ws, raw, local, domain);
   for (const item of domain.skills || []) {
     if (!['local', 'apm'].includes(item.source)) fail(`unsupported skill source '${item.source}'`);
     if (item.source === 'local') {
@@ -994,6 +1364,8 @@ function loadDomain(ws = workspaceDir(), required = true) {
 }
 
 function ensureIgnoreRules(file, rules) {
+  // A tracked symlink (e.g. .gitignore -> ~/.bashrc) must not be appended through.
+  try { if (fs.lstatSync(file).isSymbolicLink()) { warn(`${file} is a symbolic link; not editing it`); return; } } catch { /* absent */ }
   let text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
   const lines = text.split(/\r?\n/);
   const missing = rules.filter((r) => !lines.includes(r));
@@ -1056,7 +1428,6 @@ function ensureDomainLayout(ws, domain) {
 // The lock contains shared resolved inputs only. Local overrides, credentials,
 // transcripts, caches and absolute repository source paths never enter it.
 const domainLockFile = (ws) => path.join(ws, DOMAIN_LOCK_FILE);
-const fileSha256 = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
 function canonicalValue(value) {
   if (Array.isArray(value)) return value.map(canonicalValue);
@@ -1077,7 +1448,26 @@ function readDomainLock(ws, required = false) {
   try { lock = JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (e) { fail(`${file} is invalid JSON: ${e.message}`); }
   if (lock?.schemaVersion !== 1) fail(`${file}: schemaVersion must be 1`);
-  return lock;
+  // lockFormat versions the lock's own layout; locks written before it existed
+  // are format 1 and stay readable.
+  const format = lock.lockFormat === undefined ? 1 : lock.lockFormat;
+  if (!Number.isInteger(format) || format < 1) fail(`${file}: lockFormat must be a positive integer`);
+  if (format > LOCK_FORMAT) {
+    fail(`${file} uses lockFormat ${format}, but this gojo ${VERSION} reads up to ${LOCK_FORMAT}; upgrade gojo`);
+  }
+  return { ...lock, lockFormat: format };
+}
+
+let warnedLockEngine = false;
+/** Engine differences never fail a lock; they are reported once per run. */
+function warnLockEngine(lock) {
+  if (warnedLockEngine) return;
+  warnedLockEngine = true;
+  if (lock.lockFormat < LOCK_FORMAT) {
+    warn(`domain.lock.json uses lockFormat ${lock.lockFormat} (current ${LOCK_FORMAT}); gojo sync --update-lock upgrades it`);
+  } else if (lock.engine?.version && lock.engine.version !== VERSION) {
+    warn(`domain.lock.json was written by gojo ${lock.engine.version}; this is gojo ${VERSION}`);
+  }
 }
 
 function ensureDomainSchemas(ws) {
@@ -1108,8 +1498,9 @@ function lockIdentityProblems(ws, domain, lock) {
   const problems = [];
   const domainHash = jsonSha256(rawDomain(ws));
   if (lock.domainSha256 !== domainHash) problems.push('domain.json changed (run gojo sync --update-lock)');
-  const cliSha256 = fileSha256(path.join(HERE, 'gojo.mjs'));
-  if (lock.engine?.cliSha256 !== cliSha256) problems.push('gojo engine changed (run gojo sync --update-lock)');
+  // The engine is not content-pinned: a different gojo version only warns.
+  // Reproducibility rests on the content hashes below and the repository commits.
+  warnLockEngine(lock);
   const profileHash = fileTreeHash(activeProfileDir(ws));
   if (lock.profile?.name !== activeProfileName(ws) || lock.profile?.source !== activeProfileInfo(ws).kind ||
     lock.profile?.commit !== activeProfileInfo(ws).commit || lock.profile?.ref !== (activeProfileInfo(ws).ref || null) ||
@@ -1225,6 +1616,9 @@ function assertLockableRepositories(ws, domain, allowMissing = true) {
       continue;
     }
     if (!fs.existsSync(path.join(dest, '.git'))) fail(`cannot lock ${repo.path}: not a Git repository`);
+    const origin = repositoryOriginProblem(ws, repo, dest);
+    // A lock records what this clone contains, so it must be the declared repository.
+    if (origin && !origin.missing) fail(`cannot lock ${repo.path}: ${origin.text}`);
     if (repositoryDirty(dest)) fail(`cannot lock ${repo.path}: commit, stash, or remove its uncommitted changes first`);
   }
 }
@@ -1242,6 +1636,10 @@ function lockedRepositoryProblems(ws, domain, lock, allowMissing = false) {
     }
     if (repositoryHead(dest) !== entry.commit) problems.push(`${repo.path}: HEAD differs from domain.lock.json`);
     if (repositoryDirty(dest)) problems.push(`${repo.path}: uncommitted changes`);
+    // A clean HEAD from another repository is still the wrong content: fail
+    // closed so --frozen cannot bless a clone whose origin was repointed.
+    const origin = repositoryOriginProblem(ws, repo, dest);
+    if (origin && !origin.missing) problems.push(`${repo.path}: ${origin.text}`);
     if ((repo.submodules ?? domain.repositories.submodules) && entry.submodules) {
       const actual = submoduleLocks(dest);
       if (JSON.stringify(actual) !== JSON.stringify(entry.submodules)) problems.push(`${repo.path}: submodule commits differ from domain.lock.json`);
@@ -1264,8 +1662,9 @@ function buildDomainLock(ws, domain, previous, resolutions) {
   return {
     $schema: `./${DOMAIN_LOCK_SCHEMA_FILE}`,
     schemaVersion: 1,
+    lockFormat: LOCK_FORMAT,
     domainSha256: jsonSha256(raw),
-    engine: { cliSha256: fileSha256(path.join(HERE, 'gojo.mjs')) },
+    engine: { version: VERSION },
     profile: {
       name: activeProfileName(ws),
       source: activeProfileInfo(ws).kind,
@@ -1303,14 +1702,16 @@ function reconcileRepository(ws, item, defaultSubmodules = true, locked = null) 
   if (repositoryDestinationMissing(dest)) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     if (!repo.repo) { fs.mkdirSync(dest, { recursive: true }); note(`created ${repo.path}`); return; }
+    assertGitSource(repo.repo, `repository ${repo.path}`);
+    if (locked?.commit) assertCommit(locked.commit, `domain.lock.json repositories.${repo.path}`);
     say(`cloning ${repo.path}${locked?.commit ? ` at ${locked.commit.slice(0, 12)}` : ''}`);
     const args = ['clone'];
     if (locked?.commit) args.push('--no-checkout');
     else if (repo.submodules ?? defaultSubmodules) args.push('--recurse-submodules');
     if (repo.ref) args.push('--branch', repo.ref);
-    args.push(repo.repo, dest);
+    args.push('--', repo.repo, dest);
     const r = spawnSync('git', args, { encoding: 'utf8' });
-    if (r.status !== 0) fail(`could not clone ${repo.repo}: ${(r.stderr || '').trim().slice(-500)}`);
+    if (r.status !== 0) fail(`could not clone ${maskGitUrl(repo.repo)}: ${maskTextUrls((r.stderr || '').trim().slice(-500))}`);
     if (locked?.commit) {
       const checkout = spawnSync('git', ['-C', dest, 'checkout', '--detach', locked.commit], { encoding: 'utf8' });
       if (checkout.status !== 0) fail(`locked commit ${locked.commit} is unavailable in ${repo.path}: ${(checkout.stderr || '').trim().slice(-400)}`);
@@ -1335,18 +1736,38 @@ function fileTreeHash(target) {
   return h.digest('hex');
 }
 
-function materializeOne(ws, source, dest, label) {
-  if (!fs.existsSync(dest) || fileTreeHash(source) !== fileTreeHash(dest)) {
-    if (fs.existsSync(dest)) {
-      const backup = path.join(stateDir(), 'backups', `${label}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
-      fs.cpSync(dest, backup, { recursive: true });
-      note(`backup: ${backup}`);
-      fs.rmSync(dest, { recursive: true, force: true });
-    }
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.cpSync(source, dest, { recursive: true });
-    note(`materialized ${label}`);
+/** A fresh, unique directory name under the state backups dir. */
+function backupDestination(label) {
+  const safe = String(label).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+/, '') || 'backup';
+  const dir = path.join(stateDir(), 'backups');
+  fs.mkdirSync(dir, { recursive: true });
+  return path.join(dir, `${safe}-${new Date().toISOString().replace(/[:.]/g, '-')}-${crypto.randomBytes(3).toString('hex')}`);
+}
+
+/**
+ * Replace `dest` (strictly inside `root`) with a copy of `source`, backing up a
+ * differing existing copy first. Refuses symlinked components between `root`
+ * and `dest`, so a tracked `.claude -> ~/.claude` cannot redirect the removal
+ * or the copy. Returns true when something changed.
+ */
+function replaceTree(root, source, dest, label) {
+  assertNoSymlinkBelow(root, dest, label);
+  const exists = fs.existsSync(dest);
+  if (exists && fileTreeHash(source) === fileTreeHash(dest)) return false;
+  if (exists) {
+    const backup = backupDestination(label);
+    fs.cpSync(dest, backup, { recursive: true, verbatimSymlinks: true });
+    note(`backup: ${backup}`);
+    fs.rmSync(dest, { recursive: true, force: true });
   }
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  assertNoSymlinkBelow(root, dest, label); // re-check after creating parents
+  fs.cpSync(source, dest, { recursive: true, verbatimSymlinks: true });
+  return true;
+}
+
+function materializeOne(ws, source, dest, label) {
+  if (replaceTree(ws, source, dest, label)) note(`materialized ${label}`);
 }
 
 function materializeDomainAssets(ws, domain) {
@@ -1357,6 +1778,8 @@ function materializeDomainAssets(ws, domain) {
     const source = safeDomainPath(ws, item.path, `skills path ${item.path}`);
     if (!fs.existsSync(source)) continue;
     const destRoot = targetKind === 'claude' ? path.join(ws, '.claude') : path.join(ws, '.claude', targetKind);
+    // `.claude` (and `.claude/<kind>`) must be real directories of this workspace.
+    assertNoSymlinkBelow(ws, destRoot, `${targetKind} target`);
     fs.mkdirSync(destRoot, { recursive: true });
     for (const name of fs.readdirSync(source)) {
       if (name === '.DS_Store') continue;
@@ -1570,21 +1993,72 @@ async function cmdPublish(opts) {
     forceOrigin: Boolean(opts.forceOrigin), skipUncloned: Boolean(opts.skipUncloned),
     resolveRemote: Boolean(opts.resolveRemote), ignoreRules: domainIgnoreRules(domain, ws),
   });
-  if (opts.json && !(opts.apply || opts.push)) process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
-  else process.stdout.write(`${sp.formatPlan(plan)}\n`);
-  for (const w of plan.warnings || []) warn(w);
-  if (plan.blocking?.length) {
-    for (const problem of plan.blocking) process.stderr.write(`error: ${problem}\n`);
+  // Defense in depth: the plan can carry an existing origin URL, and a remote
+  // may embed credentials. Mask every URL that reaches stdout/stderr, in text
+  // and in --json alike, even if the planner already redacted its own output.
+  const safePlan = maskDeepUrls(plan);
+  if (opts.json && !(opts.apply || opts.push)) process.stdout.write(`${JSON.stringify(safePlan, null, 2)}\n`);
+  else process.stdout.write(`${sp.formatPlan(safePlan)}\n`);
+  for (const w of safePlan.warnings || []) warn(w);
+  if (safePlan.blocking?.length) {
+    for (const problem of safePlan.blocking) process.stderr.write(`error: ${problem}\n`);
     process.exitCode = 1;
     return;
   }
   if (!opts.apply && !opts.push) { note('dry run: nothing was changed. Add --apply to commit locally, --push to also push.'); return; }
   const report = sp.applySuperproject(ws, plan, { push: Boolean(opts.push) });
-  if (opts.json) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  if (opts.json) process.stdout.write(`${JSON.stringify(maskDeepUrls(report), null, 2)}\n`);
   else {
     say(report.commit ? `committed ${String(report.commit).slice(0, 12)} on ${report.branch}` : 'superproject already up to date');
     if (opts.push) note(report.pushed ? `pushed ${plan.targetBranch || report.branch} to origin` : 'not pushed');
   }
+}
+
+// The main-clone guard is an allowlist. The first word must be an allowed
+// subcommand (so global options such as -c, -C, --git-dir, --exec-path can
+// never precede it); some subcommands only allow specific sub-subcommands or
+// exact forms; and options that write files or run programs are denied
+// everywhere, including inside short-option clusters (-nO<pager>).
+const GUARD_SUBCOMMANDS = {
+  status: {}, diff: {}, log: {}, show: {}, 'rev-parse': {}, 'rev-list': {}, describe: {}, shortlog: {},
+  'cat-file': {}, 'name-rev': {}, grep: {}, 'count-objects': {}, 'ls-files': {}, 'ls-tree': {},
+  'for-each-ref': {}, 'show-ref': {}, 'merge-base': {}, blame: {}, annotate: {},
+  reflog: { sub: ['show'], bare: true }, // expire/delete rewrite the reflog
+  worktree: { sub: ['list'] },
+  fetch: { exact: [['origin', '--prune']] },
+};
+const GUARD_DENIED_LONG = ['--output', '--output-directory', '--exec-path', '--exec', '--upload-pack', '--receive-pack',
+  '--config-env', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--open-files-in-pager', '--ext-diff',
+  '--config'];
+const GUARD_DENIED_SHORT = new Set(['o', 'O', 'c']);
+
+function guardDenial(gitArgs) {
+  const [sub, ...args] = gitArgs;
+  const rule = Object.hasOwn(GUARD_SUBCOMMANDS, sub) ? GUARD_SUBCOMMANDS[sub] : null;
+  if (!rule) return `'${sub}' is not a read-only subcommand`;
+  if (rule.exact) {
+    return rule.exact.some((form) => form.length === args.length && form.every((v, i) => v === args[i]))
+      ? null : `only 'git ${sub} ${rule.exact.map((f) => f.join(' ')).join("' or '")}' is allowed`;
+  }
+  if (rule.sub) {
+    if (!args.length) { if (!rule.bare) return `'git ${sub}' needs one of: ${rule.sub.join(', ')}`; }
+    else if (!rule.sub.includes(args[0])) return `only 'git ${sub} ${rule.sub.join('|')}' is allowed`;
+  }
+  let pathspec = false;
+  for (const arg of args) {
+    if (pathspec) continue;
+    if (arg === '--') { pathspec = true; continue; }
+    if (arg.startsWith('--')) {
+      // Git accepts any unambiguous prefix of a long option (--outp = --output).
+      const name = arg.split('=')[0];
+      if (GUARD_DENIED_LONG.some((d) => d === name || (name.length >= 3 && d.startsWith(name)))) return `option ${name} is not allowed`;
+    } else if (/^-[^-]/.test(arg)) {
+      // A short-option cluster; option values attached to it count too, which
+      // only ever over-denies.
+      for (const ch of arg.slice(1)) if (GUARD_DENIED_SHORT.has(ch)) return `option -${ch} is not allowed`;
+    }
+  }
+  return null;
 }
 
 async function cmdWorktree(opts) {
@@ -1606,11 +2080,8 @@ async function cmdWorktree(opts) {
     const source = worktreeSource(ws, domain, group, repo);
     if (!fs.existsSync(path.join(source, '.git'))) fail(`main clone is not a Git repository: ${source}`);
     if (policy.repositoryGroups.length && !policy.repositoryGroups.includes(group)) fail(`${group}/${repo}: group is not allowed by worktree policy`);
-    const readOnly = new Set(['status', 'diff', 'log', 'show', 'rev-parse', 'rev-list', 'describe', 'shortlog', 'reflog', 'cat-file', 'name-rev', 'grep', 'count-objects', 'ls-files', 'ls-tree', 'for-each-ref', 'show-ref', 'merge-base', 'blame', 'annotate']);
-    const allowed = readOnly.has(gitArgs[0])
-      || (gitArgs[0] === 'worktree' && gitArgs[1] === 'list')
-      || (gitArgs.length === 3 && gitArgs[0] === 'fetch' && gitArgs[1] === 'origin' && gitArgs[2] === '--prune');
-    if (!allowed) fail(`main clone is read-only: git ${gitArgs.join(' ')} is not allowed in ${source}; use a task worktree`);
+    const denied = guardDenial(gitArgs);
+    if (denied) fail(`main clone is read-only: git ${gitArgs.join(' ')} is not allowed in ${source} (${denied}); use a task worktree`);
     note(`allowed: git ${gitArgs.join(' ')} (read-only main-clone operation)`);
     return;
   }
@@ -1618,7 +2089,7 @@ async function cmdWorktree(opts) {
     const group = opts.positionals[1];
     const repo = opts.positionals[2];
     const task = opts.positionals[3];
-    if (!group || !repo || !task) fail('usage: gojo worktree create <group> <repo> <task> [--base ref] [--herdr]');
+    if (!group || !repo || !task) fail('usage: gojo worktree create <group> <repo> <task> [--base ref] [--locked-base] [--herdr]');
     const source = worktreeSource(ws, domain, group, repo);
     if (herdr && (!herdrRepoDeclarations(ws, domain).has(`${group}/${repo}`) || !isMainCheckout(source))) {
       fail(`${group}/${repo}: --herdr requires a declared main checkout`);
@@ -1637,7 +2108,7 @@ async function cmdWorktree(opts) {
     const sourceGitDir = gitOutput(source, ['rev-parse', '--absolute-git-dir'], `could not resolve Git directory for ${source}`);
     const result = createLifecycleWorktree({
       ws, source, sourceGitDir, group, repoName: repo, branch: task, destination: dest,
-      baseOverride: opts.base || '', lockedCommit: lockedBase || '', policy,
+      baseOverride: opts.base || '', lockedCommit: lockedBase || '', useLockedBase: Boolean(opts.lockedBase), policy,
     });
     say(`created worktree ${result.destination}`);
     note(`branch:  ${result.branch}`);
@@ -1702,6 +2173,7 @@ async function syncDomain(opts = {}) {
   refreshProfileSources = Boolean(opts.updateLock);
   const ws = opts.workspacePath || workspaceDir();
   const domain = loadDomain(ws);
+  const domainSha = jsonSha256(rawDomain(ws));
   if (opts.frozen && opts.updateLock) fail('--frozen and --update-lock are mutually exclusive');
   const previous = readDomainLock(ws, opts.frozen);
   let updateLock = !opts.frozen && (opts.updateLock || !previous);
@@ -1729,6 +2201,11 @@ async function syncDomain(opts = {}) {
   }
 
   say(`syncing domain: ${ws} (profile ${activeProfileName(ws)})${opts.frozen ? ' [frozen]' : updateLock ? ' [updating lock]' : ''}`);
+  // An existing clone whose origin is not the declared URL is reported, not
+  // repaired: silently rewriting a remote could repoint someone's checkout.
+  for (const problem of existingRepositoryOriginProblems(ws, domain)) {
+    if (!problem.missing) warn(`${problem.path}: ${problem.text}; the remote was not changed`);
+  }
   ensureDomainIgnores(ws, domain);
   ensureDomainLayout(ws, domain);
   ensureDomainSchemas(ws);
@@ -1747,9 +2224,22 @@ async function syncDomain(opts = {}) {
   if (domain.mcp.enabled && !opts.noMcp) await mcpUp({ ws });
 
   if (updateLock) {
-    const lock = buildDomainLock(ws, domain, previous, resolutions || {});
-    writeJson(domainLockFile(ws), lock, false);
-    note(`lockfile: ${domainLockFile(ws)}`);
+    // The critical section re-reads both inputs and recomputes the lock under
+    // the lock: a concurrent writer must not lose its update to a stale
+    // last-writer, and the written lock must match the current domain.json.
+    const lockFile = domainLockFile(ws);
+    const previousSha = jsonSha256(previous ?? null);
+    withFileLock(lockFile, () => {
+      if (jsonSha256(rawDomain(ws)) !== domainSha) {
+        fail(`${domainFile(ws)} changed while this sync was running; rerun gojo sync --update-lock`);
+      }
+      const current = readDomainLock(ws, false);
+      if (jsonSha256(current ?? null) !== previousSha) {
+        fail(`${lockFile} changed while this sync was running; rerun gojo sync --update-lock`);
+      }
+      writeJson(lockFile, buildDomainLock(ws, domain, current, resolutions || {}), false);
+    });
+    note(`lockfile: ${lockFile}`);
   } else if (lockDeferred) {
     note('no lock written; rerun gojo sync with plugins enabled to complete the replication contract');
   }
@@ -1774,8 +2264,9 @@ async function initDomain(opts) {
     } else {
       fs.mkdirSync(path.dirname(ws), { recursive: true });
       say(`cloning workspace ${repo}`);
-      const r = spawnSync('git', ['clone', '--recurse-submodules', repo, ws], { encoding: 'utf8' });
-      if (r.status !== 0) fail(`workspace clone failed: ${(r.stderr || '').trim().slice(-500)}`);
+      assertGitSource(repo, 'workspace repository');
+      const r = spawnSync('git', ['clone', '--recurse-submodules', '--', repo, ws], { encoding: 'utf8' });
+      if (r.status !== 0) fail(`workspace clone failed: ${maskTextUrls((r.stderr || '').trim().slice(-500))}`);
     }
   }
   if (!fs.existsSync(domainFile(ws))) {
@@ -1790,12 +2281,16 @@ async function initDomain(opts) {
     note(`created ${domainFile(ws)} with profile ${scaffold.profile}; review the repository declarations`);
   }
   if (opts.team || rawDomain(ws)?.teamName) {
-    const domain = rawDomain(ws);
+    let domain = rawDomain(ws);
     if (opts.team) {
       if (domain.teamName && domain.teamName !== opts.team) fail(`teamName is already '${domain.teamName}' in ${domainFile(ws)}`);
       workspaceIdentity({ ...domain, teamName: opts.team });
-      domain.teamName = opts.team;
-      writeJson(domainFile(ws), domain);
+      domain = updateDomain(ws, (current) => {
+        if (current.teamName && current.teamName !== opts.team) fail(`teamName is already '${current.teamName}' in ${domainFile(ws)}`);
+        if (current.teamName) return null;
+        current.teamName = opts.team;
+        return current;
+      });
     }
     const state = selectWorkspaceBranch(ws, domain, { username: settingsUsername() });
     note(`branches: common ${state.commonBranch}, user ${state.userBranch}; now on ${state.target}`);
@@ -1838,7 +2333,12 @@ function doctorDomain(opts = {}) {
     for (const item of lock.packages || []) {
       report(!(item.source === 'apm' && !item.version) && !(item.source === 'git' && !item.commit), `locked package ${item.name}`);
     }
-    if (!identityProblems.length) report(true, 'domain, engine, profile and local assets match lock');
+    if (!identityProblems.length) report(true, 'domain, profile and local assets match lock');
+  }
+  // With a lock, lockedRepositoryProblems has already reported origin
+  // mismatches; a missing origin is informational either way.
+  for (const problem of existingRepositoryOriginProblems(ws, domain)) {
+    if (problem.missing || !lock) report(problem.missing, `${problem.path}: ${problem.text}`);
   }
   const profile = readJson(path.join(activeProfileDir(ws), 'gojo.json'), {});
   if (profile.sync?.plugins) {
@@ -1917,11 +2417,11 @@ async function promptSecret(varName) {
 function mcpInventory(ws = workspaceDir()) {
   const cat = catalog(ws);
   const needed = new Set(manifestMcps(ws));
-  const store = readJson(secretsFile(), {});
+  const store = readSecrets();
   const claude = readJson(path.join(ws, '.mcp.json'), {}).mcpServers || {};
   let unavailable = {};
   let bundles = {};
-  try { ({ unavailable, bundles } = mcpTarget(ws).describe()); } catch { /* no python / bad catalog: columns stay blank */ }
+  try { ({ unavailable, bundles } = mcpTarget(ws).describe({ all: true })); } catch { /* no python / bad catalog: columns stay blank */ }
   const rows = Object.entries(cat).sort(([a], [b]) => a.localeCompare(b)).map(([name, def]) => {
     const missing = (def.requiredEnv || []).filter((v) => !store[v] && !process.env[v]);
     return {
@@ -1965,7 +2465,9 @@ function cmdMcps(opts = { positionals: [] }) {
 // routes, policy and credentials contract come from the active profile's
 // mcp-catalog.json. One host gateway serves every workspace:
 //   engine      ~/.local/share/gojo/gateway/engine.py   (installed copy)
-//   runtime     ~/.local/share/gojo/mcp/{.env,logs/}    (never a workspace)
+//   runtime     ~/.local/share/gojo/mcp/logs/           (never a workspace)
+// Credentials reach the gateway only through its launch environment, and only
+// those of the routes the workspace selects (domain.json mcp.servers).
 // Keeping runtime state out of the workspace means deleting a workspace can
 // never orphan the gateway, and `mcp down` can always find what it started.
 const GATEWAY_SCRIPT = 'engine.py';
@@ -1991,21 +2493,6 @@ function hostPython() {
   for (const c of winNative ? ['python', 'py'] : ['python3', 'python']) if (hasCmd(c)) return c;
   return fail('python 3 not found on the host (the MCP gateway needs it)');
 }
-
-function upsertEnv(text, vars) {
-  const seen = new Set();
-  const lines = text.split(/\r?\n/).map((line) => {
-    const key = Object.keys(vars).find((k) => line.startsWith(`${k}=`));
-    if (!key) return line;
-    if (seen.has(key)) return null; // collapse duplicate assignments
-    seen.add(key);
-    return `${key}=${JSON.stringify(String(vars[key]))}`;
-  }).filter((line) => line !== null);
-  while (lines.length && lines[lines.length - 1] === '') lines.pop();
-  for (const key of Object.keys(vars)) if (!seen.has(key)) lines.push(`${key}=${JSON.stringify(String(vars[key]))}`);
-  return `${lines.join('\n')}\n`;
-}
-const envKeys = (text) => text.split(/\r?\n/).map((l) => /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(l)).filter(Boolean).map((m) => m[1]);
 
 const fileHash = (file) => fs.existsSync(file) ? crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') : null;
 
@@ -2053,12 +2540,68 @@ function gatewayControl() {
   };
 }
 
+// The gateway gets a scrubbed environment: operating-system basics, gojo's own
+// GOJO_MCP_* controls, and the credentials of the routes this workspace selects.
+// Nothing else from ~/.gojo.json or the caller's environment reaches it, and no
+// second copy of the credentials is persisted (see gatewayCredentials).
+const GATEWAY_ENV_ALLOW = new Set(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'TERM', 'TZ',
+  'SystemRoot', 'SYSTEMROOT', 'COMSPEC', 'ComSpec', 'PATHEXT', 'WINDIR', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
+  'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR', 'XDG_CACHE_HOME', 'XDG_DATA_HOME',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'REQUESTS_CA_BUNDLE', 'PYTHONDONTWRITEBYTECODE']);
+
+function scrubbedGatewayEnv(source = process.env) {
+  const env = {};
+  for (const [k, v] of Object.entries(source)) {
+    if (v === undefined) continue;
+    if (GATEWAY_ENV_ALLOW.has(k) || k.startsWith('LC_') || k.startsWith('GOJO_MCP_')) env[k] = v;
+  }
+  return env;
+}
+
+/** Credential names a set of routes uses: requiredEnv plus every ${VAR} in their definitions. */
+function routeCredentialNames(names, cat) {
+  const out = new Set();
+  for (const n of names) {
+    const def = cat[n];
+    if (!def) continue;
+    for (const v of def.requiredEnv || []) out.add(v);
+    for (const m of JSON.stringify(def).matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}/g)) out.add(m[1]);
+  }
+  return [...out].filter((v) => ENV_NAME_RE.test(v) && !GATEWAY_ENV_ALLOW.has(v)).sort();
+}
+
+/** Values for the selected routes: ~/.gojo.json first, then the caller's environment. */
+function gatewayCredentials(names, cat) {
+  const store = readSecrets();
+  const need = routeCredentialNames(names, cat);
+  const required = new Set(neededVars(names, cat));
+  const values = {};
+  for (const v of need) {
+    if (store[v]) values[v] = store[v];
+    else if (process.env[v]) values[v] = process.env[v];
+  }
+  const missing = need.filter((v) => required.has(v) && values[v] === undefined);
+  return { values, missing };
+}
+
+const engineSupports = (() => {
+  let text = null;
+  return (flag) => {
+    if (text === null) { try { text = fs.readFileSync(engineSource(), 'utf8'); } catch { text = ''; } }
+    return text.includes(`"${flag}"`);
+  };
+})();
+
 /** The gateway with its catalogs, credentials and expected identity. */
 function mcpTarget(ws = workspaceDir()) {
   const control = gatewayControl();
   const { engine, dir } = control;
   const envPath = path.join(dir, '.env');
-  const env = { ...secretEnv() };
+  const cat = catalog(ws);
+  const names = [...new Set(manifestMcps(ws))].sort();
+  const creds = gatewayCredentials(names, cat);
+  const env = { ...scrubbedGatewayEnv(), ...creds.values };
   // Kafka's Mac native addon is built for Node 24. The gateway accepts a
   // per-route runtime override, so other host tools can keep a newer Node.
   if (!env.GOJO_MCP_NODE && process.platform === 'darwin') {
@@ -2074,10 +2617,20 @@ function mcpTarget(ws = workspaceDir()) {
     '--bundle-cache', path.join(dir, 'bundles')];
   if (pkgs) baseArgs.push('--package-dir', pkgs);
   env.PYTHONDONTWRITEBYTECODE = '1'; // hooks imports must not write __pycache__ into a locked environment
+  // Launch contract: serve only the routes this workspace selects, from the
+  // scrubbed environment, without reading any dotenv file. An engine without
+  // these flags gets the legacy .env, rewritten with only the active set.
+  const routeArgs = engineSupports('--routes') && names.length ? ['--routes', ...names] : [];
+  const noEnvFile = engineSupports('--no-env-file');
+  const serveArgs = [...baseArgs, ...routeArgs, ...(noEnvFile ? ['--no-env-file'] : [])];
+  // Control and describe calls are short-lived; they see the same scrubbed
+  // environment, and a describe sees only the credentials of the routes it
+  // describes (whether a required value is present decides "unavailable").
+  const controlEnv = Object.fromEntries(Object.entries(env).filter(([k]) => !Object.hasOwn(creds.values, k)));
   const run = (args, o = {}) => spawnSync(hostPython(), [engine, ...args], {
-    encoding: 'utf8', cwd: dir, env, timeout: 120000, ...o,
+    encoding: 'utf8', cwd: dir, env: controlEnv, timeout: 120000, ...o,
   });
-  let described = null;
+  const described = new Map();
   return {
     ...control,
     catalog: catalogs[0],
@@ -2085,21 +2638,50 @@ function mcpTarget(ws = workspaceDir()) {
     profileDir: activeProfileDir(ws),
     envPath,
     env,
+    names,
+    credentials: creds,
+    legacyEnvFile: !noEnvFile,
     packages: pkgs,
     baseArgs,
+    serveArgs,
     run,
-    /** What the engine would serve from these catalogs on this machine (routes, unavailable, bundles). */
-    describe() {
-      if (described) return described;
-      const r = run(['--describe', ...baseArgs]);
+    /**
+     * What the engine would serve on this machine (routes, unavailable, bundles).
+     * Default: the selected routes, as served; {all: true}: the whole catalog.
+     */
+    describe({ all = false } = {}) {
+      const key = all ? 'all' : 'served';
+      if (described.has(key)) return described.get(key);
+      const shown = all ? Object.keys(cat) : names;
+      const r = run(['--describe', ...baseArgs, ...(all ? [] : routeArgs)],
+        { env: { ...controlEnv, ...(all ? gatewayCredentials(shown, cat).values : creds.values) } });
       if (r.status !== 0) fail((r.stderr || r.stdout || 'gateway catalog check failed').trim().replace(/^gojo-mcp: /, ''));
-      described = JSON.parse(r.stdout);
-      return described;
+      described.set(key, JSON.parse(r.stdout));
+      return described.get(key);
     },
     get fingerprint() { return this.describe().fingerprint; },
-    readEnv: () => (fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : ''),
-    writeEnv: (txt) => { fs.writeFileSync(envPath, txt, { mode: 0o600 }); tryChmod(envPath, 0o600); },
   };
+}
+
+/** Salted digest of the credential set a gateway was started with (no values persisted). */
+const credentialStateFile = () => path.join(gatewayRunDir(), 'credentials.state');
+function credentialDigest(values, salt) {
+  const h = crypto.createHash('sha256').update(salt);
+  for (const k of Object.keys(values).sort()) h.update(`${k}\0${values[k]}\0`);
+  return h.digest('hex');
+}
+function credentialsChanged(values) {
+  const state = readJson(credentialStateFile(), null);
+  return !state?.salt || state.digest !== credentialDigest(values, state.salt);
+}
+function recordCredentials(values) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  writeJson(credentialStateFile(), { salt, digest: credentialDigest(values, salt) }, false, { mode: 0o600 });
+}
+
+/** Remove gateway credential copies gojo itself wrote (legacy .env, launch digest). */
+function removeGatewayCredentialFiles() {
+  for (const f of [path.join(gatewayRunDir(), '.env'), credentialStateFile()]) fs.rmSync(f, { force: true });
 }
 
 const gwRunning = (t) => (t.run(['--status', ...t.controlArgs]).stdout || '').trim() === 'running';
@@ -2183,22 +2765,21 @@ async function checkRoute(t, name) {
   return { ok: false, detail: (rpc && rpc.error && rpc.error.message) || r.error || `HTTP ${r.status}` };
 }
 
-/** Credentials from ~/.gojo.json -> the gateway's runtime .env (0600). */
-function syncGatewayEnv(t, names, cat) {
-  const store = readJson(secretsFile(), {});
-  const need = neededVars(names, cat);
-  const cur = t.readEnv();
-  const have = new Set(envKeys(cur));
-  const vars = Object.fromEntries(need.filter((v) => store[v]).map((v) => [v, store[v]]));
-  let envChanged = false;
-  if (Object.keys(vars).length) {
-    const next = upsertEnv(cur, vars);
-    envChanged = next !== cur;
-    if (envChanged) { t.writeEnv(next); note(`gateway .env: synced ${Object.keys(vars).length} credential(s)`); }
+/**
+ * Credentials reach the gateway through its launch environment only. For an
+ * engine that still reads a dotenv file, that file is rewritten (0600) with
+ * exactly the active set; otherwise any legacy copy is deleted.
+ */
+function prepareGatewayCredentials(t) {
+  const { values, missing } = t.credentials;
+  if (t.legacyEnvFile) {
+    const text = Object.keys(values).sort().map((k) => `${k}=${JSON.stringify(String(values[k]))}`).join('\n');
+    writeFileAtomic(t.envPath, text ? `${text}\n` : '', { mode: 0o600 });
+  } else {
+    fs.rmSync(t.envPath, { force: true });
   }
-  const missing = need.filter((v) => !store[v] && !have.has(v));
   if (missing.length) warn(`no value for ${missing.join(', ')} (gojo add-mcp <name>, or gojo mcp import)`);
-  return { missing, changed: envChanged };
+  return { missing, changed: credentialsChanged(values) };
 }
 
 /** True when a plain stdio route still launches from the packages dir (mcp-servers/...). */
@@ -2277,9 +2858,15 @@ async function mcpUp({ force = false, verify = false, ws = workspaceDir() } = {}
   say(`MCP gateway: ${t.dir}`);
   note(`engine:  ${t.engine}`);
   note(`profile: ${activeProfileName(ws)} (${t.profileDir})`);
-  const names = manifestMcps(ws);
+  const names = t.names;
+  if (!names.length) {
+    // Nothing selected means nothing to serve: never fall back to every route.
+    note('this workspace selects no MCP servers (domain.json mcp.servers); gojo add-mcp <name> adds one');
+    if (gwRunning(t)) await mcpDown();
+    return;
+  }
   ensureNodeRuntime();
-  const sync = syncGatewayEnv(t, names.length ? names : Object.keys(cat), cat);
+  const sync = prepareGatewayCredentials(t);
   repairPackages(t, cat);
   if (!t.packages && needsPackages(cat)) fail('no MCP runtime packages directory: install them under ~/.claude/mcp-servers or set GOJO_MCP_PACKAGES');
 
@@ -2293,10 +2880,10 @@ async function mcpUp({ force = false, verify = false, ws = workspaceDir() } = {}
   }
   force = force || sync.changed;
   if (!was || force) {
-    if (was) await gwRequest(t, 'POST', '/__shutdown', '{}', 10);
+    if (was) await gwShutdown(t, 10);
     for (let i = 0; i < 20 && gwRunning(t); i++) sleep(500);
-    const out = fs.openSync(path.join(t.logDir, 'custom-mcps.log'), 'a');
-    const child = spawn(hostPython(), [t.engine, '--serve', ...t.baseArgs, '--no-sync-clients'], {
+    const out = openGatewayLog(t.logDir);
+    const child = spawn(hostPython(), [t.engine, '--serve', ...t.serveArgs, '--no-sync-clients'], {
       cwd: t.dir, env: t.env, detached: true, stdio: ['ignore', out, out],
     });
     child.unref();
@@ -2304,6 +2891,7 @@ async function mcpUp({ force = false, verify = false, ws = workspaceDir() } = {}
     let up = false;
     for (let i = 0; i < 60 && !up; i++) { up = gwRunning(t); if (!up) sleep(500); }
     if (!up) fail(`gateway did not come up on ${gatewayBase()}; see ${path.join(t.logDir, 'custom-mcps.log')}`);
+    recordCredentials(t.credentials.values);
   }
   note(`gateway: running at ${gatewayBase()}${was && !force ? ' (already up)' : ''}`);
 
@@ -2331,10 +2919,65 @@ async function mcpCheck(t, names) {
   if (bad) process.exitCode = 1;
 }
 
+// ── gateway control files ───────────────────────────────────────────────────
+// The engine keeps a bearer token beside its installed copy
+// (<state>/gateway/token) and a JSON pidfile {pid, started, token} in the log
+// dir, both 0600. They are read without following links, only when they are
+// private regular files owned by this user, and their contents never printed.
+const gatewayTokenFile = () => path.join(gatewayHome(), 'token');
+function readPrivateFile(file, maxBytes = 8192) {
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  let fd;
+  try { fd = fs.openSync(file, flags); } catch { return null; }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > maxBytes) return null;
+    if (!winNative && ((st.mode & 0o777) !== 0o600 || (typeof process.getuid === 'function' && st.uid !== process.getuid()))) return null;
+    return fs.readFileSync(fd, 'utf8');
+  } catch { return null; } finally { fs.closeSync(fd); }
+}
+function gatewayToken() {
+  const text = readPrivateFile(gatewayTokenFile(), 4096);
+  const token = text?.trim();
+  return token && !/\s/.test(token) ? token : null;
+}
+/** The engine's pidfile, accepted only when its token matches the gateway token. */
+function gatewayPidRecord() {
+  const text = readPrivateFile(gatewayPidFile());
+  if (!text) return null;
+  let record;
+  try { record = JSON.parse(text); } catch { return null; } // a pre-0.7 bare-integer pidfile is not trusted
+  const token = gatewayToken();
+  const pid = Number(record?.pid);
+  if (!token || !Number.isInteger(pid) || pid <= 0 || typeof record.token !== 'string') return null;
+  const a = Buffer.from(record.token); const b = Buffer.from(token);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  return { pid, started: record.started };
+}
+/** POST /__shutdown with the engine's bearer token (the engine refuses it without). */
+async function gwShutdown(t, seconds = 5) {
+  const token = gatewayToken();
+  if (!token) warn(`no usable gateway token at ${gatewayTokenFile()}; the gateway will refuse a graceful shutdown`);
+  return gwRequest(t, 'POST', '/__shutdown', '{}', seconds, token ? { Authorization: `Bearer ${token}` } : {});
+}
+/** Append-only 0600 gateway log, never through a link; rotated past 5 MiB. */
+function openGatewayLog(dir) {
+  const file = path.join(dir, 'custom-mcps.log');
+  try {
+    const st = fs.lstatSync(file);
+    if (!st.isFile()) fail(`${file} is not a regular file; refusing to log through it`);
+    if (st.size > Number(cfg('GOJO_MCP_LOG_MAX_BYTES', String(5 * 1024 * 1024)))) fs.renameSync(file, `${file}.1`);
+  } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW || 0), 0o600);
+  try { fs.fchmodSync(fd, 0o600); } catch { /* Windows */ }
+  return fd;
+}
+
 async function mcpDown() {
   const t = gatewayControl();
   if (!gwRunning(t)) {
     fs.rmSync(gatewayPidFile(), { force: true });
+    removeGatewayCredentialFiles();
     note('gateway is not running');
     return;
   }
@@ -2343,14 +2986,14 @@ async function mcpDown() {
   const info = await gwInfo(t, 3);
   const isGojo = info?.engine === 'gojo-mcp';
   if (isGojo) {
-    await gwRequest(t, 'POST', '/__shutdown', '{}', 5);
+    await gwShutdown(t, 5);
     for (let i = 0; i < 20 && gwRunning(t); i++) sleep(500);
   }
   if (gwRunning(t)) {
-    // No pidfile (started by an older gojo, or orphaned) or shutdown ignored:
-    // stop only a process that is provably a gojo gateway on this port.
-    let pid = null;
-    try { pid = Number(fs.readFileSync(gatewayPidFile(), 'utf8').trim()) || null; } catch { /* no pidfile */ }
+    // Shutdown refused or ignored (older engine, lost token): stop only a
+    // process that is provably the gojo gateway on this port - first the
+    // token-verified pidfile, then the port listener if it is the engine.
+    let pid = gatewayPidRecord()?.pid || null;
     if (!pidIsGateway(pid)) pid = listenerPid();
     if (!pidIsGateway(pid)) fail(`a process holds port ${mcpPort()} but is not the gojo gateway; refusing to kill it (pid ${pid || '?'})`);
     note(`stopping unmanaged gateway pid ${pid} on port ${mcpPort()}`);
@@ -2359,6 +3002,7 @@ async function mcpDown() {
   }
   if (gwRunning(t)) fail('gateway is still running after shutdown');
   fs.rmSync(gatewayPidFile(), { force: true });
+  removeGatewayCredentialFiles();
   say('gateway stopped');
 }
 
@@ -2374,22 +3018,20 @@ async function mcpStatus() {
   note(`gateway:  ${running ? (owned ? 'running (this profile)' : 'running (different catalog; gojo mcp up will restart it)') : 'stopped'} (${gatewayBase()})`);
   const node = nodeMajor();
   note(`node:     ${node.version}${node.major < 20 ? ' (too old for some stdio servers; install Node 20+)' : ''}`);
-  const env = t.readEnv();
-  note(`.env:     ${env ? `${envKeys(env).length} entries` : 'MISSING - credentialed routes will fail'}`);
+  const creds = t.credentials;
+  note(`credentials: ${Object.keys(creds.values).length} for ${t.names.length} selected route(s), passed at launch only${creds.missing.length ? `; missing ${creds.missing.join(', ')}` : ''}`);
   const pk = packagesState(t);
   note(`packages: ${pk.ok ? pk.target : 'MISSING (set GOJO_MCP_PACKAGES) - stdio routes may fail'}`);
   const cat = catalog();
   note(`catalog:  ${Object.keys(cat).length} routes in ${t.catalogs.map((c) => path.relative(os.homedir(), c) || c).join(' + ')}`);
-  const unavailable = (running && owned ? info?.unavailable : t.describe().unavailable) || {};
+  const unavailable = (running && owned ? info?.unavailable : t.describe({ all: true }).unavailable) || {};
   for (const [n, why] of Object.entries(unavailable)) note(`${n.padEnd(32)} unavailable here: ${why}`);
   const names = manifestMcps();
   if (!names.length) { note('manifest lists no MCP servers (gojo add-mcp <name>)'); return; }
   const routes = running ? info?.servers || null : null;
-  const store = readJson(secretsFile(), {});
-  const have = new Set(envKeys(env));
   for (const n of names) {
     const need = (cat[n] || {}).requiredEnv || [];
-    const noCred = need.filter((v) => !store[v] && !have.has(v));
+    const noCred = need.filter((v) => creds.values[v] === undefined);
     const route = routes ? (routes.includes(n) ? 'route ok' : 'route MISSING') : 'gateway down';
     note(`${n.padEnd(32)} ${route}${noCred.length ? `, no value for ${noCred.join(', ')}` : ''}`);
   }
@@ -2400,20 +3042,21 @@ function cmdMcpImport(opts) {
   if (opts.from) text = fs.readFileSync(opts.from, 'utf8');
   else fail('usage: gojo mcp import --from <gateway .env> [--overwrite]');
   const wanted = new Set(Object.values(catalog()).flatMap((d) => d.requiredEnv || []));
-  const store = readJson(secretsFile(), {});
   let added = 0; let kept = 0; let ignored = 0;
-  for (const line of text.split(/\r?\n/)) {
-    const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line.trim());
-    if (!m) continue;
-    if (!wanted.has(m[1])) { ignored++; continue; }
-    if (store[m[1]] && !opts.overwrite) { kept++; continue; }
-    const raw = m[2];
-    try { store[m[1]] = raw.startsWith('"') ? JSON.parse(raw) : raw.replace(/^'(.*)'$/, '$1'); }
-    catch { store[m[1]] = raw; }
-    added++;
-  }
-  writeJson(secretsFile(), store, false);
-  tryChmod(secretsFile(), 0o600);
+  updateSecrets((store) => {
+    for (const line of text.split(/\r?\n/)) {
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line.trim());
+      if (!m) continue;
+      if (!wanted.has(m[1])) { ignored++; continue; }
+      if (store[m[1]] && !opts.overwrite) { kept++; continue; }
+      const raw = m[2];
+      let value;
+      try { value = raw.startsWith('"') ? JSON.parse(raw) : raw.replace(/^'(.*)'$/, '$1'); }
+      catch { value = raw; }
+      store[m[1]] = String(value);
+      added++;
+    }
+  });
   say(`imported ${added} credential(s) into ${secretsFile()}; kept ${kept} existing; ignored ${ignored} unrelated`);
 }
 
@@ -2519,7 +3162,7 @@ function bundleEnvironment() {
       + 'add the bundle in a checkout of that repository and push it - bundles ship with the environment');
   }
   const catFile = path.join(dir, 'mcp-catalog.json');
-  const raw = readJson(catFile, { servers: {} });
+  const raw = readJsonStrict(catFile, { servers: {} }); // written back below: never replace a corrupt catalog
   const doc = { servers: catalogServers(raw), ...(raw.hooks ? { hooks: raw.hooks } : {}) };
   return { ws, dir, catFile, doc, name: activeProfileName(ws) };
 }
@@ -2572,12 +3215,26 @@ async function cmdMcpBundle(opts) {
     const names = Object.keys(doc.servers).filter((n) => doc.servers[n].mcpb).sort();
     say(`bundle routes of environment ${env.name} (${names.length}) in ${rel(catFile)}`);
     if (!names.length) { note('none; add one with gojo mcp bundle add <file.mcpb>'); return; }
-    const d = mcpTarget().describe();
+    const d = mcpTarget().describe({ all: true });
     const needed = new Set(manifestMcps());
+    const corrupt = [];
+    // resolve_bundle returns metadata for environmental unavailability
+    // (platform, runtime or credentials). Read/pin/manifest failures have no
+    // metadata, so classify by the engine's structure, not error text. An
+    // older engine that reports no `bundles` map falls back to the historical
+    // phrase heuristic rather than treating every route as corrupt.
+    const infos = d.bundles && typeof d.bundles === 'object' ? d.bundles : null;
     for (const n of names) {
-      const b = d.bundles[n] || {};
-      const state = d.unavailable[n] ? `unavailable: ${d.unavailable[n]}` : 'ok';
+      const b = (infos ? infos[n] : null) || {};
+      const why = d.unavailable?.[n] || '';
+      const state = why ? `unavailable: ${why}` : 'ok';
+      const integrity = infos ? !infos[n] : /catalog pins|sha256|bundle not found|not a valid|corrupt/i.test(why);
+      if (why && integrity) corrupt.push(n);
       note(`${n.padEnd(30)} ${`${b.name}@${b.version}`.padEnd(24)} ${String(b.type).padEnd(7)} ${String(b.sha256).slice(0, 12)}  ${(needed.has(n) ? 'needed' : '-').padEnd(7)} ${state}`);
+    }
+    if (corrupt.length) {
+      process.stderr.write(`error: bundle integrity check failed for ${corrupt.join(', ')} (re-sync or re-add the bundle)\n`);
+      process.exitCode = 1;
     }
     return;
   }
@@ -2589,7 +3246,7 @@ async function cmdMcpBundle(opts) {
     const b = inspectBundle(src);
     const name = opts.name || b.name.toLowerCase();
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) fail(`'${name}' is not a valid route name; pass --name`);
-    const prev = doc.servers[name];
+    let prev = doc.servers[name];
     if (prev && !prev.mcpb && !opts.replace) {
       fail(`'${name}' is already a ${routeKind(prev)} route of environment ${env.name}; pass --replace to turn it into this bundle, or --name to add another route`);
     }
@@ -2630,7 +3287,7 @@ async function cmdMcpBundle(opts) {
     // Credentials the kept policy or env still uses (e.g. tool_defaults) stay required.
     const stillUsed = JSON.stringify([keep, extraEnv]).matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g);
     for (const m of stillUsed) if ((prev?.requiredEnv || []).includes(m[1])) requiredEnv.push(m[1]);
-    doc.servers[name] = {
+    const entry = {
       ...keep,
       mcpb: `./bundles/${path.basename(dest)}`,
       sha256: b.sha256,
@@ -2638,8 +3295,20 @@ async function cmdMcpBundle(opts) {
       ...(Object.keys(extraEnv).length ? { env: extraEnv } : {}),
       ...(requiredEnv.length ? { requiredEnv: [...new Set(requiredEnv)].sort() } : {}),
     };
-    doc.servers = Object.fromEntries(Object.entries(doc.servers).sort(([a], [b2]) => a.localeCompare(b2)));
-    writeJson(catFile, doc, false);
+    // Re-read the catalog under the lock so a concurrent edit of another route
+    // is kept; our own route must be unchanged since it was planned.
+    withFileLock(catFile, () => {
+      const freshRaw = readJsonStrict(catFile, { servers: {} });
+      const fresh = { servers: catalogServers(freshRaw), ...(freshRaw.hooks ? { hooks: freshRaw.hooks } : {}) };
+      prev = fresh.servers[name];
+      if (JSON.stringify(fresh.servers[name] ?? null) !== JSON.stringify(doc.servers[name] ?? null)) {
+        fail(`${catFile} changed while adding ${name}; rerun the command`);
+      }
+      fresh.servers[name] = entry;
+      fresh.servers = Object.fromEntries(Object.entries(fresh.servers).sort(([a], [b2]) => a.localeCompare(b2)));
+      writeJson(catFile, fresh, false);
+      doc.servers = fresh.servers;
+    });
     pruneBundleFiles(dir, doc);
 
     say(`${prev ? (prev.mcpb ? 'updated' : 'replaced') : 'added'} MCP ${name} in environment ${env.name}: ${b.display_name} ${b.version} (${b.server_type})`);
@@ -2662,29 +3331,33 @@ async function cmdMcpBundle(opts) {
     const name = opts.positionals[2] || fail('usage: gojo mcp bundle remove <route>');
     const entry = doc.servers[name];
     if (!entry?.mcpb) fail(`'${name}' is not a bundle route of environment ${env.name} (gojo mcp bundle list)`);
-    delete doc.servers[name];
-    writeJson(catFile, doc, false);
+    withFileLock(catFile, () => {
+      const freshRaw = readJsonStrict(catFile, { servers: {} });
+      const fresh = { servers: catalogServers(freshRaw), ...(freshRaw.hooks ? { hooks: freshRaw.hooks } : {}) };
+      if (!fresh.servers[name]?.mcpb) fail(`'${name}' is not a bundle route of environment ${env.name} (gojo mcp bundle list)`);
+      delete fresh.servers[name];
+      writeJson(catFile, fresh, false);
+      doc.servers = fresh.servers;
+    });
     pruneBundleFiles(dir, doc);
     say(`removed MCP ${name} from environment ${env.name}`);
-    const domain = rawDomain(ws);
-    if (domain.mcp?.servers?.includes(name)) {
-      domain.mcp.servers = domain.mcp.servers.filter((n) => n !== name);
-      writeJson(domainFile(ws), domain, false);
-      note(`no longer needed by this workspace (removed from ${path.relative(ws, domainFile(ws))})`);
+    let droppedFromDomain = false;
+    if (fs.existsSync(domainFile(ws))) {
+      updateDomain(ws, (domain) => {
+        if (!domain.mcp?.servers?.includes(name)) return null;
+        domain.mcp.servers = domain.mcp.servers.filter((n) => n !== name);
+        droppedFromDomain = true;
+        return domain;
+      });
     }
+    if (droppedFromDomain) note(`no longer needed by this workspace (removed from ${path.relative(ws, domainFile(ws))})`);
     const claudeFile = path.join(ws, '.mcp.json');
-    const mcpDoc = readJson(claudeFile, null);
+    const mcpDoc = readJson(claudeFile, null); // a corrupt file reads as null and is left untouched
     if (mcpDoc?.mcpServers?.[name]) { delete mcpDoc.mcpServers[name]; writeJson(claudeFile, mcpDoc); }
     if (gwRunning(gatewayControl())) await mcpUp();
     return;
   }
   return fail(`unknown bundle subcommand: ${sub} (add|list|inspect|remove)`);
-}
-
-/** After a mode switch, keep the gateway where the mode says. Never fatal. */
-async function afterModeSwitch() {
-  softErrors = true;
-  try { await mcpUp(); } catch (e) { warn(`MCP gateway not started: ${e.message}`); } finally { softErrors = false; }
 }
 
 async function cmdAddMcp(opts) {
@@ -2698,23 +3371,25 @@ async function cmdAddMcp(opts) {
 
   // 1. credentials -> local store outside the workspace (0600, no .bak copies)
   const secPath = secretsFile();
-  const secrets = readJson(secPath, {});
-  let changed = false;
+  const stored = readSecrets();
+  const entered = {};
   for (const v of def.requiredEnv || []) {
-    if (secrets[v]) note(`${v}: already stored`);
-    else { secrets[v] = await promptSecret(v); changed = true; }
+    if (!ENV_NAME_RE.test(v)) fail(`catalog route ${name}: requiredEnv '${v}' is not a valid environment variable name`);
+    if (stored[v]) note(`${v}: already stored`);
+    else entered[v] = await promptSecret(v);
   }
-  if (changed) {
-    writeJson(secPath, secrets, false);
-    tryChmod(secPath, 0o600);
-  }
+  // Prompting happens outside the lock; the store is re-read under it so a
+  // concurrent gojo's writes are merged, never lost.
+  const changed = Object.keys(entered).length > 0;
+  if (changed) updateSecrets((store) => { Object.assign(store, entered); });
   if (def.requiredEnv?.length) note(`credentials: ${secPath} (outside the workspace, mode 0600)`);
 
   // 2. Shared domain: route names only, never credentials.
   const manifestPath = domainFile(ws);
-  const manifest = rawDomain(ws);
-  manifest.mcp = { ...(manifest.mcp || {}), servers: [...new Set([...(manifest.mcp?.servers || []), name])].sort() };
-  writeJson(manifestPath, manifest, false);
+  updateDomain(ws, (manifest) => {
+    manifest.mcp = { ...(manifest.mcp || {}), servers: [...new Set([...(manifest.mcp?.servers || []), name])].sort() };
+    return manifest;
+  });
   note(`domain: ${manifestPath} (run gojo sync --update-lock after this shared change)`);
 
   // 3. Register clients even if the user does not want to start the gateway.
@@ -2732,11 +3407,14 @@ async function cmdAddMcp(opts) {
 
 /** Secrets from ~/.gojo.json, merged over the current environment. */
 function secretEnv() {
-  return { ...process.env, ...readJson(secretsFile(), {}) };
+  return { ...process.env, ...readSecrets() };
 }
 
+/** POSIX single-quoted shell word: safe inside eval for any byte sequence. */
+const shellQuote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
+
 function cmdEnv(opts) {
-  const secrets = readJson(secretsFile(), {});
+  const secrets = readSecrets();
   const names = Object.keys(secrets).sort();
   if (!names.length) { note(`no credentials stored yet (${secretsFile()})`); return; }
   if (!opts.export) {
@@ -2747,7 +3425,11 @@ function cmdEnv(opts) {
   }
   // Explicitly requested: values go to stdout, warning to stderr.
   process.stderr.write('warning: printing secrets to stdout; use only inside eval\n');
-  for (const n of names) process.stdout.write(`export ${n}=${JSON.stringify(String(secrets[n]))}\n`);
+  for (const n of names) {
+    // A key that is not a shell identifier would turn `eval` into command injection.
+    if (!ENV_NAME_RE.test(n)) { warn(`skipped ${JSON.stringify(n)}: not a valid environment variable name`); process.exitCode = 1; continue; }
+    process.stdout.write(`export ${n}=${shellQuote(secrets[n])}\n`);
+  }
 }
 
 function cmdRun(opts) {
@@ -2762,8 +3444,62 @@ function cmdRun(opts) {
 // ~/.claude). gojo never uses a per-workspace .claude-home.
 const pluginConfig = () => {
   const file = profileAsset('plugins.json');
-  return readJson(fs.existsSync(file) ? file : path.join(HERE, 'plugins.json'), { plugins: [] });
+  const source = fs.existsSync(file) ? file : path.join(HERE, 'plugins.json');
+  const doc = readJsonStrict(source, { plugins: [] });
+  const problems = pluginConfigProblems(doc);
+  if (problems.length) fail(`${source} is invalid:\n  - ${problems.join('\n  - ')}`);
+  return doc;
 };
+
+/**
+ * plugins.json comes from a shared profile. Every name becomes a directory
+ * under the Claude skills dir or gojo's state, and every path is joined onto a
+ * cloned repository, so they are validated before anything is removed or copied.
+ */
+function pluginConfigProblems(doc) {
+  const problems = [];
+  if (!doc || typeof doc !== 'object' || !Array.isArray(doc.plugins ?? [])) return ['plugins must be an array'];
+  const names = new Set();
+  (doc.plugins || []).forEach((p, i) => {
+    const at = `plugins[${i}]`;
+    if (!p || typeof p !== 'object' || Array.isArray(p)) { problems.push(`${at} must be an object`); return; }
+    if (!simpleName(p.name)) problems.push(`${at}.name must be a simple name (letters, digits, . _ -)`);
+    else if (names.has(p.name)) problems.push(`${at}.name '${p.name}' is declared twice`);
+    else names.add(p.name);
+    if (!['git-subdir', 'apm'].includes(p.kind)) problems.push(`${at}.kind must be git-subdir or apm`);
+    if (p.aliasOf !== undefined && (!simpleName(p.aliasOf) || p.aliasOf === p.name)) problems.push(`${at}.aliasOf must be another simple skill name`);
+    if (p.kind === 'git-subdir') {
+      const source = gitSourceProblem(p.repo);
+      if (source && source !== 'file') problems.push(`${at}.repo ${source}`);
+      const ref = gitRefProblem(p.ref);
+      if (ref) problems.push(`${at}.ref ${ref}`);
+      if (p.path !== undefined && p.path !== '' && !containedRelative(p.path)) problems.push(`${at}.path must be a relative path inside the repository`);
+      if (p.sanitize !== undefined && (!Array.isArray(p.sanitize) || !p.sanitize.every((s) => containedRelative(s) && s !== '.'))) {
+        problems.push(`${at}.sanitize must list relative paths inside the plugin`);
+      }
+    }
+    if (p.kind === 'apm' && (typeof p.package !== 'string' || !p.package.trim() || p.package.startsWith('-'))) {
+      problems.push(`${at}.package must be a non-empty APM package spec`);
+    }
+  });
+  const mp = doc.marketplace;
+  if (mp !== undefined) {
+    if (!mp || typeof mp !== 'object' || !simpleName(mp.name)) problems.push('marketplace.name must be a simple name');
+    else {
+      const source = gitSourceProblem(mp.repo);
+      if (source && source !== 'file') problems.push(`marketplace.repo ${source}`);
+      const ref = gitRefProblem(mp.ref);
+      if (ref) problems.push(`marketplace.ref ${ref}`);
+    }
+  }
+  return problems;
+}
+
+/** A skill directory gojo may replace: a simple name directly inside the Claude skills dir. */
+function skillDir(name) {
+  if (!simpleName(name)) fail(`skill name ${JSON.stringify(name)} must be a simple name`);
+  return assertNoSymlinkBelow(claudeSkillsDir(), path.join(claudeSkillsDir(), name), `skill ${name}`);
+}
 const claudeConfigDir = () => cfg('CLAUDE_CONFIG_DIR', path.join(os.homedir(), '.claude'));
 const claudeSkillsDir = () => path.join(claudeConfigDir(), 'skills');
 const pluginStateRoot = () => path.join(stateDir(), 'plugins');
@@ -2789,56 +3525,66 @@ function ensureMarketplace() {
 }
 
 function pluginSourceDir(plugin) {
-  const slug = path.basename(plugin.repo || 'plugin').replace(/\.git$/, '');
-  return path.join(pluginStateRoot(), 'sources', `${slug}-${plugin.ref.replace(/[^A-Za-z0-9._-]+/g, '-')}`);
+  const slug = path.basename(plugin.repo || 'plugin').replace(/\.git$/, '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+/, '') || 'plugin';
+  const key = crypto.createHash('sha256').update(`${plugin.repo}#${plugin.ref}`).digest('hex').slice(0, 8);
+  return path.join(pluginStateRoot(), 'sources', `${slug}-${plugin.ref.replace(/[^A-Za-z0-9._-]+/g, '-')}-${key}`);
 }
 
 function stageGitPlugin(plugin, lockedCommit = null) {
   const src = pluginSourceDir(plugin);
+  assertGitSource(plugin.repo, `plugin ${plugin.name}`);
   if (lockedCommit) {
+    assertCommit(lockedCommit, `domain.lock.json profile:${plugin.name}`);
     if (!fs.existsSync(path.join(src, '.git'))) {
       fs.mkdirSync(path.dirname(src), { recursive: true });
       say(`fetching ${plugin.name} from ${plugin.repo} for locked commit`);
-      const clone = spawnSync('git', ['clone', '--no-checkout', plugin.repo, src], { encoding: 'utf8' });
+      const clone = spawnSync('git', ['clone', '--no-checkout', '--', plugin.repo, src], { encoding: 'utf8' });
       if (clone.status !== 0) fail(`could not fetch ${plugin.name}: ${(clone.stderr || '').trim().slice(-400)}`);
     }
     const present = spawnSync('git', ['-C', src, 'cat-file', '-e', `${lockedCommit}^{commit}`], { encoding: 'utf8' });
     if (present.status !== 0) {
-      const fetch = spawnSync('git', ['-C', src, 'fetch', '--depth', '1', 'origin', lockedCommit], { encoding: 'utf8' });
+      const fetch = spawnSync('git', ['-C', src, 'fetch', '--depth', '1', '--', 'origin', lockedCommit], { encoding: 'utf8' });
       if (fetch.status !== 0) fail(`locked commit ${lockedCommit} is unavailable for ${plugin.name}: ${(fetch.stderr || '').trim().slice(-400)}`);
     }
     const checkout = spawnSync('git', ['-C', src, 'checkout', '--detach', lockedCommit], { encoding: 'utf8' });
     if (checkout.status !== 0) fail(`could not check out locked ${plugin.name}: ${(checkout.stderr || '').trim().slice(-400)}`);
   } else if (fs.existsSync(path.join(src, '.git'))) {
     say(`refreshing ${plugin.name} source (${plugin.ref})`);
-    const f = spawnSync('git', ['-C', src, 'fetch', '--depth', '1', 'origin', plugin.ref], { encoding: 'utf8' });
+    const f = spawnSync('git', ['-C', src, 'fetch', '--depth', '1', '--', 'origin', plugin.ref], { encoding: 'utf8' });
     if (f.status !== 0) fail(`could not fetch ${plugin.name}: ${(f.stderr || '').trim().slice(-400)}`);
     const reset = spawnSync('git', ['-C', src, 'reset', '--hard', 'FETCH_HEAD'], { encoding: 'utf8' });
     if (reset.status !== 0) fail(`could not update ${plugin.name}: ${(reset.stderr || '').trim().slice(-400)}`);
   } else {
     fs.mkdirSync(path.dirname(src), { recursive: true });
     say(`fetching ${plugin.name} from ${plugin.repo} (${plugin.ref})`);
-    const clone = spawnSync('git', ['clone', '--depth', '1', '--branch', plugin.ref, plugin.repo, src],
+    const clone = spawnSync('git', ['clone', '--depth', '1', '--branch', plugin.ref, '--', plugin.repo, src],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     if (clone.status !== 0) fail(`could not fetch ${plugin.name}: ${(clone.stderr || '').trim().slice(-400)}`);
   }
 
   const from = path.join(src, plugin.path || '');
   if (!fs.existsSync(from)) fail(`plugin path missing in ${plugin.name}: ${plugin.path || '.'}`);
-  const stage = path.join(pluginStageRoot(), plugin.name);
+  // A symlink inside the cloned repository must not make the plugin path (and
+  // with it the copy and the sanitize removals below) point outside the clone.
+  if (!isWithin(fs.realpathSync(src), fs.realpathSync(from)) || !fs.statSync(from).isDirectory()) {
+    fail(`plugin ${plugin.name}: path ${plugin.path || '.'} resolves outside its repository or is not a directory`);
+  }
+  if (!simpleName(plugin.name)) fail(`plugin name ${JSON.stringify(plugin.name)} must be a simple name`);
+  const stage = assertNoSymlinkBelow(pluginStageRoot(), path.join(pluginStageRoot(), plugin.name), `plugin ${plugin.name} stage`);
   fs.rmSync(stage, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(stage), { recursive: true });
-  fs.cpSync(from, stage, { recursive: true });
+  fs.cpSync(fs.realpathSync(from), stage, { recursive: true, verbatimSymlinks: true });
   // APM treats a root hooks.json as a hook primitive and rejects plugin-native
   // event names. The package's mod assets stay under .apm/skills/.../assets.
   for (const rel of plugin.sanitize || []) {
-    fs.rmSync(path.join(stage, rel), { recursive: true, force: true });
+    if (!containedRelative(rel)) fail(`plugin ${plugin.name}: sanitize entry ${JSON.stringify(rel)} must be a relative path`);
+    fs.rmSync(assertNoSymlinkBelow(stage, path.join(stage, rel), `plugin ${plugin.name} sanitize`), { recursive: true, force: true });
   }
   return stage;
 }
 
 function backupSkill(name, nextSkillFile, expectedText = null) {
-  const dir = path.join(claudeSkillsDir(), name);
+  const dir = skillDir(name);
   if (!fs.existsSync(dir)) return;
   let differs = true;
   const expected = expectedText ?? (nextSkillFile && fs.existsSync(nextSkillFile) ? fs.readFileSync(nextSkillFile, 'utf8') : null);
@@ -2847,8 +3593,8 @@ function backupSkill(name, nextSkillFile, expectedText = null) {
     differs = !fs.existsSync(a) || fs.readFileSync(a, 'utf8') !== expected;
   }
   if (!differs) return;
-  const dest = path.join(stateDir(), 'backups', `${name}-before-apm-${new Date().toISOString().replace(/[:.]/g, '-')}`);
-  fs.cpSync(dir, dest, { recursive: true });
+  const dest = backupDestination(`${name}-before-apm`);
+  fs.cpSync(dir, dest, { recursive: true, verbatimSymlinks: true });
   note(`backup: ${dest}`);
 }
 
@@ -2867,7 +3613,7 @@ function removeStaleStagedDeps(stage) {
 }
 
 function syncAskPayoAlias(plugin) {
-  const from = path.join(claudeSkillsDir(), plugin.aliasOf);
+  const from = skillDir(plugin.aliasOf);
   if (!fs.existsSync(path.join(from, 'SKILL.md'))) {
     fail(`APM installed no '${plugin.aliasOf}' skill; cannot create ${plugin.name}`);
   }
@@ -2875,11 +3621,11 @@ function syncAskPayoAlias(plugin) {
   let text = fs.readFileSync(path.join(from, 'SKILL.md'), 'utf8')
     .replace(new RegExp(`^name:[ \\t]*${escapeRe(plugin.aliasOf)}[ \\t]*$`, 'm'), `name: ${plugin.name}`)
     .replace(new RegExp(`^# ${escapeRe(plugin.aliasOf)}[ \\t]*$`, 'm'), `# ${plugin.name}`);
-  const dest = path.join(claudeSkillsDir(), plugin.name);
+  const dest = skillDir(plugin.name);
   backupSkill(plugin.name, null, text);
   fs.rmSync(dest, { recursive: true, force: true });
-  fs.cpSync(from, dest, { recursive: true });
-  fs.writeFileSync(path.join(dest, 'SKILL.md'), text);
+  fs.cpSync(fs.realpathSync(from), dest, { recursive: true, verbatimSymlinks: true });
+  writeFileAtomic(path.join(dest, 'SKILL.md'), text);
   note(`${plugin.name}: deployed as an APM-backed alias of ${plugin.aliasOf}`);
 }
 
@@ -2997,7 +3743,7 @@ function cmdProfile(opts) {
     const dest = opts.inDomain ? workspaceProfileDir(ws, name) : opts.path ? path.resolve(opts.path) : homeProfileDir(name);
     if (fs.existsSync(dest) && fs.readdirSync(dest).length) fail(`profile destination is not empty: ${dest}`);
     copyProfileContents(source.dir, dest);
-    const manifest = readJson(path.join(dest, 'gojo.json'), {});
+    const manifest = readJsonStrict(path.join(dest, 'gojo.json'), {});
     manifest.name = name;
     manifest.description = `${name} gojo profile`;
     manifest.version = '0.1.0';
@@ -3005,9 +3751,10 @@ function cmdProfile(opts) {
     const problems = profilePackageProblems(dest);
     if (problems.length) fail(`created profile is invalid: ${problems.join('; ')}`);
     if (opts.inDomain) {
-      const domain = rawDomain(ws);
-      domain.profile = name;
-      writeJson(domainFile(ws), domain, false);
+      updateDomain(ws, (domain) => {
+        domain.profile = name;
+        return domain;
+      });
       note(`domain profile: ${name} from ${path.relative(ws, dest)} (run gojo sync --update-lock); switch with gojo profile use <name>`);
     }
     note(`created ${name} (${from}) at ${dest}`);
@@ -3044,8 +3791,7 @@ function cmdWorkspaces(opts) {
       const entry = findWorkspace(settings, selector);
       if (!entry) fail(`unknown workspace '${selector}'; run gojo workspaces list`);
       if (!rawDomain(entry.path)) fail(`${entry.path} has no domain.json; register another path or restore the workspace`);
-      const next = activateWorkspace(settings, selector);
-      writeGojoSettings(next);
+      updateGojoSettings((current) => activateWorkspace(current, selector));
       say(`active workspace: ${entry.name}`);
       note(`team: ${rawDomain(entry.path)?.teamName || '(not set)'}`);
       note(`path: ${entry.path}`);
@@ -3059,8 +3805,7 @@ function cmdWorkspaces(opts) {
       const resolved = path.resolve(dir);
       const domain = rawDomain(resolved);
       if (!domain) fail(`${resolved} has no domain.json; only existing workspaces can be registered`);
-      const next = registerWorkspace(settings, { name, directory: resolved, teamName: domain.teamName }, { activate: false });
-      writeGojoSettings(next);
+      updateGojoSettings((current) => registerWorkspace(current, { name, directory: resolved, teamName: domain.teamName }, { activate: false }));
       note(`registered ${name}: ${resolved} (files unchanged)`);
       note(`switch with: gojo workspaces use ${name}`);
       return;
@@ -3069,8 +3814,7 @@ function cmdWorkspaces(opts) {
       const selector = opts.positionals[1];
       if (!selector) fail('usage: gojo workspaces remove <name|path>');
       const entry = findWorkspace(settings, selector);
-      const next = removeWorkspace(settings, selector);
-      writeGojoSettings(next);
+      updateGojoSettings((current) => removeWorkspace(current, selector));
       note(`forgot ${entry.name}: ${entry.path} (files were not deleted)`);
       return;
     }
@@ -3141,267 +3885,6 @@ function cmdPlugins(opts) {
   return fail(`unknown plugins subcommand: ${sub} (status|sync)`);
 }
 
-// ── commands ────────────────────────────────────────────────────────────────
-async function cmdDockerInit(opts) {
-  requireDocker();
-
-  if (opts.hostCreds && winNative && !inWsl) {
-    fail('--host-creds is not supported on native Windows: NTFS bind mounts cannot keep chmod 600, so ssh rejects the keys.\n' +
-      '       Use WSL2 (run ./gojo.mjs init --host-creds inside it) or log in inside the container.');
-  }
-
-  const ctx = detectContext();
-  ensureEngine(ctx);
-  if (compose(ctx, ['version'], { stdio: 'ignore' }).status !== 0) fail("'docker compose' plugin not found");
-  say(`docker context: ${ctx}`);
-
-  // Native Windows: only the base file. WSL/macOS/Linux may opt into host creds.
-  if (opts.hostCreds) {
-    const sep = winNative ? ';' : ':';
-    setEnvKey('COMPOSE_FILE', `docker-compose.yml${sep}${HOST_CREDS_FILE}`);
-    say('enabled host-creds override in .env');
-  } else if (winNative && !fs.existsSync(ENV_FILE)) {
-    setEnvKey('COMPOSE_FILE', 'docker-compose.yml');
-  }
-
-  const home = homeDir();
-  say(`gojo home: ${home}`);
-  if (inWsl && /^\/mnt\/[a-z]\//.test(home)) {
-    warn(`${home} is on a Windows drive (/mnt/x): slow, and ssh keys there cannot be chmod 600. Use a path under the WSL home.`);
-  }
-  fs.mkdirSync(path.join(home, 'Projects'), { recursive: true });
-  if (!readEnv().GOJO_HOME) setEnvKey('GOJO_HOME', home);
-
-  ensureVolumes(ctx);
-
-  if (hostCredsOn()) {
-    say('host-creds: preparing bind sources and mountpoint stubs');
-    // ~/.ssh plus any extra dot-directories named in GOJO_HOST_CRED_DIRS (comma-separated).
-    const extra = cfg('GOJO_HOST_CRED_DIRS', '').split(',').map((x) => x.trim().replace(/^\./, '')).filter(Boolean);
-    for (const name of ['ssh', ...extra]) {
-      const src = posixPath(cfg(`GOJO_HOST_${name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`, path.join(os.homedir(), `.${name}`)));
-      if (inWsl && /^\/mnt\/[a-z]\//.test(src)) warn(`${src} is on a Windows drive; ssh key permissions cannot be enforced there.`);
-      fs.mkdirSync(src, { recursive: true });
-      tryChmod(src, 0o700);
-      const stub = path.join(home, `.${name}`);
-      fs.mkdirSync(stub, { recursive: true });
-      tryChmod(stub, 0o700);
-      if (fs.readdirSync(stub).length) {
-        warn(`${stub} is not empty; it is shadowed by the bind. Move its contents out.`);
-      }
-      note(`.${name}: ${src} -> /home/gojo/.${name} (stub ${stub})`);
-    }
-  }
-
-  if (!winNative && !opts.noLink) {
-    // `gojo` and the legacy `gojo-shell` name both resolve to this file.
-    // Node preserves the invoked symlink name in argv[1], so `gojo-shell`
-    // behaves as `gojo shell`.
-    const binDir = path.join(os.homedir(), '.local', 'bin');
-    fs.mkdirSync(binDir, { recursive: true });
-    for (const name of ['gojo', 'gojo-shell']) {
-      const link = path.join(binDir, name);
-      let existing = null;
-      try { existing = fs.lstatSync(link); } catch { /* absent */ }
-      if (existing && !existing.isSymbolicLink()) {
-        warn(`${link} exists and is a regular file; left alone (use --no-link to silence)`);
-        continue;
-      }
-      fs.rmSync(link, { force: true });
-      fs.symlinkSync(path.join(HERE, 'gojo.mjs'), link);
-      note(`linked ${link}`);
-    }
-  }
-
-  say('validating compose config');
-  if (compose(ctx, ['config', '--quiet'], { stdio: 'inherit' }).status !== 0) fail('compose config is invalid');
-  note('ok');
-  if ((docker(['--context', ctx, 'inspect', '-f', '{{.State.Running}}', containerName()]).stdout || '').trim() === 'true') ensureContainerGojo();
-
-  if (opts.up) await cmdUp({ mcp: true });
-
-  process.stdout.write(`\nNext steps
-  1. Start (first run builds the image; needs the Orca .deb, see README):
-       cd "${HERE}" && docker --context ${ctx} compose up -d
-  2. Pairing link for Orca clients (secret — never paste it anywhere):
-       gojo pairing --print        # file: ${path.join(home, '.config/gojo/pairing.txt')}
-  3. Shell in the container:   gojo shell
-`);
-  if (!hostCredsOn()) {
-    process.stdout.write(`  4. First-time logins inside gojo (host credentials are not shared):
-       ssh-keygen -t ed25519        # register ~/.ssh/id_ed25519.pub with your Git host
-     or share the host's instead:  gojo init --host-creds
-`);
-  }
-}
-
-// Container mode is opt-in: `gojo docker on` writes the switch, `off` drops it.
-// The CLI-only distribution supervises MCPs as host processes.
-const dockerMode = () => 'off';
-
-async function cmdDockerOn() {
-  requireDocker();
-  setEnvKey('GOJO_DOCKER', 'on');
-  say('container mode: on');
-  await cmdDockerInit({});
-  await cmdUp({ keepAlive: true });
-  await afterModeSwitch();
-}
-
-async function cmdDockerOff() {
-  const ctx = (() => { try { return detectContext(); } catch { return null; } })();
-  if (ctx && !spawnSync('docker', ['--context', ctx, 'info'], { stdio: 'ignore' }).error &&
-      docker(['--context', ctx, 'info'], { stdio: 'ignore' }).status === 0) {
-    // `down` removes the container but keeps the external volumes and the home
-    // bind, so nothing is deleted.
-    const r = dockerRun(['--context', ctx, 'compose', 'down']);
-    if (r !== 0) warn('docker compose down failed; the switch is still being turned off');
-  } else {
-    warn('docker engine not reachable; turning the switch off without stopping anything');
-  }
-  setEnvKey('GOJO_DOCKER', 'off');
-  say('container mode: off (volumes and the home folder are kept)');
-  await afterModeSwitch();
-}
-
-function cmdDockerStatus() {
-  const mode = dockerMode();
-  say(`container mode: ${mode}`);
-  try {
-    const ctx = detectContext();
-    note(`context: ${ctx}`);
-    const name = containerName();
-    const r = docker(['--context', ctx, 'inspect', '-f', '{{.State.Status}}', name]);
-    note(`container ${name}: ${r.status === 0 ? r.stdout.trim() : 'not created'}`);
-  } catch { note('docker not available'); }
-  if (mode !== 'on') note("run 'gojo docker on' to enable the container");
-}
-
-async function cmdBuild() {
-  requireDocker();
-  const ctx = detectContext();
-  ensureEngine(ctx);
-  await ensureDeb();
-  process.exit(dockerRun(['--context', ctx, 'compose', 'build']) === 0 ? 0 : 1);
-}
-
-async function cmdUp(opts = {}) {
-  if (dockerMode() !== 'on') fail("container mode is off; run 'gojo docker on' first");
-  requireDocker();
-  const ctx = detectContext();
-  ensureEngine(ctx);
-  ensureVolumes(ctx);
-  // compose builds when the image is absent; the build needs the Orca .deb.
-  const image = cfg('GOJO_IMAGE', 'localhost/gojo:1.2.1');
-  if (docker(['--context', ctx, 'image', 'inspect', image], { stdio: 'ignore' }).status !== 0) {
-    say(`image ${image} not present locally; preparing a build`);
-    await ensureDeb();
-  }
-  const code = dockerRun(['--context', ctx, 'compose', 'up', '-d']) === 0 ? 0 : 1;
-  if (code === 0) {
-    if (!waitForExec(ctx, containerName(), containerUser())) fail('container did not become ready for gojo installation');
-    ensureContainerGojo();
-    if (opts.mcp) await afterModeSwitch();
-  }
-  if (!opts.keepAlive) process.exit(code);
-  if (code !== 0) fail('docker compose up failed');
-}
-
-function cmdDown() {
-  requireDocker();
-  const ctx = detectContext();
-  process.exit(dockerRun(['--context', ctx, 'compose', 'down']) === 0 ? 0 : 1);
-}
-
-async function cmdRestart() {
-  requireDocker();
-  const ctx = detectContext();
-  const code = dockerRun(['--context', ctx, 'compose', 'restart']) === 0 ? 0 : 1;
-  if (code === 0) {
-    if (!waitForExec(ctx, containerName(), containerUser())) fail('container did not become ready for gojo installation');
-    ensureContainerGojo();
-    await afterModeSwitch();
-  }
-  process.exit(code);
-}
-
-function cmdConfig() {
-  requireDocker();
-  process.exit(dockerRun(['--context', detectContext(), 'compose', 'config']) === 0 ? 0 : 1);
-}
-
-function cmdShell(opts) {
-  requireDocker();
-  const ctx = detectContext();
-  ensureEngine(ctx);
-  const name = containerName();
-  const user = containerUser();
-  const workdir = opts.workdir || cfg('GOJO_WORKDIR', '/home/gojo/Projects');
-
-  if (docker(['--context', ctx, 'container', 'inspect', name], { stdio: 'ignore' }).status !== 0) {
-    fail(`container '${name}' does not exist on context '${ctx}' (run 'gojo init', then 'gojo up')`);
-  }
-  const running = (docker(['--context', ctx, 'inspect', '-f', '{{.State.Running}}', name]).stdout || '').trim() === 'true';
-  if (!running) {
-    say(`starting container '${name}'…`);
-    if (dockerRun(['--context', ctx, 'start', name]) !== 0) fail(`could not start '${name}'`);
-    waitForExec(ctx, name, user);
-  }
-
-  const args = [
-    '--context', ctx, 'exec', '-it', '--user', user,
-    '--env', 'HOME=/home/gojo', '--env', `USER=${user}`, '--env', `LOGNAME=${user}`,
-    name, 'bash', '-c', 'cd "$1" && exec bash', 'gojo-shell', workdir,
-  ];
-  const child = spawn('docker', args, { cwd: HERE, env: childEnv(), stdio: 'inherit' });
-  child.on('error', (e) => fail(e.message));
-  child.on('exit', (code, signal) => process.exit(code === null ? (signal ? 130 : 1) : code));
-}
-
-function cmdStatus() {
-  requireDocker();
-  const ctx = detectContext();
-  const name = containerName();
-  say(`context: ${ctx}`);
-  say(`home:    ${homeDir()}`);
-  say(`compose: ${cfg('COMPOSE_FILE', 'docker-compose.yml')}${hostCredsOn() ? ' (host credentials shared)' : ''}`);
-
-  const r = docker(['--context', ctx, 'inspect', '-f',
-    '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}-{{end}}|{{.Config.Image}}|{{.State.StartedAt}}', name]);
-  if (r.status !== 0) { console.log('\ncontainer: not found — run `gojo init`, then `gojo up`'); return; }
-  const [state, health, image, started] = r.stdout.trim().split('|');
-  console.log('');
-  console.log(`container ${name}: ${state}${health !== '-' ? ` (health: ${health})` : ''}`);
-  console.log(`image:     ${image}`);
-  console.log(`started:   ${started}`);
-  const cli = docker(['--context', ctx, 'exec', '--user', containerUser(), name, 'sh', '-c', 'command -v gojo || true']);
-  console.log(`gojo CLI:  ${(cli.stdout || '').trim() || 'not installed (run gojo up)'}`);
-
-  const pairing = path.join(homeDir(), '.config', 'gojo', 'pairing.txt');
-  console.log(`pairing:   ${fs.existsSync(pairing) ? pairing : `${pairing} (not written yet)`}`);
-}
-
-function cmdPairing(opts) {
-  const file = path.join(homeDir(), '.config', 'gojo', 'pairing.txt');
-  if (!fs.existsSync(file)) fail(`no pairing file at ${file} — is the container running?`);
-  if (!opts.print) {
-    say(`pairing link file: ${file}`);
-    note('run `gojo pairing --print` to show it');
-    note('the link is a SECRET: it pairs one client and dies at the next container start');
-    return;
-  }
-  process.stdout.write(`${fs.readFileSync(file, 'utf8')}\n`);
-  process.stderr.write('warning: the pairing link is a secret — do not paste it into chats or logs\n');
-}
-
-function cmdLogs(opts) {
-  requireDocker();
-  const args = ['--context', detectContext(), 'logs', '--tail', '200'];
-  if (opts.follow) args.push('-f');
-  args.push(containerName());
-  process.exit(dockerRun(args) === 0 ? 0 : 1);
-}
-
 function help() {
   process.stdout.write(`gojo — declarative agent-workspace reconciler
 
@@ -3439,7 +3922,9 @@ Domain workspace:
                      become submodule gitlinks. Dry run by default; --apply commits
                      locally, --push also pushes (never forces, never pushes child
                      repos). Run gojo sync --update-lock first.
-  worktree create <group> <repo> <task> [--base ref] [--herdr [--no-focus]]
+  worktree create <group> <repo> <task> [--base ref] [--locked-base] [--herdr [--no-focus]]
+                     --locked-base: with no policy remote base, start from the
+                     commit domain.lock.json pins for the repository
   worktree path <group> <repo> <task>
   worktree list        create or inspect configured Git worktrees
   worktree context-path <group> <repo> <task>
@@ -3454,7 +3939,8 @@ Agent capabilities (host processes only):
   add-mcp <name>       mark it needed by this workspace, store credentials,
                      configure Claude Code, start the gateway
   mcp up|down|restart|status
-                     run the gateway on this machine
+                     run the gateway on this machine; it serves only the routes
+                     this workspace selects, with only their credentials
   mcp clients          register declared MCPs in Claude Code, Cursor and Claude
                        Desktop without starting the gateway
   mcp check [name...]  MCP initialize handshake for manifest/named routes
@@ -3511,7 +3997,11 @@ async function main(argv) {
     const a = rest[i];
     if (a === '-f' || a === '--follow') opts.follow = true;
     else if (a === '--git-ssh') opts.gitSsh = rest[++i] || '';
-    else if (a === '--workspace') { opts.workspacePath = rest[++i] || ''; setEnvKey('GOJO_WORKSPACE', opts.workspacePath); }
+    else if (a === '--workspace') {
+      const dir = rest[++i] || fail('--workspace needs a path');
+      opts.workspacePath = posixPath(path.resolve(dir));
+      workspaceOverride = opts.workspacePath; // this invocation only; never persisted
+    }
     else if (a === '--orca') opts.orca = true;
     else if (a === '--herdr') opts.herdr = true;
     else if (a === '--origin') opts.origin = rest[++i] || '';
@@ -3533,6 +4023,7 @@ async function main(argv) {
     else if (a === '--update-lock') opts.updateLock = true;
     else if (a === '--frozen') opts.frozen = true;
     else if (a === '--base') opts.base = rest[++i] || '';
+    else if (a === '--locked-base') opts.lockedBase = true;
     else if (a === '--force') opts.force = true;
     else if (a === '--verify') opts.verify = true;
     else if (a === '--no-start') opts.noStart = true;

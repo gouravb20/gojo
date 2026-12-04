@@ -22,7 +22,7 @@ For installation, daily operation, workspaces, MCP bundles, and recovery, see th
 images, Orca/herdr binaries, or other downloaded tool artifacts. MCP servers
 run as host processes. Docker is not required.
 
-Try it in a minute: `gojo new demo && cd demo && gojo doctor`. See
+Try it in a minute: `gojo new demo && cd ~/gojo/demo && gojo doctor`. See
 [`domains/example`](domains/example) for a small, harmless example domain you
 can copy.
 
@@ -146,8 +146,9 @@ Gojo does **not** pull, reset, or clean existing repository clones.
 In short: **the domain describes the workspace; the profile describes reusable
 behavior; the engine performs the work.** A workspace-root `gojo.json` legacy
 manifest is no longer read or written. Profile manifests live at paths such as
-`profiles/<name>/gojo.json` or, in the planned workspace-local form,
-`.gojo/profile/gojo.json`.
+`profiles/<name>/gojo.json` or the workspace-local
+`.gojo/profiles/<name>/gojo.json`. An explicitly declared legacy/custom
+`.gojo/profile` path remains supported.
 
 The separate `~/.gojo.json` credential store is historical and remains
 untouched. It should be renamed in a deliberate credential migration rather
@@ -254,7 +255,7 @@ timestamp or machine-local source paths. It records:
 - declared repository commits, plus recursive submodule commits when enabled;
 - context, skill, hook, and shared MCP-source hashes;
 - the selected profile's name, source kind, ref, commit, and asset hash;
-- profile and gojo CLI content hashes;
+- profile content hashes, and the gojo engine version (`lockFormat: 2`);
 - APM versions and Git-profile-plugin commits;
 - the shared runtime declaration.
 
@@ -268,10 +269,13 @@ gojo doctor                  # report lock and source drift
 Rules:
 
 - Missing repositories and Git-based profile plugins resolve to locked commits.
-- New worktrees prefer the repository's locked commit; explicit `--base` wins.
+- New worktrees use the repository's locked commit only with `--locked-base`;
+  explicit `--base` wins.
 - `--update-lock` does not fetch or pull existing repositories. Update them
   deliberately first, then lock their clean HEADs. Dirty repositories fail.
-- Shared manifest, asset, profile, or engine changes require `--update-lock`.
+- Shared manifest, asset, or profile changes require `--update-lock`. A
+  different gojo engine version only warns; it does not invalidate the lock.
+  `sync --frozen` remains strict on every recorded content hash.
 - APM declarations need an immutable `#version`.
 - An initial `--no-plugins` sync on an environment with mandatory Git plugins
   may defer locking until they can be resolved. A later full sync completes it.
@@ -280,6 +284,15 @@ Rules:
 The lock provides deterministic **source resolution** for covered inputs. It
 does not claim byte-identical OS packages, registry artifacts, native modules,
 or machines.
+
+Current locks use `lockFormat: 2`, which records `engine.version` instead of an
+engine content hash. Older format-1 locks (with `engine.cliSha256`) remain
+readable; `gojo sync --update-lock` upgrades them. A lock written by a newer
+lock format than this gojo understands is refused with an upgrade hint.
+
+Lock writes revalidate `domain.json` and the previous lock inside the file
+lock. If either changed while sync was running, gojo refuses the stale write
+and asks you to rerun `gojo sync --update-lock`.
 
 ## Workspace identity and branches
 
@@ -314,7 +327,7 @@ branch naming inside registered repositories.
 ## Worktrees
 
 ```bash
-gojo worktree create <group> <repo> <task> [--base ref]
+gojo worktree create <group> <repo> <task> [--base ref] [--locked-base] [--herdr]
 gojo worktree path <group> <repo> <task>
 gojo worktree context-path <group> <repo> <task>
 gojo worktree guard <group> <repo> <git-subcommand> [args...]
@@ -322,9 +335,22 @@ gojo worktree list
 ```
 
 The source is `repos/<group>/<repo>/`. Creation fetches `origin --prune`, cuts
-from the fresh remote base (or the commit pinned by `domain.lock.json`), refuses
-to reuse an existing branch/destination, and records an ownership marker in the
-main clone's `.git/gojo-worktrees/`. It never moves the main clone's HEAD.
+from the fresh remote base, refuses to reuse an existing branch/destination,
+and records an ownership marker in the main clone's `.git/gojo-worktrees/`. It
+never moves the main clone's HEAD.
+
+Base selection, in precedence order:
+
+1. `--base REF` — explicit base; always wins.
+2. the policy's remote base (development/master priorities or a per-repo
+   override), resolved from fresh remote-tracking refs;
+3. `--locked-base` — opt-in fallback to the repository's `domain.lock.json`
+   commit when no policy remote base is available (no origin, or no usable
+   remote branch). The locked commit must be a full 40-character SHA that
+   exists in the main clone.
+
+Without `--locked-base`, a lock entry alone is never used as the base. A
+local-only repository with no origin needs `--base` or `--locked-base`.
 `guard` is the decision API for later agent hooks: read-only Git inspection and
 exactly `fetch origin --prune` are allowed in a main clone; writes are denied.
 It does not execute the guarded command.
@@ -416,8 +442,8 @@ gojo settings set defaultProfile <name>
 
 `profile create` copies a source profile (default `base`) into
 `~/.gojo/profiles/<name>/`, or into a standalone directory with `--path`, or
-into `.gojo/profile/` and updates `domain.json` with `--in-domain`. Existing
-destinations are never overwritten.
+into `.gojo/profiles/<name>/` and updates `domain.json` with `--in-domain`.
+Existing destinations are never overwritten.
 
 `gojo configure [--profile NAME] [-y]` (alias: `gojo setup`) is the one-step
 way to prepare a machine and workspace around the profile:
@@ -456,14 +482,17 @@ Three things are kept apart:
 |---|---|---|
 | **available** | the environment package: `<environment>/mcp-catalog.json` + `<environment>/bundles/*.mcpb` (gojo's bundled `profiles/<name>`, or the environment's Git repository) | every route, its policy, hooks and the pinned MCP Bundles |
 | **needed** | the workspace: `domain.json` → `mcp.servers` | the route names this workspace needs to work, nothing else |
-| **configured** | this machine: `~/.gojo.json` (0600), `.mcp.json`, the gateway's `.env` | credentials and client entries |
+| **configured** | this machine: `~/.gojo.json` (0600), `.mcp.json`, the legacy gateway `.env` | credentials and client entries |
 
 The engine (`mcp/engine.py`, stdlib Python) ships with gojo and owns no
-routes. Runtime state (pidfile, log, `.env`, unpacked bundles) lives in gojo's
+routes. Runtime state (pidfile, log, unpacked bundles) lives in gojo's
 state dir (`~/.local/share/gojo/mcp/`), never in the workspace, so
-`gojo mcp down` works even after the workspace is gone. No resolved
+`gojo mcp down` works even after the workspace is gone. A legacy gateway
+`.env` there is deleted on upgrade; current route credentials travel only in
+the launch environment (`--no-env-file`). No resolved route or upstream
 credential is ever written into the environment, the workspace or a client
-config.
+config. (The exception is the optional gateway Bearer token: user-level
+Cursor/Desktop client entries carry it when client auth is enabled.)
 
 ```bash
 gojo mcps                      # every MCP: kind, needed?, bundle, configured/unavailable
@@ -487,6 +516,35 @@ the engine build differ from what is running. `mcp down` only stops a process
 that identifies as the gojo engine; it refuses any other listener on the port.
 `mcp check` stops after the initialize response and does not delete reusable
 gateway sessions.
+
+### Gateway hardening
+
+- **Loopback by default.** The gateway rejects non-loopback `Host` headers and
+  any `Origin` header (DNS-rebinding defense). Request bodies are capped at
+  4 MiB. A non-loopback `GOJO_MCP_HOST` requires `GOJO_MCP_ALLOW_REMOTE=1` and
+  forces Bearer authentication.
+- **Tokens.** Shutdown requires a per-install Bearer token from
+  `<state>/gateway/token` (mode 0600). Client authentication is off by default;
+  set `GOJO_MCP_REQUIRE_TOKEN=1` to require the same Bearer token from clients
+  that can send an `Authorization` header.
+- **Scoped sessions and routes.** MCP sessions are route-scoped; a session id
+  presented to a different route is rejected. `engine.py --routes R1 R2`
+  serves only the named routes.
+- **Credentials.** Child servers get a scrubbed, allowlisted environment
+  (locale, `PATH`, `HOME`, and the route's declared credentials only).
+  `--no-env-file` disables dotenv credential loading entirely.
+- **Processes.** Stdio prewarm is off by default (`GOJO_MCP_PREWARM=1` opts
+  in). A bundle that is missing, corrupt, or fails its SHA-256 pin disables
+  only its own route (HTTP 503 with the reason); every other route keeps
+  serving, and an unpinned mcpb route is refused at load. `mcp-remote` is
+  pinned to an exact version.
+- **State files.** Logs are redacted, mode 0600, and rotated at 5 MiB (one
+  backup). `gojo mcp down` performs a token-authenticated graceful shutdown
+  (Bearer token read no-follow from the 0600 `<state>/gateway/token`, sent to
+  `/__shutdown`), then validates the JSON pidfile `{pid, started, token}`
+  itself with a timing-safe token match before any verified-listener/SIGTERM
+  fallback. Pre-0.7 bare-integer pidfiles are not trusted, so a recycled or
+  foreign process is never stopped.
 
 ### MCP Bundles (`.mcpb`)
 
@@ -562,6 +620,13 @@ or in a workspace's `domain.json` under `mcp`:
 exact bundle file such as `bundles/atlassian-0.24.8-33751bc6.mcpb`. Declare
 several sources to combine a public collection with a private one.
 
+Source repositories are restricted to `https://` (no embedded credentials),
+`ssh://` or scp-like `git@host:…` (no password), and local absolute paths or
+`file://` URLs (localhost only, with a trusted-input warning). `ext::` and
+other remote-helper transports, leading-dash values, and credential query
+parameters are rejected. `ref` must not start with `-`, `commit` must be a
+full 40-character SHA, and `path` must stay inside the repository.
+
 Run `gojo mcp bundle sync`; `gojo new` and `gojo configure` also synchronize
  declared sources. The repository is cloned/fetched in gojo's state dir, its
 `path` is searched recursively for `.mcpb` files, and each file is materialized
@@ -583,7 +648,10 @@ Homebrew `node@N`, nvm, volta, fnm, asdf or mise; `compatibility.runtimes.python
 does the same for Python. Route policies apply as for
 any stdio route. A bundle whose platform, runtime or command is missing here,
 or whose required value has no credential, is *unavailable* (HTTP 503 with the
-reason) while every other route keeps serving.
+reason) while every other route keeps serving. A pinned bundle that is
+corrupt, unreadable, or whose content no longer matches its catalog SHA-256
+fails loudly — the route is refused with the reason, never silently served
+from a different artifact.
 
 Bundles run with your full user privileges; MCPB has no sandbox. Add only
 bundles you trust. They are part of the environment's tree hash in
@@ -615,28 +683,34 @@ gitlink whose `.gitmodules` URL is the declared `repo` URL.
 
 ```sh
 gojo sync --update-lock                         # clone what's missing and pin commits (required)
-gojo publish --origin git@host:team/workspace.git            # dry run: prints the plan, changes nothing
+gojo publish --origin git@host:team/workspace.git            # dry run: no workspace changes; exceptions below
 gojo publish --origin git@host:team/workspace.git --apply    # commit locally
 gojo publish --origin git@host:team/workspace.git --push     # commit and push the current branch
 ```
 
-- **Dry run by default.** A plain `gojo publish` writes nothing and uses no
-  network. `--apply` makes local changes only. `--push` also pushes the current
+- **Dry run by default.** A plain `gojo publish` changes nothing in the
+  workspace. Two explicit exceptions can touch the network or gojo's state
+  cache even on a dry run: resolving a Git-backed profile (cloned/fetched
+  before planning) and `--resolve-remote` (`git ls-remote`).
+  `--apply` makes local changes only. `--push` also pushes the current
   branch to `origin`. `--branch NAME` pushes it as `NAME` and never switches
   your local branch.
 - **Pinned commits.** Gitlinks equal `domain.lock.json`. A clone whose HEAD
   differs from the lock blocks the run. A repository that isn't cloned uses its
   locked commit; with no lock entry it blocks, unless you pass `--skip-uncloned`
   or `--resolve-remote` (which runs `git ls-remote`).
-- **Allowlisted files only.** gojo commits:
+- **Allowlisted staging.** Newly staged changes are allowlisted. gojo stages:
   - the domain files, lock and schemas;
   - `.gitignore` and `.gitmodules`;
   - the local assets the lock hashes;
   - the worktree policy;
   - the active workspace profile.
 
-  It never commits `.env` files, `domain.local.json`, `.claude/`, worktrees,
+  It never stages `.env` files, `domain.local.json`, `.claude/`, worktrees,
   active task notes, keys or symlinks, and it refuses files over 10 MiB.
+  Files already tracked in an existing workspace repository stay in the
+  published tree even outside the allowlist; their tracked content (index
+  blobs included) is secret-scanned too.
 - **Secret checks.** URLs with embedded credentials and secret-looking content
   block the run, and they are masked in its output.
 - **Origin.** A different existing `origin` is refused unless you pass
@@ -651,7 +725,7 @@ Teammates clone the superproject and run `gojo sync`. Inventory-only workspaces
 
 `gojo configure` (also `gojo setup`) does not run a general version check or
 prompt to install Orca or herdr. Neither is required. If you want one later,
-use `gojo orca install` or `gojo herdr`. Gojo still runs checks explicitly
+use `gojo orca install` or `gojo herdr install`. Gojo still runs checks explicitly
 declared by the active environment, such as checking whether a VPN is connected.
 
 ### herdr spaces and tabs (optional)
@@ -663,6 +737,7 @@ a tab in that space, rooted at the worktree. Gojo still owns the worktrees, and
 herdr only displays them.
 
 ```sh
+gojo herdr install                               # optional: install herdr itself
 gojo herdr sync                                  # one space per cloned repository; never focuses
 gojo herdr open <group> <repo> [task]            # focus the space or an existing task tab
 gojo worktree create <group> <repo> <task> --herdr   # create the worktree, then open its tab
@@ -671,8 +746,8 @@ gojo worktree create <group> <repo> <task> --herdr   # create the worktree, then
 Rules:
 
 - **Explicit only.** Herdr runs only when you invoke these commands. `gojo
-  herdr` with no subcommand still installs it. Gojo never starts a herdr server
-  and never runs commands, agents or keystrokes inside panes.
+  herdr install` (or bare `gojo herdr`) installs it. Gojo never starts a herdr
+  server and never runs commands, agents or keystrokes inside panes.
 - **Gojo-owned objects only.** Gojo records the IDs of the spaces and tabs it
   created in `$GOJO_STATE_DIR/herdr/mapping.json` and checks them against a
   fresh snapshot each run. It never adopts a space or tab you made by hand, even
@@ -688,10 +763,19 @@ Rules:
   any Git change. If the tab then fails to open, the worktree is kept and gojo
   prints the `gojo herdr open` command to retry.
 
+## CI and example domain
+
+GitHub Actions runs the full shell suite (`tests/run.sh`) on Ubuntu, macOS and
+Windows (Node 20, Python 3.12), plus `node --check` on every module and a
+Python compile check of the gateway engine. Suites use temporary directories,
+local bare repositories and isolated `HOME`/Git config; no test needs network
+access. [`domains/example`](domains/example) is a minimal public-repository
+domain you can copy into a fresh workspace.
+
 ## Current limits
 
 - Existing repositories are not fetched, pulled, reset, or cleaned.
 - `runtime.target` is reserved; MCP supervision is host-only in this bundle.
-- Host reboot recovery and a committed CI test suite remain future work.
+- Host reboot recovery remains future work.
 - Skill/plugin adoption and private transcript transfer are designed but not
   implemented.

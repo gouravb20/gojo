@@ -148,9 +148,9 @@ grep -q 'main clone is read-only' "$R/guard-fetch.log" && ok 'guard denies every
 if G worktree guard group code commit -m no > "$R/guard-commit.log" 2>&1; then fail 'guard allowed commit in main clone'; fi
 grep -q 'use a task worktree' "$R/guard-commit.log" && ok 'guard directs writes to a task worktree' || fail 'commit guard'
 # The real CLI uses a valid locked commit only with --locked-base and no fresh remote base.
-python3 -I - "$WS/domain.json" <<'PY'
+python3 -I - "$WS/domain.json" "$LOCAL" <<'PY'
 import json,sys
-p=sys.argv[1]; d=json.load(open(p)); d.setdefault('repositories',{})['items']=[{'path':'repos/group/local'}]; json.dump(d,open(p,'w'),indent=2)
+p,repo=sys.argv[1:]; d=json.load(open(p)); d.setdefault('repositories',{})['items']=[{'path':'repos/group/local','repo':repo}]; json.dump(d,open(p,'w'),indent=2)
 PY
 G sync --no-plugins --no-mcp --update-lock > "$R/lock-sync.log" 2>&1 || { cat "$R/lock-sync.log"; fail 'lock generation for CLI fallback'; }
 if G worktree create group local agent/claude/131-cli-without-lock > "$R/without-lock.log" 2>&1; then fail 'local-only CLI create used lock without opt-in'; fi

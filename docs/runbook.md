@@ -58,7 +58,7 @@ name, the default is `~/gojo/gojo`.
 Setup reuses installed tools without a blanket version check. It still runs
 checks declared by the environment, such as VPN status. Orca and herdr are not
 required; setup only lists their install commands (`gojo orca install` and
-`gojo herdr`) for anyone who wants them later.
+`gojo herdr install`) for anyone who wants them later.
 
 If you use herdr, `gojo herdr sync` creates one space per cloned repository.
 `gojo herdr open <group> <repo> [task]` focuses a space or an existing task tab,
@@ -160,7 +160,9 @@ gojo doctor
 ```
 
 Review `domain.lock.json` changes before committing them. Use `gojo sync
---frozen` in verification or CI when the lock must not change.
+--frozen` in verification or CI when the lock must not change. If `domain.json`
+or the lock changed while sync was running, gojo refuses the stale lock write;
+rerun `gojo sync --update-lock`.
 
 Normal sync does not pull, reset, or clean existing repository clones. Main
 clones are reference checkouts; make task changes in task worktrees. For an
@@ -196,6 +198,13 @@ gojo worktree list
 Creation fetches `origin --prune`, selects the policy base, refuses existing
 branches and destinations, and records ownership in the main clone's Git
 metadata. Active task notes live under `.gojo/context/active/` and are ignored.
+
+Base precedence: `--base REF` always wins; otherwise the policy's fresh remote
+base is used; `--locked-base` is an opt-in fallback to the repository's
+`domain.lock.json` commit when no policy remote base is usable (for example a
+local-only clone with no origin). The locked commit must be a full
+40-character SHA present in the main clone. A lock entry alone never selects
+the base without `--locked-base`.
 
 To audit a proposed main-clone Git command without executing it:
 
@@ -245,6 +254,25 @@ gojo mcp status
 gojo mcp down
 ```
 
+### Gateway operations
+
+- State (pidfile, redacted log, unpacked bundles) lives in gojo's state dir,
+  not the workspace. Logs are mode 0600 and rotate at 5 MiB with one backup;
+  `gojo mcp logs [-f]` follows them.
+- Shutdown is gated on a per-install Bearer token in `<state>/gateway/token`.
+  Client Bearer auth is optional (`GOJO_MCP_REQUIRE_TOKEN=1`, off by default).
+- Serve only some routes with `engine.py --routes R1 R2`; disable dotenv
+  credential files with `--no-env-file`. Stdio prewarm is off unless
+  `GOJO_MCP_PREWARM=1`.
+- A bundle that is corrupt or fails its SHA-256 pin disables only that route
+  (HTTP 503 with the reason). Other routes keep serving; restore the pinned
+  artifact or update the catalog deliberately.
+- `gojo mcp down` shuts down gracefully with a Bearer token from
+  `<state>/gateway/token` (sent to `/__shutdown`), then validates the JSON
+  pidfile `{pid, started, token}` itself (timing-safe token match) before any
+  listener-identity/SIGTERM fallback. Pre-0.7 bare-integer pidfiles are not
+  trusted, so a recycled or unrelated process is not stopped.
+
 ### Install bundles from Git repositories
 
 Declare sources in the environment `gojo.json` under `bundleSources`, or in the
@@ -280,7 +308,9 @@ run bundle sync and doctor. Never disable hash verification.
 
 - Credentials stay in gojo's local mode-0600 secret store (default
   `~/.gojo.json`) or environment variables, never in `domain.json`, bundle
-  repositories, client configuration, or source control.
+  repositories, or source control. Client configs get route addresses only;
+  the one exception is the optional gateway Bearer token, written into
+  user-level Cursor/Desktop entries when `GOJO_MCP_REQUIRE_TOKEN=1` is enabled.
 - `gojo env` lists stored credential names. Avoid `--export` in shared logs.
 - Treat `.mcpb` files as release artifacts: scan every archive member,
   including `node_modules`, for private registry URLs, credentials, user home
@@ -299,6 +329,36 @@ run bundle sync and doctor. Never disable hash verification.
 - Ask the repository owner before rewriting published history or changing
   branch protection. If direct pushes are rejected, use a feature branch and a
   pull request.
+
+### Publish a workspace as a superproject
+
+Share a hand-built or `gojo new` workspace as one Git repository whose declared
+repositories become submodule gitlinks pinned to `domain.lock.json`:
+
+```bash
+gojo sync --update-lock                              # pin clean commits first (required)
+gojo publish --origin git@host:team/workspace.git            # dry run: no workspace changes*
+gojo publish --origin git@host:team/workspace.git --apply    # local commit only
+gojo publish --origin git@host:team/workspace.git --push     # commit + push current branch
+```
+
+`--branch NAME` pushes the current branch to remote `NAME` without switching
+local branches. A different existing origin needs `--force-origin`. Uncloned
+repositories use their locked commit; with no lock entry the run blocks unless
+you pass `--skip-uncloned` or `--resolve-remote` (explicit `git ls-remote`).
+Staging is allowlist-only (domain files, lock, schemas, lock-hashed assets,
+worktree policy, active workspace profile, `.gitignore`, `.gitmodules`);
+files already tracked in an existing repository remain in the published tree
+and are secret-scanned (index blobs included). Secrets, credential URLs,
+symlinks and files over 10 MiB block with masked output. Pushes never force,
+never include tags and never push child repos.
+
+*Dry-run exceptions: resolving a Git-backed profile may clone/fetch it into
+gojo's state cache before planning, and `--resolve-remote` queries the remote.
+
+Consumers clone the superproject (`git clone --recurse-submodules`, or a plain
+clone for inventory-only domains) and run `gojo sync --frozen` and
+`gojo doctor`.
 
 ## 12. Troubleshooting
 

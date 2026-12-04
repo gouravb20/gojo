@@ -60,6 +60,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import datetime
 import glob
 import hashlib
 import json
@@ -67,14 +68,17 @@ import logging
 import os
 import queue
 import re
+import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import zipfile
@@ -88,14 +92,29 @@ SHUTDOWN_PATH = "/__shutdown"
 REQUEST_TIMEOUT = 300
 IDLE_TIMEOUT = 600
 REAP_INTERVAL = 60
-PREWARM_STDIO = os.environ.get("GOJO_MCP_PREWARM", "1") not in ("0", "false", "no")
+PREWARM_STDIO = os.environ.get("GOJO_MCP_PREWARM", "0").lower() in ("1", "true", "yes")
+MAX_BODY_BYTES = 4 * 1024 * 1024
+MCP_REMOTE_PACKAGE = "mcp-remote@0.17.4"
+LOG_MAX_BYTES = 5 * 1024 * 1024
 LOG_DIR = os.environ.get("GOJO_MCP_LOG_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs"))
 LOG_FILE = ""
 PID_FILE = ""
+TOKEN_FILE = os.environ.get("GOJO_MCP_TOKEN_FILE", "")
+GATEWAY_TOKEN = ""
+REQUIRE_TOKEN = os.environ.get("GOJO_MCP_REQUIRE_TOKEN", "0").lower() in ("1", "true", "yes")
+ALLOW_REMOTE = os.environ.get("GOJO_MCP_ALLOW_REMOTE", "0") == "1"
+LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+CHILD_ENV_NAMES = {
+    "PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "TEMP", "TMP",
+    "SystemRoot", "ComSpec", "PATHEXT", "APPDATA", "LOCALAPPDATA", "USERPROFILE",
+}
+NO_FOLLOW = getattr(os, "O_NOFOLLOW", 0)
+NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 
 CATALOG_PATH = ""
 PROFILE_DIR = ""
 CATALOG: dict[str, dict] = {}
+UNKNOWN_ROUTES: set[str] = set()
 HOOKS = None
 FINGERPRINT = ""
 PACKAGES_DIR = ""
@@ -116,12 +135,17 @@ CREATE_NO_WINDOW = 0x08000000
 _ENV_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
 
+def _gateway_base() -> str:
+    host = f"[{HOST}]" if ":" in HOST else HOST
+    return f"http://{host}:{PORT}"
+
+
 def route_url(name: str) -> str:
-    return f"http://{HOST}:{PORT}{MOUNT_PREFIX}/{name}"
+    return f"{_gateway_base()}{MOUNT_PREFIX}/{name}"
 
 
 def claude_code_url(name: str) -> str:
-    return f"http://{HOST}:{PORT}/{name}"
+    return f"{_gateway_base()}/{name}"
 
 
 def expand_env(value):
@@ -172,6 +196,120 @@ class ConfigError(Exception):
     pass
 
 
+def _token_path() -> Path:
+    # gojo installs engine.py at <state>/gateway/engine.py. A source checkout
+    # must never acquire a token file, so direct development runs use the
+    # per-user state directory unless --token-file is explicit.
+    if TOKEN_FILE:
+        return Path(TOKEN_FILE)
+    engine_dir = Path(__file__).resolve().parent
+    if engine_dir.name == "gateway":
+        return engine_dir / "token"
+    state = os.environ.get("GOJO_STATE_DIR")
+    return Path(state) / "gateway" / "token" if state else Path.home() / ".local" / "share" / "gojo" / "gateway" / "token"
+
+
+def _validate_private_file(info, path: Path, label: str) -> None:
+    if not stat.S_ISREG(info.st_mode):
+        raise ConfigError(f"{label} is not a regular file: {path}")
+    if os.name != "nt":
+        if hasattr(os, "getuid") and info.st_uid != os.getuid():
+            raise ConfigError(f"{label} must be owned by the current user: {path}")
+        if stat.S_IMODE(info.st_mode) != 0o600:
+            raise ConfigError(f"{label} must have mode 0600: {path}")
+
+
+def _read_token() -> str | None:
+    path = _token_path()
+    try:
+        # O_NONBLOCK makes a hostile FIFO fail fstat instead of hanging startup.
+        fd = os.open(path, os.O_RDONLY | NO_FOLLOW | NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            _validate_private_file(info, path, "gateway token")
+            if info.st_size > 4096:
+                raise ConfigError(f"gateway token is too large: {path}")
+            token = os.read(fd, 4097).decode("utf-8").strip()
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"gateway token is unreadable: {path}: {exc}") from exc
+    if not token:
+        raise ConfigError(f"gateway token is empty: {path}")
+    return token
+
+
+def _ensure_token() -> str:
+    existing = _read_token()
+    if existing:
+        return existing
+    path = _token_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    token = secrets.token_urlsafe(32)
+    fd, tmp = tempfile.mkstemp(prefix=".token.", dir=path.parent)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        else:
+            os.chmod(tmp, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(token + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            # A hard link publishes a complete token without replacing a
+            # concurrent winner's different token. Losers read the winner.
+            os.link(tmp, path)
+        except FileExistsError:
+            existing = _read_token()
+            if not existing:
+                raise ConfigError(f"gateway token could not be created: {path}")
+            return existing
+        return token
+    finally:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+
+
+def _bearer_token(header: str | None) -> str | None:
+    if not header:
+        return None
+    scheme, sep, value = header.partition(" ")
+    return value.strip() if sep and scheme.lower() == "bearer" and value.strip() else None
+
+
+def _token_matches(header: str | None, expected: str) -> bool:
+    supplied = _bearer_token(header)
+    return supplied is not None and secrets.compare_digest(supplied, expected)
+
+
+def _redact(text: object, values) -> str:
+    out = str(text)
+    for value in sorted({str(v) for v in values if v is not None and str(v)}, key=len, reverse=True):
+        out = out.replace(value, "<redacted>")
+    return out
+
+
+def _child_environment(route_env: dict, required_env, inherited: dict | None = None) -> dict[str, str]:
+    inherited = os.environ if inherited is None else inherited
+    env = {k: str(v) for k, v in inherited.items()
+           if k in CHILD_ENV_NAMES or k.startswith("LC_")}
+    env.update({str(k): str(v) for k, v in (route_env or {}).items()})
+    for key in required_env or []:
+        if key in inherited:
+            env[str(key)] = str(inherited[key])
+    return env
+
+
+def _route_secret_values(cfg: dict) -> list:
+    return [*list(cfg.get("command") or [])[1:], *(cfg.get("env") or {}).values(),
+            *[os.environ[k] for k in cfg.get("requiredEnv") or [] if k in os.environ]]
+
+
 def _resolve_route_paths(argv: list, base: str) -> list:
     out = []
     for item in argv:
@@ -211,6 +349,11 @@ def _validate_route(name: str, cfg: object) -> None:
         raise ConfigError(f"route {name}: needs exactly one of 'command', 'url' or 'mcpb'")
     if "command" in cfg and (not isinstance(cfg["command"], list) or not cfg["command"]):
         raise ConfigError(f"route {name}: command must be a non-empty argv list")
+    if "url" in cfg and (not isinstance(cfg["url"], str) or not cfg["url"].strip()):
+        raise ConfigError(f"route {name}: url must be a non-empty string")
+    if "requiredEnv" in cfg and not (isinstance(cfg["requiredEnv"], list)
+                                     and all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(k)) for k in cfg["requiredEnv"])):
+        raise ConfigError(f"route {name}: requiredEnv must be a list of environment variable names")
     if "mcpb" in cfg:
         if not isinstance(cfg["mcpb"], str) or not cfg["mcpb"].strip():
             raise ConfigError(f"route {name}: mcpb must be a path to a .mcpb file")
@@ -237,8 +380,12 @@ def _load_hooks(module_path: str):
     return hooks
 
 
-def load_profile(catalog_paths) -> tuple[dict, object, str, dict, dict]:
-    """Load every catalog; return (routes, hooks, fingerprint, unavailable, bundles)."""
+def load_profile(catalog_paths, allow_hooks: bool = False, routes: set[str] | None = None) -> tuple[dict, object, str, dict, dict]:
+    """Load every catalog; return (routes, hooks, fingerprint, unavailable, bundles).
+
+    Hook source contributes to the fingerprint on read-only commands, but hook
+    code is imported and executed only for --serve.
+    """
     global PROFILE_DIR, PACKAGES_DIR
     if isinstance(catalog_paths, (str, os.PathLike)):
         catalog_paths = [catalog_paths]
@@ -255,7 +402,8 @@ def load_profile(catalog_paths) -> tuple[dict, object, str, dict, dict]:
     hooks = None
     for path in paths:
         raw_bytes, doc = _read_catalog(path)
-        digest.update(raw_bytes)
+        if routes is None:
+            digest.update(raw_bytes)
         base = str(path.parent)
         raw = doc.get("servers", doc)
         if not isinstance(raw, dict):
@@ -263,7 +411,12 @@ def load_profile(catalog_paths) -> tuple[dict, object, str, dict, dict]:
         for name, cfg in raw.items():
             if raw is doc and name == "hooks":
                 continue
+            if routes is not None and str(name) not in routes:
+                continue
             _validate_route(name, cfg)
+            if routes is not None:
+                digest.update(json.dumps({str(name): cfg}, sort_keys=True, separators=(",", ":"),
+                                         ensure_ascii=False).encode("utf-8"))
             if name in origin:
                 raise ConfigError(f"route {name} is defined in both {origin[name]} and {path}")
             origin[name] = str(path)
@@ -285,8 +438,11 @@ def load_profile(catalog_paths) -> tuple[dict, object, str, dict, dict]:
                 raise ConfigError(f"{path}: only one catalog may declare hooks")
             module_rel = hooks_spec.get("module") if isinstance(hooks_spec, dict) else hooks_spec
             module_path = os.path.join(base, module_rel or "")
-            hooks = _load_hooks(module_path)
+            if not os.path.isfile(module_path):
+                raise ConfigError(f"hooks module not found: {module_path}")
             digest.update(Path(module_path).read_bytes())
+            if allow_hooks:
+                hooks = _load_hooks(module_path)
     hook = getattr(hooks, "route_config", None) if hooks is not None else None
     if callable(hook):
         for name in sorted([*servers, *pending_bundles]):
@@ -306,7 +462,14 @@ def load_profile(catalog_paths) -> tuple[dict, object, str, dict, dict]:
     unavailable: dict[str, str] = {}
     bundles: dict[str, dict] = {}
     for name, (cfg, base) in sorted(pending_bundles.items()):
-        info, resolved, reason = resolve_bundle(name, expand_env(cfg), base)
+        try:
+            info, resolved, reason = resolve_bundle(name, expand_env(cfg), base)
+        except (ConfigError, OSError) as exc:
+            # A broken or missing bundle disables only its own route. Other
+            # routes must remain usable, and --describe must still succeed.
+            unavailable[name] = str(exc)
+            digest.update(f"\0mcpb:{name}:unavailable:{cfg.get('sha256', '')}".encode("utf-8"))
+            continue
         digest.update(f"\0mcpb:{name}:{info['sha256']}".encode("utf-8"))
         bundles[name] = info
         if reason:
@@ -355,7 +518,7 @@ def _bundle_path(value: str, base: str) -> Path:
 def _member_parts(filename: str) -> list[str]:
     name = filename.replace("\\", "/")
     parts = [p for p in name.split("/") if p not in ("", ".")]
-    if name.startswith("/") or ".." in parts or (parts and re.fullmatch(r"[A-Za-z]:", parts[0])):
+    if name.startswith("/") or ".." in parts or (parts and re.match(r"^[A-Za-z]:", parts[0])):
         raise ConfigError(f"unsafe path in bundle: {filename!r}")
     return parts
 
@@ -705,11 +868,13 @@ def _bundle_command(command: str, stype: str, directory: Path, runtime_exe: dict
 def resolve_bundle(name: str, cfg: dict, base: str) -> tuple[dict, dict | None, str | None]:
     """Turn an mcpb route into a stdio route: (bundle info, route or None, unavailable reason)."""
     path = _bundle_path(str(cfg["mcpb"]), base)
+    pinned = str(cfg.get("sha256") or "").lower()
+    if not pinned:
+        raise ConfigError(f"route {name}: mcpb routes require a sha256 pin; refusing to load an unpinned bundle")
     if not path.is_file():
         raise ConfigError(f"route {name}: bundle not found: {path}")
     sha = _sha256_file(path)
-    pinned = str(cfg.get("sha256") or "").lower()
-    if pinned and pinned != sha:
+    if pinned != sha:
         raise ConfigError(f"route {name}: {path.name} has sha256 {sha[:12]}, the catalog pins {pinned[:12]} "
                           f"(re-add it: gojo mcp bundle add {path})")
     manifest = read_bundle_manifest(path)
@@ -790,21 +955,38 @@ def bundle_summary(path: Path) -> dict:
     }
 
 
+def _route_selection(values) -> set[str] | None:
+    if values is None:
+        return None
+    names = {name.strip() for value in values for name in value.split(",") if name.strip()}
+    if not names or not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) for name in names):
+        raise ConfigError("--routes needs comma-separated route names")
+    return names
+
+
 def configure(args) -> None:
-    global CATALOG, HOOKS, FINGERPRINT, LOG_DIR, LOG_FILE, PID_FILE
+    global CATALOG, UNKNOWN_ROUTES, HOOKS, FINGERPRINT, LOG_DIR, LOG_FILE, PID_FILE, TOKEN_FILE
+    UNKNOWN_ROUTES = set()
     if args.log_dir:
         LOG_DIR = args.log_dir
     LOG_FILE = os.path.join(LOG_DIR, "custom-mcps.log")
     PID_FILE = os.path.join(LOG_DIR, "custom-mcps.pid")
-    env_file = args.env_file or os.path.join(LOG_DIR, ".env")
-    load_dotenv(Path(env_file))
+    if getattr(args, "token_file", ""):
+        TOKEN_FILE = args.token_file
+    if not getattr(args, "no_env_file", False):
+        env_file = args.env_file or os.path.join(LOG_DIR, ".env")
+        load_dotenv(Path(env_file))
     global PACKAGES_DIR, BUNDLE_CACHE, UNAVAILABLE, BUNDLES
     if args.package_dir:
         PACKAGES_DIR = args.package_dir
     if args.bundle_cache:
         BUNDLE_CACHE = args.bundle_cache
     if args.catalog:
-        CATALOG, HOOKS, FINGERPRINT, UNAVAILABLE, BUNDLES = load_profile(args.catalog)
+        selected = _route_selection(getattr(args, "routes", None))
+        CATALOG, HOOKS, FINGERPRINT, UNAVAILABLE, BUNDLES = load_profile(
+            args.catalog, allow_hooks=bool(args.serve), routes=selected)
+        if selected is not None:
+            UNKNOWN_ROUTES = selected - set(CATALOG) - set(UNAVAILABLE)
     elif args.serve or args.check or args.sync_clients or args.describe:
         fail("--catalog is required (or set GOJO_MCP_CATALOG)")
 
@@ -817,14 +999,17 @@ def is_http_upstream(cfg: dict) -> bool:
 # stdio sessions + warm pool
 # --------------------------------------------------------------------------- #
 class McpSession:
-    def __init__(self, name: str, command: list[str], env: dict[str, str], cwd: str | None = None):
+    def __init__(self, name: str, command: list[str], env: dict[str, str], cwd: str | None = None,
+                 required_env=None):
         self.name = name
         self.id = uuid.uuid4().hex
         exe = shutil.which(command[0]) or command[0]
         argv = [exe, *command[1:]]
-        proc_env = os.environ.copy()
-        proc_env.update(env or {})
-        log.info("[%s] spawning session %s: %s", name, self.id, argv)
+        proc_env = _child_environment(env or {}, required_env)
+        self._secret_values = [*argv[1:], *(env or {}).values(),
+                               *[os.environ[k] for k in required_env or [] if k in os.environ]]
+        log.info("[%s] spawning session %s: %s (%d argument(s) redacted)",
+                 name, self.id, _redact(argv[0], self._secret_values), len(argv) - 1)
         self.proc = subprocess.Popen(
             argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=proc_env, cwd=cwd, text=True, bufsize=1, encoding="utf-8", **_no_window_kwargs(),
@@ -849,7 +1034,7 @@ class McpSession:
             try:
                 msg = json.loads(line)
             except json.JSONDecodeError:
-                log.warning("[%s] non-JSON stdout: %s", self.name, line[:200])
+                log.warning("[%s] non-JSON stdout: %s", self.name, _redact(line, self._secret_values)[:200])
                 continue
             if is_request(msg):
                 self.inbound.put(msg)
@@ -870,7 +1055,7 @@ class McpSession:
     def _drain_stderr(self) -> None:
         assert self.proc.stderr is not None
         for line in self.proc.stderr:
-            log.warning("[%s] stderr: %s", self.name, line.rstrip()[:500])
+            log.warning("[%s] stderr: %s", self.name, _redact(line.rstrip(), self._secret_values)[:500])
 
     def request(self, msg: dict, timeout: float = REQUEST_TIMEOUT) -> dict | None:
         if not self.alive:
@@ -914,8 +1099,16 @@ class McpSession:
         except Exception:  # noqa: BLE001
             try:
                 self.proc.kill()
+                self.proc.wait(timeout=3)
             except Exception:  # noqa: BLE001
                 pass
+        finally:
+            for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+                try:
+                    if stream:
+                        stream.close()
+                except OSError:
+                    pass
 
 
 def _no_window_kwargs() -> dict:
@@ -938,6 +1131,24 @@ WARM: dict[str, McpSession | None] = {}
 WARM_LOCK = threading.Lock()
 
 
+def _lookup_session(sid: str, route: str) -> McpSession | None:
+    with SESSIONS_LOCK:
+        session = SESSIONS.get(sid)
+        if session is None or session.name != route:
+            return None
+        expired = not session.alive or (IDLE_TIMEOUT and time.time() - session.last_activity > IDLE_TIMEOUT)
+        if expired:
+            SESSIONS.pop(sid, None)
+    if expired:
+        session.close()
+        return None
+    return session
+
+
+def _spawn_session(name: str, cfg: dict) -> McpSession:
+    return McpSession(name, list(cfg["command"]), dict(cfg.get("env", {})), cfg.get("cwd"), cfg.get("requiredEnv"))
+
+
 def _stdio_routes() -> list[str]:
     return [n for n, c in CATALOG.items() if not is_http_upstream(c)]
 
@@ -947,9 +1158,9 @@ def _spawn_warm(name: str) -> McpSession | None:
     if cfg is None or is_http_upstream(cfg):
         return None
     try:
-        s = McpSession(name, list(cfg["command"]), dict(cfg.get("env", {})), cfg.get("cwd"))
+        s = McpSession(name, list(cfg["command"]), dict(cfg.get("env", {})), cfg.get("cwd"), cfg.get("requiredEnv"))
     except Exception as exc:  # noqa: BLE001
-        log.warning("[%s] pre-warm spawn failed: %s", name, exc)
+        log.warning("[%s] pre-warm spawn failed: %s", name, _redact(exc, _route_secret_values(cfg)))
         return None
     log.info("[%s] pre-warmed session %s", name, s.id)
     return s
@@ -977,7 +1188,8 @@ def _claim_warm(name: str) -> McpSession | None:
         WARM[name] = None
         if s is not None and not s.alive:
             s = None
-    threading.Thread(target=_refill_warm, args=(name,), daemon=True).start()
+    if PREWARM_STDIO:
+        threading.Thread(target=_refill_warm, args=(name,), daemon=True).start()
     if s is not None:
         s.last_activity = time.time()
     return s
@@ -1014,8 +1226,10 @@ def apply_tool_defaults(cfg: dict, message: object) -> object:
     defaults_map = cfg.get("tool_defaults")
     if not defaults_map or not isinstance(message, dict) or message.get("method") != "tools/call":
         return message
-    params = message.get("params") or {}
-    tdef = defaults_map.get(params.get("name"))
+    params = message.get("params")
+    if not isinstance(params, dict) or not isinstance(params.get("name"), str):
+        return message
+    tdef = defaults_map.get(params["name"])
     if not tdef:
         return message
     args = params.get("arguments")
@@ -1052,7 +1266,8 @@ def ensure_auto_init(session: McpSession, cfg: dict) -> None:
             session.auto_init_done = True
             log.info("[%s] auto-init %s ok", session.name, tool)
         else:
-            log.warning("[%s] auto-init %s failed: %s", session.name, tool, str(resp)[:200])
+            log.warning("[%s] auto-init %s failed: %s", session.name, tool,
+                        _redact(resp, _route_secret_values(cfg))[:200])
 
 
 def filter_tools(obj: object, allowed: set[str]) -> object:
@@ -1065,13 +1280,23 @@ def filter_tools(obj: object, allowed: set[str]) -> object:
     return obj
 
 
+def valid_tool_call(message: dict) -> bool:
+    if message.get("method") != "tools/call":
+        return True
+    params = message.get("params")
+    return (isinstance(params, dict) and isinstance(params.get("name"), str) and bool(params["name"])
+            and (params.get("arguments") is None or isinstance(params.get("arguments"), dict)))
+
+
 def allowed_call(cfg: dict, message: dict) -> bool:
+    if message.get("method") != "tools/call":
+        return True
+    if not valid_tool_call(message):
+        return False
     allowed = cfg.get("allow_tools")
     if not allowed:
         return True
-    if message.get("method") != "tools/call":
-        return True
-    return (message.get("params") or {}).get("name") in allowed
+    return message["params"]["name"] in allowed
 
 
 # --------------------------------------------------------------------------- #
@@ -1124,14 +1349,75 @@ def upstream_headers(cfg: dict) -> dict:
     return headers
 
 
+def _origin(url: str) -> tuple[str, str | None, int | None]:
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme.lower(), parts.hostname, parts.port or (443 if parts.scheme.lower() == "https" else 80)
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Do not forward upstream credentials to a different origin."""
+
+    def __init__(self, configured_headers):
+        self.credential_names = {str(k).lower() for k in configured_headers} | {
+            "authorization", "proxy-authorization", "cookie", "cookie2",
+            "x-api-key", "api-key", "x-auth-token", "x-goog-user-project", "mcp-session-id",
+        }
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme.lower() not in ("http", "https"):
+            raise urllib.error.URLError("redirected upstream URL must use http or https")
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and _origin(req.full_url) != _origin(newurl):
+            for key in list(redirected.headers):
+                if key.lower() in self.credential_names:
+                    del redirected.headers[key]
+            for key in list(redirected.unredirected_hdrs):
+                if key.lower() in self.credential_names:
+                    del redirected.unredirected_hdrs[key]
+        return redirected
+
+
 # --------------------------------------------------------------------------- #
 # HTTP handler
 # --------------------------------------------------------------------------- #
+class _BodyError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # route logs to our logger, not stderr
         log.info("%s %s", self.address_string(), fmt % args)
+
+    def _request_allowed(self, shutdown: bool = False) -> bool:
+        if self.headers.get("Origin") is not None:
+            self._send_status(403, "Origin headers are not allowed")
+            return False
+        host = self.headers.get("Host", "")
+        try:
+            parsed = urllib.parse.urlsplit("http://" + host)
+            valid_host = (bool(host) and not any(c.isspace() for c in host)
+                          and parsed.username is None and parsed.password is None
+                          and parsed.path in ("", "/") and not parsed.query and not parsed.fragment
+                          and (parsed.hostname or "").lower() in LOOPBACK_HOSTS
+                          and parsed.port == PORT)
+        except ValueError:
+            valid_host = False
+        if not valid_host:
+            self._send_status(403, "Host must be loopback on the gateway port")
+            return False
+        if shutdown or REQUIRE_TOKEN:
+            try:
+                expected = GATEWAY_TOKEN or _read_token() or ""
+            except ConfigError:
+                expected = ""
+            if not expected or not _token_matches(self.headers.get("Authorization"), expected):
+                self._send_status(401, "Bearer token required")
+                return False
+        return True
 
     def _route_name(self) -> str | None:
         path = self.path.split("?", 1)[0].rstrip("/")
@@ -1170,21 +1456,36 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _body(self) -> bytes:
-        length = int(self.headers.get("Content-Length") or 0)
+        if self.headers.get("Transfer-Encoding", "identity").lower() != "identity":
+            self.close_connection = True
+            raise _BodyError(400, "chunked request bodies are not supported")
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self.close_connection = True
+            raise _BodyError(400, "invalid Content-Length") from None
+        if length < 0:
+            self.close_connection = True
+            raise _BodyError(400, "invalid Content-Length")
+        if length > MAX_BODY_BYTES:
+            self.close_connection = True
+            raise _BodyError(413, "request body exceeds 4 MiB")
         return self.rfile.read(length) if length else b""
 
-    def _session_from_header(self) -> McpSession | None:
+    def _session_from_header(self, name: str) -> McpSession | None:
         sid = self.headers.get("Mcp-Session-Id")
-        if not sid:
-            return None
-        with SESSIONS_LOCK:
-            return SESSIONS.get(sid)
+        return _lookup_session(sid, name) if sid else None
 
     def do_GET(self) -> None:
+        if not self._request_allowed():
+            return
         if self._send_unavailable():
             return
         name = self._server_name()
         if name is None:
+            if self._route_name() is not None:
+                self._send_status(404, "Not Found")
+                return
             self._send_json({
                 "status": "ok",
                 "engine": "gojo-mcp",
@@ -1195,6 +1496,7 @@ class Handler(BaseHTTPRequestHandler):
                 "fingerprint": FINGERPRINT,
                 "engine_sha256": ENGINE_SHA256,
                 "servers": sorted(CATALOG),
+                "unknown": sorted(UNKNOWN_ROUTES),
                 "unavailable": UNAVAILABLE,
                 "bundles": {n: {k: b[k] for k in ("name", "version", "type", "sha256")} for n, b in BUNDLES.items()},
                 "endpoint": route_url("<mcp-name>"),
@@ -1205,9 +1507,10 @@ class Handler(BaseHTTPRequestHandler):
         if is_http_upstream(cfg):
             self._proxy_http(name, cfg)
             return
-        session = self._session_from_header()
+        session = self._session_from_header(name)
         if session is None:
-            self._send_status(405, "Method Not Allowed")
+            self._send_status(404 if self.headers.get("Mcp-Session-Id") else 405,
+                              "Unknown or expired session" if self.headers.get("Mcp-Session-Id") else "Method Not Allowed")
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -1228,18 +1531,33 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def do_DELETE(self) -> None:
+        if not self._request_allowed():
+            return
+        if self._send_unavailable():
+            return
         name = self._server_name()
         if name is not None and is_http_upstream(CATALOG[name]):
             self._proxy_http(name, CATALOG[name])
             return
-        session = self._session_from_header()
-        if session is not None:
-            with SESSIONS_LOCK:
-                SESSIONS.pop(session.id, None)
-            session.close()
+        if name is None:
+            self._send_status(404, "Not Found")
+            return
+        sid = self.headers.get("Mcp-Session-Id")
+        if not sid:
+            self._send_status(400, "Mcp-Session-Id required")
+            return
+        session = self._session_from_header(name)
+        if session is None:
+            self._send_status(404, "Unknown or expired session")
+            return
+        with SESSIONS_LOCK:
+            SESSIONS.pop(session.id, None)
+        session.close()
         self._send_status(200, "OK")
 
     def do_POST(self) -> None:
+        if not self._request_allowed(shutdown=self.path == SHUTDOWN_PATH):
+            return
         if self.path == SHUTDOWN_PATH:
             self._send_status(200, "Shutting down")
             try:
@@ -1262,10 +1580,7 @@ class Handler(BaseHTTPRequestHandler):
                             pass
                 except Exception:  # noqa: BLE001
                     pass
-                try:
-                    os.remove(PID_FILE)
-                except OSError:
-                    pass
+                _remove_own_pidfile()
                 os._exit(0)
             threading.Thread(target=_die, daemon=True).start()
             return
@@ -1276,7 +1591,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_status(404, "Not Found")
             return
         cfg = CATALOG[name]
-        raw = self._body()
+        try:
+            raw = self._body()
+        except _BodyError as exc:
+            self._send_status(exc.status, str(exc))
+            return
         if is_http_upstream(cfg):
             self._proxy_http(name, cfg, raw)
             return
@@ -1291,12 +1610,29 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"jsonrpc": "2.0", "id": None,
                              "error": {"code": -32600, "message": "Invalid Request"}}, 400)
             return
+        if not valid_tool_call(message):
+            self._send_json({"jsonrpc": "2.0", "id": message.get("id"),
+                             "error": {"code": -32602, "message": "Invalid tools/call params"}}, 400)
+            return
 
-        session = self._session_from_header()
-        if session is None:
-            session = _claim_warm(name) or McpSession(name, list(cfg["command"]), dict(cfg.get("env", {})), cfg.get("cwd"))
-            with SESSIONS_LOCK:
-                SESSIONS[session.id] = session
+        sid = self.headers.get("Mcp-Session-Id")
+        new_session = False
+        if sid:
+            session = _lookup_session(sid, name)
+            if session is None:
+                self._send_status(404, "Unknown, expired, or cross-route session")
+                return
+        else:
+            if message.get("method") != "initialize" or message.get("id") is None:
+                self._send_status(400, "initialize is required before using a stdio session")
+                return
+            try:
+                session = _claim_warm(name) or _spawn_session(name, cfg)
+                new_session = True
+            except Exception as exc:  # noqa: BLE001
+                log.warning("[%s] stdio spawn failed: %s", name, _redact(exc, _route_secret_values(cfg)))
+                self._send_status(502, "could not start stdio server")
+                return
 
         message = apply_tool_defaults(cfg, message)
         if not allowed_call(cfg, message):
@@ -1304,13 +1640,33 @@ class Handler(BaseHTTPRequestHandler):
                              "error": {"code": -32601, "message": "tool not allowed by gateway policy"}})
             return
 
-        resp = session.request(message) if message.get("id") is not None else session.notify(message) or None
+        if message.get("id") is None:
+            try:
+                session.notify(message)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                self._send_status(502, "stdio server is not writable")
+                return
+            self.send_response(202)
+            self.send_header("Mcp-Session-Id", session.id)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        resp = session.request(message)
+        session_ready = not new_session
         if message.get("method") == "initialize" and isinstance(resp, dict) and "result" in resp:
+            if new_session:
+                with SESSIONS_LOCK:
+                    SESSIONS[session.id] = session
+                session_ready = True
             ensure_auto_init(session, cfg)
+        if new_session and not session_ready:
+            # A rejected/failed initialize never publishes a usable session.
+            session.close()
         resp = filter_tools(resp, set(cfg["allow_tools"])) if resp is not None and cfg.get("allow_tools") else resp
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Mcp-Session-Id", session.id)
+        if session_ready:
+            self.send_header("Mcp-Session-Id", session.id)
         body = b"" if resp is None else json.dumps(resp).encode("utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -1318,15 +1674,27 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- streamable-HTTP upstream passthrough ------------------------------- #
     def _proxy_http(self, name: str, cfg: dict, raw: bytes | None = None) -> None:
+        try:
+            upstream = urllib.parse.urlsplit(str(cfg["url"]))
+            if upstream.scheme.lower() not in ("http", "https") or not upstream.hostname:
+                raise ValueError("upstream URL must use http or https")
+            if upstream.username is not None or upstream.password is not None:
+                raise ValueError("upstream URL must not contain credentials")
+        except ValueError as exc:
+            self._send_json({"jsonrpc": "2.0", "id": None,
+                             "error": {"code": -32000, "message": str(exc)}}, 502)
+            return
         headers = {"Accept": self.headers.get("Accept") or "application/json, text/event-stream"}
         for key in ("Content-Type", "Mcp-Session-Id", "Last-Event-ID"):
             if self.headers.get(key):
                 headers[key] = self.headers[key]
-        headers.update(upstream_headers(cfg))
+        configured = upstream_headers(cfg)
+        headers.update(configured)
         body = raw if raw is not None else (self._body() if self.command in ("POST", "PUT", "PATCH") else None)
         req = urllib.request.Request(cfg["url"], data=body, headers=headers, method=self.command)
+        opener = urllib.request.build_opener(_SafeRedirectHandler(configured))
         try:
-            resp = urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT)
+            resp = opener.open(req, timeout=REQUEST_TIMEOUT)
         except urllib.error.HTTPError as exc:
             resp = exc
         except Exception as exc:  # noqa: BLE001
@@ -1354,23 +1722,197 @@ class Handler(BaseHTTPRequestHandler):
 # --------------------------------------------------------------------------- #
 # process control
 # --------------------------------------------------------------------------- #
-def _setup_logging() -> None:
+def _secure_log_open():
+    fd = os.open(LOG_FILE, os.O_WRONLY | os.O_CREAT | os.O_APPEND | NO_FOLLOW, 0o600)
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, 0o600)
+    else:
+        os.chmod(LOG_FILE, 0o600)
+    return os.fdopen(fd, "a", encoding="utf-8")
+
+
+def _rotate_log_if_oversized() -> bool:
+    try:
+        fd = os.open(LOG_FILE, os.O_WRONLY | NO_FOLLOW)
+    except FileNotFoundError:
+        return False
+    with os.fdopen(fd, "a", encoding="utf-8"):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(f"gateway log is not a regular file: {LOG_FILE}")
+        if info.st_size <= LOG_MAX_BYTES:
+            return False
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+    # os.replace keeps exactly one generation and replaces a symlink at the
+    # backup path itself rather than following it.
+    os.replace(LOG_FILE, LOG_FILE + ".1")
+    return True
+
+
+class _RotatingLogStream:
+    """Text stream that rotates after a write takes the log past its limit."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._file = None
+        self._open()
+
+    def _open(self):
+        self._file = _secure_log_open()
+
+    @property
+    def closed(self):
+        return self._file is None or self._file.closed
+
+    @property
+    def encoding(self):
+        return "utf-8"
+
+    def writable(self):
+        return True
+
+    def fileno(self):
+        return self._file.fileno()
+
+    def write(self, text):
+        with self._lock:
+            if self.closed:
+                raise ValueError("write to closed gateway log")
+            written = self._file.write(text)
+            self._file.flush()
+            if os.fstat(self._file.fileno()).st_size > LOG_MAX_BYTES:
+                self._file.close()
+                _rotate_log_if_oversized()
+                self._open()
+            return written
+
+    def flush(self):
+        with self._lock:
+            if not self.closed:
+                self._file.flush()
+
+    def close(self):
+        with self._lock:
+            if not self.closed:
+                self._file.close()
+
+
+def _open_log_append():
     os.makedirs(LOG_DIR, exist_ok=True)
-    logging.basicConfig(filename=LOG_FILE, level=logging.INFO,
+    _rotate_log_if_oversized()
+    return _RotatingLogStream()
+
+
+def _setup_logging() -> None:
+    stream = _open_log_append()
+    logging.basicConfig(stream=stream, level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
 
 
 def port_in_use(host: str = HOST, port: int = PORT) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.settimeout(0.5)
-        return s.connect_ex((host, port)) == 0
-
-
-def _read_pidfile() -> int | None:
     try:
-        return int(Path(PID_FILE).read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    for family, kind, proto, _canon, address in infos:
+        with socket.socket(family, kind, proto) as s:
+            s.settimeout(0.5)
+            if s.connect_ex(address) == 0:
+                return True
+    return False
+
+
+def _process_start_time(pid: int) -> float | None:
+    """Best-effort OS process start time, used to reject stale/reused PIDs."""
+    try:
+        if sys.platform.startswith("linux"):
+            text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+            fields = text[text.rfind(")") + 2:].split()
+            ticks = int(fields[19])
+            boot = next(float(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines()
+                        if line.startswith("btime "))
+            return boot + ticks / os.sysconf("SC_CLK_TCK")
+        if os.name == "nt":
+            out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                  f"(Get-Process -Id {int(pid)}).StartTime.ToFileTime()"],
+                                 capture_output=True, text=True, timeout=5, **_no_window_kwargs())
+            value = int((out.stdout or "").strip())
+            return (value - 116444736000000000) / 10_000_000 if value else None
+        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(int(pid))],
+                             capture_output=True, text=True, timeout=5, **_no_window_kwargs())
+        text = (out.stdout or "").strip()
+        if not text:
+            return None
+        parsed = datetime.datetime.strptime(text, "%a %b %d %H:%M:%S %Y")
+        return time.mktime(parsed.timetuple())
+    except (OSError, ValueError, IndexError, StopIteration, subprocess.SubprocessError):
         return None
+
+
+def _atomic_write_text(path: Path, text: str, mode: int = 0o600) -> None:
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, mode)
+        else:
+            os.chmod(tmp, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+
+
+def _write_pidfile() -> None:
+    started = _process_start_time(os.getpid())
+    if started is None:
+        raise ConfigError("cannot determine gateway process start time; refusing to write a kill-capable pidfile")
+    record = {"pid": os.getpid(), "started": started, "token": GATEWAY_TOKEN}
+    _atomic_write_text(Path(PID_FILE), json.dumps(record) + "\n", 0o600)
+
+
+def _read_pidfile() -> dict | None:
+    try:
+        fd = os.open(PID_FILE, os.O_RDONLY | NO_FOLLOW | NONBLOCK)
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            info = os.fstat(fh.fileno())
+            _validate_private_file(info, Path(PID_FILE), "gateway pidfile")
+            if info.st_size > 8192:
+                return None
+            record = json.load(fh)
+        return record if isinstance(record, dict) else None
+    except (OSError, ValueError, ConfigError, json.JSONDecodeError):
+        return None
+
+
+def _verified_pid(record: dict | None, token: str | None) -> int | None:
+    if not record or not token:
+        return None
+    try:
+        pid = int(record["pid"])
+        started = float(record["started"])
+        recorded_token = str(record["token"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if pid <= 0 or not secrets.compare_digest(recorded_token, token):
+        return None
+    current_start = _process_start_time(pid)
+    return pid if current_start is not None and abs(current_start - started) <= 2.0 else None
+
+
+def _remove_own_pidfile() -> None:
+    record = _read_pidfile()
+    if record and record.get("pid") == os.getpid() and secrets.compare_digest(str(record.get("token", "")), GATEWAY_TOKEN):
+        try:
+            os.remove(PID_FILE)
+        except OSError:
+            pass
 
 
 def _kill_pid(pid: int) -> None:
@@ -1387,7 +1929,12 @@ def stop_running(timeout: float = 6.0) -> bool:
     if not port_in_use():
         return True
     try:
-        req = urllib.request.Request(f"http://{HOST}:{PORT}{SHUTDOWN_PATH}", method="POST")
+        token = _read_token()
+    except ConfigError:
+        token = None
+    try:
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        req = urllib.request.Request(f"{_gateway_base()}{SHUTDOWN_PATH}", method="POST", headers=headers)
         urllib.request.urlopen(req, timeout=2)
     except Exception:  # noqa: BLE001
         pass
@@ -1396,7 +1943,7 @@ def stop_running(timeout: float = 6.0) -> bool:
         if not port_in_use():
             return True
         time.sleep(0.2)
-    pid = _read_pidfile()
+    pid = _verified_pid(_read_pidfile(), token)
     if pid:
         _kill_pid(pid)
     deadline = time.time() + timeout
@@ -1408,17 +1955,31 @@ def stop_running(timeout: float = 6.0) -> bool:
 
 
 def run_server() -> None:
+    global GATEWAY_TOKEN, REQUIRE_TOKEN
+    if HOST.lower() not in LOOPBACK_HOSTS:
+        if not ALLOW_REMOTE:
+            fail("refusing to bind a non-loopback host; set GOJO_MCP_ALLOW_REMOTE=1 to opt in")
+        REQUIRE_TOKEN = True
     _setup_logging()
     try:
-        httpd = ThreadingHTTPServer((HOST, PORT), Handler)
+        GATEWAY_TOKEN = _ensure_token()
+        server_class = ThreadingHTTPServer
+        if ":" in HOST:
+            class IPv6ThreadingHTTPServer(ThreadingHTTPServer):
+                address_family = socket.AF_INET6
+            server_class = IPv6ThreadingHTTPServer
+        httpd = server_class((HOST, PORT), Handler)
     except OSError as exc:
         log.info("could not bind %s:%s (%s); assuming already running", HOST, PORT, exc)
         return
+    except ConfigError as exc:
+        fail(str(exc))
     httpd.daemon_threads = True
     try:
-        Path(PID_FILE).write_text(str(os.getpid()), encoding="utf-8")
-    except OSError:
-        pass
+        _write_pidfile()
+    except (OSError, ConfigError) as exc:
+        httpd.server_close()
+        fail(str(exc))
     threading.Thread(target=_reap_idle_sessions, daemon=True).start()
     if PREWARM_STDIO:
         prewarm_all()
@@ -1431,23 +1992,23 @@ def run_server() -> None:
         pass
     finally:
         httpd.server_close()
-        try:
-            os.remove(PID_FILE)
-        except OSError:
-            pass
+        _remove_own_pidfile()
 
 
 def launch_detached(args) -> None:
-    os.makedirs(LOG_DIR, exist_ok=True)
-    out = open(LOG_FILE, "a", encoding="utf-8")
+    out = _open_log_append()
     argv = [sys.executable, os.path.abspath(__file__), "--serve", "--log-dir", LOG_DIR, "--port", str(PORT),
             "--host", HOST]
     for catalog in args.catalog:
         argv += ["--catalog", catalog]
     for flag, value in (("--package-dir", args.package_dir), ("--bundle-cache", BUNDLE_CACHE),
-                        ("--env-file", args.env_file)):
+                        ("--env-file", args.env_file), ("--token-file", TOKEN_FILE)):
         if value:
             argv += [flag, value]
+    for selection in args.routes or []:
+        argv += ["--routes", selection]
+    if args.no_env_file:
+        argv.append("--no-env-file")
     if args.no_sync_clients:
         argv.append("--no-sync-clients")
     kwargs = {"stdin": subprocess.DEVNULL, "stdout": out, "stderr": out}
@@ -1455,20 +2016,30 @@ def launch_detached(args) -> None:
         kwargs["creationflags"] = 0x00000008 | 0x00000200 | 0x00080000
     else:
         kwargs["start_new_session"] = True
-    subprocess.Popen(argv, **kwargs)
+    try:
+        subprocess.Popen(argv, **kwargs)
+    finally:
+        out.close()
 
 
 # --------------------------------------------------------------------------- #
 # client config sync (Cursor / Claude Desktop by default; hooks may extend)
 # --------------------------------------------------------------------------- #
 def _entry_url(name: str, url: str) -> dict:
-    return {"url": url}
+    entry = {"url": url}
+    if REQUIRE_TOKEN:
+        entry["headers"] = {"Authorization": f"Bearer {_ensure_token()}"}
+    return entry
 
 
 def _entry_mcp_remote(name: str, url: str) -> dict:
+    args = ["-y", MCP_REMOTE_PACKAGE]
+    if REQUIRE_TOKEN:
+        args += ["--header", f"Authorization: Bearer {_ensure_token()}"]
+    args.append(url)
     if os.name == "nt":
-        return {"command": "cmd", "args": ["/c", "npx", "-y", "mcp-remote", url]}
-    return {"command": "npx", "args": ["-y", "mcp-remote", url]}
+        return {"command": "cmd", "args": ["/c", "npx", *args]}
+    return {"command": "npx", "args": args}
 
 
 def _claude_desktop_config_path() -> str | None:
@@ -1494,36 +2065,119 @@ def _client_targets() -> list:
     return targets
 
 
-def _sync_one_config(path: str, kind: str, create_if_missing: bool) -> None:
-    if not os.path.exists(path) and (not create_if_missing or not os.path.isdir(os.path.dirname(path))):
-        return
-    data = {}
-    if os.path.exists(path):
-        try:
-            data = json.loads(Path(path).read_text(encoding="utf-8")) or {}
-        except (OSError, json.JSONDecodeError) as exc:
-            log.warning("client config %s is unusable, leaving it untouched: %s", path, exc)
-            return
+def _read_client_config(path: Path) -> tuple[dict, int]:
+    if path.is_symlink():
+        raise ValueError("config is a symbolic link; left untouched")
+    fd = os.open(path, os.O_RDONLY | NO_FOLLOW | NONBLOCK)
+    with os.fdopen(fd, "r", encoding="utf-8-sig") as fh:
+        info = os.fstat(fh.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("config is not a regular file; left untouched")
+        data = json.load(fh)
+        mode = stat.S_IMODE(info.st_mode)
     if not isinstance(data, dict):
+        raise ValueError("expected a JSON object; left untouched")
+    return data, mode
+
+
+def _write_client_backup(source: Path, backup: Path, mode: int) -> None:
+    try:
+        info = os.lstat(backup)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("client config backup is not a regular file; left untouched")
+    except FileNotFoundError:
+        pass
+    fd = os.open(source, os.O_RDONLY | NO_FOLLOW | NONBLOCK)
+    with os.fdopen(fd, "rb") as src:
+        if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
+            raise ValueError("client config is not a regular file; left untouched")
+        tmp_fd, tmp = tempfile.mkstemp(prefix=f".{backup.name}.", dir=backup.parent)
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(tmp_fd, mode)
+            else:
+                os.chmod(tmp, mode)
+            with os.fdopen(tmp_fd, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+                dst.flush()
+                os.fsync(dst.fileno())
+            os.replace(tmp, backup)
+        finally:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+
+
+def _write_client_config(path: Path, data: dict, mode: int | None, backup: bool = False) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise ValueError("config is a symbolic link; left untouched")
+    if mode is None:
+        mode = 0o600 if REQUIRE_TOKEN else 0o644
+    if REQUIRE_TOKEN:
+        mode = 0o600
+    if backup and os.path.exists(path):
+        _write_client_backup(path, Path(str(path) + ".bak"), mode)
+    _atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", mode)
+
+
+def _gateway_owned_entry(name: str, kind: str, entry: object) -> bool:
+    """Recognize our own legacy entries so security updates are not 'conflicts'."""
+    if not isinstance(entry, dict):
+        return False
+    if kind == "url":
+        value = entry.get("url")
+    else:
+        args = entry.get("args")
+        if not isinstance(args, list) or not any(
+                arg == "mcp-remote" or (isinstance(arg, str) and arg.startswith("mcp-remote@")) for arg in args):
+            return False
+        value = next((arg for arg in reversed(args) if isinstance(arg, str) and arg.startswith("http")), None)
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        return (parsed.scheme == "http" and parsed.hostname in LOOPBACK_HOSTS
+                and parsed.path.rstrip("/") == f"{MOUNT_PREFIX}/{name}")
+    except ValueError:
+        return False
+
+
+def _sync_one_config(path: str, kind: str, create_if_missing: bool) -> None:
+    target = Path(path)
+    try:
+        data, mode = _read_client_config(target)
+    except FileNotFoundError:
+        if not create_if_missing or not target.parent.is_dir():
+            return
+        data, mode = {}, None
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        log.warning("client config %s is unusable, leaving it untouched: %s", path, exc)
         return
-    servers = data.get("mcpServers") if isinstance(data.get("mcpServers"), dict) else {}
+    if not isinstance(data.get("mcpServers", {}), dict):
+        log.warning("client config %s has invalid mcpServers, leaving it untouched", path)
+        return
+    servers = data.get("mcpServers", {})
     render = _entry_url if kind == "url" else _entry_mcp_remote
     changed = False
     for name in CATALOG:
         desired = render(name, route_url(name))
-        if servers.get(name) != desired:
+        if name not in servers:
             servers[name] = desired
             changed = True
+        elif servers[name] != desired:
+            if _gateway_owned_entry(name, kind, servers[name]):
+                servers[name] = desired
+                changed = True
+            else:
+                log.warning("client config %s keeps conflicting route %s", path, name)
+    if REQUIRE_TOKEN and mode is not None and mode != 0o600:
+        changed = True  # rewrite even an idempotent config to protect its bearer
     if not changed:
         return
     data["mcpServers"] = servers
-    tmp = f"{path}.tmp"
-    mode = (os.stat(path).st_mode & 0o777) if os.path.exists(path) else 0o644
-    Path(tmp).write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.chmod(tmp, mode)
-    if os.path.exists(path):
-        shutil.copy2(path, f"{path}.bak")
-    os.replace(tmp, path)
+    _write_client_config(target, data, mode, backup=True)
     log.info("synced MCP routes into %s", path)
 
 
@@ -1551,13 +2205,11 @@ def sync_workspace_clients(workspace: Path, base: str, names: list[str], skip_co
         if kind == "code" and skip_code:
             continue
         try:
-            if path.is_symlink():
-                raise ValueError("config is a symbolic link; left untouched")
             try:
-                data = json.loads(path.read_text(encoding="utf-8-sig"))
+                data, mode = _read_client_config(path)
             except FileNotFoundError:
-                data = {}
-            if not isinstance(data, dict) or not isinstance(data.get("mcpServers", {}), dict):
+                data, mode = {}, None
+            if not isinstance(data.get("mcpServers", {}), dict):
                 raise ValueError("expected a JSON object with an mcpServers object; left untouched")
             if kind == "desktop":
                 preferences = data.get("preferences")
@@ -1582,17 +2234,9 @@ def sync_workspace_clients(workspace: Path, base: str, names: list[str], skip_co
                 elif name not in servers:
                     servers[name] = desired
                     changed += 1
-            if changed:
-                path.parent.mkdir(parents=True, exist_ok=True)
+            if changed or (REQUIRE_TOKEN and mode is not None and mode != 0o600):
                 data["mcpServers"] = servers
-                fd, tmp = tempfile.mkstemp(prefix=".gojo-", dir=path.parent)
-                try:
-                    with os.fdopen(fd, "w", encoding="utf-8") as f:
-                        json.dump(data, f, indent=2, ensure_ascii=False)
-                        f.write("\n")
-                    os.replace(tmp, path)
-                finally:
-                    Path(tmp).unlink(missing_ok=True)
+                _write_client_config(path, data, mode)
             print(f"{label}: {len(names) - len(conflicts)}/{len(names)} routes configured ({changed} added) — {path}")
             if conflicts:
                 failures += 1
@@ -1633,9 +2277,10 @@ def _check_routes(names: list[str]) -> int:
             print(f"FAIL {name} unavailable: {UNAVAILABLE[name]}")
             bad += 1
             continue
-        req = urllib.request.Request(f"http://{HOST}:{PORT}/{name}", data=body.encode(),
-                                     headers={"Content-Type": "application/json",
-                                              "Accept": "application/json, text/event-stream"})
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        if REQUIRE_TOKEN:
+            headers["Authorization"] = f"Bearer {_read_token() or ''}"
+        req = urllib.request.Request(f"{_gateway_base()}/{name}", data=body.encode(), headers=headers)
         try:
             text = urllib.request.urlopen(req, timeout=90).read().decode("utf-8", "replace")
             msg = None
@@ -1659,6 +2304,7 @@ def _check_routes(names: list[str]) -> int:
 
 
 def main() -> int:
+    global PORT, HOST, TOKEN_FILE, REQUIRE_TOKEN
     ap = argparse.ArgumentParser(description="gojo MCP gateway engine")
     ap.add_argument("--serve", action="store_true")
     ap.add_argument("--status", action="store_true")
@@ -1672,11 +2318,16 @@ def main() -> int:
     ap.add_argument("--client-routes", nargs="+", metavar="ROUTE")
     ap.add_argument("--catalog", action="append", default=None,
                     help="catalog JSON; repeat to add routes (default: GOJO_MCP_CATALOG, os.pathsep-separated)")
+    ap.add_argument("--routes", action="extend", nargs="+", default=None, metavar="NAME",
+                    help="serve only these catalog routes; use spaces, repeats, or commas")
+    ap.add_argument("--token-file", default=os.environ.get("GOJO_MCP_TOKEN_FILE", ""),
+                    help="per-install gateway token (default: <state>/gateway/token)")
     ap.add_argument("--bundle-cache", default="", help="where .mcpb bundles are unpacked")
     ap.add_argument("--describe", action="store_true")
     ap.add_argument("--inspect-bundle", default="", metavar="FILE")
     ap.add_argument("--log-dir", default="")
     ap.add_argument("--env-file", default=os.environ.get("GOJO_MCP_ENV_FILE", ""))
+    ap.add_argument("--no-env-file", action="store_true", help="do not load any dotenv credential file")
     ap.add_argument("--no-sync-clients", action="store_true")
     ap.add_argument("--package-dir", default="")
     ap.add_argument("--port", type=int, default=0)
@@ -1685,6 +2336,14 @@ def main() -> int:
     args = ap.parse_args()
     if args.catalog is None:
         args.catalog = [p for p in os.environ.get("GOJO_MCP_CATALOG", "").split(os.pathsep) if p]
+    if args.port:
+        PORT = args.port
+    if args.host:
+        HOST = args.host
+    if args.token_file:
+        TOKEN_FILE = args.token_file
+    if HOST.lower() not in LOOPBACK_HOSTS and ALLOW_REMOTE:
+        REQUIRE_TOKEN = True
 
     if args.client_workspace is not None:
         names = sorted(set(args.client_routes or []))
@@ -1699,20 +2358,15 @@ def main() -> int:
             fail(str(exc))
         return 0
 
-    global PORT, HOST
-    if args.port:
-        PORT = args.port
-    if args.host:
-        HOST = args.host
-
     try:
         configure(args)
     except ConfigError as exc:
         fail(str(exc))
 
     if args.describe:
-        print(json.dumps({"fingerprint": FINGERPRINT, "servers": sorted(CATALOG), "unavailable": UNAVAILABLE,
-                          "bundles": BUNDLES, "catalogs": [str(Path(c).resolve()) for c in args.catalog]}, indent=2))
+        print(json.dumps({"fingerprint": FINGERPRINT, "servers": sorted(CATALOG), "unknown": sorted(UNKNOWN_ROUTES),
+                          "unavailable": UNAVAILABLE, "bundles": BUNDLES,
+                          "catalogs": [str(Path(c).resolve()) for c in args.catalog]}, indent=2))
         return 0
 
     if args.status:
@@ -1720,7 +2374,11 @@ def main() -> int:
         info = {}
         if running:
             try:
-                info = json.loads(urllib.request.urlopen(f"http://{HOST}:{PORT}/", timeout=5).read())
+                headers = {}
+                if REQUIRE_TOKEN:
+                    headers["Authorization"] = f"Bearer {_read_token() or ''}"
+                info = json.loads(urllib.request.urlopen(urllib.request.Request(
+                    f"{_gateway_base()}/", headers=headers), timeout=5).read())
             except Exception:  # noqa: BLE001
                 info = {}
         if args.json:
@@ -1756,10 +2414,10 @@ def main() -> int:
         if not stop_running():
             fail(f"could not free port {PORT}; not restarting")
     if port_in_use():
-        print(f"gojo-mcp: gateway already running on http://{HOST}:{PORT}")
+        print(f"gojo-mcp: gateway already running on {_gateway_base()}")
         return 0
     launch_detached(args)
-    print(f"gojo-mcp: started on http://{HOST}:{PORT} ({len(CATALOG)} routes)")
+    print(f"gojo-mcp: started on {_gateway_base()} ({len(CATALOG)} routes)")
     if not args.no_sync_clients and os.environ.get("GOJO_MCP_SYNC_CLIENTS", "1") not in ("0", "false", "no"):
         sync_client_configs()
         _hook_sync_clients()

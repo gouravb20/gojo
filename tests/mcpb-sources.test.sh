@@ -41,11 +41,104 @@ domain={'schemaVersion':1,'profile':{'name':'test-env','source':'workspace','pat
         'mcp':{'enabled':True,'servers':['alpha','beta'],'bundleSources':[{'repository':r2,'commit':b1commit,'path':'.'}]}}
 json.dump(domain,open(ws+'/domain.json','w'),indent=2)
 PY
+# Record the actual Git argv while delegating to the real binary.
+mkdir -p "$R/bin"
+REAL_GIT=$(command -v git); export REAL_GIT GIT_CALL_LOG="$R/git-calls"
+cat > "$R/bin/git" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" >> "$GIT_CALL_LOG"
+exec "$REAL_GIT" "$@"
+SH
+chmod +x "$R/bin/git"; export PATH="$R/bin:$PATH"
 G mcp bundle sync > "$R/sync.log" 2>&1 || { cat "$R/sync.log"; fail 'bundle source sync failed'; }
 CACHE=$(find "$GOJO_STATE_DIR/bundle-files" -type d -name bundles | head -1)
 [[ -f "$CACHE/alpha-1.0.0-${A1:0:8}.mcpb" ]] && ok 'environment Git source installs a recursively discovered bundle' || fail 'environment source bundle'
 [[ -f "$CACHE/beta-1.0.0-${B1:0:8}.mcpb" ]] && ok 'workspace mcp.bundleSources installs its bundle' || fail 'workspace source bundle'
 [[ ! -d "$PROF/bundles" ]] && ok 'remote files stay in state cache, not the environment package' || fail 'environment mutated'
+grep -q 'warning: local file bundle repositories' "$R/sync.log" && ok 'local file sources emit a trust warning' || { cat "$R/sync.log"; fail 'file warning'; }
+grep -Fq "clone --no-checkout -- $R1 " "$GIT_CALL_LOG" && ok 'clone uses an option terminator before the repository' || { cat "$GIT_CALL_LOG"; fail 'clone option terminator'; }
+CHECKOUT="$GOJO_STATE_DIR/bundle-sources/$(node -e 'const c=require("crypto"); const repo=process.argv[1]; console.log(c.createHash("sha256").update(`${repo}\0main\0packages`).digest("hex").slice(0,20))' "$R1")"
+[[ -d "$CHECKOUT/.git" ]] || fail 'source checkout fixture missing'
+git -C "$CHECKOUT" remote set-url origin "$R2"
+: > "$GIT_CALL_LOG"
+if G mcp bundle sync > "$R/wrong-origin.log" 2>&1; then fail 'wrong-origin cached clone accepted'; fi
+grep -q 'cached bundle source origin does not match' "$R/wrong-origin.log" && ! grep -q 'fetch origin' "$GIT_CALL_LOG" \
+  && ok 'wrong-origin cache is refused before any fetch' || { cat "$R/wrong-origin.log"; cat "$GIT_CALL_LOG"; fail 'cached origin validation'; }
+git -C "$CHECKOUT" remote set-url origin 'https://user:secret123@example.invalid/repo.git?access_token=secret123'
+if G mcp bundle sync > "$R/secret-origin.log" 2>&1; then fail 'credential-bearing cached origin accepted'; fi
+grep -Eq 'could not validate cached bundle source origin|cached bundle source origin does not match' "$R/secret-origin.log" \
+  && ! grep -q 'secret123' "$R/secret-origin.log" \
+  && ok 'cached-origin validation never echoes credentials' || { cat "$R/secret-origin.log"; fail 'cached origin masking'; }
+git -C "$CHECKOUT" remote set-url origin "$R1"
+: > "$GIT_CALL_LOG"
+G mcp bundle sync > "$R/matching-origin.log" 2>&1 || { cat "$R/matching-origin.log"; fail 'matching cached origin refused'; }
+grep -q 'fetch origin --prune --tags' "$GIT_CALL_LOG" && ok 'matching cached origin is fetched and reused' || { cat "$GIT_CALL_LOG"; fail 'matching origin reuse'; }
+node --input-type=module - "$B/src/mcpb-sources.mjs" "$R1" <<'JSEOF'
+import assert from 'node:assert/strict';
+const { validateBundleSource } = await import(process.argv[2]);
+const local = process.argv[3];
+for (const repository of ['https://example.com/team/bundles.git', 'ssh://git@example.com/team/bundles.git', 'git@example.com:team/bundles.git', local, `file://localhost${local}`]) {
+  const source = validateBundleSource({ repository });
+  assert.ok(['https', 'ssh', 'scp', 'file'].includes(source.protocol));
+}
+assert.match(validateBundleSource({ repository: local }).warning, /trusted inputs/);
+for (const [repository, pattern] of [
+  ['ext::sh -c echo unsafe', /ext transport/],
+  ['custom::address', /remote-helper/],
+  ['hg::https://example.invalid/repo', /remote-helper/],
+  ['https://user:secret@example.com/repo.git', /credentials/],
+  ['https://user@example.com/repo.git', /credentials/],
+  ['ssh://git:secret@example.com/repo.git', /password/],
+  ['--upload-pack=unsafe', /must not start/],
+  ['ftp://example.com/repo.git', /protocol/],
+]) assert.throws(() => validateBundleSource({ repository }), pattern);
+for (const repository of [
+  'https://example.invalid/repo.git?access_token=secret123',
+  'ssh://git@example.invalid/repo.git?token=secret123',
+]) {
+  let message = '';
+  try { validateBundleSource({ repository }); } catch (error) { message = error.message; }
+  assert.match(message, /credential query parameter/);
+  assert.equal(message.includes('secret123'), false);
+}
+JSEOF
+ok 'source protocols are allowlisted and credential/ext/option forms are refused'
+python3 -I - "$PROF/gojo.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d['bundleSources'][0]['repository']='https://example.invalid/repo.git?access_token=secret123'; json.dump(d,open(p,'w'))
+PY
+if G mcp bundle sync > "$R/query-secret.log" 2>&1; then fail 'credential query parameter accepted'; fi
+grep -q 'credential query parameter' "$R/query-secret.log" && ! grep -q 'secret123' "$R/query-secret.log" \
+  && ok 'credential query rejection never echoes the secret value' || { cat "$R/query-secret.log"; fail 'query secret masking'; }
+python3 -I - "$PROF/gojo.json" "$R1" <<'PY'
+import json,sys
+p,repo=sys.argv[1:]; d=json.load(open(p)); d['bundleSources'][0]['repository']=repo; json.dump(d,open(p,'w'))
+PY
+python3 -I - "$PROF/gojo.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d['bundleSources'][0]['repository']='ssh://git@127.0.0.1:1/repo.git'; json.dump(d,open(p,'w'))
+PY
+if GIT_SSH_COMMAND=false G mcp bundle sync > "$R/url-mask.log" 2>&1; then fail 'forced SSH clone failure did not fail'; fi
+grep -Fq 'ssh://***@127.0.0.1:1' "$R/url-mask.log" && ! grep -Fq 'ssh://git@' "$R/url-mask.log" \
+  && ok 'sync and clone errors mask URL userinfo' || { cat "$R/url-mask.log"; fail 'URL userinfo masking'; }
+python3 -I - "$PROF/gojo.json" "$R1" <<'PY'
+import json,sys
+p,repo=sys.argv[1:]; d=json.load(open(p)); d['bundleSources'][0]['repository']=repo; json.dump(d,open(p,'w'))
+PY
+# A symlinked parent inside the source repository must not redirect reads outside it.
+mkdir "$R/outside"
+python3 "$SOURCE/tests/fixtures/make_bundle.py" "$R/outside/evil.mcpb" --name evil --version 1.0.0 >/dev/null
+ln -s "$R/outside" "$R1/packages/escape"; commit "$R1" symlink-escape
+python3 -I - "$PROF/gojo.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d['bundleSources'][0]['path']='packages/escape/evil.mcpb'; json.dump(d,open(p,'w'))
+PY
+if G mcp bundle sync > "$R/escape.log" 2>&1; then fail 'symlinked source parent escaped its repository'; fi
+grep -q 'symlinked parent' "$R/escape.log" && ok 'realpath containment rejects symlinked source parents' || { cat "$R/escape.log"; fail 'source realpath containment'; }
+python3 -I - "$PROF/gojo.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d['bundleSources'][0]['path']='packages'; json.dump(d,open(p,'w'))
+PY
 G mcp bundle list > "$R/list.log" 2>&1 || { cat "$R/list.log"; fail 'cached routes cannot be described'; }
 [[ "$(grep -c ' ok$' "$R/list.log")" == 2 ]] && ok 'engine resolves both catalog routes from the remote cache' || { cat "$R/list.log"; fail 'route resolution'; }
 # Advancing a ref adds content-addressed versions but never deletes a pinned old one.
@@ -87,4 +180,28 @@ p=sys.argv[1]; d=json.load(open(p)); d['bundleSources'][0]['path']='missing'; js
 PY
 if G mcp bundle sync > "$R/missing.log" 2>&1; then fail 'missing source path accepted'; fi
 grep -q 'does not exist' "$R/missing.log" && ok 'missing source path fails clearly' || fail 'missing path validation'
+# An OSError while reading a pinned bundle is an integrity failure, not an
+# informational unavailable route. Patch only the private engine copy so this
+# regression is deterministic on Windows as well as Unix.
+cp "$B/mcp/engine.py" "$R/engine.good.py"
+python3 -I - "$B/mcp/engine.py" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = 'def _sha256_file(path: Path) -> str:\n    h = hashlib.sha256()'
+new = 'def _sha256_file(path: Path) -> str:\n    raise PermissionError(13, "Permission denied", str(path))\n    h = hashlib.sha256()'
+assert s.count(old) == 1
+open(p, 'w').write(s.replace(old, new))
+PY
+G mcp bundle list > "$R/unreadable.log" 2>&1; rc=$?
+cp "$R/engine.good.py" "$B/mcp/engine.py"
+[[ $rc -ne 0 ]] && grep -q 'Permission denied' "$R/unreadable.log" && grep -q 'bundle integrity check failed' "$R/unreadable.log" \
+  && ok 'unreadable pinned bundles fail bundle list instead of exiting zero' || { cat "$R/unreadable.log"; fail 'unreadable bundle exit status'; }
+# Missing credentials are environmental unavailability: the route is reported
+# but the listing remains successful.
+unset ECHO_API_TOKEN
+G mcp bundle list > "$R/informational.log" 2>&1; rc=$?
+export ECHO_API_TOKEN=dummy
+[[ $rc -eq 0 ]] && grep -q "required user_config 'api_token' has no value" "$R/informational.log" && ! grep -q 'bundle integrity check failed' "$R/informational.log" \
+  && ok 'missing bundle credentials stay informational and exit zero' || { cat "$R/informational.log"; fail 'informational bundle exit status'; }
 echo "PASS: $pass MCPB source tests"

@@ -1,0 +1,550 @@
+#!/bin/bash
+# Adversarial regression tests for gojo.mjs hardening (audit items N1, N2, N5,
+# N7, 6-10, 13-15, 20). Hermetic: temp HOME/state, local Git fixtures, a fake
+# gateway engine on a random port. Never touches port 3100 or real secrets.
+set -uo pipefail
+
+R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-sec.XXXXXX")
+R=$(cd "$R" && pwd -P) # canonical: macOS TMPDIR lives behind /var -> /private/var
+started=''
+cleanup() { if [[ -n $started ]]; then GOJO_WORKSPACE="$started" node "$R/bundle/gojo.mjs" mcp down >/dev/null 2>&1; fi; rm -rf "$R"; }
+trap cleanup EXIT
+B=$R/bundle; mkdir -p "$B" "$R/home" "$R/bin" "$R/outside"
+SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd); export SOURCE
+cd "$SOURCE" || exit 1
+cp gojo.mjs domain.example.json domain.schema.json domain.lock.schema.json .env.example "$B/"
+cp -R profiles mcp skills src "$B/"
+export HOME="$R/home" GOJO_STATE_DIR="$R/state" GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$R/home/.claude" GOJO_CONFIG_HOME="$R/config"
+export PATH="$R/bin:$PATH"
+unset GOJO_WORKSPACE GOJO_PROFILE GOJO_MCP_GATEWAY GOJO_MCP_PORT GOJO_MCP_SYNC_CLIENTS GOJO_TRUST_PROFILE
+
+G() { node "$B/gojo.mjs" "$@"; }
+pass=0; ok() { pass=$((pass+1)); echo "ok $pass - $1"; }; fail() { echo "not ok - $1" >&2; exit 1; }
+commit() { git -C "$1" add -A; git -C "$1" -c user.name=Test -c user.email=test@example.invalid commit -qm "$2"; }
+mode() { python3 -I -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$1"; }
+# jset FILE 'python statement on d': edit a JSON file in place
+jset() { python3 -I - "$1" "$2" <<'PY'
+import json, sys
+p, stmt = sys.argv[1:]
+d = json.load(open(p))
+exec(stmt)
+json.dump(d, open(p, 'w'), indent=2)
+PY
+}
+# mkws NAME: a minimal base-profile workspace with a Git main clone at repos/group/code
+mkws() {
+  local ws=$R/ws-$1
+  mkdir -p "$ws/repos/group"
+  cp "$SOURCE/domain.example.json" "$ws/domain.json"
+  jset "$ws/domain.json" "d['repositories']['wiki']=[]"
+  git -C "$ws" init -qb main
+  git init -qb main "$ws/repos/group/code" && printf 'x\n' > "$ws/repos/group/code/f" && commit "$ws/repos/group/code" init
+  printf '%s\n' "$ws"
+}
+expect_fail() { # expect_fail LABEL PATTERN cmd...
+  local label=$1 pattern=$2; shift 2
+  if "$@" > "$R/out.log" 2>&1; then cat "$R/out.log"; fail "$label (command succeeded)"; fi
+  grep -Eq -- "$pattern" "$R/out.log" && ok "$label" || { cat "$R/out.log"; fail "$label (no '$pattern')"; }
+}
+wait_for_sync_start() { # the writer has read its inputs and is blocked by our holder lock
+  local log=$1 i
+  for ((i=0; i<200; i++)); do
+    grep -q 'syncing domain' "$log" && return 0
+    sleep 0.05
+  done
+  return 1
+}
+printf '#!/bin/sh\nprintf "%%s\\n" "apm $*" >> "%s/apm.calls"\nexit 0\n' "$R" > "$R/bin/apm"; chmod +x "$R/bin/apm"
+
+# ── N1: plugin names and paths from plugins.json ───────────────────────────
+WS=$(mkws plugins); export GOJO_WORKSPACE=$WS
+PROF=$WS/.gojo/profiles/plug; mkdir -p "$PROF"
+printf '%s\n' '{"schemaVersion":1,"name":"plug","sync":{"plugins":true,"mcp":false}}' > "$PROF/gojo.json"
+jset "$WS/domain.json" "d['profile']='plug'"
+mkdir -p "$R/home/.claude/skills" && printf 'keep\n' > "$R/home/sentinel"
+plugins() { printf '%s\n' "$1" > "$PROF/plugins.json"; }
+plugins '{"plugins":[{"name":"../../sentinel","kind":"apm","package":"x#1"}]}'
+expect_fail 'N1: plugin name with ../ is rejected before anything is removed' 'must be a simple name' G plugins sync
+[[ -f $R/home/sentinel ]] && ok 'N1: file outside the skills dir survives a traversal name' || fail 'sentinel removed'
+plugins '{"plugins":[{"name":"p1","kind":"git-subdir","repo":"https://example.invalid/r.git","ref":"main","path":"../../.."}]}'
+expect_fail 'N1: plugin path escaping the repository is rejected' 'path must be a relative path inside' G plugins status
+plugins '{"plugins":[{"name":"p1","kind":"git-subdir","repo":"https://example.invalid/r.git","ref":"main","sanitize":["../../x"]}]}'
+expect_fail 'N1: sanitize entries escaping the plugin are rejected' 'sanitize must list relative paths' G plugins status
+plugins '{"plugins":[{"name":"p1","kind":"apm","package":"x#1","aliasOf":"../evil"}]}'
+expect_fail 'N1: aliasOf must be a simple skill name' 'aliasOf must be another simple skill name' G plugins status
+plugins '{"plugins":[{"name":"p1","kind":"git-subdir","repo":"ext::sh -c touch% /tmp/x","ref":"main"}]}'
+expect_fail 'N1: plugin repo using a remote helper is rejected' 'remote helper' G plugins status
+plugins '{"plugins":[{"name":"p1","kind":"git-subdir","repo":"https://example.invalid/r.git","ref":"--upload-pack=touch"}]}'
+expect_fail 'N1: option-looking plugin ref is rejected' "ref must not start with '-'" G plugins status
+# A symlink in the cloned plugin repository must not redirect the copy or the sanitize removals.
+PR=$R/plugrepo; mkdir -p "$PR/pkg/.apm/skills/p1"; git -C "$PR" init -qb main
+printf -- '---\nname: p1\n---\n' > "$PR/pkg/.apm/skills/p1/SKILL.md"
+printf 'victim\n' > "$R/outside/victim"
+ln -s "$R/outside" "$PR/escape"; ln -s "$R/outside" "$PR/pkg/lnk"; commit "$PR" plugin
+plugins "{\"plugins\":[{\"name\":\"p1\",\"kind\":\"git-subdir\",\"repo\":\"$PR\",\"ref\":\"main\",\"path\":\"escape\"}]}"
+expect_fail 'N1: plugin path that is a symlink out of the clone is refused (realpath)' 'resolves outside its repository' G plugins sync
+plugins "{\"plugins\":[{\"name\":\"p1\",\"kind\":\"git-subdir\",\"repo\":\"$PR\",\"ref\":\"main\",\"path\":\"pkg\",\"sanitize\":[\"lnk/victim\"]}]}"
+expect_fail 'N1: sanitize through a symlinked component is refused' 'symbolic link' G plugins sync
+[[ -f $R/outside/victim ]] && ok 'N1: file behind the plugin symlink survives sanitize' || fail 'sanitize removed a file outside the plugin'
+unset GOJO_WORKSPACE
+
+# ── N2: materialization never writes through symlinked workspace paths ─────
+WS=$(mkws claude); export GOJO_WORKSPACE=$WS
+mkdir -p "$WS/.gojo/claude/agents" "$R/globalclaude"
+printf '# agent\n' > "$WS/.gojo/claude/agents/a.md"
+printf '{"keep":true}\n' > "$R/globalclaude/settings.json"
+jset "$WS/domain.json" "d['skills']=[{'source':'local','path':'.gojo/claude','target':'claude'}]"
+ln -s "$R/globalclaude" "$WS/.claude"
+expect_fail 'N2: a tracked .claude -> global config symlink is refused' 'symbolic link; refusing to write through it' G sync --no-plugins --update-lock
+[[ ! -e $R/globalclaude/agents ]] && grep -q keep "$R/globalclaude/settings.json" && ok 'N2: global Claude config untouched' || fail 'global config modified'
+rm "$WS/.claude"; mkdir -p "$WS/.claude" "$R/globalskills"
+mkdir -p "$WS/.gojo/skills/s1" && printf 'x\n' > "$WS/.gojo/skills/s1/SKILL.md"
+jset "$WS/domain.json" "d['skills']=[{'source':'local','path':'.gojo/skills','target':'skills'}]"
+ln -s "$R/globalskills" "$WS/.claude/skills"
+expect_fail 'N2: a symlinked .claude/skills is refused' 'symbolic link' G sync --no-plugins --update-lock
+[[ -z $(ls -A "$R/globalskills") ]] && ok 'N2: nothing written through .claude/skills symlink' || fail 'wrote through symlink'
+rm "$WS/.claude/skills"; mkdir -p "$WS/.claude/skills"; ln -s "$R/outside" "$WS/.claude/skills/s1"
+expect_fail 'N2: a symlinked destination entry is not replaced or followed' 'symbolic link' G sync --no-plugins --update-lock
+[[ -f $R/outside/victim ]] && ok 'N2: target of a symlinked entry survives' || fail 'symlink target damaged'
+rm "$WS/.claude/skills/s1"
+G sync --no-plugins --update-lock > "$R/ok.log" 2>&1 && [[ -f $WS/.claude/skills/s1/SKILL.md ]] && ok 'N2: real directories still materialize' || { cat "$R/ok.log"; fail 'materialize'; }
+mv "$WS/.gitignore" "$R/outside/gitignore-target"; printf 'keep\n' > "$R/outside/gitignore-target"; ln -s "$R/outside/gitignore-target" "$WS/.gitignore"
+G sync --no-plugins > "$R/gi.log" 2>&1; grep -q 'is a symbolic link; not editing it' "$R/gi.log" && [[ $(cat "$R/outside/gitignore-target") == keep ]] \
+  && ok 'N2: a symlinked .gitignore is not appended through' || { cat "$R/gi.log"; fail 'gitignore written through link'; }
+rm "$WS/.gitignore"
+# A Git profile whose files link outside the profile must not copy foreign files into the cache.
+GPR=$R/gitprofile; mkdir -p "$GPR"; git -C "$GPR" init -qb main
+printf '%s\n' '{"schemaVersion":1,"name":"remote"}' > "$GPR/gojo.json"; ln -s "$R/outside/victim" "$GPR/stolen"; commit "$GPR" profile
+jset "$WS/domain.json" "d['profile']={'name':'remote','source':'$GPR','ref':'main'}"
+G sync --no-plugins --update-lock > "$R/gp.log" 2>&1 || { cat "$R/gp.log"; fail 'git profile sync'; }
+[[ -z $(find "$GOJO_CONFIG_HOME/cache/profiles" -name stolen) ]] && grep -q 'links outside the profile' "$R/gp.log" && ok 'N1: Git profile links outside the profile are not copied into the cache' || fail 'profile link copied'
+unset GOJO_WORKSPACE
+
+# ── N5: env --export is eval-safe ──────────────────────────────────────────
+python3 -I - "$GOJO_SECRETS_FILE" "$R" <<'PY'
+import json, sys
+f, r = sys.argv[1:]
+json.dump({"GOOD": f"it's $(touch {r}/pwned1) `touch {r}/pwned2` \"q\" \\n", f"BAD;touch {r}/pwned3;X": "v", "1BAD": "v"}, open(f, "w"))
+PY
+G env --export > "$R/export.sh" 2> "$R/export.err"; rc=$?
+[[ $rc != 0 ]] && grep -q 'not a valid environment variable name' "$R/export.err" && ok 'N5: invalid variable names are skipped with an error' || fail 'invalid names exported'
+GOT=$(bash -c 'eval "$(cat "$1")"; printf "%s" "$GOOD"' _ "$R/export.sh")
+WANT=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["GOOD"], end="")' "$GOJO_SECRETS_FILE")
+[[ "$GOT" == "$WANT" ]] && ok 'N5: values round-trip exactly through eval (POSIX single quotes)' || fail "value mangled: $GOT"
+[[ ! -e $R/pwned1 && ! -e $R/pwned2 && ! -e $R/pwned3 ]] && ok 'N5: eval of the export runs no injected command' || fail 'command injection via env --export'
+
+# ── 6: corrupt files that gojo writes back fail hard ───────────────────────
+printf '{broken' > "$GOJO_SECRETS_FILE"
+expect_fail '6: corrupt ~/.gojo.json is reported, not treated as empty' 'invalid JSON' G env
+printf 'X=1\n' > "$R/import.env"
+expect_fail '6: mcp import refuses to overwrite a corrupt credential store' 'invalid JSON' G mcp import --from "$R/import.env"
+[[ $(cat "$GOJO_SECRETS_FILE") == '{broken' ]] && ok '6: corrupt credential store left byte-for-byte intact' || fail 'store rewritten'
+mkdir -p "$GOJO_CONFIG_HOME"; printf '{bad' > "$GOJO_CONFIG_HOME/settings.json"
+expect_fail '6: corrupt settings.json is not replaced' 'invalid JSON' G settings set username someone
+[[ $(cat "$GOJO_CONFIG_HOME/settings.json") == '{bad' ]] && ok '6: corrupt settings left intact' || fail 'settings rewritten'
+[[ ! -e $GOJO_CONFIG_HOME/settings.json.lock ]] && ok '7: a failed locked update releases its lock' || fail 'lock left after failure'
+rm "$GOJO_CONFIG_HOME/settings.json"
+WS=$(mkws catalog); export GOJO_WORKSPACE=$WS
+mkdir -p "$WS/.gojo/profiles/cat"; printf '%s\n' '{"schemaVersion":1,"name":"cat"}' > "$WS/.gojo/profiles/cat/gojo.json"
+printf '{bad' > "$WS/.gojo/profiles/cat/mcp-catalog.json"; jset "$WS/domain.json" "d['profile']='cat'"
+expect_fail '6: corrupt catalog is not rewritten by bundle commands' 'invalid JSON' G mcp bundle list
+[[ $(cat "$WS/.gojo/profiles/cat/mcp-catalog.json") == '{bad' ]] && ok '6: corrupt catalog left intact' || fail 'catalog rewritten'
+
+# ── 7: atomic 0600 credential writes and locked read-modify-write ──────────
+printf '%s\n' '{"servers":{"r":{"url":"https://example.invalid/mcp","requiredEnv":["IMPORTED_TOKEN"]}}}' > "$WS/.gojo/profiles/cat/mcp-catalog.json"
+printf '{}\n' > "$GOJO_SECRETS_FILE"; chmod 644 "$GOJO_SECRETS_FILE"
+printf 'IMPORTED_TOKEN="value-1"\nUNRELATED=x\n' > "$R/import.env"
+G mcp import --from "$R/import.env" > "$R/import.log" 2>&1 || { cat "$R/import.log"; fail 'import'; }
+[[ $(mode "$GOJO_SECRETS_FILE") == 0o600 ]] && ok '7: credential store is rewritten at 0600 even if it was wider' || fail "mode $(mode "$GOJO_SECRETS_FILE")"
+[[ -z $(find "$R" -maxdepth 1 \( -name '.secrets.json.tmp-*' -o -name 'secrets.json.lock' \)) ]] && ok '7: no temp file or lock left behind' || fail 'leftovers'
+grep -q '"IMPORTED_TOKEN": "value-1"' "$GOJO_SECRETS_FILE" && ! grep -q UNRELATED "$GOJO_SECRETS_FILE" && ok '7: import stores only catalog credentials' || fail 'import content'
+unset GOJO_WORKSPACE
+for i in 1 2 3 4 5 6 7 8; do mkdir -p "$R/reg$i"; printf '%s\n' '{"schemaVersion":1,"profile":"base"}' > "$R/reg$i/domain.json"; done
+for i in 1 2 3 4 5 6 7 8; do G workspaces add "w$i" "$R/reg$i" > "$R/reg$i.log" 2>&1 & done; wait
+n=$(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["workspaces"]))' "$GOJO_CONFIG_HOME/settings.json")
+[[ $n == 8 ]] && ok '7: 8 concurrent registry updates are all kept (settings lock)' || { cat "$GOJO_CONFIG_HOME/settings.json"; fail "lost updates: $n/8"; }
+mkdir "$GOJO_CONFIG_HOME/settings.json.lock"
+node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({pid: 2147483646, host: require("os").hostname()}))' "$GOJO_CONFIG_HOME/settings.json.lock/owner"
+G settings set username stale-ok > "$R/stale.log" 2>&1 && grep -q '"username": "stale-ok"' "$GOJO_CONFIG_HOME/settings.json" && ok '7: a lock left by a dead process is reclaimed' || { cat "$R/stale.log"; fail 'stale lock'; }
+mkdir "$GOJO_CONFIG_HOME/settings.json.lock"
+node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({pid: Number(process.argv[2]), host: require("os").hostname()}))' "$GOJO_CONFIG_HOME/settings.json.lock/owner" $$
+GOJO_LOCK_TIMEOUT_MS=300 expect_fail '7: a lock held by a live process is waited for, then reported' 'is locked by pid' G settings set username blocked
+grep -q '"username": "stale-ok"' "$GOJO_CONFIG_HOME/settings.json" && ok '7: blocked writer changed nothing' || fail 'write under foreign lock'
+rm -rf "$GOJO_CONFIG_HOME/settings.json.lock"
+
+# ── 8: skills install backs up a differing install ─────────────────────────
+G skills install gojo-setup > /dev/null 2>&1 || fail 'skills install'
+printf 'local edit\n' >> "$CLAUDE_CONFIG_DIR/skills/gojo-setup/SKILL.md"
+G skills install gojo-setup > "$R/sk.log" 2>&1 || { cat "$R/sk.log"; fail 'reinstall'; }
+BK=$(ls -d "$GOJO_STATE_DIR"/backups/skill-gojo-setup-* 2>/dev/null | head -1)
+[[ -n $BK ]] && grep -q 'local edit' "$BK/SKILL.md" && ok '8: differing install is backed up before replacement' || fail 'no backup'
+cmp -s "$CLAUDE_CONFIG_DIR/skills/gojo-setup/SKILL.md" "$B/skills/gojo-setup/SKILL.md" && ok '8: bundled version installed' || fail 'not replaced'
+G skills install gojo-setup > "$R/sk2.log" 2>&1; grep -q 'already up to date' "$R/sk2.log" && [[ $(ls -d "$GOJO_STATE_DIR"/backups/skill-gojo-setup-* | wc -l) -eq 1 ]] && ok '8: identical install is left alone (no new backup)' || fail 'redundant backup'
+
+# ── 9: GOJO_WORKSPACE is never persisted into the install .env ─────────────
+WS=$(mkws persist)
+G configure -y --no-mcp --workspace "$WS" > "$R/cfg.log" 2>&1 || true
+G doctor --workspace "$WS" > /dev/null 2>&1 || true
+GOJO_WORKSPACE="$WS" G configure -y --no-mcp > /dev/null 2>&1 || true
+! grep -qs '^GOJO_WORKSPACE=' "$B/.env" && ok '9: configure and --workspace never write GOJO_WORKSPACE to .env' || fail '.env persisted GOJO_WORKSPACE'
+G settings show --workspace "$WS" 2>&1 | grep -q "(active: $WS)" && ok '9: --workspace is a per-invocation override' || fail '--workspace override'
+G settings set workspace "$WS" > /dev/null 2>&1
+printf 'GOJO_WORKSPACE=%s\n' "$R/stale-ws" >> "$B/.env"
+G settings show 2>&1 | grep -q 'shadows the registry' && ok '9: a persisted .env GOJO_WORKSPACE that shadows the registry warns' || fail 'no shadow warning'
+sed -i.bak '/^GOJO_WORKSPACE=/d' "$B/.env"
+
+# ── 13: main-clone guard is a per-subcommand allowlist ─────────────────────
+export GOJO_WORKSPACE=$WS
+guard_ok() { G worktree guard group code "$@" > "$R/g.log" 2>&1 && ok "13: allows git $*" || { cat "$R/g.log"; fail "13: denied git $*"; }; }
+guard_no() { if G worktree guard group code "$@" > "$R/g.log" 2>&1; then fail "13: allowed git $*"; fi; grep -q 'main clone is read-only' "$R/g.log" && ok "13: denies git $*" || { cat "$R/g.log"; fail "13: message for git $*"; }; }
+guard_ok status --short
+guard_ok log --oneline -5
+guard_ok reflog
+guard_ok reflog show HEAD
+guard_ok worktree list --porcelain
+guard_ok fetch origin --prune
+guard_no reflog expire --expire=now --all
+guard_no reflog delete HEAD@{0}
+guard_no log --output=/tmp/gojo-guard-out
+guard_no log --outp=/tmp/gojo-guard-out
+guard_no diff -o /tmp/gojo-guard-out
+guard_no grep -nOvim pattern
+guard_no grep --open-files-in-pager=vim pattern
+guard_no log -c
+guard_no -c core.pager=touch status
+guard_no --exec-path=/tmp status
+guard_no show --exec-path
+guard_no worktree add ../x
+guard_no fetch origin --prune --upload-pack=touch
+unset GOJO_WORKSPACE
+
+# ── 14: Docker/container mode is gone; host-mode Orca remains ──────────────
+! grep -Eq 'ensureContainerGojo|dockerfileArg|requireDocker|docker-compose|ensureDeb' "$B/gojo.mjs" && ok '14: no Docker/container code remains' || fail 'docker code left'
+expect_fail '14: container commands are unknown' 'unknown command' G build
+G orca status 2>&1 | grep -q 'orca cli:' && ok '14: host-mode orca status still works' || fail 'orca status'
+
+# ── 15: structural and semantic domain validation ──────────────────────────
+WS=$(mkws schema); export GOJO_WORKSPACE=$WS
+cp "$WS/domain.json" "$R/domain.good"
+reset() { cp "$R/domain.good" "$WS/domain.json"; }
+bad() { reset; jset "$WS/domain.json" "$1"; expect_fail "15: $2" "$3" G sync --no-plugins; }
+bad "d['surprise']=1" 'unknown top-level property' "unexpected property 'surprise'"
+bad "d['repositories']['items']='repos/x'" 'wrong type' '/repositories/items: must be array'
+bad "d['skills']=[{'source':'local'}]" 'conditional required (local needs path)' "missing required property 'path'"
+bad "d['runtime']={'target':'cloud'}" 'enum' 'must be one of'
+bad "d['teamName']='a b'" 'pattern' 'does not match'
+bad "d['repositories']['items']=[{'path':'repos/group/x','repo':'ext::sh -c touch% $R/pwned'}]" 'ext:: remote helper URL' 'remote helper'
+bad "d['repositories']['items']=[{'path':'repos/group/x','repo':'https://user:secret@example.invalid/x.git'}]" 'credentials in the URL' 'embed credentials'
+bad "d['repositories']['items']=[{'path':'repos/group/x','repo':'https://example.invalid/x.git?access_token=SUPERSECRETVALUE'}]" 'credential query parameter' 'query string'
+! grep -q SUPERSECRETVALUE "$R/out.log" && ok '15: the credential query value is never echoed' || fail 'query secret echoed'
+bad "d['repositories']['items']=[{'path':'repos/group/x','repo':'file://user:pw@localhost$R/local.git'}]" 'file URL with credentials' 'is not a valid URL'
+! grep -q 'pw@' "$R/out.log" && ok '15: a rejected file URL with userinfo is not echoed' || fail 'file URL echoed'
+bad "d['repositories']['items']=[{'path':'repos/group/x','repo':'file://example.invalid/tmp/x.git'}]" 'file URL naming a remote host' 'not a remote host'
+bad "d['repositories']['items']=[{'path':'repos/group/x','repo':'file:///tmp/x.git?token=abc'}]" 'file URL with a query string' 'query string or fragment'
+bad "d['repositories']['items']=[{'path':'repos/group/x','repo':'--upload-pack=touch'}]" 'option-looking URL' "must not start with '-'"
+bad "d['repositories']['items']=[{'path':'repos/group/x','repo':'http://example.invalid/x.git'}]" 'plain http transport' 'is not allowed'
+bad "d['repositories']['items']=[{'path':'repos/group/x','repo':'git@example.invalid:-oProxyCommand=x'}]" 'scp-like path starting with -' "path must not start with '-'"
+bad "d['repositories']['items']=[{'path':'repos/group/x','repo':'https://example.invalid/x.git','ref':'--upload-pack=x'}]" 'option-looking ref' "ref must not start with '-'"
+bad "d['repositories']['items']=[{'path':'.git/hooks'}]" 'reserved destination .git' 'reserved'
+bad "d['repositories']['items']=[{'path':'.claude/agents'}]" 'reserved destination .claude' 'reserved'
+bad "d['repositories']['items']=[{'path':'domain.json'}]" 'reserved destination domain.json' 'reserved'
+bad "d['repositories']['items']=[{'path':'.worktrees/x'}]" 'repository inside worktrees.root' 'inside worktrees.root'
+bad "d['repositories']['root']='.'" 'repositories.root at the workspace root' 'workspace root'
+bad "d['repositories']['items']=[{'path':'repos/a'},{'path':'repos/a'}]" 'duplicate repository path' 'declared twice'
+[[ ! -e $R/pwned ]] && ok '15: no rejected URL was ever handed to Git' || fail 'git ran a rejected URL'
+reset; jset "$WS/domain.json" "d['repositories']['items']=[{'path':'repos/group/local','repo':'$WS/repos/group/code'}]"
+G sync --no-plugins --update-lock > "$R/file.log" 2>&1 && grep -q 'local/file repository' "$R/file.log" && ok '15: local repository paths work with a warning' || { cat "$R/file.log"; fail 'local repo'; }
+
+# ── N7: worktree roots ─────────────────────────────────────────────────────
+bad "d['worktrees']['root']='$R/abs-worktrees'" 'N7 absolute worktrees.root in shared domain.json' 'domain.local.json'
+reset; printf '{"worktrees":{"root":"%s"}}\n' "$R/abs-worktrees" > "$WS/domain.local.json"
+G worktree path group code t1 2>&1 | grep -qx "$R/abs-worktrees/group/code/t1" && ok 'N7: absolute worktrees.root is allowed from domain.local.json' || fail 'local absolute root'
+rm "$WS/domain.local.json"; ln -s "$R/outside" "$WS/wt-link"
+bad "d['worktrees']['root']='wt-link'" 'N7 worktrees.root through a symlink out of the workspace' 'through a symbolic link'
+ln -s "$R/outside" "$WS/repo-link"
+bad "d['repositories']['root']='repo-link'" 'repositories.root through a symlink out of the workspace' 'through a symbolic link'
+reset; rm -f "$WS/wt-link" "$WS/repo-link"
+
+# ── 10: lockFormat + engine.version instead of the engine hash ─────────────
+G sync --no-plugins --update-lock > "$R/lock.log" 2>&1 || { cat "$R/lock.log"; fail 'lock write'; }
+LOCK=$WS/domain.lock.json
+python3 -I - "$LOCK" <<'PY' && ok '10: lock records lockFormat 2 and engine.version, no engine hash' || fail 'lock layout'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d['lockFormat'] == 2 and d['engine'] == {'version': d['engine']['version']} and d['engine']['version'], d
+PY
+python3 -I - "$SOURCE/domain.lock.schema.json" <<'PY' && ok '10: lock schema declares lockFormat and both engine shapes' || fail 'lock schema'
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s['properties']['lockFormat'] == {'type': 'integer', 'minimum': 1}, s['properties'].get('lockFormat')
+e = s['properties']['engine']
+assert e['properties']['version']['type'] == 'string' and 'cliSha256' in e['properties'], e
+reqs = [set(x.get('required', [])) for x in e.get('anyOf', [])]
+assert {'version'} in reqs and {'cliSha256'} in reqs, reqs
+PY
+python3 -I - "$SOURCE/domain.lock.schema.json" <<'PY' && ok '10: lock schema declares format 2 and accepts both engine forms' || fail 'lock schema'
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s['properties']['lockFormat'] == {'type': 'integer', 'minimum': 1}
+e = s['properties']['engine']
+assert e['properties']['version']['type'] == 'string' and 'cliSha256' in e['properties']
+required = [set(x.get('required', [])) for x in e['anyOf']]
+assert {'version'} in required and {'cliSha256'} in required
+PY
+jset "$LOCK" "d['engine']['version']='0.0.1'"
+G sync --no-plugins > "$R/v.log" 2>&1 && grep -q 'written by gojo 0.0.1' "$R/v.log" && ok '10: a different engine version only warns' || { cat "$R/v.log"; fail 'engine version'; }
+G sync --no-plugins --frozen > "$R/fz.log" 2>&1 && ok '10: sync --frozen ignores the engine version' || { cat "$R/fz.log"; fail 'frozen engine'; }
+jset "$LOCK" "d.pop('lockFormat'); d['engine']={'cliSha256':'0'*64}"
+G sync --no-plugins > "$R/old.log" 2>&1 && grep -q 'lockFormat 1' "$R/old.log" && ok '10: a format-1 lock (engine.cliSha256) is read without failing' || { cat "$R/old.log"; fail 'old lock'; }
+jset "$LOCK" "d['lockFormat']=99"
+expect_fail '10: a newer lockFormat fails with an upgrade hint' 'upgrade gojo' G sync --no-plugins
+jset "$LOCK" "d['lockFormat']=2; d['engine']={'version':'0.0.1'}"
+jset "$WS/domain.json" "d['context']={'source':'notes'}"
+expect_fail '10: sync --frozen stays strict on content hashes' 'domain.json changed' G sync --no-plugins --frozen
+unset GOJO_WORKSPACE
+
+# ── 15b: existing clone origins are verified, never rewritten ──────────────
+WS=$(mkws origin); export GOJO_WORKSPACE=$WS
+CODE=$WS/repos/group/code
+jset "$WS/domain.json" "d['repositories']['items']=[{'path':'repos/group/code','repo':'https://git.example.invalid/group/code.git'}]"
+git -C "$CODE" remote add origin https://git.example.invalid/group/code.git
+G sync --no-plugins --update-lock > "$R/origin-ok.log" 2>&1 || { cat "$R/origin-ok.log"; fail 'matching origin sync'; }
+G doctor > "$R/doc.log" 2>&1 && ! grep -Eq 'FAIL.*(origin|repos/group/code)' "$R/doc.log" \
+  && ok '15b: a clone whose origin matches domain.json passes doctor' || { cat "$R/doc.log"; fail 'matching origin doctor'; }
+G sync --no-plugins --no-mcp --frozen > "$R/fz-ok.log" 2>&1 && ok '15b: frozen sync accepts a clone whose origin matches' || { cat "$R/fz-ok.log"; fail 'frozen matching origin'; }
+# Domain-lock critical section: a lock written while this sync was computing
+# must not be overwritten by the stale writer.
+LOCK=$WS/domain.lock.json
+cp "$LOCK" "$R/lock.concurrent"; jset "$R/lock.concurrent" "d['note']='concurrent writer'"
+mkdir "$LOCK.lock"; printf '{"pid":%s,"host":"%s"}' "$$" "$(hostname)" > "$LOCK.lock/owner"
+( GOJO_LOCK_TIMEOUT_MS=20000 G sync --no-plugins --no-mcp --update-lock > "$R/stale.log" 2>&1; echo $? > "$R/stale.rc" ) &
+stale_pid=$!
+wait_for_sync_start "$R/stale.log" || { kill "$stale_pid" 2>/dev/null; wait "$stale_pid" 2>/dev/null; rm -rf "$LOCK.lock"; fail 'stale writer did not start'; }
+cp "$R/lock.concurrent" "$LOCK"
+rm -rf "$LOCK.lock"
+wait "$stale_pid"
+[[ $(cat "$R/stale.rc") -ne 0 ]] && grep -q 'domain.lock.json changed while this sync was running' "$R/stale.log" \
+  && grep -q 'concurrent writer' "$LOCK" \
+  && ok '7: a concurrent domain.lock write is not overwritten by a stale writer' || { cat "$R/stale.log"; fail 'stale lock write'; }
+# Same for domain.json: changing it mid-sync makes the would-be lock stale.
+cp "$WS/domain.json" "$R/domain.concurrent.json"
+mkdir "$LOCK.lock"; printf '{"pid":%s,"host":"%s"}' "$$" "$(hostname)" > "$LOCK.lock/owner"
+( GOJO_LOCK_TIMEOUT_MS=20000 G sync --no-plugins --no-mcp --update-lock > "$R/stale2.log" 2>&1; echo $? > "$R/stale2.rc" ) &
+stale_pid=$!
+wait_for_sync_start "$R/stale2.log" || { kill "$stale_pid" 2>/dev/null; wait "$stale_pid" 2>/dev/null; rm -rf "$LOCK.lock"; fail 'second stale writer did not start'; }
+jset "$WS/domain.json" "d['teamName']='changed-mid-sync'"
+rm -rf "$LOCK.lock"
+wait "$stale_pid"
+[[ $(cat "$R/stale2.rc") -ne 0 ]] && grep -q 'domain.json changed while this sync was running' "$R/stale2.log" \
+  && ok '7: a domain.json change during sync is not locked from the stale read' || { cat "$R/stale2.log"; fail 'stale domain write'; }
+cp "$R/domain.concurrent.json" "$WS/domain.json"
+G sync --no-plugins --no-mcp --update-lock > "$R/stale3.log" 2>&1 || { cat "$R/stale3.log"; fail 'post-stale resync'; }
+git -C "$CODE" remote set-url origin 'https://user:topsecret@git.example.invalid/other/code.git'
+expect_fail '15b: sync --update-lock refuses to lock a clone from another origin' 'cannot lock repos/group/code: origin' G sync --no-plugins --update-lock
+G sync --no-plugins > "$R/origin-sync.log" 2>&1; grep -q 'repos/group/code: origin .* does not match domain.json' "$R/origin-sync.log" \
+  && ! grep -q topsecret "$R/origin-sync.log" && ok '15b: sync warns on a mismatched origin with the credential masked' || { cat "$R/origin-sync.log"; fail 'origin warning'; }
+[[ $(git -C "$CODE" config --get remote.origin.url) == *'other/code.git'* ]] && ok '15b: a mismatched origin is never rewritten' || fail 'remote rewritten'
+G doctor > "$R/doc2.log" 2>&1; rc=$?
+[[ $rc -ne 0 ]] && grep -Eq 'FAIL .*repos/group/code: origin' "$R/doc2.log" && ! grep -q topsecret "$R/doc2.log" \
+  && ok '15b: doctor fails on a mismatched origin with the credential masked' || { cat "$R/doc2.log"; fail 'origin doctor'; }
+expect_fail '15b: frozen sync fails closed on a clone from another origin' 'repos/group/code: origin .* does not match' G sync --no-plugins --no-mcp --frozen
+git -C "$CODE" remote remove origin
+G sync --no-plugins --update-lock > "$R/no-origin.log" 2>&1 && ok '15b: a clone without an origin can still be locked' || { cat "$R/no-origin.log"; fail 'no-origin lock'; }
+G doctor > "$R/doc3.log" 2>&1 && grep -q 'ok   repos/group/code: no origin remote to verify' "$R/doc3.log" \
+  && ok '15b: a missing origin is informational, not a failure' || { cat "$R/doc3.log"; fail 'no-origin doctor'; }
+
+# ── 15c: publish output never prints credentials from an existing origin ───
+WS=$(mkws publish); export GOJO_WORKSPACE=$WS
+jset "$WS/domain.json" "d['repositories']['items']=[{'path':'repos/group/code','repo':'https://git.example.invalid/group/code.git'}]"
+G sync --no-plugins --update-lock > "$R/pub-sync.log" 2>&1 || { cat "$R/pub-sync.log"; fail 'publish fixture sync'; }
+git -C "$WS" remote add origin 'https://user:PUBLISHSECRET@git.example.invalid/old/ws.git'
+G publish --origin 'git@git.example.invalid:team/ws.git' > "$R/pub.log" 2>&1; rc=$?
+[[ $rc -ne 0 ]] && grep -q 'BLOCKING' "$R/pub.log" && grep -Fq '***@git.example.invalid/old/ws.git' "$R/pub.log" && ! grep -q PUBLISHSECRET "$R/pub.log" \
+  && ok '15c: a blocked publish plan masks the existing origin credentials (text)' || { cat "$R/pub.log"; fail 'publish text leak'; }
+G publish --origin 'git@git.example.invalid:team/ws.git' --json > "$R/pub.json" 2> "$R/pub.err"; rc=$?
+[[ $rc -ne 0 ]] && grep -Fq '***@git.example.invalid/old/ws.git' "$R/pub.json" && ! grep -q PUBLISHSECRET "$R/pub.json" "$R/pub.err" \
+  && ok '15c: a blocked publish plan masks the existing origin credentials (--json)' || { cat "$R/pub.json" "$R/pub.err"; fail 'publish json leak'; }
+
+# ── 20: gateway launch contract (fake engine, random port) ─────────────────
+FAKE_TEMPLATE=$R/fake-engine.py
+cat > "$FAKE_TEMPLATE" <<'PY'
+import hashlib, http.server, json, os, sys, threading, urllib.request
+FLAGS = ["--routes", "--no-env-file"]  # FLAGS-LINE
+argv = sys.argv[1:]
+def opt(name):
+    return argv[argv.index(name) + 1] if name in argv else ""
+def multi(name):
+    out, on = [], False
+    for a in argv:
+        if a == name: on = True; continue
+        if on and a.startswith("--"): on = False
+        if on: out.append(a)
+    return out
+routes = multi('--routes')  # single-quoted on purpose: only the flags line above advertises support
+cats = [argv[i + 1] for i, a in enumerate(argv) if a == "--catalog"]
+names = sorted({n for c in cats for n in json.load(open(c)).get("servers", {})})
+if routes: names = [n for n in names if n in routes]
+fp = hashlib.sha256(json.dumps(names).encode()).hexdigest()
+port = int(opt("--port") or 0)
+if "--client-workspace" in argv: sys.exit(0)
+if "--status" in argv:
+    try: urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2); print("running")
+    except Exception: print("stopped")
+    sys.exit(0)
+if "--describe" in argv:
+    if os.environ.get("GOJO_MCP_TEST_DESCRIBE"):
+        sys.stdout.write(open(os.environ["GOJO_MCP_TEST_DESCRIBE"]).read()); sys.exit(0)
+    print(json.dumps({"fingerprint": fp, "routes": names, "unavailable": {}, "bundles": {}})); sys.exit(0)
+if "--serve" in argv:
+    json.dump({"argv": argv, "env": dict(os.environ)}, open(os.environ["GOJO_MCP_TEST_DUMP"], "w"))
+    me = hashlib.sha256(open(__file__, "rb").read()).hexdigest()
+    # Engine control-file contract: 0600 token beside the installed engine,
+    # 0600 JSON pidfile {pid, started, token}; /__shutdown needs the bearer token.
+    import secrets, time
+    tok_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "token")
+    if not os.path.exists(tok_path):
+        fd = os.open(tok_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600); os.write(fd, (secrets.token_urlsafe(32) + "\n").encode()); os.close(fd)
+    token = open(tok_path).read().strip()
+    pid_path = os.path.join(opt("--log-dir"), "custom-mcps.pid")
+    fd = os.open(pid_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.write(fd, json.dumps({"pid": os.getpid(), "started": time.time(), "token": token}).encode()); os.close(fd)
+    shut_log = os.environ["GOJO_MCP_TEST_DUMP"] + ".shutdown"
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def _send(self, obj):
+            body = json.dumps(obj).encode(); self.send_response(200)
+            self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body)
+        def do_GET(self):
+            self._send({"engine": "gojo-mcp", "fingerprint": fp, "engine_sha256": me, "servers": names, "unavailable": {}})
+        def do_POST(self):
+            authorized = self.headers.get("Authorization") == f"Bearer {token}" and not os.environ.get("GOJO_MCP_TEST_REFUSE")
+            open(shut_log, "a").write("authorized\n" if authorized else "refused\n")
+            if not authorized:
+                self.send_response(401); self.send_header("Content-Length", "0"); self.end_headers(); return
+            self._send({}); threading.Thread(target=srv.shutdown).start()
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), H)
+    srv.serve_forever(); sys.exit(0)
+sys.exit(2)
+PY
+WS=$(mkws gateway); export GOJO_WORKSPACE=$WS
+GP=$WS/.gojo/profiles/gw; mkdir -p "$GP"
+printf '%s\n' '{"schemaVersion":1,"name":"gw","features":{"mcpGateway":true}}' > "$GP/gojo.json"
+cat > "$GP/mcp-catalog.json" <<'JSON'
+{"servers":{
+ "sel":{"url":"https://example.invalid/sel","requiredEnv":["SEL_TOKEN"],"headers":{"X-Ref":"${REF_TOKEN}"}},
+ "other":{"url":"https://example.invalid/other","requiredEnv":["OTHER_TOKEN"]}}}
+JSON
+jset "$WS/domain.json" "d['profile']='gw'; d['mcp']={'enabled':False,'servers':['sel']}"
+printf '%s\n' '{"SEL_TOKEN":"sel-marker","REF_TOKEN":"ref-marker","OTHER_TOKEN":"other-marker","UNRELATED":"unrelated-marker"}' > "$GOJO_SECRETS_FILE"
+export GOJO_MCP_PORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+[[ $GOJO_MCP_PORT != 3100 ]] || fail 'refusing to test on port 3100'
+export GOJO_MCP_GATEWAY="http://127.0.0.1:$GOJO_MCP_PORT" GOJO_MCP_SYNC_CLIENTS=0 GOJO_MCP_TEST_DUMP=$R/dump.json
+run_gateway() { # run_gateway VARIANT: 'new' (supports --routes/--no-env-file) or 'legacy'
+  if [[ $1 == new ]]; then cp "$FAKE_TEMPLATE" "$B/mcp/engine.py"; else grep -v 'FLAGS-LINE' "$FAKE_TEMPLATE" > "$B/mcp/engine.py"; fi
+  rm -f "$GOJO_MCP_TEST_DUMP"; mkdir -p "$GOJO_STATE_DIR/mcp"; printf 'STALE_SECRET="old"\n' > "$GOJO_STATE_DIR/mcp/.env"
+  started=$WS
+  CALLER_SECRET=caller-marker AWS_SECRET_ACCESS_KEY=aws-marker G mcp up > "$R/up.log" 2>&1 || { cat "$R/up.log"; fail "mcp up ($1)"; }
+}
+run_gateway new
+python3 -I - "$GOJO_MCP_TEST_DUMP" <<'PY' && ok '20: gateway env = OS basics + the selected routes'"'"' credentials only' || fail 'gateway environment'
+import json, sys
+d = json.load(open(sys.argv[1])); env = d['env']
+assert env.get('SEL_TOKEN') == 'sel-marker', 'requiredEnv of selected route missing'
+assert env.get('REF_TOKEN') == 'ref-marker', '${VAR} referenced by selected route missing'
+for k in ('OTHER_TOKEN', 'UNRELATED', 'CALLER_SECRET', 'AWS_SECRET_ACCESS_KEY'):
+    assert k not in env, f'{k} leaked into the gateway env'
+assert 'PATH' in env and 'HOME' in env
+PY
+python3 -I - "$GOJO_MCP_TEST_DUMP" <<'PY' && ok '20: gateway launched with --routes <needed servers> and --no-env-file' || fail 'gateway argv'
+import json, sys
+a = json.load(open(sys.argv[1]))['argv']
+i = a.index('--routes'); assert a[i + 1] == 'sel' and (i + 2 == len(a) or a[i + 2].startswith('--')), a
+assert '--no-env-file' in a, a
+PY
+[[ ! -e $GOJO_STATE_DIR/mcp/.env ]] && ok '20: no second credential copy (legacy gateway .env deleted)' || fail '.env still present'
+! grep -rqs -- 'sel-marker' "$GOJO_STATE_DIR" && ok '20: no credential value persisted anywhere under gojo state' || fail 'credential persisted in state'
+[[ $(mode "$GOJO_STATE_DIR/mcp/logs/custom-mcps.log") == 0o600 ]] && ok '20: gateway log is created 0600' || fail "log mode $(mode "$GOJO_STATE_DIR/mcp/logs/custom-mcps.log")"
+G mcp down > "$R/down.log" 2>&1 || { cat "$R/down.log"; fail 'mcp down'; }
+started=''
+[[ $(cat "$GOJO_MCP_TEST_DUMP.shutdown") == authorized ]] && ! grep -q 'stopping unmanaged' "$R/down.log" \
+  && ok '20: mcp down shuts down gracefully with the bearer token' || { cat "$R/down.log" "$GOJO_MCP_TEST_DUMP.shutdown"; fail 'graceful token shutdown'; }
+! grep -rq "$(cat "$GOJO_STATE_DIR/gateway/token")" "$R/down.log" "$R/up.log" && ok '20: the gateway token is never printed' || fail 'token printed'
+[[ ! -e $GOJO_STATE_DIR/mcp/credentials.state ]] && ok '20: mcp down removes gateway credential state' || fail 'credential state left'
+# A gateway that refuses shutdown is stopped through the token-verified JSON pidfile.
+rm -f "$GOJO_MCP_TEST_DUMP.shutdown"
+export GOJO_MCP_TEST_REFUSE=1; run_gateway new; unset GOJO_MCP_TEST_REFUSE
+G mcp down > "$R/down.log" 2>&1 && grep -q 'stopping unmanaged gateway pid' "$R/down.log" && grep -q refused "$GOJO_MCP_TEST_DUMP.shutdown" \
+  && ok '20: refused shutdown falls back to the verified gateway pid' || { cat "$R/down.log"; fail 'pid fallback'; }
+started=''
+# A pidfile whose token does not match is never trusted: an innocent process it names survives.
+run_gateway new
+sleep 300 & INNOCENT=$!
+node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({pid:Number(process.argv[2]),started:0,token:"forged"}),{mode:0o600})' "$GOJO_STATE_DIR/mcp/logs/custom-mcps.pid" $INNOCENT
+GOJO_MCP_TEST_REFUSE=1 true
+G mcp down > "$R/down.log" 2>&1; kill -0 $INNOCENT 2>/dev/null && ok '20: a forged pidfile never gets an unrelated process killed' || fail 'innocent process killed'
+kill $INNOCENT 2>/dev/null; wait $INNOCENT 2>/dev/null
+started=''
+run_gateway legacy
+F=$GOJO_STATE_DIR/mcp/.env
+[[ $(mode "$F") == 0o600 ]] && grep -q '^SEL_TOKEN=' "$F" && grep -q '^REF_TOKEN=' "$F" && ! grep -Eq 'OTHER_TOKEN|UNRELATED|STALE_SECRET' "$F" \
+  && ok '20: legacy engine: .env rewritten at 0600 with only the active set' || { cat "$F"; fail 'legacy .env'; }
+G mcp down > "$R/down.log" 2>&1 || { cat "$R/down.log"; fail 'mcp down (legacy)'; }
+started=''
+[[ ! -e $F ]] && ok '20: legacy engine: mcp down deletes the .env' || fail 'legacy .env kept'
+jset "$WS/domain.json" "d['mcp']['servers']=[]"
+rm -f "$GOJO_MCP_TEST_DUMP"
+G mcp up > "$R/none.log" 2>&1 && grep -q 'selects no MCP servers' "$R/none.log" && [[ ! -e $GOJO_MCP_TEST_DUMP ]] \
+  && ok '20: nothing selected never falls back to serving every route' || { cat "$R/none.log"; fail 'empty selection'; }
+cp "$SOURCE/mcp/engine.py" "$B/mcp/engine.py"
+unset GOJO_WORKSPACE GOJO_MCP_PORT GOJO_MCP_GATEWAY GOJO_MCP_SYNC_CLIENTS
+
+# ── 21: bundle list fails closed on integrity, stays 0 for the environment ─
+cp "$FAKE_TEMPLATE" "$B/mcp/engine.py"
+WS=$(mkws bundles); export GOJO_WORKSPACE=$WS
+BP=$WS/.gojo/profiles/b; mkdir -p "$BP"
+printf '%s\n' '{"schemaVersion":1,"name":"b","features":{"mcpGateway":true}}' > "$BP/gojo.json"
+cat > "$BP/mcp-catalog.json" <<'JSON'
+{"servers":{
+ "good":{"mcpb":"./bundles/good.mcpb","sha256":"aaaa"},
+ "plat":{"mcpb":"./bundles/plat.mcpb","sha256":"bbbb"},
+ "cred":{"mcpb":"./bundles/cred.mcpb","sha256":"cccc"}}}
+JSON
+jset "$WS/domain.json" "d['profile']='b'; d['mcp']={'enabled':False,'servers':[]}"
+describe_payload() { cat > "$R/describe.json"; }
+describe_payload <<'JSON'
+{"fingerprint":"fp","routes":["good"],"unavailable":{
+ "plat":"bundle supports linux, not darwin",
+ "cred":"required user_config 'app_key' has no value (set APP_KEY)"},
+ "bundles":{
+ "good":{"name":"good","version":"1.0.0","type":"node","sha256":"aaaa"},
+ "plat":{"name":"plat","version":"1.0.0","type":"node","sha256":"bbbb"},
+ "cred":{"name":"cred","version":"1.0.0","type":"node","sha256":"cccc"}}}
+JSON
+GOJO_MCP_TEST_DESCRIBE=$R/describe.json G mcp bundle list > "$R/bl-env.log" 2>&1; rc=$?
+[[ $rc -eq 0 ]] && grep -q 'unavailable: bundle supports linux, not darwin' "$R/bl-env.log" && grep -q "required user_config 'app_key' has no value" "$R/bl-env.log" \
+  && ok '21: platform and missing-credential unavailability stay exit 0' || { cat "$R/bl-env.log"; fail 'environmental unavailability'; }
+# An unreadable pinned bundle: the engine raises before recording metadata, and
+# the message carries no keyword the old heuristic matched.
+describe_payload <<'JSON'
+{"fingerprint":"fp","routes":[],"unavailable":{
+ "good":"[Errno 13] Permission denied: '/tmp/x/bundles/good.mcpb'"},"bundles":{}}
+JSON
+GOJO_MCP_TEST_DESCRIBE=$R/describe.json G mcp bundle list > "$R/bl-io.log" 2> "$R/bl-io.err"; rc=$?
+[[ $rc -ne 0 ]] && grep -q 'bundle integrity check failed for good' "$R/bl-io.err" \
+  && ok '21: an unreadable pinned bundle exits 1 (structured, not message text)' || { cat "$R/bl-io.log" "$R/bl-io.err"; fail 'unreadable bundle'; }
+# Older engines report no bundles map: the phrase heuristic still classifies.
+describe_payload <<'JSON'
+{"fingerprint":"fp","routes":[],"unavailable":{"good":"good.mcpb has sha256 deadbeef, the catalog pins cafe"}}
+JSON
+GOJO_MCP_TEST_DESCRIBE=$R/describe.json G mcp bundle list > /dev/null 2> "$R/bl-old.err"; rc=$?
+[[ $rc -ne 0 ]] && grep -q 'bundle integrity check failed for good' "$R/bl-old.err" \
+  && ok '21: legacy engine without bundles map still fails a SHA mismatch' || { cat "$R/bl-old.err"; fail 'legacy integrity'; }
+describe_payload <<'JSON'
+{"fingerprint":"fp","routes":[],"unavailable":{"plat":"bundle supports linux, not darwin"}}
+JSON
+GOJO_MCP_TEST_DESCRIBE=$R/describe.json G mcp bundle list > "$R/bl-old2.log" 2>&1 \
+  && ok '21: legacy engine without bundles map keeps platform unavailability at 0' || { cat "$R/bl-old2.log"; fail 'legacy platform'; }
+unset GOJO_WORKSPACE
+
+echo "PASS: $pass security tests"

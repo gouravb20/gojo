@@ -2,10 +2,58 @@ import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { normalizeRemoteUrl } from './superproject.mjs';
 
 const fail = (message) => { throw new Error(message); };
 const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
 const fileSha256 = (file) => sha256(fs.readFileSync(file));
+
+const maskRepository = (value) => String(value)
+  .replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/@]+@/g, '$1***@')
+  .replace(/([?&][^=&\s]*(?:token|secret|key|password|sig|credential)[^=&\s]*=)[^&\s]*/gi, '$1***');
+
+const FILE_WARNING = 'local file bundle repositories are trusted inputs; verify their contents and provenance';
+
+function normalizeRepository(repository, label) {
+  const value = repository.trim();
+  if (value.startsWith('-')) fail(`${label}.repository must not start with '-'`);
+  if (/^ext::/i.test(value)) fail(`${label}.repository must not use the ext transport`);
+  if (/^[a-z][a-z0-9+.-]*::/i.test(value)) fail(`${label}.repository must not use remote-helper transports`);
+
+  if (path.isAbsolute(value)) return { repository: value, protocol: 'file', warning: FILE_WARNING };
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+    let url;
+    try { url = new URL(value); } catch { fail(`${label}.repository is not a valid URL`); }
+    for (const key of url.searchParams.keys()) {
+      if (/token|secret|key|password|sig|credential/i.test(key)) {
+        fail(`${label}.repository carries a credential query parameter '${key}'`);
+      }
+    }
+    if (url.protocol === 'https:') {
+      if (!url.hostname || url.username || url.password) fail(`${label}.repository HTTPS URLs must not contain credentials`);
+      return { repository: value, protocol: 'https' };
+    }
+    if (url.protocol === 'ssh:') {
+      if (!url.hostname || url.password) fail(`${label}.repository SSH URLs must not contain a password`);
+      return { repository: value, protocol: 'ssh' };
+    }
+    if (url.protocol === 'file:') {
+      if (url.username || url.password || (url.hostname && url.hostname !== 'localhost')) {
+        fail(`${label}.repository file URLs must be local and contain no credentials`);
+      }
+      let local;
+      try { local = fileURLToPath(url); } catch { fail(`${label}.repository file URL is not a local absolute path`); }
+      return { repository: local, protocol: 'file', warning: FILE_WARNING };
+    }
+    fail(`${label}.repository protocol must be https, ssh, scp-like or file`);
+  }
+  if (!/\s/.test(value) && !/^[A-Za-z]:[\\/]/.test(value)
+      && /^(?:[A-Za-z0-9._-]+@)?(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9._-]+):.+$/.test(value)) {
+    return { repository: value, protocol: 'scp' };
+  }
+  fail(`${label}.repository protocol must be https, ssh, scp-like or file`);
+}
 
 export function validateBundleSource(raw, label = 'bundle source') {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail(`${label} must be an object`);
@@ -13,13 +61,20 @@ export function validateBundleSource(raw, label = 'bundle source') {
   for (const key of Object.keys(raw)) {
     if (!['repository', 'ref', 'commit', 'path'].includes(key)) fail(`${label}: unsupported key '${key}'`);
   }
-  if (raw.ref !== undefined && (typeof raw.ref !== 'string' || !raw.ref.trim())) fail(`${label}.ref must be a non-empty string`);
+  if (raw.ref !== undefined && (typeof raw.ref !== 'string' || !raw.ref.trim() || raw.ref.trim().startsWith('-'))) {
+    fail(`${label}.ref must be a non-empty string that does not start with '-'`);
+  }
   if (raw.commit !== undefined && !/^[0-9a-f]{40}$/i.test(raw.commit)) fail(`${label}.commit must be a full 40-character commit SHA`);
   const subdir = raw.path || '.';
   if (typeof subdir !== 'string' || path.isAbsolute(subdir) || subdir.split(/[\\/]/).some((p) => p === '..')) {
     fail(`${label}.path must stay inside the repository`);
   }
-  return { repository: raw.repository.trim(), ref: raw.ref || '', commit: (raw.commit || '').toLowerCase(), path: subdir };
+  return {
+    ...normalizeRepository(raw.repository, label),
+    ref: raw.ref || '',
+    commit: (raw.commit || '').toLowerCase(),
+    path: subdir,
+  };
 }
 
 export function bundleSourceProblems(raw, label = 'bundleSources') {
@@ -55,37 +110,63 @@ export function bundleCacheRoot(stateDir, ws, environmentDir) {
 const git = (repo, args) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
 const gitOutput = (repo, args, label) => {
   const r = git(repo, args);
-  if (r.status !== 0) fail(`${label || `git ${args.join(' ')}`}: ${(r.stderr || r.stdout || '').trim()}`);
+  if (r.status !== 0) fail(`${maskRepository(label || `git ${args.join(' ')}`)}: ${maskRepository((r.stderr || r.stdout || '').trim())}`);
   return r.stdout.trim();
 };
 const resolveCommit = (checkout, source) => {
-  if (source.commit) return gitOutput(checkout, ['rev-parse', '--verify', `${source.commit}^{commit}`], `bundle source commit ${source.commit} not found`);
+  if (source.commit) return gitOutput(checkout, ['rev-parse', '--verify', '--end-of-options', `${source.commit}^{commit}`], `bundle source commit ${source.commit} not found`);
   if (source.ref) {
     for (const candidate of [`origin/${source.ref}`, source.ref]) {
-      const r = git(checkout, ['rev-parse', '--verify', `${candidate}^{commit}`]);
+      const r = git(checkout, ['rev-parse', '--verify', '--end-of-options', `${candidate}^{commit}`]);
       if (r.status === 0) return r.stdout.trim();
     }
-    fail(`bundle source ref ${source.ref} not found in ${source.repository}`);
+    fail(`bundle source ref ${source.ref} not found in ${maskRepository(source.repository)}`);
   }
-  return gitOutput(checkout, ['rev-parse', '--verify', 'origin/HEAD^{commit}'], 'could not resolve bundle repository default branch');
+  return gitOutput(checkout, ['rev-parse', '--verify', '--end-of-options', 'origin/HEAD^{commit}'], 'could not resolve bundle repository default branch');
 };
+
+const inside = (candidate, root) => {
+  const relative = path.relative(root, candidate);
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+};
+
+function assertCachedOrigin(checkout, source) {
+  const actual = gitOutput(checkout, ['remote', 'get-url', 'origin'], 'could not read cached bundle source origin');
+  let matches = false;
+  try {
+    const cached = normalizeRepository(actual, 'cached bundle source origin');
+    const declared = normalizeRepository(source.repository, 'declared bundle source');
+    matches = normalizeRemoteUrl(cached.repository) === normalizeRemoteUrl(declared.repository);
+  } catch (error) {
+    fail(`could not validate cached bundle source origin: ${maskRepository(error.message)}`);
+  }
+  if (!matches) fail(`cached bundle source origin does not match declared repository ${maskRepository(source.repository)}`);
+}
 
 function materializeSource(source, stateDir) {
   const key = sha256(`${source.repository}\0${source.ref}\0${source.path}`).slice(0, 20);
   const checkout = path.join(stateDir, 'bundle-sources', key);
+  fs.mkdirSync(path.dirname(checkout), { recursive: true });
+  if (fs.existsSync(checkout) && fs.lstatSync(checkout).isSymbolicLink()) fail(`bundle source checkout is a symlink: ${checkout}`);
   if (!fs.existsSync(path.join(checkout, '.git'))) {
     fs.rmSync(checkout, { recursive: true, force: true });
-    fs.mkdirSync(path.dirname(checkout), { recursive: true });
-    const r = spawnSync('git', ['clone', '--no-checkout', source.repository, checkout], { encoding: 'utf8' });
-    if (r.status !== 0) fail(`could not clone bundle repository ${source.repository}: ${(r.stderr || '').trim()}`);
+    const r = spawnSync('git', ['clone', '--no-checkout', '--', source.repository, checkout], { encoding: 'utf8' });
+    if (r.status !== 0) fail(`could not clone bundle repository ${maskRepository(source.repository)}: ${maskRepository((r.stderr || '').trim())}`);
   } else {
-    gitOutput(checkout, ['fetch', 'origin', '--prune', '--tags'], `could not fetch bundle repository ${source.repository}`);
+    // Cache keys are only lookup hints: never fetch from an unverified clone.
+    assertCachedOrigin(checkout, source);
+    gitOutput(checkout, ['fetch', 'origin', '--prune', '--tags'], `could not fetch bundle repository ${maskRepository(source.repository)}`);
   }
   const commit = resolveCommit(checkout, source);
-  gitOutput(checkout, ['checkout', '--detach', commit], `could not check out bundle source ${commit}`);
-  const root = path.resolve(checkout, source.path);
-  if (root !== path.resolve(checkout) && !root.startsWith(`${path.resolve(checkout)}${path.sep}`)) fail('bundle source path escapes its repository');
+  gitOutput(checkout, ['checkout', '--detach', commit, '--'], `could not check out bundle source ${commit}`);
+  const checkoutReal = fs.realpathSync(checkout);
+  if (!inside(checkoutReal, fs.realpathSync(path.dirname(checkout)))) fail('bundle source checkout resolves outside its cache');
+  const root = path.resolve(checkoutReal, source.path);
+  if (!inside(root, checkoutReal)) fail('bundle source path escapes its repository');
   if (!fs.existsSync(root)) fail(`bundle source path ${source.path} does not exist at ${commit}`);
+  if (fs.lstatSync(root).isSymbolicLink()) fail(`bundle source path ${source.path} is a symlink`);
+  const rootReal = fs.realpathSync(root);
+  if (!inside(rootReal, checkoutReal)) fail(`bundle source path ${source.path} escapes its repository through a symlinked parent`);
   const files = [];
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -95,14 +176,13 @@ function materializeSource(source, stateDir) {
       else if (entry.isFile() && entry.name.endsWith('.mcpb')) files.push(full);
     }
   };
-  const stat = fs.lstatSync(root);
-  if (stat.isSymbolicLink()) fail(`bundle source path ${source.path} is a symlink`);
+  const stat = fs.statSync(rootReal);
   if (stat.isFile()) {
     // A source can name one exact bundle instead of a directory to scan.
-    if (!root.endsWith('.mcpb')) fail(`bundle source path ${source.path} is not a .mcpb file`);
-    files.push(root);
-  } else walk(root);
-  return { checkout, commit, files: files.sort() };
+    if (!rootReal.endsWith('.mcpb')) fail(`bundle source path ${source.path} is not a .mcpb file`);
+    files.push(rootReal);
+  } else walk(rootReal);
+  return { checkout: checkoutReal, commit, files: files.sort() };
 }
 
 /**
@@ -113,7 +193,12 @@ export function syncBundleSources({ sources, stateDir, cacheRoot, inspectBundle,
   const destination = path.join(cacheRoot, 'bundles');
   fs.mkdirSync(destination, { recursive: true });
   const resolutions = [];
-  for (const source of sources) {
+  for (const rawSource of sources) {
+    const input = { repository: rawSource.repository, path: rawSource.path };
+    if (rawSource.ref) input.ref = rawSource.ref;
+    if (rawSource.commit) input.commit = rawSource.commit;
+    const source = { ...rawSource, ...validateBundleSource(input) };
+    if (source.warning) log(`warning: ${source.warning} (${maskRepository(source.repository)})`);
     const resolved = materializeSource(source, stateDir);
     const bundles = [];
     for (const file of resolved.files) {
@@ -129,7 +214,7 @@ export function syncBundleSources({ sources, stateDir, cacheRoot, inspectBundle,
       bundles.push({ name, sha256: info.sha256 });
     }
     resolutions.push({ ...source, commit: resolved.commit, checkout: resolved.checkout, bundles });
-    log(`bundle source ${source.repository}@${resolved.commit.slice(0, 12)}: ${bundles.length} bundle(s)`);
+    log(`bundle source ${maskRepository(source.repository)}@${resolved.commit.slice(0, 12)}: ${bundles.length} bundle(s)`);
   }
   // Never prune older content-addressed bundles here: the catalog may still
   // pin one after the source repository advances. Upgrade is a catalog change.

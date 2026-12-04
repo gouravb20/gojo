@@ -1,22 +1,68 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 ### Added
-- `gojo herdr sync|open` and `gojo worktree create --herdr`: one herdr space
-  per declared repository and one tab per Gojo-owned task worktree. Gojo reuses
-  only the herdr objects it created, reports `needs-attention` without changes,
-  and never starts herdr or runs commands in panes.
-- `gojo publish`: publish a workspace as a Git superproject with declared
-  repositories as gitlinks pinned to `domain.lock.json`. Dry run by default;
-  `--apply` and `--push` are opt-in.
+- `gojo publish`: publish a hand-built or `gojo new` workspace as a Git
+  superproject, with declared repositories as gitlinks pinned to
+  `domain.lock.json` and `.gitmodules` URLs from the declared repo URLs.
+  Dry run by default; `--apply` and `--push` are opt-in. Options:
+  `--origin`, `--branch` (remote target only; never switches branches),
+  `--force-origin`, `--skip-uncloned`, `--resolve-remote`, `--json`.
+  Newly staged changes come from an allowlisted file set; pre-existing tracked
+  files remain in the published tree and are secret-scanned. Secret content,
+  credential-bearing URLs, symlinks and files over 10 MiB block the run with
+  masked output.
+  Pushes are `HEAD:refs/heads/<target>` with no force, tags, upstream or
+  submodule recursion. Consumers `git clone` (recursively, unless
+  inventory-only) and `gojo sync --frozen`.
+- `gojo herdr install|sync|open` and `gojo worktree create --herdr`: one herdr
+  space per declared repository and one tab per Gojo-owned task worktree.
+  Object mapping lives under `$GOJO_STATE_DIR/herdr`; gojo reuses only the
+  herdr objects it created, reports `needs-attention` without changes
+  (`--recreate` to replace), never installs or starts herdr implicitly, and
+  never runs commands in panes. With no `HERDR_*` variables the default
+  session is used; a stale named session or socket is a hard error.
+- `gojo worktree create --locked-base`: opt-in fallback to the repository's
+  locked commit when no policy remote base is usable. Precedence:
+  `--base` > policy remote base > `--locked-base`.
 - Example domain in `domains/example`.
-- GitHub Actions test workflow.
+- GitHub Actions test workflow: full shell suites on Ubuntu, macOS and
+  Windows (Node 20, Python 3.12), plus module syntax checks.
 
 ### Changed
 - `gojo configure` no longer probes or prompts for Orca or herdr. Install them
-  explicitly with `gojo orca install` / `gojo herdr`.
+  explicitly with `gojo orca install` / `gojo herdr install`.
+- `domain.lock.json` now uses `lockFormat: 2`: it records `engine.version`
+  instead of pinning the gojo engine's content hash. Running a different gojo
+  version only warns; `sync --frozen` stays strict on all content hashes.
+  Format-1 locks remain readable and are upgraded by `sync --update-lock`.
+- `domain.json` is validated against `domain.schema.json`; unknown properties
+  are rejected. Remove undeclared keys (such as a legacy `name`) when
+  upgrading.
 - README now leads with the problem it solves.
+
+### Security
+- MCP gateway: loopback `Host`/`Origin` checks, 4 MiB request-body limit,
+  route-scoped sessions, shutdown Bearer token from `<state>/gateway/token`,
+  optional client Bearer auth (`GOJO_MCP_REQUIRE_TOKEN=1`, off by default),
+  `--routes` and `--no-env-file` engine flags, allowlisted child environment,
+  prewarm off by default, per-route disable on a bad bundle, pinned
+  `mcp-remote`, redacted mode-0600 rotating logs, and a JSON pidfile that
+  cannot kill a recycled or foreign process.
+- MCP bundle sources: only `https`, `ssh`/scp-like and local `file` repositories
+  (with a trusted-input warning); credential URLs, remote-helper transports and
+  option-like values are rejected. Unpinned, corrupt or hash-mismatched bundles
+  fail loudly instead of being served.
+- `gojo publish` never writes generated files through symlinks, scans tracked
+  content (including index blobs) for secrets, and masks credentials in plans
+  and reports.
+- Shared-file read-modify-write (`install/.env`, `domain.json`,
+  `domain.lock.json`, `mcp-catalog.json`, plus the secrets and settings
+  stores) is cross-process locked with dead-owner reclaim and timeout, so
+  concurrent gojo writers no longer lose updates or corrupt these files.
+  Domain-lock writes revalidate the domain and previous lock under the lock
+  and fail with a rerun instruction on a mid-sync change.
 
 ## 0.6.0
 

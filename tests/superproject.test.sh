@@ -528,8 +528,8 @@ test('domain strings cannot inject gitmodules sections or git options', () => {
   assert.ok(plan.blocking.some((l) => l.includes('unsafe ref')));
 });
 // ── consumer round-trip: publish -> clone -> sync --frozen + doctor ──
-// The lock pins the engine hash; use a private engine copy so concurrent
-// edits to the working repo cannot change it mid-test.
+// Use a private engine copy so concurrent edits to the working repo cannot
+// change the consumer's CLI mid-test.
 const ENGINE = dir('engine');
 fs.copyFileSync(GOJO, path.join(ENGINE, 'gojo.mjs'));
 for (const f of ['domain.schema.json', 'domain.lock.schema.json']) {

@@ -42,7 +42,7 @@ assert cursor['unrelated'] is True
 assert cursor['mcpServers']['manual']['url'] == 'https://example.invalid/manual'
 assert cursor['mcpServers']['selected'] == {'url': f'{base}/mcp/selected'}
 assert desktop['mcpServers']['selected']['args'][-1] == f'{base}/mcp/selected'
-assert 'mcp-remote' in desktop['mcpServers']['selected']['args']
+assert 'mcp-remote@0.17.4' in desktop['mcpServers']['selected']['args']
 assert all('extra' not in x['mcpServers'] and 'marker-not-a-real-credential' not in str(x) for x in (code, cursor, desktop))
 PY
 git -C "$GOJO_WORKSPACE" check-ignore -q .mcp.json
