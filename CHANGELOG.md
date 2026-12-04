@@ -44,8 +44,9 @@
   locked commit when no policy remote base is usable. Precedence:
   `--base` > policy remote base > `--locked-base`.
 - Example domain in `domains/example`.
-- GitHub Actions test workflow: full shell suites on Ubuntu, macOS and
-  Windows (Node 20, Python 3.12), plus module syntax checks.
+- GitHub Actions test workflow: full shell suites on Ubuntu and macOS
+  (Node 20, Python 3.12), plus module syntax checks. The Windows shim is not
+  covered by the bash suite (Git Bash/MSYS is unsupported).
 
 ### Changed
 - `gojo configure` no longer probes or prompts for Orca or herdr. Install them

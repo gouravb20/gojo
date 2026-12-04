@@ -802,9 +802,10 @@ Rules:
 
 ## CI and example domain
 
-GitHub Actions runs the full shell suite (`tests/run.sh`) on Ubuntu, macOS and
-Windows (Node 20, Python 3.12), plus `node --check` on every module and a
-Python compile check of the gateway engine. Suites use temporary directories,
+GitHub Actions runs the full shell suite (`tests/run.sh`) on Ubuntu and macOS
+(Node 20, Python 3.12), plus `node --check` on every module and a Python compile
+check of the gateway engine. The native Windows shim is supported but not
+covered by the bash suite, which refuses Git Bash/MSYS. Suites use temporary directories,
 local bare repositories and isolated `HOME`/Git config; no test needs network
 access. [`domains/example`](domains/example) is a minimal public-repository
 domain you can copy into a fresh workspace.
