@@ -1,0 +1,430 @@
+# gojo — declarative agent-workspace CLI
+
+Gojo reconciles a complete agent workspace from reviewed files rather than
+one person's global agent configuration. It manages repositories, submodules,
+wiki, agent documentation, worktrees, skills, hooks, APM packages, MCP servers,
+and reproducibility locks.
+
+**This distribution is CLI-only.** It does not include Dockerfiles, container
+images, Orca/herdr binaries, or other downloaded tool artifacts. MCP servers
+run as host processes. Docker is not required.
+
+## Requirements and launch
+
+- Node.js 18+
+- Git
+- Python 3 for the MCP gateway
+- APM only when profile/domain packages are enabled
+
+```bash
+./gojo --help                 # macOS/Linux/WSL; ./gojo links to gojo.mjs
+node gojo.mjs --help          # equivalent, portable invocation
+gojo.cmd --help               # native Windows shim
+```
+
+`.env` contains only local, non-secret settings; `.env.example` documents the
+supported variables. Credentials live outside this folder and outside the
+workspace in a mode-0600 store (default `~/.gojo.json`).
+
+## Domain quick start
+
+```bash
+export GOJO_WORKSPACE="$HOME/my-domain"
+gojo init <workspace-repository>   # clone and run the first reconciliation
+gojo sync                          # converge after domain changes
+gojo doctor                        # diagnose drift and unsafe tracked state
+```
+
+Or scaffold a new domain:
+
+```bash
+gojo init --scaffold --workspace "$HOME/my-domain"
+```
+
+Scaffolding copies `domain.json`, `domain.schema.json`, and
+`domain.lock.schema.json`. `GOJO_PROFILE` selects the profile. When it is unset,
+gojo uses `~/.gojo/settings.json` `defaultProfile`, then the bundled default
+`base` (organization-neutral). Organization environments are installed next to
+it (`profiles/<name>/`, `~/.gojo/profiles/<name>/`) or come from Git.
+`--no-plugins` and `--no-mcp` defer those reconcilers.
+
+Gojo clones missing declared repositories and synchronizes submodules
+recursively. It does **not** pull, reset, or clean existing repository clones.
+
+## `domain.json` versus `gojo.json`
+
+| File | Scope | Question it answers |
+|---|---|---|
+| `domain.json` | One workspace | What repositories, docs, skills, worktrees, MCP routes, runtime, and profile does this workspace want? |
+| `gojo.json` | One reusable profile package | What capabilities, defaults, plugins, and MCP catalog does this profile provide to any domain that selects it? |
+| `domain.lock.json` | One workspace's resolved inputs | Which exact commits, versions, and hashes reproduce those selections? |
+| `domain.local.json` | One machine | Which non-secret local paths or feature overrides apply here? |
+
+In short: **the domain describes the workspace; the profile describes reusable
+behavior; the engine performs the work.** A workspace-root `gojo.json` legacy
+manifest is no longer read or written. Profile manifests live at paths such as
+`profiles/<name>/gojo.json` or, in the planned workspace-local form,
+`.gojo/profile/gojo.json`.
+
+The separate `~/.gojo.json` credential store is historical and remains
+untouched. It should be renamed in a deliberate credential migration rather
+than confused with the profile manifest.
+
+### Theme terminology
+
+**Technique** is the best Gojo-themed alternative to “profile”: a Domain is the
+workspace, while a Technique supplies reusable capabilities to that workspace.
+A future user-facing command could be `gojo technique create <name>`. The
+current implementation and directories still use `profiles/`; no terminology
+migration has been performed beyond the `gojo.json` profile manifest.
+
+## Workspace contract
+
+```text
+<workspace>/
+  domain.json              shared desired state; commit and review it
+  domain.lock.json         resolved source versions; commit it
+  domain.schema.json       manifest editor/CI schema
+  domain.lock.schema.json  lock editor/CI schema
+  domain.local.json        non-secret machine overrides; always ignored
+
+  .gojo/                   shared agent infrastructure
+    skills/                team-authored skills
+    hooks/                 team-authored hooks
+    plugins/               future local plugin sources
+    mcp/                   optional workspace gateway and policy
+
+  docs/                    curated agent-related context
+  wiki/                    documentation for humans and agents
+  repos/                   code repositories and submodules
+  .worktrees/              derived worktrees; always ignored
+  .claude/                 generated local runtime state; always ignored
+```
+
+`context.source` remains the manifest setting for the agent documentation
+folder; new domains default it to `docs`. Existing domains with an explicit
+path remain compatible.
+
+`docs/`, `wiki/`, and `repos/` are consumption conventions, not access
+boundaries. Anything committed is visible to people and agents with repository
+access. Never put secrets in the manifest, local override, `.gojo/`, `docs/`, or
+`wiki/`.
+
+### Documentation conventions
+
+- Use `docs/` for architecture invariants, service/repository maps, operating
+  procedures, durable decisions, and other curated agent context.
+- Use `wiki/` for documentation intended for both humans and agents.
+- **Prefer Mermaid for diagrams.** Embed Mermaid source in Markdown so diagrams
+  are reviewable, diffable, and editable through Git.
+
+### Reconciliation
+
+`gojo sync` currently:
+
+- creates the layout and missing repository/wiki clones;
+- initializes and synchronizes submodules recursively;
+- materializes `.gojo/skills` and `.gojo/hooks` into `.claude`, backing up a
+  changed managed asset while preserving unrelated personal assets;
+- installs `skills` entries with `source: "apm"` through APM;
+- installs mandatory profile plugins when enabled by the profile;
+- reconciles MCP state when `mcp.enabled` is true.
+
+A second sync with unchanged inputs does not rewrite assets or create backups.
+`--no-plugins` skips APM and profile plugins; `--no-mcp` skips MCP work.
+
+### Ignore invariants and local overrides
+
+Every domain sync writes these rules to `.gitignore` and `.git/info/exclude`:
+
+```gitignore
+/.claude/
+/.worktrees/
+/domain.local.json
+```
+
+Custom in-workspace worktree roots and independently cloned repositories are
+also ignored. `gojo doctor` fails if generated state is tracked; it never
+silently untracks or deletes it.
+
+`domain.local.json` is deep-merged over the domain, with arrays replaced. Only
+these machine overrides are allowed:
+
+- `worktrees.root`, including an absolute external path;
+- `runtime.target` (reserved; MCP currently runs on the host);
+- `mcp.enabled`;
+- `mcp.gateway`.
+
+Malformed JSON or shared repository/skill declarations in the local override
+fail closed. Credentials do not belong there.
+
+## Replication lock
+
+The first complete sync writes deterministic `domain.lock.json`, with no
+timestamp or machine-local source paths. It records:
+
+- declared repository and recursive submodule commits;
+- context, skill, hook, and shared MCP-source hashes;
+- the selected profile's name, source kind, ref, commit, and asset hash;
+- profile and gojo CLI content hashes;
+- APM versions and Git-profile-plugin commits;
+- the shared runtime declaration.
+
+```bash
+gojo sync                    # create a missing lock; otherwise check its contract
+gojo sync --update-lock      # deliberately record current clean inputs
+gojo sync --frozen           # enforce without writing; intended for CI/replicas
+gojo doctor                  # report lock and source drift
+```
+
+Rules:
+
+- Missing repositories and Git-based profile plugins resolve to locked commits.
+- New worktrees prefer the repository's locked commit; explicit `--base` wins.
+- `--update-lock` does not fetch or pull existing repositories. Update them
+  deliberately first, then lock their clean HEADs. Dirty repositories fail.
+- Shared manifest, asset, profile, or engine changes require `--update-lock`.
+- APM declarations need an immutable `#version`.
+- An initial `--no-plugins` sync on an environment with mandatory Git plugins
+  may defer locking until they can be resolved. A later full sync completes it.
+- Commit `domain.lock.json` and `domain.lock.schema.json` with the domain.
+
+The lock provides deterministic **source resolution** for covered inputs. It
+does not claim byte-identical OS packages, registry artifacts, native modules,
+or machines.
+
+## Worktrees
+
+```bash
+gojo worktree create <group> <repo> <task> [--base ref]
+gojo worktree path <group> <repo> <task>
+gojo worktree list
+```
+
+The source is `repos/<group>/<repo>/`; the default destination is
+`.worktrees/<group>/<repo>/<task>/`. Without a lock, base selection tries
+`origin/develop`, `origin/main`, `origin/master`, then `HEAD`. Existing
+worktrees are never removed by sync.
+
+## Profiles
+
+- `profiles/base/` is the built-in default: organization-neutral, no mandatory
+  plugins, no MCP catalog.
+- An organization environment (`profiles/<name>/`, a home profile, or a Git
+  repository) owns its MCP routes, policies, bundles and mandatory APM
+  packages; `profiles/<name>/gojo.json` is its manifest. Credentials and
+  runtime state never live in it. Select one with `GOJO_PROFILE=<name>` or
+  `gojo profile use <name>`.
+
+A profile is a reusable rulebook. `domain.json` selects exactly one active
+profile per domain; the profile supplies organization behavior and defaults but
+does not replace the workspace's repositories, docs, or skills. Machine-specific
+differences belong in `domain.local.json` or `~/.gojo/settings.json`, not in
+separate machine profiles.
+
+### Profile sources and commands
+
+Profiles resolve in this order for a given name:
+
+1. workspace: `.gojo/profiles/<name>/gojo.json`. A workspace can carry several
+   environments side by side and switch with `gojo profile use <name>`; its own
+   copy wins over a bundled or home one of the same name. `gojo profile create
+   <name> --in-domain` creates one there (copied from `--from`, default `base`)
+   and selects it. The explicit form
+   `{"profile":{"name":"...","source":"workspace","path":"<dir>"}}` still works;
+2. bundled: `profiles/<name>/gojo.json`;
+3. home: `~/.gojo/profiles/<name>/gojo.json`.
+
+```text
+<workspace>/.gojo/profiles/
+  team/      gojo.json  mcp-catalog.json  bundles/*.mcpb  plugins.json
+  staging/   gojo.json  mcp-catalog.json
+```
+
+`gojo mcp bundle add` writes into whichever environment is active, so a
+workspace-owned environment keeps its bundles in the workspace repository.
+
+A Git-backed profile is declared with a repository source and ref:
+
+```json
+{
+  "profile": {
+    "name": "acme",
+    "source": "git@example.com:team/gojo-profile-acme.git",
+    "ref": "v1.0.0"
+  }
+}
+```
+
+Git profiles are checked out at the locked commit and cached immutably under
+`~/.gojo/cache/profiles/<commit>/`, so advancing an upstream branch cannot
+silently change a domain that already has a lock.
+
+```bash
+gojo profile list
+gojo profile create <name> [--from base] [--path DIR|--in-domain]
+gojo profile validate [path-or-name]
+gojo profile use <name>
+gojo settings [show]
+gojo settings set defaultProfile <name>
+```
+
+`profile create` copies a source profile (default `base`) into
+`~/.gojo/profiles/<name>/`, or into a standalone directory with `--path`, or
+into `.gojo/profile/` and updates `domain.json` with `--in-domain`. Existing
+destinations are never overwritten.
+
+`gojo configure [--profile NAME] [-y]` (alias: `gojo setup`) is the one-step
+way to prepare a machine and workspace around the profile:
+
+- With a `domain.json`, it reports the domain's profile (resolving and caching
+  a Git profile), and `--profile NAME` switches the domain to a bundled/home
+  profile (then run `gojo sync --update-lock`). Without the flag it never
+  changes the domain.
+- Without a domain, `--profile NAME` (or an interactive choice, unless `-y`)
+  stores `defaultProfile` in `~/.gojo/settings.json`.
+- The active environment drives the rest: its `gojo.json` `checks` list is run
+  and reported (gojo never installs or logs in for you), and mandatory plugins
+  come from its `plugins.json`:
+
+  ```json
+  {"checks": [{"name": "vpn", "command": ["vpnctl", "status"],
+               "missing": "install vpnctl", "failing": "run vpnctl up"}]}
+  ```
+
+`settings.json` currently accepts only `defaultProfile`. It is a new-domain
+default: an existing `domain.json` always wins. The separate `~/.gojo.json`
+credential store is unchanged.
+
+## Host MCP management
+
+One gojo installation runs **one** gateway, on `127.0.0.1:3100` by default.
+Every MCP is a route on that gateway, not its own process to supervise:
+`http://127.0.0.1:3100/<name>` for Claude Code and `/mcp/<name>` for Cursor
+and Claude Desktop.
+
+Three things are kept apart:
+
+| | Where | Holds |
+|---|---|---|
+| **available** | the environment package: `<environment>/mcp-catalog.json` + `<environment>/bundles/*.mcpb` (gojo's bundled `profiles/<name>`, or the environment's Git repository) | every route, its policy, hooks and the pinned MCP Bundles |
+| **needed** | the workspace: `domain.json` → `mcp.servers` | the route names this workspace needs to work, nothing else |
+| **configured** | this machine: `~/.gojo.json` (0600), `.mcp.json`, the gateway's `.env` | credentials and client entries |
+
+The engine (`mcp/engine.py`, stdlib Python) ships with gojo and owns no
+routes. Runtime state (pidfile, log, `.env`, unpacked bundles) lives in gojo's
+state dir (`~/.local/share/gojo/mcp/`), never in the workspace, so
+`gojo mcp down` works even after the workspace is gone. No resolved
+credential is ever written into the environment, the workspace or a client
+config.
+
+```bash
+gojo mcps                      # every MCP: kind, needed?, bundle, configured/unavailable
+gojo mcps needed|configured|missing|available
+gojo add-mcp <name>            # mark it needed (domain.json), store credentials, .mcp.json, start, verify
+gojo doctor                    # fails when a needed MCP is missing, unconfigured or unavailable here
+gojo mcp up|down|restart|status
+gojo mcp check [name...]       # real initialize handshakes
+gojo mcp logs [-f]
+gojo mcp import --from <gateway.env> [--overwrite]
+gojo env                       # credential NAMES only
+gojo run <command>             # inject stored credentials into a child
+```
+
+`gojo mcp up` restarts the gateway when the catalog, hooks, pinned bundles or
+the engine build differ from what is running. `mcp down` only stops a process
+that identifies as the gojo engine; it refuses any other listener on the port.
+`mcp check` stops after the initialize response and does not delete reusable
+gateway sessions.
+
+### MCP Bundles (`.mcpb`)
+
+Local stdio servers ship as [MCP Bundles](https://github.com/modelcontextprotocol/mcpb)
+inside the environment package: a zip with `manifest.json` plus the server and
+its dependencies, packed with the official CLI (`npx @anthropic-ai/mcpb pack`).
+Maintainers add them to the environment; workspaces then pick them with
+`gojo add-mcp`.
+
+```bash
+gojo mcp bundle inspect ./mongodb.mcpb
+gojo mcp bundle add ./mongodb.mcpb --name mongo-qa [--set key=value]... [--replace]
+gojo mcp bundle list
+gojo mcp bundle remove ROUTE
+```
+
+`bundle add`:
+
+1. validates the archive (no absolute/`..` paths, no symlinks, size cap) and
+   the manifest (`server.type` node/python/binary/uv);
+2. stores it once per build as `<environment>/bundles/<name>-<version>-<sha8>.mcpb`
+   (routes built from the same bundle share the file; a file is deleted when
+   its last route goes) and pins its `sha256` in `mcp-catalog.json`; a file that
+   no longer matches is refused;
+3. maps `user_config`: sensitive and required-without-default keys become
+   `${ROUTE_KEY}` references resolved from `~/.gojo.json`; `--set key=value`
+   pins a non-sensitive shared value; everything else uses the manifest default;
+4. `--replace` turns an existing stdio route into the bundle: its `env` values
+   become `user_config` (keys are the lower-cased env var names, so credential
+   names stay the same), its `allow_tools`/`tool_defaults`/`auto_init` are kept;
+5. never changes what a workspace needs. If the current workspace already needs
+   the route and the gateway runs, the gateway restarts with the new build.
+
+```json
+{"servers": {"mongo-central-prod-readonly": {
+  "mcpb": "./bundles/mongodb-3.2.2-a8643c88.mcpb",
+  "sha256": "…",
+  "user_config": {"mdb_mcp_connection_string": "${MONGO_CENTRAL_PROD_READONLY_MDB_MCP_CONNECTION_STRING}",
+                  "mdb_mcp_read_only": "true"},
+  "requiredEnv": ["MONGO_CENTRAL_PROD_READONLY_MDB_MCP_CONNECTION_STRING"],
+  "allow_tools": ["find", "count", "aggregate"]
+}}}
+```
+
+The engine unpacks each bundle once into `~/.local/share/gojo/mcp/bundles/<sha256>/`
+and launches `server.mcp_config` with `platform_overrides`, `${__dirname}`,
+`${HOME}`, `${DESKTOP}`, `${DOCUMENTS}`, `${DOWNLOADS}`, `${/}`,
+`${pathSeparator}` and `${user_config.KEY}` (a `multiple` value expands into
+separate arguments; an argument or env var whose optional value is unset is
+left out). `compatibility.runtimes.node` (e.g. `">=24 <25"` for a native addon
+built for one Node ABI) picks a matching Node from `GOJO_MCP_NODE`, `PATH`,
+Homebrew `node@N`, nvm, volta, fnm, asdf or mise; `compatibility.runtimes.python`
+does the same for Python. Route policies apply as for
+any stdio route. A bundle whose platform, runtime or command is missing here,
+or whose required value has no credential, is *unavailable* (HTTP 503 with the
+reason) while every other route keeps serving.
+
+Bundles run with your full user privileges; MCPB has no sandbox. Add only
+bundles you trust. They are part of the environment's tree hash in
+`domain.lock.json`, so a bundle change shows up as lock drift until
+`gojo sync --update-lock`. `*.mcpb` is tracked with Git LFS (`.gitattributes`).
+
+An environment can ship bundles for its own routes (see `profiles/<name>/bundles/`);
+build sources usually sit next to them (e.g. `bundle-src/<name>/manifest.json` plus
+the list of files to stage).
+
+## Mandatory APM plugins
+
+An environment's `plugins.json` declares the APM packages every workspace on it
+must have (`profiles/base/plugins.json` is empty). Domain `skills` entries can
+declare additional versioned APM packages.
+
+```bash
+gojo plugins status
+gojo plugins sync              # respects domain.lock.json when one exists
+```
+
+Existing unmanaged skills are backed up before replacement.
+
+## Optional legacy host helpers
+
+The CLI still exposes `setup`, `orca`, and `herdr` compatibility commands for
+host installations. They are not required for domain workspaces, and no
+Orca/herdr binaries or image assets are bundled.
+
+## Current limits
+
+- Existing repositories are not fetched, pulled, reset, or cleaned.
+- `runtime.target` is reserved; MCP supervision is host-only in this bundle.
+- Host reboot recovery and a committed CI test suite remain future work.
+- Skill/plugin adoption and private transcript transfer are designed but not
+  implemented.

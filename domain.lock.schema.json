@@ -1,0 +1,255 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gojo.dev/schema/domain.lock.schema.json",
+  "title": "Gojo Domain Lock",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "domainSha256",
+    "engine",
+    "profile",
+    "repositories",
+    "assets",
+    "packages",
+    "runtime"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "domainSha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "engine": {
+      "type": "object",
+      "required": [
+        "cliSha256"
+      ],
+      "properties": {
+        "cliSha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "additionalProperties": false
+    },
+    "profile": {
+      "type": "object",
+      "required": [
+        "name",
+        "source",
+        "ref",
+        "commit",
+        "assetsSha256"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "bundled",
+            "home",
+            "workspace",
+            "git"
+          ]
+        },
+        "ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{40,64}$"
+        },
+        "assetsSha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "additionalProperties": false
+    },
+    "repositories": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "commit",
+          "requestedRef"
+        ],
+        "properties": {
+          "commit": {
+            "$ref": "#/$defs/commit"
+          },
+          "requestedRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "submodules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "commit"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "commit": {
+                  "$ref": "#/$defs/commit"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "assets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "target",
+          "sha256"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "target": {
+            "enum": [
+              "skills",
+              "hooks",
+              "context",
+              "mcp"
+            ]
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "packages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "source"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "apm",
+              "git"
+            ]
+          },
+          "package": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "commit": {
+            "$ref": "#/$defs/commit"
+          }
+        },
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "source": {
+                  "const": "apm"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "package",
+                "version"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "source": {
+                  "const": "git"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "repository",
+                "ref",
+                "path",
+                "commit"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "required": [
+        "target"
+      ],
+      "properties": {
+        "target": {
+          "enum": [
+            "host",
+            "container"
+          ]
+        },
+        "image": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40,64}$"
+    }
+  }
+}

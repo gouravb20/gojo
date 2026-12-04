@@ -1,0 +1,40 @@
+{
+  "$schema": "./domain.schema.json",
+  "schemaVersion": 1,
+  "profile": "base",
+  "repositories": {
+    "root": "repos",
+    "wiki": [
+      {
+        "path": "wiki"
+      }
+    ],
+    "items": [],
+    "submodules": true
+  },
+  "context": {
+    "source": "docs"
+  },
+  "skills": [
+    {
+      "source": "local",
+      "path": ".gojo/skills"
+    },
+    {
+      "source": "local",
+      "path": ".gojo/hooks",
+      "target": "hooks"
+    }
+  ],
+  "mcp": {
+    "enabled": false,
+    "servers": []
+  },
+  "worktrees": {
+    "root": ".worktrees",
+    "layout": "{group}/{repo}/{task}"
+  },
+  "runtime": {
+    "target": "host"
+  }
+}

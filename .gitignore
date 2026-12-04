@@ -1,0 +1,21 @@
+# Local configuration and credentials
+.env
+*.bak*
+
+# Generated workspace state
+.claude/
+.worktrees/
+domain.local.json
+
+# Gateway runtime state (only sources/examples are packaged)
+profiles/*/mcp/.env
+profiles/*/mcp/logs/
+profiles/*/mcp/mcp-servers
+profiles/*/mcp/__pycache__/
+
+# OS/editor noise
+.DS_Store
+__pycache__/
+
+# Local planning notes
+PLAN.md

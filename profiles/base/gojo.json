@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "name": "base",
+  "description": "Organization-neutral gojo behavior.",
+  "features": {},
+  "sync": { "plugins": false, "mcp": false }
+}
