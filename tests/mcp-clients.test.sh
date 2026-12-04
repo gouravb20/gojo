@@ -89,4 +89,130 @@ if G mcp clients > "$R/tracked.log" 2>&1; then echo 'expected tracked config war
 grep -Fq 'tracked .mcp.json left untouched' "$R/tracked.log"
 grep -Fxq 'invalid JSON' "$K"
 echo 'ok 8 - tracked Claude Code config is not edited'
-printf '%s\n' 'PASS: 8 MCP client tests'
+# ── per-machine connector selection (domain.local.json mcp.servers) ──────────
+# Fresh baseline: the shared domain declares three routes, one of which needs a
+# credential that is deliberately not set, and no client file exists yet.
+git -C "$GOJO_WORKSPACE" rm -q --cached -f .mcp.json
+L="$GOJO_WORKSPACE/domain.local.json"; DJ="$GOJO_WORKSPACE/domain.json"
+printf '%s\n' '{"servers":{"selected":{"url":"http://example.invalid/mcp","requiredEnv":["TEST_SECRET"]},"extra":{"url":"http://example.invalid/mcp"},"needy":{"url":"http://example.invalid/mcp","requiredEnv":["NEEDY_SECRET"]},"disabled":{"profile":true}}}' > "$P/mcp-catalog.json"
+SHARED='{"schemaVersion":1,"profile":"client-test","repositories":{"submodules":false},"mcp":{"enabled":false,"servers":["selected","extra","needy"]}}'
+printf '%s\n' "$SHARED" > "$DJ"
+reset_clients() { rm -f "$K" "$C" "$L"; printf '%s\n' '{"mcpServers":{}}' > "$D"; }
+routes_in() {
+  python3 -I -c 'import json,sys,os; f=sys.argv[1]; print(",".join(sorted(json.load(open(f)).get("mcpServers",{}))) if os.path.exists(f) else "")' "$1"
+}
+gateway_routes() {
+  python3 -I -c 'import json,sys,urllib.request; print(",".join(json.load(urllib.request.urlopen(sys.argv[1]+"/",timeout=10))["servers"]))' "$GOJO_MCP_GATEWAY"
+}
+reset_clients
+printf '%s\n' '{"worktrees":{"root":"/machine/only"},"mcp":{"servers":["selected"]}}' > "$L"
+G mcp clients > "$R/local-clients.log"
+[[ $(routes_in "$K") == selected && $(routes_in "$C") == selected && $(routes_in "$D") == selected ]]
+echo 'ok 9 - a local selection registers only its subset in every client'
+G mcps needed > "$R/local-needed.log"
+grep -Eq '^ *selected ' "$R/local-needed.log"
+! grep -Eq '^ *(extra|needy) ' "$R/local-needed.log"
+G mcps > "$R/local-all.log"
+head -1 "$R/local-all.log" | grep -Fq ' 1 needed by this workspace'
+! grep -E '^ *(extra|needy) ' "$R/local-all.log" | grep -Fq NEEDED
+[[ $(cat "$DJ") == "$SHARED" ]]
+echo 'ok 10 - mcps marks only the local subset as needed and the shared domain.json is untouched'
+# Doctor judges the selection, not the shared declaration: "needy" has no
+# credential and would FAIL if it were still considered needed.
+printf '%s\n' '{"schemaVersion":1,"profile":"client-test","repositories":{"submodules":false},"mcp":{"enabled":true,"servers":["selected","extra","needy"]}}' > "$DJ"
+printf '%s\n' '{"mcp":{"servers":["selected"]}}' > "$L"
+G doctor > "$R/local-doctor.log" 2>&1 || true
+printf '%s\n' "$SHARED" > "$DJ"
+grep -Fq 'needed MCP selected' "$R/local-doctor.log"
+! grep -Eq 'needed MCP (extra|needy)' "$R/local-doctor.log"
+echo 'ok 11 - doctor marks only the local subset as needed'
+reset_clients
+printf '%s\n' '{"mcp":{"servers":["selected"]}}' > "$L"
+started=1
+G mcp up > "$R/local-up.log" 2>&1 || { cat "$R/local-up.log"; exit 1; }
+[[ $(gateway_routes) == selected ]]
+G mcp down > "$R/local-down.log" 2>&1 || { cat "$R/local-down.log"; exit 1; }
+started=0
+echo 'ok 12 - the gateway serves only the local subset'
+# An empty local selection disables MCP on this machine: nothing registered,
+# nothing needed, and the gateway never falls back to the whole catalog.
+reset_clients
+printf '%s\n' '{"mcp":{"servers":[]}}' > "$L"
+G mcp clients > "$R/empty-clients.log"
+grep -Fq 'no MCPs declared by the workspace' "$R/empty-clients.log"
+[[ $(routes_in "$K") == "" && $(routes_in "$C") == "" && $(routes_in "$D") == "" ]]
+G mcps needed > "$R/empty-needed.log"
+head -1 "$R/empty-needed.log" | grep -Fq ' 0 needed'
+G mcp up > "$R/empty-up.log" 2>&1 || { cat "$R/empty-up.log"; exit 1; }
+grep -Fq 'selects no MCP servers' "$R/empty-up.log"
+[[ ! -e "$R/state/mcp/logs/custom-mcps.pid" ]]
+echo 'ok 13 - an empty local selection disables MCP on this machine'
+# Interactive init with a TTY asks first and registers only the chosen routes.
+rm -f "$L"
+reset_clients
+printf '%s\n' '{"schemaVersion":1,"profile":"client-test","repositories":{"submodules":false},"mcp":{"enabled":true,"servers":["selected","extra","needy"]}}' > "$DJ"
+if command -v expect >/dev/null 2>&1; then
+  started=1
+  expect -c "set timeout 90; log_file -noappend $R/init-prompt.log; spawn node $B/gojo.mjs init --no-plugins; expect \"Enable on this machine\"; send \"selected\r\"; expect eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/init-prompt.log"; exit 1; }
+  grep -Fq 'declares 3 MCP connectors' "$R/init-prompt.log"
+  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d=={"mcp":{"servers":["selected"]}}, d' "$L"
+  [[ $(routes_in "$K") == selected && $(routes_in "$C") == selected && $(routes_in "$D") == selected ]]
+  [[ $(gateway_routes) == selected ]]
+  python3 -I -c 'import json,sys; assert json.load(open(sys.argv[1]))["mcp"]["servers"]==["selected","extra","needy"]' "$DJ"
+  G mcp down > /dev/null 2>&1; started=0
+  echo 'ok 14 - interactive init asks which connectors to enable before the first sync and registers only those'
+  # A second run keeps the stored choice instead of asking again.
+  started=1
+  expect -c "set timeout 90; log_file -noappend $R/init-again.log; spawn node $B/gojo.mjs init --no-plugins; expect eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/init-again.log"; exit 1; }
+  ! grep -Fq 'Enable on this machine' "$R/init-again.log"
+  G mcp down > /dev/null 2>&1; started=0
+  echo 'ok 15 - an existing local selection is not asked about again'
+else
+  echo 'skip - interactive connector prompt test needs expect(1)'
+fi
+# Non-interactive flows (-y, no TTY) keep the shared selection and write no local file.
+rm -f "$L"; reset_clients
+printf '%s\n' "$SHARED" > "$DJ"
+G init -y --no-plugins --update-lock > "$R/init-y.log" 2>&1 < /dev/null || { cat "$R/init-y.log"; exit 1; }
+[[ ! -e "$L" ]]
+G mcp clients > "$R/init-y-clients.log" 2>&1 < /dev/null || true
+[[ $(routes_in "$K") == extra,needy,selected ]] || { echo "shared selection not kept: $(routes_in "$K")" >&2; cat "$R/init-y-clients.log"; exit 1; }
+echo 'ok 16 - non-interactive init keeps the shared selection and writes no domain.local.json'
+if command -v expect >/dev/null 2>&1; then
+  # -y must win over a TTY too: no question, shared selection kept.
+  rm -f "$L"; reset_clients
+  expect -c "set timeout 60; log_file -noappend $R/init-y-tty.log; spawn node $B/gojo.mjs init -y --no-plugins --update-lock; expect -regexp \"Enable on this machine\" {exit 7} timeout {exit 8} eof {}; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/init-y-tty.log"; exit 1; }
+  ! grep -Fq 'Enable on this machine' "$R/init-y-tty.log"
+  [[ ! -e "$L" ]]
+  echo 'ok 16b - init -y never prompts for connectors, even on a TTY'
+fi
+# gojo mcp use
+printf '%s\n' '{"worktrees":{"root":"/machine/only"}}' > "$L"
+G mcp use selected > "$R/use1.log" < /dev/null
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d=={"worktrees":{"root":"/machine/only"},"mcp":{"servers":["selected"]}}, d' "$L"
+[[ $(cat "$DJ") == "$SHARED" ]]
+echo 'ok 17 - mcp use writes the selection and merges the other machine overrides'
+cp "$L" "$R/before-unknown.json"
+if G mcp use selected nope-route > "$R/use-bad.log" 2>&1 < /dev/null; then echo 'expected unknown route failure' >&2; exit 1; fi
+grep -Fq 'unknown MCP route: nope-route' "$R/use-bad.log"
+if G mcp use --all selected > "$R/use-mix.log" 2>&1 < /dev/null; then echo 'expected flag/name conflict' >&2; exit 1; fi
+if G mcp use --all --none > "$R/use-mix2.log" 2>&1 < /dev/null; then echo 'expected flag conflict' >&2; exit 1; fi
+if G mcp use > "$R/use-bare.log" 2>&1 < /dev/null; then echo 'expected TTY requirement' >&2; exit 1; fi
+cmp "$L" "$R/before-unknown.json"
+echo 'ok 18 - unknown routes, conflicting flags and a bare non-TTY run fail without writing'
+G mcp use --all > /dev/null < /dev/null
+python3 -I -c 'import json,sys; assert json.load(open(sys.argv[1]))["mcp"]["servers"]==["extra","needy","selected"]' "$L"
+G mcp use --none > /dev/null < /dev/null
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["mcp"]["servers"]==[] and d["worktrees"]["root"]=="/machine/only", d' "$L"
+G mcp use --reset > /dev/null < /dev/null
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d=={"worktrees":{"root":"/machine/only"}}, d' "$L"
+printf '%s\n' '{"mcp":{"servers":["selected"]}}' > "$L"
+G mcp use --reset > /dev/null < /dev/null
+python3 -I -c 'import json,sys,os; f=sys.argv[1]; assert (not os.path.exists(f)) or json.load(open(f))=={}' "$L"
+echo 'ok 19 - --all, --none and --reset select the declared set, nothing, or the shared default'
+# Chosen routes with missing credentials are reported with add-mcp suggestions.
+G mcp use needy selected > "$R/use-missing.log" < /dev/null
+grep -Fq 'missing credentials for needy: NEEDY_SECRET (run gojo add-mcp needy)' "$R/use-missing.log"
+! grep -Fq 'missing credentials for selected' "$R/use-missing.log"
+echo 'ok 20 - missing credentials are reported with an add-mcp suggestion'
+printf '%s\n' 'PASS: 20 MCP client tests'

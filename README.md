@@ -242,6 +242,9 @@ these machine overrides are allowed:
 - `worktrees.root`, including an absolute external path;
 - `runtime.target` (reserved; MCP currently runs on the host);
 - `mcp.enabled`;
+- `mcp.servers` — this machine's connector subset; it fully replaces the
+  shared list here (client registration, gateway routes, doctor and
+  credentials all follow the local subset);
 - `mcp.gateway`.
 
 Malformed JSON or shared repository/skill declarations in the local override
@@ -318,7 +321,11 @@ anything; automation should pass `--team` and `--user` (or `--yes` to skip all
 prompts).
 
 A new repository starts on `<teamName>`; the first commit materializes the
-currently selected branch. In an existing repository gojo creates a missing
+currently selected branch. When `gojo init <workspace-git-url>` clones a
+published workspace whose default branch is not the team branch, it adopts
+`origin/<teamName>` as the common branch when the local one is missing, so the
+shared base comes from the git link alone. `gojo init <url> --branch <branch>`
+selects the branch explicitly. In an existing repository gojo creates a missing
 team branch at the current HEAD without renaming or rewriting the original
 branch. It never commits, pushes, resets or force-updates refs, and refuses a
 detached HEAD. This workspace-branch model is separate from task-worktree
@@ -481,7 +488,7 @@ Three things are kept apart:
 | | Where | Holds |
 |---|---|---|
 | **available** | the environment package: `<environment>/mcp-catalog.json` + `<environment>/bundles/*.mcpb` (gojo's bundled `profiles/<name>`, or the environment's Git repository) | every route, its policy, hooks and the pinned MCP Bundles |
-| **needed** | the workspace: `domain.json` → `mcp.servers` | the route names this workspace needs to work, nothing else |
+| **needed** | the workspace: `domain.json` → `mcp.servers`, optionally narrowed per machine by `domain.local.json` | the route names this workspace needs to work, nothing else |
 | **configured** | this machine: `~/.gojo.json` (0600), `.mcp.json`, the legacy gateway `.env` | credentials and client entries |
 
 The engine (`mcp/engine.py`, stdlib Python) ships with gojo and owns no
@@ -516,6 +523,28 @@ the engine build differ from what is running. `mcp down` only stops a process
 that identifies as the gojo engine; it refuses any other listener on the port.
 `mcp check` stops after the initialize response and does not delete reusable
 gateway sessions.
+
+### Per-machine connector selection
+
+The shared `domain.json` list is the team's default; each machine can enable a
+subset without editing shared files:
+
+```bash
+gojo mcp use                 # interactive: comma-separated names, all or none
+gojo mcp use --all           # the shared declared set
+gojo mcp use --none          # no connectors on this machine
+gojo mcp use --reset         # drop the local override, back to shared
+```
+
+The choice is stored as `mcp.servers` in `domain.local.json` (always ignored)
+and replaces the shared list for this machine only: client registration,
+gateway routes, doctor and credential checks all follow it. Missing
+credentials are reported with `gojo add-mcp <name>` suggestions. Narrowing the
+selection does **not** remove previously registered client entries. Interactive
+`gojo init` on a workspace that declares MCP routes asks which connectors to
+enable on this machine (default: all) before the first sync; non-interactive
+flows keep the shared selection. `gojo new` never prompts: its scaffold
+declares no routes.
 
 ### Gateway hardening
 
@@ -708,9 +737,10 @@ gojo publish --origin git@host:team/workspace.git --push     # commit and push t
 
   It never stages `.env` files, `domain.local.json`, `.claude/`, worktrees,
   active task notes, keys or symlinks, and it refuses files over 10 MiB.
-  Files already tracked in an existing workspace repository stay in the
-  published tree even outside the allowlist; their tracked content (index
-  blobs included) is secret-scanned too.
+  A fresh repository's commit contains only those allowlisted files. In an
+  existing repository, pre-existing tracked files stay in the published tree
+  even outside the allowlist — gojo never adds anything outside it, and their
+  tracked content (index blobs included) is secret-scanned too.
 - **Secret checks.** URLs with embedded credentials and secret-looking content
   block the run, and they are masked in its output.
 - **Origin.** A different existing `origin` is refused unless you pass
@@ -718,8 +748,15 @@ gojo publish --origin git@host:team/workspace.git --push     # commit and push t
 - **Pushes are minimal.** gojo never force-pushes, never pushes tags and never
   pushes the child repositories.
 
-Teammates clone the superproject and run `gojo sync`. Inventory-only workspaces
-(`repositories.submodules: false`) publish the same way.
+Teammates consume a published workspace with `git clone -b <branch> <url>`
+(recursive submodules unless inventory-only) or `gojo init <url> --branch
+<branch>`, then `gojo sync --frozen` and `gojo doctor`. The remote's default
+branch may differ from the team branch, so name the branch explicitly; init
+also adopts `origin/<teamName>` when the local common branch is missing. A
+published workspace's `.claude/settings.json` is machine-local and never
+published — copy `.claude/settings.example.json` on a fresh machine instead.
+Inventory-only workspaces (`repositories.submodules: false`) publish the same
+way.
 
 ## Optional host tools
 

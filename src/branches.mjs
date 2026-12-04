@@ -42,7 +42,11 @@ function ensureCommonBranch(ws, state) {
     output(ws, ['symbolic-ref', 'HEAD', `refs/heads/${commonBranch}`]);
     return { ...state, currentBranch: commonBranch };
   }
-  if (!localBranchExists(ws, commonBranch)) output(ws, ['branch', commonBranch, 'HEAD']);
+  if (!localBranchExists(ws, commonBranch)) {
+    const remoteRef = `refs/remotes/origin/${commonBranch}`;
+    const startPoint = ok(ws, ['rev-parse', '--verify', '--quiet', remoteRef]) ? `origin/${commonBranch}` : 'HEAD';
+    output(ws, ['branch', commonBranch, startPoint]);
+  }
   return { ...state, commonExists: true };
 }
 

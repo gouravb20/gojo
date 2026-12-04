@@ -3,6 +3,22 @@
 ## 0.7.0
 
 ### Added
+- Per-machine MCP connector selection: `domain.local.json` may override
+  `mcp.servers` with a local subset that fully replaces the shared list for
+  that machine, and `gojo mcp use` selects it interactively (`--all`,
+  `--none`, `--reset`), with `gojo add-mcp` suggestions for missing
+  credentials. Narrowing does not remove previously registered client
+  entries. Interactive `gojo init` on a workspace that declares MCP routes
+  asks which connectors to enable (default all) before the first sync;
+  non-interactive flows keep the shared selection, and `gojo new` never
+  prompts (its scaffold declares no routes).
+- `gojo init <workspace-git-url>` adopts the published common branch from
+  `origin/<teamName>` when the local branch is missing, so consumers set up a
+  published workspace from the git link alone. It also accepts `--branch NAME`
+  (validated) for workspaces whose remote default branch is not the team
+  branch, and no longer pre-checks out gitlinks: inventory-only superprojects
+  (`repositories.submodules: false`) clone without submodule worktrees, while
+  submodule-mode domains still initialize them after reading `domain.json`.
 - `gojo publish`: publish a hand-built or `gojo new` workspace as a Git
   superproject, with declared repositories as gitlinks pinned to
   `domain.lock.json` and `.gitmodules` URLs from the declared repo URLs.
@@ -14,8 +30,9 @@
   credential-bearing URLs, symlinks and files over 10 MiB block the run with
   masked output.
   Pushes are `HEAD:refs/heads/<target>` with no force, tags, upstream or
-  submodule recursion. Consumers `git clone` (recursively, unless
-  inventory-only) and `gojo sync --frozen`.
+  submodule recursion. Consumers `git clone -b <branch> <url>` (or
+  `gojo init <url> --branch <branch>`), then `gojo sync --frozen` and
+  `gojo doctor`.
 - `gojo herdr install|sync|open` and `gojo worktree create --herdr`: one herdr
   space per declared repository and one tab per Gojo-owned task worktree.
   Object mapping lives under `$GOJO_STATE_DIR/herdr`; gojo reuses only the
@@ -41,6 +58,11 @@
   are rejected. Remove undeclared keys (such as a legacy `name`) when
   upgrading.
 - README now leads with the problem it solves.
+
+### Fixed
+- Lock hashes now cover only what a clone contains: git-ignored machine-local
+  files (`__pycache__`, local settings) no longer make `sync --frozen` fail on
+  a fresh clone.
 
 ### Security
 - MCP gateway: loopback `Host`/`Origin` checks, 4 MiB request-body limit,

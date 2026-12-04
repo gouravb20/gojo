@@ -61,4 +61,38 @@ G new bad --team 'bad/name' > "$R/bad.log" 2>&1 && fail 'unsafe team accepted' |
 # Detached HEAD is never switched implicitly.
 cd "$HOME/existing" && git checkout -q --detach HEAD
 G branch > "$R/detached.log" 2>&1 && fail 'detached HEAD accepted' || grep -q 'detached HEAD' "$R/detached.log" && ok 'detached HEAD refused without mutation'
+# A clone whose default branch is not the team branch adopts the published
+# origin/<teamName> as the common branch and cuts the user branch from it.
+GIT_ID=(-c user.name=Test -c user.email=test@example.invalid)
+SEED="$R/origin-seed"; ORIGIN="$R/origin.git"
+mkdir "$SEED" && git -C "$SEED" init -q -b main
+cp "$HOME/gojo/teamws/domain.json" "$SEED/domain.json"
+grep -q '"teamName": "enterprise"' "$SEED/domain.json" || fail 'seed domain.json lacks teamName'
+git -C "$SEED" add domain.json && git -C "$SEED" "${GIT_ID[@]}" commit -qm 'main'
+git -C "$SEED" switch -q -c enterprise && printf 'team\n' > "$SEED/team.txt" && git -C "$SEED" add team.txt && git -C "$SEED" "${GIT_ID[@]}" commit -qm 'team work'
+git -C "$SEED" switch -q main
+git clone -q --bare "$SEED" "$ORIGIN" 2> /dev/null
+MAIN_SHA=$(git -C "$ORIGIN" rev-parse main); TEAM_SHA=$(git -C "$ORIGIN" rev-parse enterprise)
+[[ "$MAIN_SHA" != "$TEAM_SHA" ]] || fail 'origin fixture branches must differ'
+git clone -q "$ORIGIN" "$HOME/adopt" 2> /dev/null
+cd "$HOME/adopt" && export GOJO_WORKSPACE="$HOME/adopt"
+[[ "$(git branch --show-current)" == main ]] && ! git show-ref --verify --quiet refs/heads/enterprise || fail 'adopt fixture must start on main without a local team branch'
+G branch > "$R/adopt.log" 2>&1 || { cat "$R/adopt.log"; fail 'branch from a clone with origin/<team>'; }
+[[ "$(git rev-parse refs/heads/enterprise)" == "$TEAM_SHA" ]] && ok 'common branch is created from origin/<teamName>, not the current HEAD' || fail "common at $(git rev-parse refs/heads/enterprise), want $TEAM_SHA"
+[[ "$(git branch --show-current)" == "$CURRENT_USER/$OS_NAME" && "$(git rev-parse HEAD)" == "$TEAM_SHA" ]] && ok 'user branch is cut from the adopted common branch' || fail 'user branch base'
+[[ "$(git rev-parse main)" == "$MAIN_SHA" && "$(git rev-parse origin/enterprise)" == "$TEAM_SHA" ]] && ok 'default branch and the remote ref are untouched' || fail 'main or origin ref changed'
+[[ -f team.txt ]] && ok 'adopted team content is in the working tree' || fail 'team content missing'
+G branch --common > /dev/null 2>&1 && [[ "$(git branch --show-current)" == enterprise && "$(git rev-parse HEAD)" == "$TEAM_SHA" ]] && ok 'switching to common lands on the adopted commit' || fail 'common switch after adoption'
+# Without the remote ref (single-branch clone) the old behavior holds: common at HEAD.
+git clone -q --single-branch --branch main "$ORIGIN" "$HOME/noref" 2> /dev/null
+cd "$HOME/noref" && export GOJO_WORKSPACE="$HOME/noref"
+git rev-parse --verify --quiet refs/remotes/origin/enterprise > /dev/null && fail 'noref fixture must lack origin/enterprise'
+G branch > "$R/noref.log" 2>&1 || { cat "$R/noref.log"; fail 'branch without origin/<team>'; }
+[[ "$(git rev-parse refs/heads/enterprise)" == "$MAIN_SHA" && "$(git branch --show-current)" == "$CURRENT_USER/$OS_NAME" ]] && ok 'without origin/<teamName> common is created at the current HEAD' || fail 'noref common base'
+# An existing local common branch is never moved to the remote ref.
+git clone -q "$ORIGIN" "$HOME/localfirst" 2> /dev/null
+cd "$HOME/localfirst" && export GOJO_WORKSPACE="$HOME/localfirst"
+git branch enterprise main
+G branch > "$R/localfirst.log" 2>&1 || { cat "$R/localfirst.log"; fail 'branch with an existing local common'; }
+[[ "$(git rev-parse refs/heads/enterprise)" == "$MAIN_SHA" ]] && ok 'an existing local common branch is left where it is' || fail 'local common moved'
 echo "PASS: $pass branch/identity tests"

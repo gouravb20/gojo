@@ -136,6 +136,15 @@ gojo configure -y
 gojo doctor
 ```
 
+`init` adopts the published common branch from `origin/<teamName>` when the
+local branch is missing, so the git link alone is enough even if the
+repository's default branch is something else. With declared MCP routes, an
+interactive init asks which connectors to enable on this machine (default:
+all) before the first sync; non-interactive flows keep the shared selection.
+Adjust later with `gojo mcp use` (interactive, `--all`, `--none`, `--reset`);
+enter any missing credentials with `gojo add-mcp <name>`, then rerun
+`gojo doctor`.
+
 For a new empty domain repository, use `gojo init --scaffold` and review the
 resulting `domain.json` before syncing. Do not run `init` against a populated,
 unrelated directory; it refuses a non-Git, non-empty target.
@@ -242,6 +251,7 @@ gojo mcp status
 gojo mcp bundle list
 gojo mcp bundle sync
 gojo mcp clients           # register the workspace MCPs without starting the gateway
+gojo mcp use               # choose this machine's connector subset (--all/--none/--reset)
 ```
 
 See [MCP client setup](mcp-clients.md) for client locations, verification,
@@ -347,18 +357,24 @@ local branches. A different existing origin needs `--force-origin`. Uncloned
 repositories use their locked commit; with no lock entry the run blocks unless
 you pass `--skip-uncloned` or `--resolve-remote` (explicit `git ls-remote`).
 Staging is allowlist-only (domain files, lock, schemas, lock-hashed assets,
-worktree policy, active workspace profile, `.gitignore`, `.gitmodules`);
-files already tracked in an existing repository remain in the published tree
-and are secret-scanned (index blobs included). Secrets, credential URLs,
-symlinks and files over 10 MiB block with masked output. Pushes never force,
-never include tags and never push child repos.
+worktree policy, active workspace profile, `.gitignore`, `.gitmodules`). A new
+repository's commit contains only that set; in an existing repository,
+pre-existing tracked files remain in the published tree and are
+secret-scanned (index blobs included) — gojo never adds paths outside the
+allowlist. Secrets, credential URLs, symlinks and files over 10 MiB block
+with masked output. Pushes never force, never include tags and never push
+child repos.
 
 *Dry-run exceptions: resolving a Git-backed profile may clone/fetch it into
 gojo's state cache before planning, and `--resolve-remote` queries the remote.
 
-Consumers clone the superproject (`git clone --recurse-submodules`, or a plain
-clone for inventory-only domains) and run `gojo sync --frozen` and
-`gojo doctor`.
+Consumers use `git clone -b <branch> <url>` (recursive submodules unless the
+domain is inventory-only) or `gojo init <url> --branch <branch>`, then run
+`gojo sync --frozen` and `gojo doctor`. The remote's default branch may differ
+from the team branch, so name it explicitly; init also adopts
+`origin/<teamName>` when the local common branch is missing. A published
+workspace's `.claude/settings.json` is machine-local and not published — copy
+`.claude/settings.example.json` on a fresh machine.
 
 ## 12. Troubleshooting
 

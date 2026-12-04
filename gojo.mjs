@@ -385,6 +385,7 @@ async function cmdNew(opts) {
 
   setDefaultWorkspace(ws, { name, teamName: scaffold.teamName });
   if (opts.user) rememberUsername(opts.user);
+  await promptFirstMcpSelection(ws, { interactive: !opts.yes });
   await syncDomain({ ...opts, workspacePath: ws });
   syncDeclaredBundleSources(ws);
   if (opts.team) {
@@ -487,12 +488,15 @@ async function cmdSetup(opts) {
     if (fs.existsSync(ws) && fs.readdirSync(ws).length) {
       fail(`${ws} exists and is not empty but is not a git clone. Move it aside or set GOJO_WORKSPACE elsewhere.`);
     }
-    say(`cloning agent workspace (with submodules): ${url}`);
+    say(`cloning agent workspace: ${url}`);
     assertGitSource(url, 'agent workspace');
-    const r = spawnSync('git', ['clone', '--recurse-submodules', '--', url, ws], {
+    const r = spawnSync('git', ['clone', '--', url, ws], {
       stdio: 'inherit', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
     });
     if (r.status !== 0) fail('git clone failed (check SSH access and that the URL is the SSH form)');
+    // Same rule as gojo init: an inventory-only superproject must not check
+    // out its gitlinks; submodule-mode domains initialize after the clone.
+    if (rawDomain(ws)?.repositories?.submodules !== false) syncSubmodules(ws);
   }
 
   if (fs.existsSync(ws)) {
@@ -1300,7 +1304,9 @@ function validateDomainSemantics(ws, raw, local, domain) {
 
 function validateDomainLocal(local) {
   if (!local || typeof local !== 'object' || Array.isArray(local)) fail(`${DOMAIN_LOCAL_FILE} must contain a JSON object`);
-  const allowed = { worktrees: ['root'], runtime: ['target'], mcp: ['enabled', 'gateway'] };
+  // mcp.servers is the per-machine connector selection; arrays replace whole
+  // (deepMerge), so a local subset becomes the effective selection everywhere.
+  const allowed = { worktrees: ['root'], runtime: ['target'], mcp: ['enabled', 'gateway', 'servers'] };
   for (const [key, value] of Object.entries(local)) {
     if (!allowed[key]) fail(`${DOMAIN_LOCAL_FILE}: '${key}' is shared state; put it in domain.json`);
     if (!value || typeof value !== 'object' || Array.isArray(value)) fail(`${DOMAIN_LOCAL_FILE}: '${key}' must be an object`);
@@ -1489,7 +1495,7 @@ function domainAssetLocks(ws, domain) {
       ...item,
       // Git does not preserve empty directories; a missing declared source is
       // equivalent to an empty one until sync creates the layout.
-      sha256: fs.existsSync(source) ? fileTreeHash(source) : crypto.createHash('sha256').digest('hex'),
+      sha256: fs.existsSync(source) ? lockTreeHash(source) : crypto.createHash('sha256').digest('hex'),
     };
   }).sort((a, b) => `${a.path}\0${a.target}`.localeCompare(`${b.path}\0${b.target}`));
 }
@@ -1501,7 +1507,7 @@ function lockIdentityProblems(ws, domain, lock) {
   // The engine is not content-pinned: a different gojo version only warns.
   // Reproducibility rests on the content hashes below and the repository commits.
   warnLockEngine(lock);
-  const profileHash = fileTreeHash(activeProfileDir(ws));
+  const profileHash = lockTreeHash(activeProfileDir(ws));
   if (lock.profile?.name !== activeProfileName(ws) || lock.profile?.source !== activeProfileInfo(ws).kind ||
     lock.profile?.commit !== activeProfileInfo(ws).commit || lock.profile?.ref !== (activeProfileInfo(ws).ref || null) ||
     lock.profile?.assetsSha256 !== profileHash) {
@@ -1670,7 +1676,7 @@ function buildDomainLock(ws, domain, previous, resolutions) {
       source: activeProfileInfo(ws).kind,
       ref: activeProfileInfo(ws).ref || null,
       commit: activeProfileInfo(ws).commit,
-      assetsSha256: fileTreeHash(activeProfileDir(ws)),
+      assetsSha256: lockTreeHash(activeProfileDir(ws)),
     },
     repositories,
     assets: domainAssetLocks(ws, domain),
@@ -1731,6 +1737,66 @@ function fileTreeHash(target) {
     if (st.isDirectory()) {
       for (const name of fs.readdirSync(p).sort()) walk(path.join(p, name), `${rel}/${name}`);
     } else if (st.isFile()) { h.update(`F${rel}\0`); h.update(fs.readFileSync(p)); }
+  }
+  walk(target);
+  return h.digest('hex');
+}
+
+/** Component-wise path order, matching fileTreeHash's depth-first sorted walk. */
+function comparePathSegments(a, b) {
+  const aa = a.split('/');
+  const bb = b.split('/');
+  for (let i = 0; i < Math.min(aa.length, bb.length); i++) {
+    if (aa[i] < bb[i]) return -1;
+    if (aa[i] > bb[i]) return 1;
+  }
+  return aa.length - bb.length;
+}
+
+/**
+ * Hash of what a fresh clone of this workspace would contain, for lock hashes
+ * only. Inside a Git work tree that is exactly Git's view - tracked files plus
+ * untracked, non-ignored files (git ls-files --cached --others
+ * --exclude-standard) - so machine-local, git-ignored files (__pycache__,
+ * .claude, domain.local.json) never enter the lock and a clean clone can
+ * reproduce it. Outside Git the tree is walked with the same machine-local
+ * skips. Byte format and ordering match fileTreeHash, so locks of clean trees
+ * stay valid; fileTreeHash itself must keep hashing every file, because it
+ * compares a source tree against a git-ignored destination during sync.
+ */
+function lockTreeHash(target) {
+  const h = crypto.createHash('sha256');
+  const apply = (rel, p) => {
+    const st = fs.lstatSync(p);
+    if (st.isSymbolicLink()) { h.update(`L/${rel}\0${fs.readlinkSync(p)}\0`); return; }
+    if (st.isFile()) { h.update(`F/${rel}\0`); h.update(fs.readFileSync(p)); }
+  };
+  if (fs.existsSync(target)) {
+    const top = spawnSync('git', ['-C', target, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+    if (top.status === 0) {
+      const listed = spawnSync('git', ['-C', target, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8' });
+      if (listed.status === 0) {
+        const rels = listed.stdout.split('\0').filter(Boolean).sort(comparePathSegments);
+        for (const rel of rels) {
+          try { apply(rel, path.join(target, rel)); }
+          catch (e) { if (e.code !== 'ENOENT') throw e; } // staged but deleted: not in a clone
+        }
+        return h.digest('hex');
+      }
+    }
+  }
+  const skipDirs = new Set(['.git', '__pycache__']);
+  function walk(p, rel = '') {
+    const st = fs.lstatSync(p);
+    if (st.isSymbolicLink()) { h.update(`L${rel}\0${fs.readlinkSync(p)}\0`); return; }
+    if (st.isDirectory()) {
+      for (const name of fs.readdirSync(p).sort()) {
+        if (skipDirs.has(name)) continue;
+        walk(path.join(p, name), `${rel}/${name}`);
+      }
+    } else if (st.isFile() && !p.endsWith('.pyc') && !p.endsWith('.DS_Store')) {
+      h.update(`F${rel}\0`); h.update(fs.readFileSync(p));
+    }
   }
   walk(target);
   return h.digest('hex');
@@ -2258,15 +2324,26 @@ async function initDomain(opts) {
   const repo = opts.positionals[0];
   const ws = opts.workspacePath || workspaceDir();
   if (repo) {
+    if (opts.branch) {
+      const problem = gitRefProblem(opts.branch);
+      if (problem) fail(`--branch ${problem}`);
+    }
     if (fs.existsSync(ws) && fs.readdirSync(ws).length) {
       if (!fs.existsSync(path.join(ws, '.git'))) fail(`${ws} is not empty and is not a Git workspace`);
       note(`using existing workspace ${ws}`);
     } else {
       fs.mkdirSync(path.dirname(ws), { recursive: true });
-      say(`cloning workspace ${repo}`);
+      say(`cloning workspace ${repo}${opts.branch ? ` (branch ${opts.branch})` : ''}`);
       assertGitSource(repo, 'workspace repository');
-      const r = spawnSync('git', ['clone', '--recurse-submodules', '--', repo, ws], { encoding: 'utf8' });
+      const args = ['clone'];
+      if (opts.branch) args.push('--branch', opts.branch);
+      args.push('--', repo, ws);
+      const r = spawnSync('git', args, { encoding: 'utf8' });
       if (r.status !== 0) fail(`workspace clone failed: ${maskTextUrls((r.stderr || '').trim().slice(-500))}`);
+      // Never pre-checkout gitlinks: an inventory-only superproject (52
+      // gitlinks + .gitmodules) would materialize every submodule. Even in
+      // submodule mode the domain decides, so initialize after reading it.
+      if (rawDomain(ws)?.repositories?.submodules !== false) syncSubmodules(ws);
     }
   }
   if (!fs.existsSync(domainFile(ws))) {
@@ -2295,6 +2372,7 @@ async function initDomain(opts) {
     const state = selectWorkspaceBranch(ws, domain, { username: settingsUsername() });
     note(`branches: common ${state.commonBranch}, user ${state.userBranch}; now on ${state.target}`);
   }
+  await promptFirstMcpSelection(ws, { interactive: !opts.yes });
   await syncDomain(opts);
   rememberWorkspace(ws, { activate: false });
 }
@@ -2488,6 +2566,161 @@ const manifestMcps = (ws = workspaceDir()) => {
   return [];
 };
 const neededVars = (names, cat) => [...new Set(names.flatMap((n) => (cat[n] || {}).requiredEnv || []))].sort();
+
+// ── per-machine MCP selection ───────────────────────────────────────────────
+// domain.json mcp.servers is the shared set the workspace needs; a machine may
+// narrow it in domain.local.json. deepMerge replaces arrays wholesale, so the
+// local subset is the effective selection for client registration, gateway
+// routes, doctor and credentials with no further plumbing.
+function declaredMcpServers(ws = workspaceDir()) {
+  return [...new Set(rawDomain(ws)?.mcp?.servers || [])].sort();
+}
+
+/**
+ * Locked read-modify-write of domain.local.json. `mutate` receives the parsed
+ * document and returns the next one (or null to leave it untouched); other
+ * machine overrides are preserved, the result is validated before writing, and
+ * a symlinked file or parent directory is refused.
+ */
+function updateDomainLocal(ws, mutate) {
+  const file = path.join(ws, DOMAIN_LOCAL_FILE);
+  return withFileLock(file, () => {
+    assertNoSymlinkBelow(ws, file, DOMAIN_LOCAL_FILE);
+    const doc = fs.existsSync(file) ? readJsonStrict(file, {}) : {};
+    const next = mutate(doc);
+    if (!next) return doc;
+    validateDomainLocal(next);
+    writeJson(file, next, false);
+    return next;
+  });
+}
+
+function setLocalMcpSelection(ws, names) {
+  updateDomainLocal(ws, (doc) => ({ ...doc, mcp: { ...(doc.mcp || {}), servers: [...new Set(names)].sort() } }));
+}
+
+function clearLocalMcpSelection(ws) {
+  return updateDomainLocal(ws, (doc) => {
+    if (!doc.mcp || !Object.hasOwn(doc.mcp, 'servers')) return null;
+    const mcp = { ...doc.mcp };
+    delete mcp.servers;
+    const next = { ...doc };
+    if (Object.keys(mcp).length) next.mcp = mcp; else delete next.mcp;
+    return next;
+  });
+}
+
+/** Parse an interactive/flag answer into route names. 'all' = the shared declared set. */
+function parseMcpSelection(answer, { defaults, declared }) {
+  const cat = catalog();
+  const text = String(answer ?? '').trim();
+  if (!text) return { names: defaults };
+  const lower = text.toLowerCase();
+  if (lower === 'all') return { names: declared };
+  if (lower === 'none') return { names: [] };
+  const names = [];
+  const bad = [];
+  for (const want of text.split(',').map((s) => s.trim()).filter(Boolean)) {
+    const hit = Object.keys(cat).find((k) => k === want) || Object.keys(cat).find((k) => k.toLowerCase() === want.toLowerCase());
+    if (hit) names.push(hit); else bad.push(want);
+  }
+  if (bad.length) return { error: `unknown MCP route${bad.length > 1 ? 's' : ''}: ${bad.join(', ')} (run gojo mcps to list them)` };
+  return { names: [...new Set(names)].sort() };
+}
+
+async function askMcpSelection(ws, { defaults, declared = declaredMcpServers(ws) }) {
+  const cat = catalog();
+  const declaredSet = new Set(declared);
+  say(`MCP routes of environment ${activeProfileName(ws)} (${Object.keys(cat).length}):`);
+  for (const name of Object.keys(cat).sort()) {
+    const marks = [declaredSet.has(name) ? 'declared by domain.json' : '', defaults.includes(name) ? 'selected' : ''].filter(Boolean);
+    note(`${name}${marks.length ? `  [${marks.join('; ')}]` : ''}`);
+  }
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    for (;;) {
+      let answer;
+      try {
+        answer = (await rl.question(`Enable on this machine (comma-separated, all, none) [${defaults.join(', ') || 'none'}]: `)).trim();
+      } catch {
+        fail('no selection entered; nothing was changed');
+      }
+      const parsed = parseMcpSelection(answer, { defaults, declared });
+      if ('names' in parsed) return parsed.names;
+      warn(parsed.error);
+    }
+  } finally { rl.close(); }
+}
+
+function reportMcpSelection(ws, { machineOverride }) {
+  const cat = catalog();
+  const effective = [...new Set(manifestMcps(ws))].sort();
+  const declared = declaredMcpServers(ws);
+  say(`MCP selection on this machine: ${effective.length ? effective.join(', ') : '(none)'}`);
+  note(machineOverride
+    ? `${DOMAIN_LOCAL_FILE} overrides the shared set (domain.json declares: ${declared.join(', ') || 'none'})`
+    : `no machine override; domain.json declares: ${declared.join(', ') || 'none'}`);
+  // Advisory report only: a corrupt credential store must not fail a
+  // selection that has already been written.
+  const store = readJson(secretsFile(), {});
+  for (const name of effective) {
+    const missing = (cat[name]?.requiredEnv || []).filter((v) => !store[v] && !process.env[v]);
+    if (missing.length) note(`missing credentials for ${name}: ${missing.join(', ')} (run gojo add-mcp ${name})`);
+  }
+  note('client registration follows on the next gojo sync or with gojo mcp clients');
+  note('previously registered client entries are not removed when the selection narrows');
+}
+
+async function cmdMcpUse(opts) {
+  const ws = opts.workspacePath || workspaceDir();
+  if (!rawDomain(ws)) fail(`${domainFile(ws)} is missing; create the workspace first`);
+  const flags = [opts.all && '--all', opts.none && '--none', opts.reset && '--reset'].filter(Boolean);
+  if (flags.length > 1) fail(`${flags.join(' and ')} are mutually exclusive`);
+  const named = opts.positionals.slice(1);
+  if (flags.length && named.length) fail(`${flags[0]} cannot be combined with route names`);
+  const declared = declaredMcpServers(ws);
+  if (opts.reset) {
+    clearLocalMcpSelection(ws);
+    reportMcpSelection(ws, { machineOverride: Object.hasOwn(readDomainLocal(ws).mcp || {}, 'servers') });
+    return;
+  }
+  let names;
+  if (opts.all) names = declared;
+  else if (opts.none) names = [];
+  else if (named.length) {
+    const parsed = parseMcpSelection(named.join(','), { defaults: [], declared });
+    if (parsed.error) fail(parsed.error);
+    names = parsed.names;
+  } else if (process.stdin.isTTY) {
+    const local = readDomainLocal(ws);
+    const defaults = Array.isArray(local.mcp?.servers) ? local.mcp.servers : declared;
+    names = await askMcpSelection(ws, { defaults });
+  } else {
+    fail('usage: gojo mcp use <name...>|--all|--none|--reset (interactive selection needs a TTY)');
+  }
+  setLocalMcpSelection(ws, names);
+  reportMcpSelection(ws, { machineOverride: true });
+}
+
+/**
+ * First-run prompt (TTY only, before the first sync): the shared domain
+ * declares MCP routes and this machine has no local selection yet. Writes the
+ * same domain.local.json override as `gojo mcp use`; default enables all.
+ */
+async function promptFirstMcpSelection(ws, { interactive = true } = {}) {
+  if (!interactive || !process.stdin.isTTY) return false;
+  const declared = declaredMcpServers(ws);
+  if (!declared.length) return false;
+  if (Object.hasOwn(readDomainLocal(ws).mcp || {}, 'servers')) return false;
+  const cat = catalog();
+  const known = declared.filter((n) => cat[n]);
+  if (!known.length) return false;
+  say(`This workspace declares ${known.length} MCP connector${known.length === 1 ? '' : 's'}: ${known.join(', ')}`);
+  const names = await askMcpSelection(ws, { defaults: known, declared: known });
+  setLocalMcpSelection(ws, names);
+  reportMcpSelection(ws, { machineOverride: true });
+  return true;
+}
 
 function hostPython() {
   for (const c of winNative ? ['python', 'py'] : ['python3', 'python']) if (hasCmd(c)) return c;
@@ -3072,6 +3305,7 @@ async function cmdMcp(opts) {
     if (!syncClients(ws)) process.exitCode = 1;
     return;
   }
+  if (sub === 'use') return cmdMcpUse(opts);
   if (sub === 'import') return cmdMcpImport(opts);
   if (sub === 'logs') {
     const file = path.join(gatewayLogDir(), 'custom-mcps.log');
@@ -3095,7 +3329,7 @@ async function cmdMcp(opts) {
     return mcpCheck(t, names);
   }
   if (sub === 'bundle') return cmdMcpBundle(opts);
-  return fail(`unknown mcp subcommand: ${sub} (up|down|restart|status|clients|check|logs|import|bundle)`);
+  return fail(`unknown mcp subcommand: ${sub} (up|down|restart|status|use|clients|check|logs|import|bundle)`);
 }
 
 // ── MCP Bundles (.mcpb) ─────────────────────────────────────────────────────
@@ -3895,7 +4129,7 @@ Domain workspace:
                      create ~/gojo/<name> (default ~/gojo/gojo), copy an
                      environment in, install gojo's skills, record it as the
                      default workspace and run the first sync
-  init <workspace-repo> [--scaffold] [--team NAME]
+  init <workspace-repo> [--branch NAME] [--scaffold] [--team NAME]
                      clone the domain and run the first sync
   workspaces [list]    list registered workspaces, teams, and the active one
   workspaces use <name|path>
@@ -3941,6 +4175,10 @@ Agent capabilities (host processes only):
   mcp up|down|restart|status
                      run the gateway on this machine; it serves only the routes
                      this workspace selects, with only their credentials
+  mcp use [name...]|--all|--none|--reset
+                     choose which declared MCPs this machine enables
+                     (domain.local.json mcp.servers); run bare on a TTY to pick
+                     interactively; --reset falls back to the shared set
   mcp clients          register declared MCPs in Claude Code, Cursor and Claude
                        Desktop without starting the gateway
   mcp check [name...]  MCP initialize handshake for manifest/named routes
@@ -4027,6 +4265,9 @@ async function main(argv) {
     else if (a === '--force') opts.force = true;
     else if (a === '--verify') opts.verify = true;
     else if (a === '--no-start') opts.noStart = true;
+    else if (a === '--all') opts.all = true;
+    else if (a === '--none') opts.none = true;
+    else if (a === '--reset') opts.reset = true;
     else if (a === '--replace') opts.replace = true;
     else if (a === '--overwrite') opts.overwrite = true;
     else if (a === '--from') opts.from = rest[++i] || '';

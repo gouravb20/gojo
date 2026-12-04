@@ -28,6 +28,28 @@ shared route declarations. `gojo mcp up` runs client registration even
 when the gateway was already running. Set `GOJO_MCP_SYNC_CLIENTS=0` to opt out
 of client config changes, or use `gojo configure --no-mcp` for that invocation.
 
+## Per-machine selection
+
+`domain.json` (`mcp.servers`) is the shared default. A machine can narrow it
+without touching shared files: `mcp.servers` in `domain.local.json` (always
+Git-ignored) fully replaces the shared list on that machine — client
+registration, gateway routes, doctor and credential checks all follow the
+local subset.
+
+```bash
+gojo mcp use           # interactive: comma-separated names, all or none
+gojo mcp use --all     # the shared declared set
+gojo mcp use --none    # disable every connector here
+gojo mcp use --reset   # remove the local override, back to shared
+```
+
+Missing credentials are reported with `gojo add-mcp <name>` suggestions.
+Narrowing the selection does **not** remove previously registered client
+entries; delete those by hand if you want them gone. Interactive `gojo init`
+on a workspace that declares MCP routes asks which connectors to enable
+(default: all) before the first sync; non-interactive flows keep the shared
+selection. `gojo new` never prompts — its scaffold declares no routes.
+
 ## Client config locations
 
 | Client | Where Gojo adds entries | Gateway path |

@@ -547,4 +547,144 @@ GOJO_MCP_TEST_DESCRIBE=$R/describe.json G mcp bundle list > "$R/bl-old2.log" 2>&
   && ok '21: legacy engine without bundles map keeps platform unavailability at 0' || { cat "$R/bl-old2.log"; fail 'legacy platform'; }
 unset GOJO_WORKSPACE
 
+# ── 22: per-machine MCP selection (domain.local.json mcp.servers) ──────────
+WS=$(mkws mcpuse); export GOJO_WORKSPACE=$WS
+UP=$WS/.gojo/profiles/gw2; mkdir -p "$UP"
+printf '%s\n' '{"schemaVersion":1,"name":"gw2","features":{"mcpGateway":true}}' > "$UP/gojo.json"
+cat > "$UP/mcp-catalog.json" <<'JSON'
+{"servers":{
+ "alpha":{"url":"https://example.invalid/alpha","requiredEnv":["ALPHA_TOKEN"]},
+ "beta":{"url":"https://example.invalid/beta"},
+ "gamma":{"url":"https://example.invalid/gamma"}}}
+JSON
+jset "$WS/domain.json" "d['profile']='gw2'; d['mcp']={'enabled':False,'servers':['alpha','beta']}"
+mkdir -p "$R/mcpuse-worktrees"
+printf '{"worktrees":{"root":"%s"}}\n' "$R/mcpuse-worktrees" > "$WS/domain.local.json"
+G mcp use alpha > "$R/use1.log" 2>&1 || { cat "$R/use1.log"; fail 'mcp use alpha'; }
+python3 -I - "$WS/domain.local.json" <<'PY' && ok '22: mcp use writes only mcp.servers and keeps other local keys' || fail 'local merge'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d['mcp']['servers'] == ['alpha'], d
+assert d['worktrees']['root'].endswith('mcpuse-worktrees'), d
+PY
+grep -q 'missing credentials for alpha: ALPHA_TOKEN (run gojo add-mcp alpha)' "$R/use1.log" \
+  && ok '22: the selection report names missing credentials per route' || { cat "$R/use1.log"; fail 'missing credential hint'; }
+G mcps > "$R/use-mcps.log" 2>&1 && grep -q '1 needed by this workspace' "$R/use-mcps.log" \
+  && ok '22: a local mcp.servers subset is the effective selection' || { cat "$R/use-mcps.log"; fail 'effective selection'; }
+G mcp use --none > "$R/use-none.log" 2>&1 || { cat "$R/use-none.log"; fail 'mcp use --none'; }
+G mcps > "$R/use-none-mcps.log" 2>&1 && grep -q '0 needed by this workspace' "$R/use-none-mcps.log" \
+  && ok '22: --none selects no routes for this machine' || { cat "$R/use-none-mcps.log"; fail 'none selection'; }
+G mcp use --all > "$R/use-all.log" 2>&1 || { cat "$R/use-all.log"; fail 'mcp use --all'; }
+G mcps > "$R/use-all-mcps.log" 2>&1 && grep -q '2 needed by this workspace' "$R/use-all-mcps.log" \
+  && ok '22: --all selects the shared declared set' || { cat "$R/use-all-mcps.log"; fail 'all selection'; }
+G mcp use gamma > "$R/use-gamma.log" 2>&1 || { cat "$R/use-gamma.log"; fail 'mcp use gamma'; }
+python3 -I - "$WS/domain.local.json" <<'PY' && ok '22: an explicit name may be any catalog route, not only declared ones' || fail 'explicit route'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d['mcp']['servers'] == ['gamma'], d
+PY
+G mcp use --reset > "$R/use-reset.log" 2>&1 || { cat "$R/use-reset.log"; fail 'mcp use --reset'; }
+python3 -I - "$WS/domain.local.json" <<'PY' && ok '22: --reset removes the override and leaves other local keys' || fail 'reset'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert 'mcp' not in d and d['worktrees']['root'].endswith('mcpuse-worktrees'), d
+PY
+G mcps > "$R/use-reset-mcps.log" 2>&1 && grep -q '2 needed by this workspace' "$R/use-reset-mcps.log" \
+  && ok '22: --reset falls back to the shared domain.json selection' || { cat "$R/use-reset-mcps.log"; fail 'reset fallback'; }
+expect_fail '22: an unknown route name is rejected' 'unknown MCP route' G mcp use nosuch
+printf '{"mcp":{"routes":[]}}\n' > "$WS/domain.local.json"
+expect_fail '22: other nested mcp keys remain disallowed' "mcp.routes' is not an allowed machine override" G sync --no-plugins --no-mcp
+rm -f "$WS/domain.local.json"; printf 'keep\n' > "$R/outside/local.json"
+ln -s "$R/outside/local.json" "$WS/domain.local.json"
+expect_fail '22: a symlinked domain.local.json is refused' 'symbolic link; refusing to write through it' G mcp use alpha
+[[ $(cat "$R/outside/local.json") == keep ]] && ok '22: the symlink target was not written' || fail 'symlink target written'
+rm -f "$WS/domain.local.json"
+unset GOJO_WORKSPACE
+
+# ── 23: lock hashes cover what a clone contains, not machine-local files ───
+WS=$(mkws lockhash); export GOJO_WORKSPACE=$WS
+LH=$WS/.gojo/profiles/lh; mkdir -p "$LH/mcp/__pycache__" "$WS/.gojo/skills/s1" "$WS/docs"
+printf '%s\n' '{"schemaVersion":1,"name":"lh","features":{"mcpGateway":true}}' > "$LH/gojo.json"
+printf 'bytecode\n' > "$LH/mcp/__pycache__/mod.cpython-311.pyc"
+printf 'skill\n' > "$WS/.gojo/skills/s1/SKILL.md"
+printf 'machine-local\n' > "$WS/.gojo/skills/s1/local.tmp"
+jset "$WS/domain.json" "d['profile']='lh'; d['repositories']={'root':'repos','items':[],'wiki':[],'submodules':False}; d['skills']=[{'source':'local','path':'.gojo/skills','target':'skills'}]; d['context']={'source':'docs'}"
+printf '.gojo/skills/s1/local.tmp\n.gojo/profiles/lh/mcp/__pycache__/\n' >> "$WS/.gitignore"
+G sync --no-plugins --no-mcp --update-lock > "$R/lh-lock.log" 2>&1 || { cat "$R/lh-lock.log"; fail 'lockhash lock'; }
+commit "$WS" lockhash
+CLONE=$R/lockhash-clone
+git clone -q "$WS" "$CLONE" || fail 'lockhash clone'
+export GOJO_WORKSPACE=$CLONE
+G sync --no-plugins --no-mcp --frozen > "$R/lh-frozen.log" 2>&1 \
+  && ok '23: a fresh clone reproduces the lock despite ignored files and __pycache__' || { cat "$R/lh-frozen.log"; fail 'frozen clone'; }
+G doctor > "$R/lh-doctor.log" 2>&1; rc=$?
+[[ $rc -eq 0 ]] && ! grep -q 'FAIL .*lock\|profile assets changed\|sources changed' "$R/lh-doctor.log" \
+  && ok '23: doctor has no lock failure on the clone' || { cat "$R/lh-doctor.log"; fail 'clone doctor'; }
+# A clone gains its own machine-local files: they are git-ignored, never in the
+# lock, and must not make it stale.
+printf 'machine-local\n' > "$CLONE/.gojo/skills/s1/local.tmp"
+mkdir -p "$CLONE/.gojo/profiles/lh/mcp/__pycache__"
+printf 'bytecode\n' > "$CLONE/.gojo/profiles/lh/mcp/__pycache__/mod.cpython-311.pyc"
+G sync --no-plugins --no-mcp --frozen > "$R/lh-ignored.log" 2>&1 \
+  && ok '23: machine-local git-ignored files in the clone do not invalidate the lock' || { cat "$R/lh-ignored.log"; fail 'ignored edit'; }
+printf 'edited\n' >> "$CLONE/.gojo/skills/s1/SKILL.md"
+expect_fail '23: editing a tracked asset still makes the lock stale' 'domain lock is stale' G sync --no-plugins --no-mcp --frozen
+git -C "$CLONE" checkout -q -- .gojo/skills/s1/SKILL.md
+printf 'new\n' > "$CLONE/.gojo/skills/s1/new.md"
+expect_fail '23: an untracked non-ignored asset file makes the lock stale' 'domain lock is stale' G sync --no-plugins --no-mcp --frozen
+rm -f "$CLONE/.gojo/skills/s1/new.md"
+G sync --no-plugins --no-mcp --frozen > /dev/null 2>&1 \
+  && ok '23: the clone is frozen-valid again once the untracked file is gone' || fail 'frozen recovery'
+unset GOJO_WORKSPACE
+
+# ── 24: init --branch from a bare origin + inventory-only gitlinks ─────────
+CHILD=$R/wsrepo-child
+git init -qb main "$CHILD"; printf 'child\n' > "$CHILD/f"; commit "$CHILD" init
+# source workspace: default branch master, real branch team, one gitlink
+SRC=$R/wsrepo-src; git init -qb master "$SRC"; mkdir -p "$SRC/docs"
+cp "$SOURCE/domain.example.json" "$SRC/domain.json"
+jset "$SRC/domain.json" "d['profile']='base'; d['repositories']={'root':'repos','wiki':[],'items':[{'path':'repos/child','repo':'$CHILD'}],'submodules':False}; d['skills']=[]"
+git -C "$SRC" -c protocol.file.allow=always submodule add -q "$CHILD" repos/child >/dev/null 2>&1 || fail 'fixture submodule add'
+commit "$SRC" master-layout
+git -C "$SRC" branch team && git -C "$SRC" checkout -q master
+BARE=$R/wsrepo.git; git clone -q --bare "$SRC" "$BARE"
+[[ $(git -C "$BARE" symbolic-ref --short HEAD) == master ]] || fail 'fixture default branch'
+export GOJO_WORKSPACE=$R/init-inventory
+G init "$BARE" --branch team --no-plugins --no-mcp > "$R/init-inv.log" 2>&1 || { cat "$R/init-inv.log"; fail 'init --branch'; }
+INV=$R/init-inventory
+[[ $(git -C "$INV" symbolic-ref --short HEAD) == team ]] && ok '24: init --branch checks out the named branch, not the origin default' \
+  || fail "init branch $(git -C "$INV" symbolic-ref --short HEAD)"
+[[ -d "$INV/repos/child/.git" && ! -e "$INV/.git/modules/repos/child" ]] \
+  && ok '24: inventory-only init leaves no submodule worktree (independent clone)' || fail 'gitlink initialized'
+G sync --no-plugins --no-mcp --frozen > "$R/init-frozen.log" 2>&1 && ok '24: sync --frozen passes after init --branch' || { cat "$R/init-frozen.log"; fail 'frozen after init'; }
+unset GOJO_WORKSPACE
+# configure/setup clones with the same rule
+export GOJO_WORKSPACE=$R/setup-inventory
+AGENT_WORKSPACE_GIT_SSH=$BARE G configure -y --no-mcp --no-plugins > "$R/setup-inv.log" 2>&1 || { cat "$R/setup-inv.log"; fail 'configure inventory clone'; }
+# configure may not reconcile repositories yet; the point is that no gitlink
+# worktree was checked out by the clone itself.
+[[ ! -e "$R/setup-inventory/.git/modules/repos/child" ]] \
+  && { [[ ! -e "$R/setup-inventory/repos/child/.git" ]] || [[ -d "$R/setup-inventory/repos/child/.git" ]]; } \
+  && ok '24: configure clone leaves no submodule worktree for an inventory-only domain' \
+  || { ls -la "$R/setup-inventory/repos/child" 2>&1; fail 'configure gitlink initialized'; }
+unset GOJO_WORKSPACE
+# submodule-mode domains still initialize their gitlinks after the clone
+SRC2=$R/wsrepo2-src; git init -qb master "$SRC2"; mkdir -p "$SRC2/docs"
+cp "$SOURCE/domain.example.json" "$SRC2/domain.json"
+jset "$SRC2/domain.json" "d['profile']='base'; d['repositories']={'root':'repos','wiki':[],'items':[]}; d['skills']=[]; d['teamName']='team2'"
+git -C "$SRC2" -c protocol.file.allow=always submodule add -q "$CHILD" repos/child >/dev/null 2>&1 || fail 'fixture submodule add 2'
+commit "$SRC2" master-layout
+git -C "$SRC2" branch team2 && git -C "$SRC2" checkout -q master
+BARE2=$R/wsrepo2.git; git clone -q --bare "$SRC2" "$BARE2"
+export GOJO_WORKSPACE=$R/init-submodule
+G settings set username tester > /dev/null 2>&1 || fail 'settings username'
+HOST_OS=$(node -p "process.platform==='darwin'?'mac':process.platform==='win32'?'windows':'linux'")
+GIT_ALLOW_PROTOCOL=file G init "$BARE2" --branch team2 --no-plugins --no-mcp > "$R/init-sub.log" 2>&1 || { cat "$R/init-sub.log"; fail 'init submodule mode'; }
+[[ -f "$R/init-submodule/repos/child/.git" ]] && ok '24: submodule-mode init still initializes gitlinks' || fail 'submodule not initialized'
+[[ $(git -C "$R/init-submodule" symbolic-ref --short HEAD) == "tester/$HOST_OS" ]] \
+  && ok '24: init --branch with a teamName still ends on the <user>/<os> branch' || fail "init ended on $(git -C "$R/init-submodule" symbolic-ref --short HEAD)"
+export GOJO_WORKSPACE=$R/init-badref
+expect_fail '24: init --branch rejects an unsafe ref name' "branch must not start with '-'|not a valid Git ref" G init "$BARE" --branch '--upload-pack=x' --no-plugins --no-mcp
+unset GOJO_WORKSPACE
+
 echo "PASS: $pass security tests"
