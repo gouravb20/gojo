@@ -144,15 +144,12 @@ Gojo does **not** pull, reset, or clean existing repository clones.
 | `domain.local.json` | One machine | Which non-secret local paths or feature overrides apply here? |
 
 In short: **the domain describes the workspace; the profile describes reusable
-behavior; the engine performs the work.** A workspace-root `gojo.json` legacy
-manifest is no longer read or written. Profile manifests live at paths such as
+behavior; the engine performs the work.** Profile manifests live at
 `profiles/<name>/gojo.json` or the workspace-local
-`.gojo/profiles/<name>/gojo.json`. An explicitly declared legacy/custom
-`.gojo/profile` path remains supported.
+`.gojo/profiles/<name>/gojo.json`.
 
-The separate `~/.gojo.json` credential store is historical and remains
-untouched. It should be renamed in a deliberate credential migration rather
-than confused with the profile manifest.
+`~/.gojo.json` is this machine's credential store and is separate from profile
+manifests.
 
 ### Theme terminology
 
@@ -186,9 +183,8 @@ migration has been performed beyond the `gojo.json` profile manifest.
   .claude/                 generated local runtime state; always ignored
 ```
 
-`context.source` remains the manifest setting for the agent documentation
-folder; new domains default it to `docs`. Existing domains with an explicit
-path remain compatible.
+`context.source` is the manifest setting for the agent documentation folder;
+new domains default it to `docs`.
 
 `docs/`, `wiki/`, and `repos/` are consumption conventions, not access
 boundaries. Anything committed is visible to people and agents with repository
@@ -409,7 +405,8 @@ Profiles resolve in this order for a given name:
    copy wins over a bundled or home one of the same name. `gojo profile create
    <name> --in-domain` creates one there (copied from `--from`, default `base`)
    and selects it. The explicit form
-   `{"profile":{"name":"...","source":"workspace","path":"<dir>"}}` still works;
+   `{"profile":{"name":"...","source":"workspace","path":"<dir>"}}` selects
+   `<dir>` explicitly;
 2. bundled: `profiles/<name>/gojo.json`;
 3. home: `~/.gojo/profiles/<name>/gojo.json`.
 
@@ -489,14 +486,13 @@ Three things are kept apart:
 |---|---|---|
 | **available** | the environment package: `<environment>/mcp-catalog.json` + `<environment>/bundles/*.mcpb` (gojo's bundled `profiles/<name>`, or the environment's Git repository) | every route, its policy, hooks and the pinned MCP Bundles |
 | **needed** | the workspace: `domain.json` → `mcp.servers`, optionally narrowed per machine by `domain.local.json` | the route names this workspace needs to work, nothing else |
-| **configured** | this machine: `~/.gojo.json` (0600), `.mcp.json`, the legacy gateway `.env` | credentials and client entries |
+| **configured** | this machine: `~/.gojo.json` (0600), `.mcp.json` | credentials and client entries |
 
 The engine (`mcp/engine.py`, stdlib Python) ships with gojo and owns no
 routes. Runtime state (pidfile, log, unpacked bundles) lives in gojo's
 state dir (`~/.local/share/gojo/mcp/`), never in the workspace, so
-`gojo mcp down` works even after the workspace is gone. A legacy gateway
-`.env` there is deleted on upgrade; current route credentials travel only in
-the launch environment (`--no-env-file`). No resolved route or upstream
+`gojo mcp down` works even after the workspace is gone. Route credentials
+travel only in the launch environment (`--no-env-file`). No resolved route or upstream
 credential is ever written into the environment, the workspace or a client
 config. (The exception is the optional gateway Bearer token: user-level
 Cursor/Desktop client entries carry it when client auth is enabled.)
