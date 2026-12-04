@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "teamName": "example",
+  "profile": "base",
+  "repositories": {
+    "root": "repos",
+    "submodules": false,
+    "items": [
+      { "path": "repos/github/fetch", "repo": "https://github.com/modelcontextprotocol/servers.git", "ref": "main" }
+    ],
+    "wiki": []
+  },
+  "context": { "source": "docs" },
+  "skills": [],
+  "mcp": { "enabled": false, "servers": [] }
+}

@@ -1,4 +1,14 @@
-# gojo — declarative agent-workspace CLI
+# gojo — the multi-repo workspace for coding agents
+
+**Pin every repo, give each agent its own safe worktree, and reproduce the
+whole setup with one command.**
+
+Onboarding an agent (Claude Code, Cursor, Claude Desktop) onto a team's repos
+usually means passing around `.mcp.json` snippets, pasting tokens into JSON
+files, and ending up with a slightly different machine every time. Gojo makes
+the workspace declarative instead: describe your repositories, docs, skills,
+hooks and MCP servers once in `domain.json`, commit it with a lock file, and
+everyone converges to the same setup.
 
 Gojo reconciles a complete agent workspace from reviewed files rather than
 one person's global agent configuration. It manages repositories, submodules,
@@ -11,6 +21,10 @@ For installation, daily operation, workspaces, MCP bundles, and recovery, see th
 **This distribution is CLI-only.** It does not include Dockerfiles, container
 images, Orca/herdr binaries, or other downloaded tool artifacts. MCP servers
 run as host processes. Docker is not required.
+
+Try it in a minute: `gojo new demo && cd demo && gojo doctor`. See
+[`domains/example`](domains/example) for a small, harmless example domain you
+can copy.
 
 ## Install
 
