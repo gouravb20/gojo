@@ -9,6 +9,17 @@ and reproducibility locks.
 images, Orca/herdr binaries, or other downloaded tool artifacts. MCP servers
 run as host processes. Docker is not required.
 
+## Install
+
+Homebrew (macOS or Linux):
+
+    brew install gouravb20/tap/gojo
+
+or clone the repo and run it in place (Node 18+; Python 3 for the gateway):
+
+    git clone https://github.com/gouravb20/gojo
+    node gojo/gojo.mjs --help
+
 ## Requirements and launch
 
 - Node.js 18+

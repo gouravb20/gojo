@@ -8,6 +8,7 @@
 domain.local.json
 
 # Gateway runtime state (only sources/examples are packaged)
+mcp/bundles/
 profiles/*/mcp/.env
 profiles/*/mcp/logs/
 profiles/*/mcp/mcp-servers

@@ -16,6 +16,7 @@ import readline from 'node:readline/promises';
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
 
+const VERSION = '0.1.0';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ENV_FILE = path.join(HERE, '.env');
 const EXAMPLE_FILE = path.join(HERE, '.env.example');
@@ -2819,7 +2820,7 @@ function cmdLogs(opts) {
 function help() {
   process.stdout.write(`gojo — declarative agent-workspace reconciler
 
-Usage: gojo <command> [options]
+Usage: gojo <command> [options]   (gojo --version prints the version)
 
 Domain workspace:
   init <workspace-repo> [--scaffold]
@@ -2908,6 +2909,7 @@ async function main(argv) {
     else if (a === '--name') opts.name = rest[++i] || '';
     else if (a === '--set') (opts.set ||= []).push(rest[++i] || '');
     else if (a === '-h' || a === '--help') { help(); return; }
+    else if (a === '-v' || a === '--version') { console.log(`gojo ${VERSION}`); return; }
     else if (a.startsWith('-')) fail(`unknown option: ${a} (see gojo --help)`);
     else opts.positionals.push(a); // e.g. `gojo orca start`
   }
