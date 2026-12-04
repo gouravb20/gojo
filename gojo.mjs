@@ -337,6 +337,15 @@ async function cmdNew(opts) {
   if (!opts.user && !opts.yes && process.stdin.isTTY) {
     opts.user = await askText(`Username (user branch <user>/${platformName()})`, settingsUsername() || currentUsername());
   }
+  if (opts.wiki === undefined && !opts.yes && process.stdin.isTTY) {
+    opts.wiki = await askText('Wiki repository URL (blank = wiki/ inside this workspace)', '');
+  }
+  if (opts.artifacts === undefined && !opts.yes && process.stdin.isTTY) {
+    opts.artifacts = await askText('Artifacts repository URL (blank = local only, not tracked)', '');
+  }
+  for (const [label, url] of [['wiki', opts.wiki], ['artifacts', opts.artifacts]]) {
+    if (url) assertGitSource(url, label);
+  }
   const name = opts.positionals[0] || DEFAULT_WORKSPACE_NAME;
   if (!/^[A-Za-z0-9._-]+$/.test(name) || name.startsWith('.')) fail('workspace name must be one simple path segment, e.g. gojo');
   const ws = posixPath(opts.path ? path.resolve(opts.path) : path.join(workspaceHome(), name));
@@ -378,6 +387,8 @@ async function cmdNew(opts) {
     workspaceIdentity({ ...scaffold, teamName: opts.team }); // validate before writing
     scaffold.teamName = opts.team;
   }
+  if (opts.wiki) scaffold.wiki = { ...(scaffold.wiki || {}), path: scaffold.wiki?.path || 'wiki', repo: opts.wiki };
+  if (opts.artifacts) scaffold.artifacts = { ...(scaffold.artifacts || {}), path: scaffold.artifacts?.path || 'artifacts', repo: opts.artifacts };
   writeJson(domainFile(ws), scaffold, false);
   fs.copyFileSync(path.join(HERE, 'domain.schema.json'), path.join(ws, 'domain.schema.json'));
   note(`created ${domainFile(ws)} with profile ${profile}`);
@@ -1279,7 +1290,7 @@ function validateDomainSemantics(ws, raw, local, domain) {
     if (problem) fail(`${label} ${problem}`);
   }
   const seen = new Set();
-  for (const item of [...(domain.repositories.wiki || []), ...(domain.repositories.items || [])]) {
+  for (const item of repositoryEntries(domain)) {
     const repo = normalizeRepo(item);
     const dest = safeDomainPath(ws, repo.path, `repository path ${repo.path}`);
     const problem = reservedDestinationProblem(ws, dest, worktreeRoot);
@@ -1289,6 +1300,19 @@ function validateDomainSemantics(ws, raw, local, domain) {
     if (repo.repo !== undefined) assertGitSource(repo.repo, `repository ${repo.path}`);
     if (repo.ref !== undefined) { const p = gitRefProblem(repo.ref); if (p) fail(`repository ${repo.path}: ref ${p}`); }
   }
+  // Artifacts are a submodule of the workspace itself: they may not share or
+  // nest with the wiki, a declared repository or the agent context folder.
+  const artifacts = domain.artifacts;
+  const artifactsDest = safeDomainPath(ws, artifacts.path, 'artifacts.path');
+  const artifactsProblem = reservedDestinationProblem(ws, artifactsDest, worktreeRoot);
+  if (artifactsProblem) fail(`artifacts.path ${artifactsProblem}`);
+  for (const other of [...seen, safeDomainPath(ws, domain.context.source, 'context.source')]) {
+    if (isWithin(other, artifactsDest) || isWithin(artifactsDest, other)) {
+      fail(`artifacts.path ${artifacts.path} overlaps the wiki, a declared repository or context.source`);
+    }
+  }
+  if (artifacts.repo !== undefined) assertGitSource(artifacts.repo, 'artifacts');
+  if (artifacts.ref !== undefined) { const p = gitRefProblem(artifacts.ref); if (p) fail(`artifacts: ref ${p}`); }
   const declaration = profileDeclaration(ws);
   if (declaration && !['auto', 'bundled', 'home', 'workspace'].includes(declaration.source)) {
     assertGitSource(declaration.source, `profile ${declaration.name}`);
@@ -1340,7 +1364,7 @@ function loadDomain(ws = workspaceDir(), required = true) {
   const local = readDomainLocal(ws);
   validateDomainLocal(local);
   const domain = deepMerge({
-    repositories: { root: 'repos', wiki: [], items: [], submodules: true },
+    repositories: { root: 'repos', items: [], submodules: true },
     context: { source: 'docs' },
     skills: [
       { source: 'local', path: '.gojo/skills', target: 'skills' },
@@ -1350,6 +1374,7 @@ function loadDomain(ws = workspaceDir(), required = true) {
     worktrees: { root: '.worktrees', layout: '{group}/{repo}/{task}' },
     runtime: { target: 'host' },
   }, deepMerge(raw, local));
+  normalizeWikiAndArtifacts(ws, domain);
   // Validate every path before any command can write through it.
   validateDomainSemantics(ws, raw, local, domain);
   for (const item of domain.skills || []) {
@@ -1363,11 +1388,34 @@ function loadDomain(ws = workspaceDir(), required = true) {
   }
   const worktreeRoot = safeDomainPath(ws, domain.worktrees.root, 'worktrees.root', true);
   if (worktreeRoot === path.resolve(ws)) fail('worktrees.root must not be the workspace root');
-  for (const item of [...(domain.repositories.wiki || []), ...(domain.repositories.items || [])]) {
+  for (const item of repositoryEntries(domain)) {
     safeDomainPath(ws, typeof item === 'string' ? item : item.path, 'repository path');
   }
   return domain;
 }
+
+/**
+ * The wiki is the workspace's human-first Markdown documentation: a folder
+ * tracked by the workspace repository, or its own repository (wiki.repo)
+ * cloned and locked like any declared repository. Artifacts (HTML and
+ * Markdown outputs) are a Git submodule of the workspace (artifacts.repo).
+ */
+function normalizeWikiAndArtifacts(ws, domain) {
+  const listed = domain.repositories.wiki || [];
+  if (listed.length > 1) fail(`${domainFile(ws)}: declare one wiki, as the top-level "wiki" object`);
+  if (listed.length && domain.wiki) fail(`${domainFile(ws)}: the wiki is declared twice; keep only the top-level "wiki" object`);
+  const wiki = domain.wiki || (listed.length ? normalizeRepo(listed[0]) : {});
+  domain.wiki = { ...wiki, path: wiki.path || 'wiki' };
+  delete domain.repositories.wiki;
+  domain.artifacts = { ...(domain.artifacts || {}), path: domain.artifacts?.path || 'artifacts' };
+}
+
+/** The wiki (when it is a repository declaration) followed by repositories.items. */
+function repositoryEntries(domain) {
+  return [...(domain.wiki ? [domain.wiki] : []), ...(domain.repositories?.items || [])];
+}
+
+const slashPath = (p) => `/${String(p).replace(/^\/+|\/+$/g, '')}/`;
 
 function ensureIgnoreRules(file, rules) {
   // A tracked symlink (e.g. .gitignore -> ~/.bashrc) must not be appended through.
@@ -1392,21 +1440,35 @@ function localWorktreePath(ws, domain) {
 
 function domainIgnoreRules(domain, ws = workspaceDir()) {
   if (!domain) return DOMAIN_IGNORES;
-  const extra = [...(domain.repositories?.wiki || []), ...(domain.repositories?.items || [])]
-    .map(normalizeRepo).filter((r) => r.repo).map((r) => `/${r.path.replace(/^\/+|\/+$/g, '')}/`);
+  const extra = repositoryEntries(domain)
+    .map(normalizeRepo).filter((r) => r.repo).map((r) => slashPath(r.path));
+  // Unconfigured artifacts stay machine-local; a configured artifacts
+  // submodule must stay visible to Git so its gitlink can be tracked.
+  if (domain.artifacts && !domain.artifacts.repo) extra.push(slashPath(domain.artifacts.path));
   const worktree = localWorktreePath(ws, domain);
   if (worktree) extra.push(`/${worktree.replace(/^\/+|\/+$/g, '')}/`);
   return [...new Set([...DOMAIN_IGNORES, ...extra])];
 }
 
+function removeIgnoreRules(file, rules) {
+  // Exact-line removal only, and never through a symlink.
+  try { if (fs.lstatSync(file).isSymbolicLink()) return; } catch { return; }
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  const kept = lines.filter((line) => !rules.includes(line.replace(/\r$/, '')));
+  if (kept.length !== lines.length) fs.writeFileSync(file, kept.join('\n'));
+}
+
 function ensureDomainIgnores(ws, domain = null) {
   const rules = domainIgnoreRules(domain, ws);
+  const stale = domain?.artifacts?.repo ? [slashPath(domain.artifacts.path)] : [];
   ensureIgnoreRules(path.join(ws, '.gitignore'), rules);
+  if (stale.length) removeIgnoreRules(path.join(ws, '.gitignore'), stale);
   const gitDir = path.join(ws, '.git');
   if (fs.existsSync(gitDir) && fs.statSync(gitDir).isDirectory()) {
     const info = path.join(gitDir, 'info');
     fs.mkdirSync(info, { recursive: true });
     ensureIgnoreRules(path.join(info, 'exclude'), rules);
+    if (stale.length) removeIgnoreRules(path.join(info, 'exclude'), stale);
   }
 }
 
@@ -1573,7 +1635,7 @@ function packageLocks(ws, domain, previous, resolutions) {
 }
 
 function declaredRepositories(domain) {
-  return [...(domain.repositories.wiki || []), ...(domain.repositories.items || [])]
+  return repositoryEntries(domain)
     .map(normalizeRepo).filter((repo) => repo.repo)
     .sort((a, b) => a.path.localeCompare(b.path));
 }
@@ -1727,6 +1789,92 @@ function reconcileRepository(ws, item, defaultSubmodules = true, locked = null) 
   }
   if (repo.repo && !fs.existsSync(path.join(dest, '.git'))) fail(`${dest} exists but is not a Git repository`);
   if ((repo.submodules ?? defaultSubmodules) && fs.existsSync(path.join(dest, '.git'))) syncSubmodules(dest, repo.path);
+}
+
+const artifactsUntrackedText = (rel) =>
+  `artifacts are not tracked by Git: ${rel}/ is local to this machine and may be lost; ` +
+  'declare artifacts.repo in domain.json (gojo artifacts set <git-url>) to share them';
+
+function gitText(cwd, args) {
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+  return r.status === 0 ? (r.stdout || '').trim() : null;
+}
+
+/** The branch an artifacts clone should be on: the declared ref, else origin's default. */
+function artifactsBranch(dest, declared) {
+  if (declared) return declared;
+  const head = gitText(dest, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
+  return head ? head.replace(/^origin\//, '') : null;
+}
+
+/**
+ * Artifacts are HTML and Markdown outputs shared through their own repository,
+ * mounted as a submodule of the workspace. They are cloned on a branch (never
+ * a detached lock commit) and stay out of domain.lock.json: they change too
+ * often to pin, and gojo publish records the current commit as the gitlink.
+ */
+function reconcileArtifacts(ws, domain) {
+  const artifacts = domain.artifacts;
+  const dest = safeDomainPath(ws, artifacts.path, 'artifacts.path');
+  if (!artifacts.repo) {
+    fs.mkdirSync(dest, { recursive: true });
+    warn(artifactsUntrackedText(artifacts.path));
+    return;
+  }
+  assertGitSource(artifacts.repo, 'artifacts');
+  if (repositoryDestinationMissing(dest)) {
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    say(`cloning artifacts ${artifacts.path}`);
+    const args = ['clone'];
+    if (artifacts.ref) args.push('--branch', artifacts.ref);
+    args.push('--', artifacts.repo, dest);
+    const r = spawnSync('git', args, { encoding: 'utf8' });
+    if (r.status !== 0) fail(`could not clone artifacts ${maskGitUrl(artifacts.repo)}: ${maskTextUrls((r.stderr || '').trim().slice(-500))}`);
+    return;
+  }
+  if (!fs.existsSync(path.join(dest, '.git'))) {
+    fail(`${dest} exists but is not a Git repository; move its files aside, run gojo sync to clone the artifacts repository, then copy them back`);
+  }
+  const origin = repositoryOriginProblem(ws, artifacts, dest);
+  if (origin && !origin.missing) warn(`${artifacts.path}: ${origin.text}; the remote was not changed`);
+  if (gitText(dest, ['symbolic-ref', '-q', '--short', 'HEAD'])) return;
+  // A recursive submodule update leaves the checkout detached at the gitlink;
+  // commits made there would be lost, so move a clean checkout onto its branch.
+  const branch = artifactsBranch(dest, artifacts.ref);
+  if (branch && !repositoryDirty(dest)) {
+    const sw = spawnSync('git', ['-C', dest, 'switch', branch], { encoding: 'utf8' });
+    if (sw.status === 0) { note(`${artifacts.path}: switched from a detached HEAD to ${branch}`); return; }
+  }
+  warn(`${artifacts.path} is on a detached HEAD; check out a branch before committing artifacts`);
+}
+
+/** Wiki files that are not Markdown (.order and dotfiles are allowed). */
+function wikiNonMarkdownFiles(ws, domain) {
+  const dir = safeDomainPath(ws, domain.wiki.path, 'wiki.path');
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return [];
+  let rels = null;
+  if (gitText(dir, ['rev-parse', '--show-toplevel']) !== null) {
+    const r = spawnSync('git', ['-C', dir, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'], { encoding: 'utf8' });
+    if (r.status === 0) rels = (r.stdout || '').split('\0').filter(Boolean);
+  }
+  if (!rels) {
+    rels = [];
+    const walk = (abs, rel) => {
+      for (const name of fs.readdirSync(abs)) {
+        if (name === '.git') continue;
+        const childAbs = path.join(abs, name);
+        const childRel = rel ? `${rel}/${name}` : name;
+        if (fs.lstatSync(childAbs).isDirectory()) walk(childAbs, childRel);
+        else rels.push(childRel);
+      }
+    };
+    walk(dir, '');
+  }
+  const allowed = (rel) => {
+    const base = rel.split('/').pop();
+    return /\.md$/i.test(base) || base === '.order' || base.startsWith('.');
+  };
+  return rels.filter((rel) => !allowed(rel)).sort();
 }
 
 function fileTreeHash(target) {
@@ -1883,7 +2031,7 @@ function worktreeSource(ws, domain, group, repo) {
 function herdrRepoDeclarations(ws, domain) {
   const root = safeDomainPath(ws, domain.repositories.root, 'repositories.root');
   const repos = new Map();
-  for (const item of [...(domain.repositories.items || []), ...(domain.repositories.wiki || [])]) {
+  for (const item of repositoryEntries(domain)) {
     const source = safeDomainPath(ws, normalizeRepo(item).path, 'repository path');
     const parts = path.relative(root, source).split(path.sep);
     if (parts.length !== 2 || !parts.every((p) => /^[A-Za-z0-9._-]+$/.test(p) && p !== '..' && p !== '.')) continue;
@@ -2052,8 +2200,15 @@ async function cmdPublish(opts) {
   const info = activeProfileInfo(ws);
   if (info.kind === 'workspace') assetPaths.add(path.relative(ws, activeProfileDir(ws)).split(path.sep).join('/'));
   else if (info.kind === 'home') warn('profile comes from this machine (home); consumers of the published workspace will not have it');
+  const declared = declaredRepositories(domain);
+  if (domain.artifacts.repo) {
+    // Artifacts are published at the clone's current commit, never a lock pin.
+    const dest = safeDomainPath(ws, domain.artifacts.path, 'artifacts.path');
+    const branch = domain.artifacts.ref || (fs.existsSync(path.join(dest, '.git')) ? gitText(dest, ['symbolic-ref', '-q', '--short', 'HEAD']) : null);
+    declared.push({ path: domain.artifacts.path, repo: domain.artifacts.repo, ...(branch ? { ref: branch } : {}), pin: 'head' });
+  }
   const plan = sp.planSuperproject({
-    ws, declared: declaredRepositories(domain), repositoriesRoot: domain.repositories.root, lock,
+    ws, declared, repositoriesRoot: domain.repositories.root, lock,
     assetPaths: [...assetPaths], submodulesMode: domain.repositories.submodules !== false,
     teamName: domain.teamName || null, branchTarget: opts.branch || null, origin: opts.origin || '',
     forceOrigin: Boolean(opts.forceOrigin), skipUncloned: Boolean(opts.skipUncloned),
@@ -2276,13 +2431,14 @@ async function syncDomain(opts = {}) {
   ensureDomainLayout(ws, domain);
   ensureDomainSchemas(ws);
   if (domain.repositories.submodules) syncSubmodules(ws);
-  for (const item of domain.repositories.wiki || []) {
+  for (const item of repositoryEntries(domain)) {
     const repo = normalizeRepo(item);
     reconcileRepository(ws, item, domain.repositories.submodules, updateLock ? null : previous?.repositories?.[repo.path]);
   }
-  for (const item of domain.repositories.items || []) {
-    const repo = normalizeRepo(item);
-    reconcileRepository(ws, item, domain.repositories.submodules, updateLock ? null : previous?.repositories?.[repo.path]);
+  reconcileArtifacts(ws, domain);
+  const nonMarkdown = wikiNonMarkdownFiles(ws, domain);
+  if (nonMarkdown.length) {
+    warn(`${domain.wiki.path}/ has ${nonMarkdown.length} non-Markdown file(s); the wiki is Markdown-only, put HTML in ${domain.artifacts.path}/ (gojo doctor lists them)`);
   }
   materializeDomainAssets(ws, domain);
   if (!opts.noPlugins) syncDomainApmPackages(domain);
@@ -2377,10 +2533,40 @@ async function initDomain(opts) {
   rememberWorkspace(ws, { activate: false });
 }
 
+function doctorWikiAndArtifacts(ws, domain, report, warnRow) {
+  const wiki = domain.wiki;
+  const wikiDir = safeDomainPath(ws, wiki.path, 'wiki.path');
+  report(fs.existsSync(wikiDir), `wiki: ${wiki.path} (${wiki.repo ? `own repository ${maskGitUrl(wiki.repo)}` : 'folder in this workspace'})`);
+  const nonMarkdown = wikiNonMarkdownFiles(ws, domain);
+  if (nonMarkdown.length) {
+    warnRow(`wiki is Markdown-only; ${nonMarkdown.length} other file(s) (put HTML in ${domain.artifacts.path}/):`);
+    for (const rel of nonMarkdown.slice(0, 10)) warnRow(`  ${wiki.path}/${rel}`);
+    if (nonMarkdown.length > 10) warnRow(`  ... and ${nonMarkdown.length - 10} more`);
+  }
+  const artifacts = domain.artifacts;
+  if (!artifacts.repo) { warnRow(artifactsUntrackedText(artifacts.path)); return; }
+  const dest = safeDomainPath(ws, artifacts.path, 'artifacts.path');
+  const cloned = fs.existsSync(path.join(dest, '.git'));
+  report(cloned, `artifacts: ${artifacts.path} (submodule ${maskGitUrl(artifacts.repo)})${cloned ? '' : ' is not cloned; run gojo sync'}`);
+  if (!cloned) return;
+  const origin = repositoryOriginProblem(ws, artifacts, dest);
+  if (origin?.missing) warnRow(`${artifacts.path}: ${origin.text}`);
+  else if (origin) report(false, `${artifacts.path}: ${origin.text}`);
+  if (!gitText(dest, ['symbolic-ref', '-q', '--short', 'HEAD'])) warnRow(`${artifacts.path} is on a detached HEAD; check out a branch before committing artifacts`);
+  if (repositoryDirty(dest)) warnRow(`${artifacts.path} has uncommitted artifacts; commit and push them to share them`);
+  const unpushed = Number(gitText(dest, ['rev-list', '--count', 'HEAD', '--not', '--remotes']) || 0);
+  if (unpushed) warnRow(`${artifacts.path} has ${unpushed} unpushed commit(s); push them so others can fetch them`);
+  if (gitText(ws, ['rev-parse', '--git-dir']) !== null) {
+    const staged = gitText(ws, ['ls-files', '--stage', '--', artifacts.path]) || '';
+    if (!staged.startsWith('160000 ')) warnRow(`${artifacts.path} is not recorded in the workspace repository yet; run gojo publish to record it`);
+  }
+}
+
 function doctorDomain(opts = {}) {
   const ws = opts.workspacePath || workspaceDir();
   let failures = 0;
   const report = (ok, text) => { note(`${ok ? 'ok  ' : 'FAIL'} ${text}`); if (!ok) failures++; };
+  const warnRow = (text) => note(`WARN ${text}`); // advisory, never fails the doctor
   say(`domain doctor: ${ws}`);
   const shim = claudeHomeShimProblems(ws);
   report(shim.length === 0, shim.length ? shim.join('; ') : 'no .claude-home shim (Claude config: ' + claudeConfigDir() + ')');
@@ -2395,6 +2581,7 @@ function doctorDomain(opts = {}) {
     ['docs', safeDomainPath(ws, domain.context.source, 'context.source')],
     ['worktrees', safeDomainPath(ws, domain.worktrees.root, 'worktrees.root', true)],
   ]) report(fs.existsSync(p), `${label} directory: ${p}`);
+  doctorWikiAndArtifacts(ws, domain, report, warnRow);
   if (domain.repositories.submodules && fs.existsSync(path.join(ws, '.gitmodules'))) {
     const r = spawnSync('git', ['-C', ws, 'submodule', 'status', '--recursive'], { encoding: 'utf8' });
     const bad = (r.stdout || '').split(/\r?\n/).filter((l) => /^[-U]/.test(l));
@@ -4119,16 +4306,73 @@ function cmdPlugins(opts) {
   return fail(`unknown plugins subcommand: ${sub} (status|sync)`);
 }
 
+/** gojo wiki|artifacts [show|set <url> [--ref R]|unset] */
+function cmdWikiOrArtifacts(kind, opts) {
+  const ws = opts.workspacePath || workspaceDir();
+  const [sub = 'show', url] = opts.positionals;
+  if (sub === 'show') {
+    const domain = loadDomain(ws);
+    const entry = domain[kind];
+    say(`${kind}: ${entry.path}/`);
+    if (entry.repo) {
+      note(`repository: ${maskGitUrl(entry.repo)}${entry.ref ? ` (ref ${entry.ref})` : ''}`);
+      note(kind === 'wiki' ? 'cloned and locked like a declared repository' : 'Git submodule of the workspace; gojo publish records its commit');
+    } else if (kind === 'wiki') {
+      note('folder tracked by the workspace repository (Markdown only)');
+    } else {
+      warn(artifactsUntrackedText(entry.path));
+    }
+    return;
+  }
+  if (sub === 'set') {
+    if (!url) fail(`usage: gojo ${kind} set <git-url> [--ref BRANCH]`);
+    assertGitSource(url, kind);
+    if (opts.ref) { const p = gitRefProblem(opts.ref); if (p) fail(`--ref ${p}`); }
+    updateDomain(ws, (doc) => {
+      const current = doc[kind] && typeof doc[kind] === 'object' ? doc[kind] : {};
+      const next = { ...current, path: current.path || kind, repo: url };
+      if (opts.ref) next.ref = opts.ref;
+      if (kind === 'wiki' && Array.isArray(doc.repositories?.wiki)) {
+        // Fold a single list-style declaration into the top-level object.
+        const listed = doc.repositories.wiki;
+        if (listed.length > 1) fail('domain.json declares more than one wiki; keep one');
+        if (listed.length && !current.path) next.path = normalizeRepo(listed[0]).path || 'wiki';
+        delete doc.repositories.wiki;
+      }
+      doc[kind] = next;
+      return doc;
+    });
+    say(`${kind} repository set to ${maskGitUrl(url)}`);
+    note('next: gojo sync --update-lock');
+    return;
+  }
+  if (sub === 'unset') {
+    updateDomain(ws, (doc) => {
+      if (!doc[kind]?.repo) return null;
+      const { repo, ref, ...rest } = doc[kind];
+      doc[kind] = { ...rest, path: rest.path || kind };
+      return doc;
+    });
+    say(`${kind} repository removed from domain.json; the local folder was left in place`);
+    if (kind === 'artifacts') warn(artifactsUntrackedText(loadDomain(ws).artifacts.path));
+    note('next: gojo sync --update-lock');
+    return;
+  }
+  fail(`unknown ${kind} subcommand: ${sub} (show|set|unset)`);
+}
+
 function help() {
   process.stdout.write(`gojo — declarative agent-workspace reconciler
 
 Usage: gojo <command> [options]   (gojo --version prints the version)
 
 Domain workspace:
-  new [name] [--team NAME] [--user NAME] [--env-from DIR] [--profile NAME] [--path DIR] [--no-plugins] [--no-mcp]
+  new [name] [--team NAME] [--user NAME] [--wiki URL] [--artifacts URL]
+      [--env-from DIR] [--profile NAME] [--path DIR] [--no-plugins] [--no-mcp]
                      create ~/gojo/<name> (default ~/gojo/gojo), copy an
                      environment in, install gojo's skills, record it as the
-                     default workspace and run the first sync
+                     default workspace and run the first sync; asks for the
+                     wiki and artifacts repositories when interactive
   init <workspace-repo> [--branch NAME] [--scaffold] [--team NAME]
                      clone the domain and run the first sync
   workspaces [list]    list registered workspaces, teams, and the active one
@@ -4150,6 +4394,12 @@ Domain workspace:
                      prepare this machine/workspace: select + verify the profile,
                      run declared environment checks and sync mandatory plugins
                      (alias: setup; no optional tool prompts)
+  wiki [show|set <url> [--ref BRANCH]|unset]
+                     the Markdown-only, human-first wiki: a workspace folder or
+                     its own repository (cloned and locked)
+  artifacts [show|set <url> [--ref BRANCH]|unset]
+                     HTML and Markdown artifacts shared through a Git submodule;
+                     without a repository they are local only and may be lost
   doctor               validate domain state and local ignore invariants
   publish [--origin URL] [--branch NAME] [--apply] [--push]
                      publish the workspace as a Git superproject: declared repos
@@ -4275,6 +4525,9 @@ async function main(argv) {
     else if (a === '--in-domain') opts.inDomain = true;
     else if (a === '--env-from') opts.envFrom = rest[++i] || '';
     else if (a === '--team') opts.team = rest[++i] || '';
+    else if (a === '--wiki') opts.wiki = rest[++i] || '';
+    else if (a === '--artifacts') opts.artifacts = rest[++i] || '';
+    else if (a === '--ref') opts.ref = rest[++i] || '';
     else if (a === '--user') opts.user = rest[++i] || '';
     else if (a === '--common') opts.common = true;
     else if (a === '--profile') opts.profile = rest[++i] || '';
@@ -4316,6 +4569,8 @@ async function main(argv) {
     case 'new': return cmdNew(opts);
     case 'identity': return cmdIdentity(opts);
     case 'branch': return cmdBranch(opts);
+    case 'wiki': return cmdWikiOrArtifacts('wiki', opts);
+    case 'artifacts': return cmdWikiOrArtifacts('artifacts', opts);
     case 'skills': return cmdSkills(opts);
     case undefined: help(); return;
     default: fail(`unknown command: ${cmd} (see gojo --help)`);

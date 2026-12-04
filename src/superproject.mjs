@@ -370,7 +370,11 @@ export function planSuperproject(opts = {}) {
     const dest = path.join(root, rel);
     const cloned = isGitRepo(dest);
     entry.cloned = cloned;
-    const locked = lockEntries[rel]?.commit || null;
+    // pin 'head' (the artifacts submodule) publishes the clone's current
+    // commit: it is never locked, so there is no lock entry to agree with.
+    const pinHead = repo.pin === 'head';
+    if (pinHead) entry.pin = 'head';
+    const locked = pinHead ? null : lockEntries[rel]?.commit || null;
     if (isGitRepo(root) && trackedNonGitlink(root, rel)) {
       blocking.push(`${rel}: tracked as normal files, not a gitlink; untrack it before publishing`);
     }
@@ -401,7 +405,13 @@ export function planSuperproject(opts = {}) {
       entry.commit = locked;
       entry.source = 'lock';
     }
-    if (!locked) {
+    if (pinHead) {
+      if (!cloned) {
+        entry.source = 'skip';
+        skippedRepositories.push(rel);
+        notes.push(`${rel}: not cloned here; any existing gitlink is kept`);
+      }
+    } else if (!locked) {
       if (resolveRemote) {
         try {
           entry.commit = resolveRemoteCommit(repo.repo, repo.ref);

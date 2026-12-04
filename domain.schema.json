@@ -70,6 +70,12 @@
       },
       "additionalProperties": false
     },
+    "wiki": {
+      "$ref": "#/$defs/wiki"
+    },
+    "artifacts": {
+      "$ref": "#/$defs/artifacts"
+    },
     "context": {
       "type": "object",
       "properties": {
@@ -248,6 +254,41 @@
       "required": [
         "path"
       ],
+      "additionalProperties": false
+    },
+    "wiki": {
+      "type": "object",
+      "description": "Human-first, Markdown-only documentation. Without repo it is a folder tracked by the workspace repository; with repo it is cloned and locked like a declared repository.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "submodules": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "artifacts": {
+      "type": "object",
+      "description": "HTML and Markdown artifacts shared through their own repository, mounted as a Git submodule of the workspace. Without repo they stay local to the machine and are not tracked.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        }
+      },
       "additionalProperties": false
     }
   }

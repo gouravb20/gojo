@@ -45,7 +45,7 @@ V=$(node -p "JSON.parse(require('fs').readFileSync('$SOURCE/package.json','utf8'
 G --version | grep -qx "gojo $V" && ok "CLI version matches package.json ($V)" || fail "version mismatch: $(G --version) vs package.json $V"
 cd "$HOME"
 if command -v expect >/dev/null 2>&1; then
-expect -c "set timeout 60; log_file -noappend $R/prompt.log; spawn node $B/gojo.mjs new promptws --no-plugins; expect \"Team name\"; send \"prompt-team\r\"; expect \"Username\"; send \"prompt-user\r\"; expect eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1
+expect -c "set timeout 60; log_file -noappend $R/prompt.log; spawn node $B/gojo.mjs new promptws --no-plugins; expect \"Team name\"; send \"prompt-team\r\"; expect \"Username\"; send \"prompt-user\r\"; expect \"Wiki repository URL\"; send \"\r\"; expect \"Artifacts repository URL\"; send \"\r\"; expect eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1
 grep -q '"teamName": "prompt-team"' "$HOME/gojo/promptws/domain.json" && ok 'interactive setup asks for team before creating the workspace' || { cat "$R/prompt.log"; fail 'interactive team prompt'; }
 grep -q '"username": "prompt-user"' "$HOME/.gojo/settings.json" && ok 'interactive setup asks for the username and stores it machine-locally' || { cat "$R/prompt.log" "$HOME/.gojo/settings.json"; fail 'interactive username prompt'; }
 grep -q 'prompt-user' "$HOME/gojo/promptws/domain.json" && fail 'username leaked into shared domain.json' || ok 'username is not written into domain.json'
