@@ -1720,7 +1720,7 @@ class EngineSubprocessTests(unittest.TestCase):
                 "--host", "127.0.0.1", "--port", str(port), "--log-dir", str(self.logs),
                 "--token-file", str(self.token), "--bundle-cache", str(self.root / "bundles"),
             ], stdout=self.output, stderr=self.output, env=env)
-            deadline = time.time() + 10
+            deadline = time.time() + 30
             while time.time() < deadline:
                 if self.process.poll() is not None:
                     break
@@ -1730,12 +1730,18 @@ class EngineSubprocessTests(unittest.TestCase):
                 except OSError:
                     pass
                 time.sleep(0.05)
-            else:
-                self.fail("engine did not bind its ephemeral loopback port")
-            # Exited early (usually: another process took the port between probe and bind): try a new port.
+            # Slow or early-exited starts (cold imports, or another process took the
+            # port between probe and bind) get a fresh port rather than failing the suite.
+            if self.process.poll() is None:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait(timeout=3)
             self.output.close()
             self.process = None
-        self.fail(f"engine exited early on {attempts} attempts: {(self.root / 'process-output.log').read_text()}")
+        self.fail(f"engine did not bind on {attempts} attempts: {(self.root / 'process-output.log').read_text()}")
 
     def test_authenticated_shutdown_token_and_process_files(self):
         port = self.start()
