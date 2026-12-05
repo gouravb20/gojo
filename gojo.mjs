@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import readline from 'node:readline/promises';
 import { UserError, describeFatal } from './src/errors.mjs';
 import { gitmodulesNamesForPaths, undeclaredGitlinks } from './src/superproject.mjs';
-import { copyLocalInto, countLocalFiles, hasGitEntry, isAdoptableFolder, preflightLocalFolder, removeQuietly, siblingPath, swapIn } from './src/adopt.mjs';
+import { adoptionLeftovers, copyLocalInto, countLocalFiles, isAdoptableFolder, isSymlinkedFolder, preflightLocalFolder, removeQuietly, siblingPath, swapIn } from './src/adopt.mjs';
 import { sshHostsOf, probeSshHost, sshProblemText } from './src/ssh.mjs';
 import { workspaceIdentity, currentUsername, normalizeUsername, platformName } from './src/identity.mjs';
 import { inspectBranches, selectWorkspaceBranch } from './src/branches.mjs';
@@ -1853,7 +1853,7 @@ function repositoryLock(ws, repo) {
   return { commit: repositoryHead(dest), requestedRef: repo.ref || null };
 }
 
-function assertLockableRepositories(ws, domain, allowMissing = true, adopted = new Set()) {
+function assertLockableRepositories(ws, domain, allowMissing = true, { adopted = new Set() } = {}) {
   for (const repo of declaredRepositories(domain)) {
     const dest = safeDomainPath(ws, repo.path, 'repository path');
     if (repositoryDestinationMissing(dest)) {
@@ -2203,6 +2203,9 @@ function adoptableFolder(ws, domain, key) {
   const entry = domain[key];
   if (!entry?.repo) return null;
   const dest = safeDomainPath(ws, entry.path, `${key}.path`);
+  if (isSymlinkedFolder(dest)) {
+    fail(`cannot adopt ${entry.path}/: it is a symlink to a folder with files, and replacing the link would relocate your data. Point ${key}.path at the real folder, or remove the link`);
+  }
   return isAdoptableFolder(dest) ? { entry, dest } : null;
 }
 
@@ -2212,7 +2215,21 @@ function trackedInWorkspace(ws, domain, rel) {
   return Boolean(gitText(ws, ['ls-files', '--', rel.replace(/^\/+|\/+$/g, '')]));
 }
 
-function adoptLocalFolders(ws, domain) {
+/** Keep an adoption sibling out of `git status` with an exact line in the local-only .git/info/exclude. */
+function excludeLocally(ws, absolute, add = true) {
+  try {
+    const gitDir = path.join(ws, '.git');
+    if (!fs.lstatSync(gitDir).isDirectory()) return;
+    const rel = path.relative(path.resolve(ws), path.resolve(absolute)).split(path.sep).join('/');
+    if (!rel || rel.startsWith('..')) return;
+    const file = path.join(gitDir, 'info', 'exclude');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (add) ensureIgnoreRules(file, [`/${rel}/`]);
+    else removeIgnoreRules(file, [`/${rel}/`]);
+  } catch { /* no workspace repository, or an unwritable exclude file */ }
+}
+
+function adoptLocalFolders(ws, domain, locks = null) {
   const found = ['wiki', ...SHARED_FOLDERS].map((key) => ({ key, ...adoptableFolder(ws, domain, key) })).filter((item) => item.entry);
   // Check every folder before the first write: a refusal leaves everything untouched.
   for (const { key, entry, dest } of found) {
@@ -2222,48 +2239,73 @@ function adoptLocalFolders(ws, domain) {
       fail(`cannot adopt ${entry.path}/: it has uncommitted changes in the workspace repository. Commit or stash them first, then run gojo sync`);
     }
   }
-  for (const item of found) adoptFolder(ws, domain, item);
+  for (const item of found) adoptFolder(ws, domain, item, locks);
   return new Set(found.map((item) => item.entry.path));
 }
 
-function adoptFolder(ws, domain, { key, entry, dest }) {
+function adoptFolder(ws, domain, { key, entry, dest }, locks) {
   const rel = entry.path;
   const tracked = trackedInWorkspace(ws, domain, rel);
   const tmp = siblingPath(dest, 'adopt');
-  say(`adopting ${rel}/ into a clone of ${maskGitUrl(entry.repo)}`);
+  // The wiki is locked: when a lock entry exists the clone must be at that commit, like any locked repository.
+  const lockedCommit = key === 'wiki' ? locks?.[rel]?.commit : null;
+  if (lockedCommit) assertCommit(lockedCommit, `domain.lock.json repositories.${rel}`);
+  say(`adopting ${rel}/ into a clone of ${maskGitUrl(entry.repo)}${lockedCommit ? ` at ${lockedCommit.slice(0, 12)}` : ''}`);
+  excludeLocally(ws, tmp);
   const args = ['clone'];
+  if (lockedCommit) args.push('--no-checkout');
   if (entry.ref) args.push('--branch', entry.ref);
   args.push('--', entry.repo, tmp);
+  const abandon = () => { removeQuietly(tmp); excludeLocally(ws, tmp, false); };
   const clone = spawnSync('git', args, { encoding: 'utf8' });
   if (clone.status !== 0) {
-    removeQuietly(tmp);
+    abandon();
     fail(`could not adopt ${rel}/: cannot clone ${maskGitUrl(entry.repo)} (${gitFailureReason(clone.stderr, 'git clone failed')}). ${adoptionRecovery(rel, key)}`);
   }
+  if (lockedCommit) {
+    const checkout = spawnSync('git', ['-C', tmp, 'checkout', '--detach', lockedCommit], { encoding: 'utf8' });
+    if (checkout.status !== 0) {
+      abandon();
+      fail(`could not adopt ${rel}/: locked commit ${lockedCommit} is unavailable (${gitFailureReason(checkout.stderr)}). ${adoptionRecovery(rel, key)}`);
+    }
+  }
   if (gitText(tmp, ['rev-parse', '--verify', 'HEAD']) === null) {
-    removeQuietly(tmp);
+    abandon();
     fail(`could not adopt ${rel}/: ${maskGitUrl(entry.repo)} has no commits; push an initial commit first. ${adoptionRecovery(rel, key)}`);
   }
   let copied;
+  let ignored = [];
   let swapped;
   try {
     // Tasks live on the user's branch, so the adopted files land there.
     if (key === 'tasks') switchTasksUserBranch(tmp, domain);
     copied = copyLocalInto(dest, tmp);
+    const adoptedFiles = copied.mapping.filter((m) => m.kind === 'file' || m.kind === 'symlink')
+      .map((m) => path.relative(tmp, m.to).split(path.sep).join('/'));
+    if (adoptedFiles.length) {
+      const check = spawnSync('git', ['-C', tmp, 'check-ignore', '-z', '--stdin'], { encoding: 'utf8', input: `${adoptedFiles.join('\0')}\0` });
+      if (check.status === 0) ignored = (check.stdout || '').split('\0').filter(Boolean);
+    }
     swapped = swapIn(dest, tmp);
   } catch (e) {
-    removeQuietly(tmp);
+    abandon();
     throw e;
   }
-  if (swapped.leftover) warn(`${rel}/ was adopted, but the verified original could not be removed: ${swapped.leftover} (safe to delete)`);
+  excludeLocally(ws, tmp, false);
+  excludeLocally(ws, swapped.prev);
   if (tracked) {
     const rm = spawnSync('git', ['-C', ws, 'rm', '-r', '--cached', '-q', '--', rel.replace(/^\/+|\/+$/g, '')], { encoding: 'utf8' });
     if (rm.status !== 0) warn(`${rel}: could not drop the tracked files from the workspace index: ${(rm.stderr || '').trim().slice(-200)}`);
   }
   say(`adopted ${rel}/: ${copied.copied - copied.kept} file(s) moved into the clone as uncommitted changes, ${copied.collisions.length} kept as .local`);
   for (const c of copied.collisions) note(`${rel}/${c.rel} -> ${rel}/${c.to} (the remote already has a different ${c.rel})`);
+  if (ignored.length) note(`${ignored.length} adopted file(s) are ignored by the repository's .gitignore and will not be committed (e.g. ${rel}/${ignored[0]})`);
+  note(`your original folder is kept at ${swapped.prev}; once you have checked the clone, remove it with: rm -rf '${swapped.prev}'`);
   note(key === 'tasks'
     ? 'next: gojo task save, then gojo task land'
-    : `next: commit and push from ${rel}/ (or from a worktree: gojo worktree create ${key} <task>)`);
+    : key === 'wiki'
+      ? `next: commit and push from ${rel}/ (or a worktree), then gojo sync --update-lock`
+      : `next: commit and push from ${rel}/ (or from a worktree: gojo worktree create ${key} <task>)`);
 }
 
 function reconcileSharedFolderCore(ws, domain, key) {
@@ -2945,16 +2987,20 @@ function detectRemoteBranch(url, candidates) {
   return candidates.find((c) => found.has(c)) || null;
 }
 
-/** Fail before domain.json changes when the repository a local folder would be adopted into is unusable. */
+/**
+ * Fail before domain.json changes when the repository a local folder would be adopted into
+ * is unusable. Returns the remote's branch names (so the wiki branch check needs no second call).
+ */
 function probeAdoptionRemote(url, ref, rel, kind) {
-  const r = spawnSync('git', ['ls-remote', '--exit-code', '--heads', '--', url, ...(ref ? [`refs/heads/${ref}`] : [])], {
+  const r = spawnSync('git', ['ls-remote', '--heads', '--', url], {
     encoding: 'utf8', timeout: 60000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
   });
-  if (r.status === 0) return;
-  let reason;
-  if (r.status === 2) reason = ref ? `it has no branch ${ref}` : 'it has no commits; push an initial commit first';
-  else reason = `cannot reach it (${gitFailureReason(r.stderr || r.error?.message, 'ls-remote failed')})`;
-  fail(`cannot set the ${kind} repository to ${maskGitUrl(url)}: ${reason}. ${rel}/ has local files that gojo would adopt into it. ${adoptionRecovery(rel, kind)}`);
+  const refuse = (reason) => fail(`cannot set the ${kind} repository to ${maskGitUrl(url)}: ${reason}. ${rel}/ has local files that gojo would adopt into it. ${adoptionRecovery(rel, kind)}`);
+  if (r.status !== 0) refuse(`cannot reach it (${gitFailureReason(r.stderr || r.error?.message, 'ls-remote failed')})`);
+  const heads = new Set((r.stdout || '').split(/\r?\n/).map((l) => /\trefs\/heads\/(.+)$/.exec(l)?.[1]).filter(Boolean));
+  if (!heads.size) refuse('it has no commits; push an initial commit first');
+  if (ref && !heads.has(ref)) refuse(`there is no branch ${ref} on it`);
+  return heads;
 }
 
 /** --ref, else the first branch of `candidates` on the remote, else ask (interactive) or fail. */
@@ -3234,10 +3280,10 @@ async function syncDomain(opts = {}) {
   }
   // Adopt local folders first: a refusal then leaves the workspace untouched, and
   // the later phases see an ordinary clone.
-  const adopted = opts.frozen ? new Set() : adoptLocalFolders(ws, domain);
+  const adopted = opts.frozen ? new Set() : adoptLocalFolders(ws, domain, updateLock ? null : previous?.repositories);
   if (updateLock) {
     validatePackagePins(ws, domain);
-    assertLockableRepositories(ws, domain, true, adopted);
+    assertLockableRepositories(ws, domain, true, { adopted });
   }
   if (opts.frozen) {
     const problems = lockedRepositoryProblems(ws, domain, previous, true);
@@ -3373,6 +3419,14 @@ function doctorWikiAndArtifacts(ws, domain, report, warnRow) {
     if (nonMarkdown.length > 10) warnRow(`  ... and ${nonMarkdown.length - 10} more`);
   }
   for (const key of SHARED_FOLDERS) doctorSharedFolder(ws, domain, key, report, warnRow);
+  for (const key of ['wiki', ...SHARED_FOLDERS]) {
+    const entry = domain[key];
+    for (const left of adoptionLeftovers(safeDomainPath(ws, entry.path, `${key}.path`))) {
+      warnRow(left.kind === 'prev'
+        ? `${entry.path}: your original folder was kept after adoption at ${left.path}; once the clone is checked, remove it with rm -rf '${left.path}'`
+        : `${entry.path}: unfinished adoption left ${left.path}; inspect it, then remove it with rm -rf '${left.path}'`);
+    }
+  }
 }
 
 /** User+workspace tasks must stay on user branches, never on the team branch. */
@@ -5203,9 +5257,13 @@ async function cmdWikiOrArtifacts(kind, opts) {
     const local = loadDomain(ws)[kind];
     const localDest = safeDomainPath(ws, local.path, `${kind}.path`);
     const adopting = isAdoptableFolder(localDest);
-    if (adopting) probeAdoptionRemote(url, opts.ref, local.path, kind);
+    const heads = adopting ? probeAdoptionRemote(url, opts.ref, local.path, kind) : null;
     // A wiki repository keeps its pages on a `wiki` branch; artifacts use the remote default.
-    const ref = kind === 'wiki' ? await resolveRemoteRef(url, opts.ref, ['wiki'], 'wiki') : opts.ref;
+    let ref = opts.ref;
+    if (kind === 'wiki') {
+      if (!opts.ref && heads?.has('wiki')) { note('wiki: using branch wiki'); ref = 'wiki'; }
+      else ref = await resolveRemoteRef(url, opts.ref, ['wiki'], 'wiki');
+    }
     updateDomain(ws, (doc) => {
       const current = doc[kind] && typeof doc[kind] === 'object' ? doc[kind] : {};
       const next = { ...current, path: current.path || kind, repo: url };
