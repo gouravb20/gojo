@@ -452,10 +452,18 @@ gojo repo list
 gojo repo remove <path-or-group/repo> [--force]
 ```
 
-`repo add` validates the URL, path and ref with the same rules sync applies,
-refuses paths that overlap existing repositories or gojo's reserved folders,
-and points at `gojo sync --update-lock`, which clones the repository and pins
-its commit. `repo remove` only drops the declaration; the clone stays on disk
+`repo add` needs only the URL. The directory comes from the URL: an Azure
+DevOps remote such as `git@ssh.dev.azure.com:v3/<org>/<project>/<repo>` (or the
+`https://dev.azure.com/<org>/<project>/_git/<repo>` form) lands in
+`repos/<project>/<repo>`, with the organization ignored; other hosts use
+`repos/<owner>/<repo>`; anything else falls back to `repos/<team>/<name>`.
+`--group` and `--path` override. The branch is `develop` if the remote has it,
+else `master`; only when neither exists does it ask (or fail without a
+terminal and ask for `--ref`). `--ref` skips the remote check entirely. It
+validates the URL, path and ref with the same rules sync applies, refuses
+paths that overlap existing repositories or gojo's reserved folders, and points
+at `gojo sync --update-lock`, which clones the repository and pins its commit.
+`gojo wiki set <url>` looks for a `wiki` branch the same way. `repo remove` only drops the declaration; the clone stays on disk
 and a dirty clone needs `--force`.
 
 ## Profiles

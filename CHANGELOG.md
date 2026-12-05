@@ -22,7 +22,10 @@
   `GOJO_AGENT*`, warns in read-only main clones, and consults herdr only when
   `GOJO_HERDR=1`; `GOJO_NO_WRAP=1` bypasses it.
 - `gojo repo add|list|remove`: declare or drop a repository in `domain.json`
-  with the same URL, path and ref validation sync applies.
+  with the same URL, path and ref validation sync applies. `add` derives
+  `repos/<project>/<repo>` from an Azure DevOps URL (organization ignored;
+  `owner/repo` on other hosts) and picks `develop`, else `master`, asking only
+  when neither exists. `gojo wiki set` looks for a `wiki` branch.
 - `gojo wiki` and `gojo artifacts` (`show`, `set <url> [--ref]`, `unset`);
   `gojo new` takes `--wiki URL` and `--artifacts URL` and asks for both
   interactively.

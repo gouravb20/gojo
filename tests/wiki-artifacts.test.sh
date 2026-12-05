@@ -147,12 +147,12 @@ G artifacts set "$ART" --ref trunk --workspace "$W" > "$R/c1.log" 2>&1 || { cat 
 [[ $(jget "$W/domain.json" artifacts.repo) == "$ART" && $(jget "$W/domain.json" artifacts.ref) == trunk ]] && grep -q 'gojo sync --update-lock' "$R/c1.log" && ok 'gojo artifacts set records repo and ref and points at sync' || fail 'artifacts set result'
 G artifacts unset --workspace "$W" > "$R/c2.log" 2>&1 || fail 'artifacts unset failed'
 [[ -z $(jget "$W/domain.json" artifacts.repo) ]] && grep -q 'not tracked by Git' "$R/c2.log" && ok 'gojo artifacts unset removes the repo and warns' || { cat "$R/c2.log"; fail 'artifacts unset result'; }
-G wiki set "$WIKI" --workspace "$W" > "$R/c3.log" 2>&1 || fail 'wiki set failed'
+G wiki set "$WIKI" --ref main --workspace "$W" > "$R/c3.log" 2>&1 || fail 'wiki set failed'
 [[ $(jget "$W/domain.json" wiki.repo) == "$WIKI" ]] && ok 'gojo wiki set records the repository' || fail 'wiki set result'
 G wiki unset --workspace "$W" > /dev/null 2>&1; [[ -z $(jget "$W/domain.json" wiki.repo) ]] && ok 'gojo wiki unset removes the repository' || fail 'wiki unset'
 G wiki set "file:///x --upload-pack=evil" --workspace "$W" > /dev/null 2>&1 && fail 'unsafe URL accepted' || ok 'gojo wiki set rejects unsafe URLs'
 W2=$(ws legacyset "\"repositories\":{\"wiki\":[{\"path\":\"old-wiki\"}]}")
-G wiki set "$WIKI" --workspace "$W2" > /dev/null 2>&1
+G wiki set "$WIKI" --ref main --workspace "$W2" > /dev/null 2>&1
 [[ $(jget "$W2/domain.json" wiki.path) == old-wiki && -z $(jget "$W2/domain.json" repositories.wiki) ]] && ok 'wiki set folds a list-style wiki into the top-level object' || { cat "$W2/domain.json"; fail 'wiki set legacy fold'; }
 
 # 12. gojo new --wiki/--artifacts

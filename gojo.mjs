@@ -2409,9 +2409,75 @@ claude() {
 `);
 }
 
+/**
+ * Where a Git remote says a repository lives: { group, repo } from the URL
+ * alone. Azure DevOps URLs carry organization/project/repo; the organization
+ * (the "profile name" prefix) is ignored and the project becomes the group
+ * directory. Other hosts use owner/repo. Local paths and unrecognized shapes
+ * return null so the caller can fall back.
+ */
+function remoteLocation(url) {
+  let s = String(url || '').trim().replace(/\/+$/, '').replace(/\.git$/i, '');
+  let host = '';
+  let segments = null;
+  const scp = /^[A-Za-z0-9._-]+@([A-Za-z0-9.-]+):(?!\/\/)(.+)$/.exec(s);
+  const scheme = /^(?:ssh|https?|git):\/\/(?:[^@/]*@)?([^/:]+)(?::\d+)?\/(.+)$/i.exec(s);
+  if (scp) { host = scp[1]; segments = scp[2]; }
+  else if (scheme) { host = scheme[1]; segments = scheme[2]; }
+  else return null;
+  host = host.toLowerCase();
+  let parts;
+  try { parts = segments.split('/').filter(Boolean).map((p) => decodeURIComponent(p)); } catch { return null; }
+  let group; let repo;
+  const ado = host === 'ssh.dev.azure.com' || host === 'vs-ssh.visualstudio.com' || host === 'dev.azure.com' || host.endsWith('.visualstudio.com');
+  if (host === 'ssh.dev.azure.com' || host === 'vs-ssh.visualstudio.com') {
+    // v3/<organization>/<project>/<repo>
+    if (parts[0] === 'v3' && parts.length === 4) [, , group, repo] = parts;
+  } else if (ado) {
+    // <organization>/<project>/_git/<repo>, or <project>/_git/<repo> on <org>.visualstudio.com
+    const git = parts.indexOf('_git');
+    if (git >= 1 && git === parts.length - 2) { repo = parts[git + 1]; group = parts[git - 1]; }
+  } else if (parts.length === 2) {
+    [group, repo] = parts;
+  }
+  const safe = (v) => typeof v === 'string' && AGENT_NAME_RE.test(v) && v !== '.' && v !== '..';
+  if (safe(group) && safe(repo)) return { group, repo };
+  // A recognized Azure DevOps URL that does not yield safe directory names must
+  // not silently land in the team directory.
+  return ado ? { invalid: true } : null;
+}
+
+/** First of `candidates` that exists as a branch on the remote; null when none. */
+function detectRemoteBranch(url, candidates) {
+  const refs = candidates.map((c) => `refs/heads/${c}`);
+  const r = spawnSync('git', ['ls-remote', '--heads', '--', url, ...refs], {
+    encoding: 'utf8', timeout: 60000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+  });
+  if (r.status !== 0) {
+    fail(`could not reach ${maskGitUrl(url)} to look for ${candidates.join(' or ')}: ${maskTextUrls((r.stderr || r.error?.message || '').trim().slice(-300))}\n  pass --ref BRANCH to skip the check`);
+  }
+  const found = new Set((r.stdout || '').split(/\r?\n/).map((l) => /\trefs\/heads\/(.+)$/.exec(l)?.[1]).filter(Boolean));
+  return candidates.find((c) => found.has(c)) || null;
+}
+
+/** --ref, else the first branch of `candidates` on the remote, else ask (interactive) or fail. */
+async function resolveRemoteRef(url, explicit, candidates, label) {
+  if (explicit) return explicit;
+  const found = detectRemoteBranch(url, candidates);
+  if (found) { note(`${label}: using branch ${found}`); return found; }
+  const wanted = candidates.join(' or ');
+  if (process.stdin.isTTY) {
+    const answer = await askText(`${label}: no ${wanted} branch on ${maskGitUrl(url)}. Branch to use`);
+    const problem = gitRefProblem(answer);
+    if (problem) fail(`branch ${problem}`);
+    return answer;
+  }
+  return fail(`${label}: ${maskGitUrl(url)} has no ${wanted} branch; pass --ref BRANCH`);
+}
+
 // Add or remove a declared repository without hand-editing domain.json. The
 // command only rewrites the manifest; `gojo sync` clones and locks it.
-function cmdRepo(opts) {
+async function cmdRepo(opts) {
   const ws = opts.workspacePath || workspaceDir();
   const sub = opts.positionals[0] || 'list';
   const domain = loadDomain(ws);
@@ -2436,10 +2502,15 @@ function cmdRepo(opts) {
     assertGitSource(target, 'repository');
     let pathRel = opts.path ? String(opts.path).replace(/^\/+|\/+$/g, '') : '';
     if (!pathRel) {
+      // <root>/<group>/<repo> straight from the URL: for Azure DevOps the group
+      // is the project and the organization prefix is ignored. --group wins;
+      // unrecognized URLs fall back to the team name.
+      const located = remoteLocation(target);
+      if (located?.invalid) fail(`${maskGitUrl(target)}: cannot derive a directory from this Azure DevOps URL (project or repository name is not a plain name); pass --path ${rootRel}/<group>/<repo>`);
       const m = /[:/]([^/:]+?)(?:\.git)?\/?$/.exec(target);
-      const name = m ? m[1] : '';
-      if (!name) fail(`${target}: cannot derive a repository name; pass --path ${rootRel}/<group>/<repo>`);
-      const groupDir = opts.group || (domain.teamName ? String(domain.teamName) : '');
+      const name = located?.repo || (m ? m[1] : '');
+      if (!name || !AGENT_NAME_RE.test(name)) fail(`${target}: cannot derive a repository name; pass --path ${rootRel}/<group>/<repo>`);
+      const groupDir = opts.group || located?.group || (domain.teamName ? String(domain.teamName) : '');
       pathRel = groupDir ? `${rootRel}/${groupDir}/${name}` : `${rootRel}/${name}`;
     }
     const resolved = safeDomainPath(ws, pathRel, 'repository path');
@@ -2456,9 +2527,10 @@ function cmdRepo(opts) {
     if (other) fail(`repository path ${pathRel} overlaps ${other}`);
     if (items.some((item) => normalizeRepo(item).path.replace(/^\/+|\/+$/g, '') === pathRel)) fail(`${pathRel} is already declared`);
     if (opts.ref) { const p = gitRefProblem(opts.ref); if (p) fail(`--ref ${p}`); }
+    // Every check above is local; only now look at the remote (develop, then master).
+    const ref = await resolveRemoteRef(target, opts.ref, ['develop', 'master'], pathRel);
     const submodules = opts.submodules === undefined ? undefined : opts.submodules;
-    const entry = { path: pathRel, repo: target };
-    if (opts.ref) entry.ref = opts.ref;
+    const entry = { path: pathRel, repo: target, ref };
     if (submodules !== undefined) entry.submodules = submodules;
     updateDomain(ws, (current) => {
       current.repositories ||= { root: rootRel };
@@ -2468,7 +2540,7 @@ function cmdRepo(opts) {
       current.repositories.items.sort((a, b) => normalizeRepo(a).path.localeCompare(normalizeRepo(b).path));
       return current;
     });
-    say(`declared ${pathRel} → ${maskGitUrl(target)}${opts.ref ? ` (${opts.ref})` : ''}`);
+    say(`declared ${pathRel} → ${maskGitUrl(target)} (${ref})`);
     note(`next: gojo sync --update-lock   (clones it and pins the commit in domain.lock.json)`);
     if (domain.repositories.submodules === false) note('this workspace keeps declared repositories as inventory-only gitlinks (repositories.submodules=false)');
     return;
@@ -4534,7 +4606,7 @@ function cmdPlugins(opts) {
 }
 
 /** gojo wiki|artifacts [show|set <url> [--ref R]|unset] */
-function cmdWikiOrArtifacts(kind, opts) {
+async function cmdWikiOrArtifacts(kind, opts) {
   const ws = opts.workspacePath || workspaceDir();
   const [sub = 'show', url] = opts.positionals;
   if (sub === 'show') {
@@ -4555,10 +4627,12 @@ function cmdWikiOrArtifacts(kind, opts) {
     if (!url) fail(`usage: gojo ${kind} set <git-url> [--ref BRANCH]`);
     assertGitSource(url, kind);
     if (opts.ref) { const p = gitRefProblem(opts.ref); if (p) fail(`--ref ${p}`); }
+    // A wiki repository keeps its pages on a `wiki` branch; artifacts use the remote default.
+    const ref = kind === 'wiki' ? await resolveRemoteRef(url, opts.ref, ['wiki'], 'wiki') : opts.ref;
     updateDomain(ws, (doc) => {
       const current = doc[kind] && typeof doc[kind] === 'object' ? doc[kind] : {};
       const next = { ...current, path: current.path || kind, repo: url };
-      if (opts.ref) next.ref = opts.ref;
+      if (ref) next.ref = ref;
       if (kind === 'wiki' && Array.isArray(doc.repositories?.wiki)) {
         // Fold a single list-style declaration into the top-level object.
         const listed = doc.repositories.wiki;
@@ -4646,7 +4720,10 @@ Domain workspace:
   repo list|add|remove
                      declare a repository in domain.json (add <url> [--ref B]
                      [--path P] [--group G] [--submodules|--no-submodules]),
-                     or remove one; run gojo sync --update-lock afterwards
+                     or remove one. The path comes from the URL (Azure DevOps:
+                     <root>/<project>/<repo>, organization ignored) and the
+                     branch is develop, else master, else asked. wiki set looks
+                     for a wiki branch. Run gojo sync --update-lock afterwards
   shell-init [zsh|bash]
                      opt-in shell integration: a claude function that exports
                      GOJO_AGENT and warns in read-only main clones; with
