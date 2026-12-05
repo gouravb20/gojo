@@ -132,7 +132,9 @@ const inside = (candidate, root) => {
 };
 
 function assertCachedOrigin(checkout, source) {
-  const actual = gitOutput(checkout, ['remote', 'get-url', 'origin'], 'could not read cached bundle source origin');
+  // The stored value, not `git remote get-url`: the latter applies the user's
+  // insteadOf/pushInsteadOf rewrites, so a legitimate clone would look foreign.
+  const actual = gitOutput(checkout, ['config', '--local', '--get', 'remote.origin.url'], 'could not read cached bundle source origin');
   let matches = false;
   try {
     const cached = normalizeRepository(actual, 'cached bundle source origin');

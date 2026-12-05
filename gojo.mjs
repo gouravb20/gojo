@@ -4896,8 +4896,14 @@ function ensureMarketplace() {
   if (!mp) return;
   const listed = runApm(['marketplace', 'list']);
   if ((listed.stdout || '').includes(mp.name)) { note(`apm marketplace: ${mp.name} (registered)`); return; }
-  say(`registering APM marketplace ${mp.name} at ${mp.ref}`);
-  const r = runApm(['marketplace', 'add', `${mp.repo}#${mp.ref}`, '--name', mp.name, '--ref', mp.ref]);
+  // `apm marketplace add` refuses a repo#ref value combined with --ref, so the
+  // ref is split out of the repo spec and passed only through --ref.
+  const hash = mp.repo.lastIndexOf('#');
+  const base = hash > 0 ? mp.repo.slice(0, hash) : mp.repo;
+  const embedded = hash > 0 ? mp.repo.slice(hash + 1) : '';
+  const ref = mp.ref || embedded;
+  say(`registering APM marketplace ${mp.name} at ${base}${ref ? ` (${ref})` : ''}`);
+  const r = runApm(['marketplace', 'add', base, '--name', mp.name, ...(ref ? ['--ref', ref] : [])]);
   if (r.status !== 0) fail(`could not register APM marketplace ${mp.name}: ${(r.stderr || r.stdout || '').trim().slice(-400)}`);
   note(`apm marketplace: ${mp.name} (registered)`);
 }

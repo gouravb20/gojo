@@ -411,7 +411,10 @@ export function planSuperproject(opts = {}) {
       entry.dirty = Boolean(git(dest, ['status', '--porcelain']).stdout?.trim());
       if (entry.dirty) warnings.push(`${rel}: uncommitted changes are not part of the gitlink`);
       if (head) {
-        const cloneUrl = git(dest, ['remote', 'get-url', 'origin']).stdout?.trim() || '';
+        // Read the stored value: `git remote get-url` applies insteadOf rewrites.
+        let cloneUrl = '';
+        try { cloneUrl = assertCleanRemoteUrl(git(dest, ['config', '--local', '--get', 'remote.origin.url']).stdout?.trim() || '', `${rel}: clone origin URL`); }
+        catch (e) { blocking.push(e.message); }
         if (cloneUrl) {
           let same = false;
           try { same = normalizeRemoteUrl(cloneUrl) === normalizeRemoteUrl(repo.repo); }
@@ -528,15 +531,20 @@ export function planSuperproject(opts = {}) {
     notes.push(`publishing current branch '${branch}' to remote branch '${branchTarget}' (no local branch switch)`);
   }
 
-  const existingOrigin = init ? '' : git(root, ['remote', 'get-url', 'origin']).stdout?.trim() || '';
-  const existingPush = init || !existingOrigin ? '' : git(root, ['remote', 'get-url', '--push', 'origin']).stdout?.trim() || '';
+  // Stored config, not `git remote get-url`: that applies the user's
+  // insteadOf/pushInsteadOf rewrites and would flag a correct remote.
+  const storedConfig = (key, all) => (init ? [] : (git(root, ['config', '--local', ...(all ? ['--get-all'] : ['--get']), key]).stdout || '').split('\n').map((line) => line.trim()).filter(Boolean));
+  let existingOrigin = storedConfig('remote.origin.url', false)[0] || '';
+  const storedPush = storedConfig('remote.origin.pushurl', true);
+  const existingPush = existingOrigin ? storedPush[0] || '' : '';
   if (existingOrigin) {
-    try { assertCleanRemoteUrl(existingOrigin, 'existing origin URL'); } catch (e) { blocking.push(e.message); }
-    if (existingPush) {
-      try { assertCleanRemoteUrl(existingPush, 'existing origin push URL'); } catch (e) { blocking.push(e.message); }
+    try { existingOrigin = assertCleanRemoteUrl(existingOrigin, 'existing origin URL'); } catch (e) { blocking.push(e.message); }
+    for (const pushUrl of storedPush) {
+      let clean = '';
+      try { clean = assertCleanRemoteUrl(pushUrl, 'existing origin push URL'); } catch (e) { blocking.push(e.message); continue; }
       let samePush = false;
-      try { samePush = normalizeRemoteUrl(existingPush) === normalizeRemoteUrl(existingOrigin); }
-      catch { samePush = existingPush === existingOrigin; }
+      try { samePush = normalizeRemoteUrl(clean) === normalizeRemoteUrl(existingOrigin); }
+      catch { samePush = clean === existingOrigin; }
       if (!samePush) blocking.push('origin pushurl differs from its URL; fix the remote before publishing');
     }
   }
