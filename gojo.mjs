@@ -5716,6 +5716,64 @@ function commandHelp(cmd) {
 }
 
 // ── main ────────────────────────────────────────────────────────────────────
+// ── positional arity ────────────────────────────────────────────────────────
+// Positionals after the command word (after the subcommand for nested entries).
+// Infinity = variable. An unknown subcommand is not checked here: the command's
+// own `unknown ... subcommand` error stays the single source of truth. Every
+// dispatcher case needs a row (a test diffs the two), so new commands cannot forget it.
+const TASK_ARITY = {
+  list: 0, show: 1, add: Infinity, init: 1, start: 1, block: 1, unblock: 1, done: 1, drop: 1, move: 2, share: 1, save: 0, land: 0,
+  repo: { show: 0, set: 1, unset: 0 },
+};
+const WORKSPACES_ARITY = { list: 0, use: 1, switch: 1, add: 2, register: 2, remove: 1, forget: 1 };
+const ARITY = {
+  sync: 0, configure: 0, setup: 0, doctor: 0, publish: 0, branch: 0, identity: 0, env: 0,
+  new: 1, init: 1, 'add-mcp': 1, 'shell-init': 1, mcps: 1,
+  run: Infinity,
+  worktree: { list: 0, whoami: 0, path: 3, 'context-path': 3, create: 3 },
+  repo: { list: 0, add: 1, remove: 1 },
+  profile: { list: 0, validate: 1, use: 1, create: 1 },
+  workspaces: WORKSPACES_ARITY,
+  workspace: WORKSPACES_ARITY,
+  settings: { show: 0, set: 2 },
+  plugins: { status: 0, list: 0, sync: 0 },
+  wiki: { show: 0, set: 1, unset: 0 },
+  artifacts: { show: 0, set: 1, unset: 0 },
+  task: TASK_ARITY,
+  tasks: TASK_ARITY,
+  skills: { list: 0, install: Infinity },
+  mcp: {
+    up: 0, restart: 0, down: 0, status: 0, clients: 0, use: Infinity, import: 0, logs: 0, check: Infinity,
+    bundle: { list: 0, sync: 0, inspect: 1, add: 1, remove: 1 },
+  },
+  herdr: { install: 0, sync: 0, open: 3 },
+  orca: { install: 0, start: 0, stop: 0, status: 0 },
+};
+// A specific stray argument that deserves a pointer instead of the generic text.
+const STRAY_HINTS = {
+  'mcp clients status': "use gojo mcp status (read-only) to check the gateway",
+};
+
+function checkArity(cmd, opts, rest) {
+  if (!cmd || !Object.hasOwn(ARITY, cmd) || (cmd === 'worktree' && rest[0] === 'guard')) return;
+  let rule = ARITY[cmd];
+  let used = 0; // positionals consumed by subcommand words
+  let label = cmd;
+  while (rule && typeof rule === 'object') {
+    const sub = opts.positionals[used];
+    if (sub === undefined || !Object.hasOwn(rule, sub)) return;
+    rule = rule[sub];
+    label += ` ${sub}`;
+    used += 1;
+  }
+  const strays = opts.positionals.slice(used + (Number.isFinite(rule) ? rule : opts.positionals.length));
+  if (!strays.length) return;
+  const hint = STRAY_HINTS[`${label} ${strays[0]}`];
+  const more = strays.length > 1 ? ` (+${strays.length - 1} more)` : '';
+  const help = commandHelp(cmd) ? `gojo ${cmd} --help` : 'gojo --help';
+  fail(`unexpected argument '${strays[0]}'${more} for gojo ${label}${hint ? `; ${hint}` : ` (see ${help})`}`);
+}
+
 async function main(argv) {
   let cmd = argv[0];
   let rest = argv.slice(1);
@@ -5794,6 +5852,7 @@ async function main(argv) {
     else opts.positionals.push(a); // e.g. `gojo orca start`
   }
 
+  checkArity(cmd, opts, rest);
   requireRegisteredWorkspace(cmd, opts);
   announceWorkspace(cmd, opts);
   switch (cmd) {
