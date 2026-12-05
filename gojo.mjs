@@ -2527,8 +2527,8 @@ async function cmdRepo(opts) {
     if (other) fail(`repository path ${pathRel} overlaps ${other}`);
     if (items.some((item) => normalizeRepo(item).path.replace(/^\/+|\/+$/g, '') === pathRel)) fail(`${pathRel} is already declared`);
     if (opts.ref) { const p = gitRefProblem(opts.ref); if (p) fail(`--ref ${p}`); }
-    // Every check above is local; only now look at the remote (develop, then master).
-    const ref = await resolveRemoteRef(target, opts.ref, ['develop', 'master'], pathRel);
+    // Every check above is local; only now look at the remote (develop, then master, then main).
+    const ref = await resolveRemoteRef(target, opts.ref, ['develop', 'master', 'main'], pathRel);
     const submodules = opts.submodules === undefined ? undefined : opts.submodules;
     const entry = { path: pathRel, repo: target, ref };
     if (submodules !== undefined) entry.submodules = submodules;
@@ -4722,7 +4722,7 @@ Domain workspace:
                      [--path P] [--group G] [--submodules|--no-submodules]),
                      or remove one. The path comes from the URL (Azure DevOps:
                      <root>/<project>/<repo>, organization ignored) and the
-                     branch is develop, else master, else asked. wiki set looks
+                     branch is develop, else master, else main, else asked. wiki set looks
                      for a wiki branch. Run gojo sync --update-lock afterwards
   shell-init [zsh|bash]
                      opt-in shell integration: a claude function that exports

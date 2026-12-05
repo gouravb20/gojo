@@ -458,8 +458,8 @@ DevOps remote such as `git@ssh.dev.azure.com:v3/<org>/<project>/<repo>` (or the
 `repos/<project>/<repo>`, with the organization ignored; other hosts use
 `repos/<owner>/<repo>`; anything else falls back to `repos/<team>/<name>`.
 `--group` and `--path` override. The branch is `develop` if the remote has it,
-else `master`; only when neither exists does it ask (or fail without a
-terminal and ask for `--ref`). `--ref` skips the remote check entirely. It
+else `master`, else `main`; only when none exists does it ask (or fail without
+a terminal and ask for `--ref`). `--ref` skips the remote check entirely. It
 validates the URL, path and ref with the same rules sync applies, refuses
 paths that overlap existing repositories or gojo's reserved folders, and points
 at `gojo sync --update-lock`, which clones the repository and pins its commit.

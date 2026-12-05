@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- `gojo repo add` falls back to `main` when the remote has neither `develop` nor
+  `master`; it asks (or fails without a terminal) only when none of the three
+  exists.
+
 ## [0.8.1] - 2026-12-05
 
 ### Added
