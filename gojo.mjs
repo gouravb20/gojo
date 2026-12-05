@@ -123,51 +123,98 @@ function resolveWorkspace() {
   return (resolvedWorkspace = computeWorkspace());
 }
 function computeWorkspace() {
-  if (process.env.GOJO_WORKSPACE) return { dir: posixPath(process.env.GOJO_WORKSPACE), source: 'env' };
+  if (process.env.GOJO_WORKSPACE) return { dir: posixPath(process.env.GOJO_WORKSPACE), source: 'env', origin: 'process' };
   const settings = readGojoSettings();
+  const entries = workspaceEntries(settings);
+  const cwd = currentDirectory();
+  const inside = cwd ? workspaceContaining(cwd, entries) : null;
   const persisted = readEnv().GOJO_WORKSPACE;
   if (persisted) {
     // Older gojo versions wrote GOJO_WORKSPACE into the install .env. It is
-    // honoured for compatibility, but it hides the workspace registry.
-    if (!warnedEnvShadow && settings.workspace && path.resolve(persisted) !== path.resolve(settings.workspace)) {
-      warnedEnvShadow = true;
-      warn(`GOJO_WORKSPACE=${persisted} in ${ENV_FILE} shadows the registry's workspace ${settings.workspace}; remove that line to use the registry`);
+    // honoured for compatibility, but it hides the workspace registry and the
+    // workspace of the current directory.
+    if (!warnedEnvShadow) {
+      if (settings.workspace && !samePlace(persisted, settings.workspace)) {
+        warnedEnvShadow = true;
+        warn(`GOJO_WORKSPACE=${persisted} in ${ENV_FILE} shadows the registry's workspace ${settings.workspace}; remove that line to use the registry`);
+      } else if (inside && !samePlace(persisted, inside.path)) {
+        warnedEnvShadow = true;
+        warn(`GOJO_WORKSPACE=${persisted} in ${ENV_FILE} overrides the workspace of the current directory (${inside.path}); remove that line to use it`);
+      }
     }
-    return { dir: posixPath(persisted), source: 'env' };
+    return { dir: posixPath(persisted), source: 'env', origin: 'file' };
   }
-  const cwd = currentDirectory();
-  const inside = cwd ? workspaceContaining(cwd, workspaceEntries(settings)) : null;
-  if (inside) return { dir: posixPath(inside.path), source: 'cwd', name: inside.name };
+  if (inside) return { dir: posixPath(inside.path), source: 'cwd', name: inside.name, registered: inside.registered };
   if (settings.workspace) return { dir: posixPath(settings.workspace), source: 'default' };
   return { dir: posixPath(defaultWorkspaceDir()), source: 'fallback' };
 }
 function workspaceDir() { return resolveWorkspace().dir; }
+function samePlace(a, b) {
+  const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+  return real(a) === real(b);
+}
 function workspaceLabel(dir) {
   try {
     return findWorkspace(readGojoSettings(), dir)?.name || path.basename(path.resolve(dir));
   } catch { return path.basename(path.resolve(dir)); }
 }
 const NO_ANNOUNCE = new Set([undefined, 'new', 'init', 'workspaces', 'workspace', 'settings', 'skills', 'identity', 'env', 'run', 'orca', 'shell-init']);
-// One line on stderr (stdout carries parseable output) when the effective
-// workspace is not the registry default.
+const READ_ONLY_SUBCOMMANDS = {
+  worktree: ['list', 'path', 'context-path', 'whoami', 'guard'],
+  repo: ['list'],
+  wiki: ['show'],
+  artifacts: ['show'],
+  task: ['list', 'show', 'tree'],
+  tasks: ['list', 'show', 'tree'],
+  mcp: ['status', 'logs', 'check', 'inspect', 'list'], // 'bundle' is handled below
+  profile: ['list', 'validate', 'show'],
+  plugins: ['status', 'list', 'show'],
+};
+const ALWAYS_READ_ONLY = new Set(['doctor', 'mcps']);
+const DEFAULT_SUBCOMMAND = { worktree: 'list', repo: 'list', wiki: 'show', artifacts: 'show', task: 'list', tasks: 'list', mcp: 'status', profile: 'list', plugins: 'status' };
+function isMutatingCommand(cmd, opts) {
+  if (!cmd || ALWAYS_READ_ONLY.has(cmd) || NO_ANNOUNCE.has(cmd)) return false;
+  const readOnly = READ_ONLY_SUBCOMMANDS[cmd];
+  if (!readOnly) return true; // sync, configure, setup, add-mcp, publish, branch, herdr, ...
+  const sub = opts.positionals[0] || DEFAULT_SUBCOMMAND[cmd];
+  if ((cmd === 'task' || cmd === 'tasks') && sub === 'repo') return !['show', undefined].includes(opts.positionals[1]);
+  if (cmd === 'mcp' && sub === 'bundle') return !['list', undefined].includes(opts.positionals[1]);
+  return !readOnly.includes(sub);
+}
+// A directory that merely contains a domain.json may be a repository checkout,
+// not the user's workspace: reporting commands may use it, writes need registration.
+function requireRegisteredWorkspace(cmd, opts) {
+  if (!isMutatingCommand(cmd, opts)) return;
+  const resolved = resolveWorkspace();
+  if (resolved.source === 'cwd' && resolved.registered === false) {
+    fail(`${resolved.dir} has a domain.json but is not registered; run gojo workspaces add ${path.basename(resolved.dir)} ${resolved.dir} or pass --workspace ${resolved.dir}`);
+  }
+}
+// One line on stderr (stdout carries parseable output) whenever the effective
+// workspace is not what the registry default or the current directory suggests.
 function announceWorkspace(cmd, opts) {
   if (NO_ANNOUNCE.has(cmd) || opts.json || opts.shell) return;
   if (cmd === 'worktree' && ['whoami', 'path', 'context-path', 'guard'].includes(opts.positionals[0])) return;
   try {
-    const { dir, source } = resolveWorkspace();
-    const why = { flag: '--workspace', env: 'GOJO_WORKSPACE', cwd: 'current directory' }[source];
-    if (!why) return;
+    const effective = resolveWorkspace();
     const settings = readGojoSettings();
-    if (settings.workspace && path.resolve(settings.workspace) === path.resolve(dir)) return;
-    let suffix = '';
-    if (source === 'env') {
-      const cwd = currentDirectory();
-      const inside = cwd ? workspaceContaining(cwd, workspaceEntries(settings)) : null;
-      if (inside && path.resolve(inside.path) !== path.resolve(dir)) {
-        suffix = `; current directory is in ${inside.name || path.basename(inside.path)}`;
-      }
-    }
-    process.stderr.write(`==> workspace: ${workspaceLabel(dir)} (${why}${suffix})\n`);
+    const cwd = currentDirectory();
+    const inside = cwd ? workspaceContaining(cwd, workspaceEntries(settings)) : null;
+    const differsFromDefault = !(settings.workspace && samePlace(settings.workspace, effective.dir));
+    const insideElsewhere = Boolean(inside) && !samePlace(inside.path, effective.dir);
+    const why = {
+      flag: '--workspace',
+      env: effective.origin === 'file' ? `GOJO_WORKSPACE in ${ENV_FILE}` : 'GOJO_WORKSPACE',
+      cwd: 'current directory',
+    }[effective.source];
+    if (!((why && differsFromDefault) || insideElsewhere)) return;
+    const unregistered = (item) => (item.registered === false ? ', unregistered' : '');
+    let label = why || 'default';
+    if (effective.source === 'cwd') label += unregistered(effective);
+    const elsewhere = insideElsewhere
+      ? `; current directory is in ${inside.name || path.basename(inside.path)}${unregistered(inside)}`
+      : '';
+    process.stderr.write(`==> workspace: ${workspaceLabel(effective.dir)} (${label})${elsewhere}\n`);
   } catch { /* the command itself reports unreadable settings */ }
 }
 const orcaPidFile = () => path.join(stateDir(), 'orca-serve.pid');
@@ -5615,6 +5662,7 @@ async function main(argv) {
     else opts.positionals.push(a); // e.g. `gojo orca start`
   }
 
+  requireRegisteredWorkspace(cmd, opts);
   announceWorkspace(cmd, opts);
   switch (cmd) {
     case 'configure':
@@ -5658,10 +5706,19 @@ async function main(argv) {
   }
 }
 
+// A closed pipe (e.g. `gojo task list | head -1`) is a normal way to stop reading.
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on('error', (e) => { if (e?.code === 'EPIPE') process.exit(0); throw e; });
+}
+const reportFatal = (e) => {
+  const { text, exitCode } = describeFatal(e, { debug: process.env.GOJO_DEBUG === '1' });
+  if (text) { try { process.stderr.write(`${text}\n`); } catch { /* stderr closed */ } }
+  process.exit(exitCode);
+};
+process.on('uncaughtException', reportFatal);
+process.on('unhandledRejection', reportFatal);
 try {
   await main(process.argv.slice(2));
 } catch (e) {
-  const { text, exitCode } = describeFatal(e, { debug: process.env.GOJO_DEBUG === '1' });
-  if (text) process.stderr.write(`${text}\n`);
-  process.exit(exitCode);
+  reportFatal(e);
 }
