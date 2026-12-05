@@ -77,6 +77,9 @@
     "artifacts": {
       "$ref": "#/$defs/artifacts"
     },
+    "tasks": {
+      "$ref": "#/$defs/tasks"
+    },
     "context": {
       "type": "object",
       "properties": {
@@ -281,6 +284,22 @@
     "artifacts": {
       "type": "object",
       "description": "HTML and Markdown artifacts shared through their own repository, mounted as a Git submodule of the workspace. Without repo they stay local to the machine and are not tracked.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "tasks": {
+      "type": "object",
+      "description": "One repository holding pending tasks for every repo, laid out as <path>/<group>/<repo>/<id>.md and mounted as a Git submodule of the workspace. Its working branch is the user's branch; its default branch is the team branch. Without repo it stays local to the machine and is not tracked.",
       "properties": {
         "path": {
           "type": "string"
