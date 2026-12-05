@@ -322,6 +322,28 @@ function parseGitmodules(text) {
   return sections.map((s) => ({ ...s, text: `${s.lines.join('\n')}\n` }));
 }
 
+const trimSlashes = (value) => String(value).replace(/^\/+|\/+$/g, '');
+
+/**
+ * Gitlinks under the repositories root that no declaration claims, from the
+ * text of `git ls-files --stage`. Gitlinks elsewhere (wiki, artifacts, tasks,
+ * foreign submodules) are never candidates.
+ */
+export function undeclaredGitlinks(indexText, repositoriesRoot, declaredPaths) {
+  const root = trimSlashes(repositoriesRoot);
+  const declared = new Set([...declaredPaths].map(trimSlashes));
+  return String(indexText).split(/\r?\n/)
+    .map((line) => /^160000 [0-9a-f]+ \d\t(.+)$/.exec(line)?.[1])
+    .filter((rel) => rel && (rel === root || rel.startsWith(`${root}/`)) && !declared.has(rel))
+    .sort();
+}
+
+/** Names of the .gitmodules sections whose path is one of `paths`. */
+export function gitmodulesNamesForPaths(text, paths) {
+  const wanted = new Set(paths);
+  return parseGitmodules(text).filter((section) => wanted.has(section.path)).map((section) => section.name);
+}
+
 /**
  * Read-only publish plan. Never initialises Git, writes files or pushes. The
  * single exception is opts.resolveRemote, which explicitly asks the network
