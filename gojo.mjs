@@ -19,7 +19,7 @@ import { workspaceIdentity, currentUsername, normalizeUsername, platformName } f
 import { inspectBranches, selectWorkspaceBranch } from './src/branches.mjs';
 import { loadWorktreePolicy, taskDirectoryName } from './src/worktrees/policy.mjs';
 import { createLifecycleWorktree, ensureActiveContext, markerPath } from './src/worktrees/lifecycle.mjs';
-import { bundleSourceProblems, declaredBundleSources, bundleCacheRoot, syncBundleSources, bundleSearchPath } from './src/mcpb-sources.mjs';
+import { bundleSourceProblems, declaredBundleSources, bundleCacheRoot, bundleSourceSynced, syncBundleSources, bundleSearchPath, maskRepository } from './src/mcpb-sources.mjs';
 import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, validateWorkspaceRegistry, workspaceContaining, workspaceEntries } from './src/workspaces.mjs';
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
@@ -516,13 +516,13 @@ async function cmdNew(opts) {
   if (opts.user) rememberUsername(opts.user);
   await promptFirstMcpSelection(ws, { interactive: !opts.yes });
   await syncDomain({ ...opts, workspacePath: ws });
-  syncDeclaredBundleSources(ws);
   if (opts.team) {
     const state = selectWorkspaceBranch(ws, scaffold, { username: usernameOverride(opts) });
     note(`branches: common ${state.commonBranch}, user ${state.userBranch}; now on ${state.target}`);
   } else {
     note('team not set; run gojo branch --team <teamName> when ready');
   }
+  syncBundleSourcesForSetup(ws, opts);
   say(`workspace ${name} ready: ${ws}`);
   note('next: gojo configure, then gojo doctor');
 }
@@ -574,17 +574,17 @@ function runEnvironmentChecks(ws) {
 const sshProbes = new Map();
 
 /** Remote URLs declared by domain.json (and, once resolvable, the profile). */
-function declaredRemoteUrls(ws, { profile = false } = {}) {
+function declaredRemoteUrls(ws, { profile = false, bundles = true } = {}) {
   const domain = rawDomain(ws) || {};
   const urls = [];
   for (const item of domain.repositories?.items || []) if (item && typeof item === 'object') urls.push(item.repo);
   for (const key of ['wiki', ...SHARED_FOLDERS]) urls.push(domain[key]?.repo);
-  for (const src of domain.mcp?.bundleSources || []) urls.push(src?.repository);
+  if (bundles) for (const src of domain.mcp?.bundleSources || []) urls.push(src?.repository);
   const declaration = profileDeclaration(ws);
   if (declaration && !['auto', 'bundled', 'home', 'workspace'].includes(declaration.source)) urls.push(declaration.source);
   if (profile) {
     const manifest = readJson(path.join(activeProfileDir(ws), 'gojo.json'), {});
-    for (const src of manifest.bundleSources || []) urls.push(src?.repository);
+    if (bundles) for (const src of manifest.bundleSources || []) urls.push(src?.repository);
   }
   return urls.filter((u) => typeof u === 'string' && u);
 }
@@ -600,7 +600,7 @@ function probeSshRemote(remote) {
  * { label, status, text }; status 'ok' means authenticated, 'network' means
  * unreachable (advisory), anything else is a missing/rejected key.
  */
-function sshAccessRows(ws, extraUrls = []) {
+function sshAccessRows(ws, extraUrls = [], { bundles = true } = {}) {
   const rows = [];
   const seen = new Set();
   const check = (urls) => {
@@ -617,18 +617,18 @@ function sshAccessRows(ws, extraUrls = []) {
       });
     }
   };
-  check([...extraUrls, ...(rawDomain(ws) ? declaredRemoteUrls(ws) : [])]);
+  check([...extraUrls, ...(rawDomain(ws) ? declaredRemoteUrls(ws, { bundles }) : [])]);
   // The profile's own sources can only be read once it resolves, which for a
   // Git profile needs the access just checked.
   if (rawDomain(ws) && rows.every((r) => r.status === 'ok' || r.status === 'network')) {
-    try { check(declaredRemoteUrls(ws, { profile: true })); } catch { /* an unresolvable profile is reported elsewhere */ }
+    try { check(declaredRemoteUrls(ws, { profile: true, bundles })); } catch { /* an unresolvable profile is reported elsewhere */ }
   }
   return rows;
 }
 
 /** Stop before cloning when a needed SSH key is missing; offline hosts only warn. */
-function ensureSshAccess(ws, extraUrls = []) {
-  const rows = sshAccessRows(ws, extraUrls);
+function ensureSshAccess(ws, extraUrls = [], options = {}) {
+  const rows = sshAccessRows(ws, extraUrls, options);
   for (const row of rows.filter((r) => r.status === 'network')) warn(row.text);
   const bad = rows.filter((r) => !['ok', 'network'].includes(r.status));
   if (bad.length) fail(`SSH access is not set up:\n  ${bad.map((r) => r.text).join('\n  ')}`);
@@ -670,7 +670,7 @@ async function cmdSetup(opts) {
   assertNoClaudeHomeShim(ws);
   const url = opts.gitSsh || cfg('AGENT_WORKSPACE_GIT_SSH');
   say(`workspace: ${ws}`);
-  ensureSshAccess(ws, url ? [url] : []);
+  ensureSshAccess(ws, url ? [url] : [], { bundles: false });
 
   if (fs.existsSync(path.join(ws, '.git')) && rawDomain(ws)?.repositories?.submodules === false) {
     note('inventory-only workspace; skipping submodule checkout');
@@ -691,7 +691,7 @@ async function cmdSetup(opts) {
       stdio: 'inherit', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
     });
     if (r.status !== 0) fail('git clone failed (check SSH access and that the URL is the SSH form)');
-    ensureSshAccess(ws); // the clone brought the domain: its repositories may use other hosts
+    ensureSshAccess(ws, [], { bundles: false }); // the clone brought the domain: its repositories may use other hosts
     // Same rule as gojo init: an inventory-only superproject must not check
     // out its gitlinks; submodule-mode domains initialize after the clone.
     if (rawDomain(ws)?.repositories?.submodules !== false) syncSubmodules(ws);
@@ -720,7 +720,7 @@ async function cmdSetup(opts) {
 
   await configureProfile(ws, opts);
   if (!opts.noMcp && !syncClients(ws)) process.exitCode = 1;
-  syncDeclaredBundleSources(ws);
+  syncBundleSourcesForSetup(ws, opts);
 
   runEnvironmentChecks(ws);
 
@@ -3302,7 +3302,7 @@ function syncDomainApmPackages(domain) {
 async function syncDomain(opts = {}) {
   refreshProfileSources = Boolean(opts.updateLock);
   const ws = opts.workspacePath || workspaceDir();
-  ensureSshAccess(ws);
+  ensureSshAccess(ws, [], { bundles: false });
   const domain = loadDomain(ws);
   const domainSha = jsonSha256(rawDomain(ws));
   if (opts.frozen && opts.updateLock) fail('--frozen and --update-lock are mutually exclusive');
@@ -3568,6 +3568,13 @@ function doctorDomain(opts = {}) {
     if (row.status === 'network') warnRow(row.text);
     else report(row.status === 'ok', row.text);
   }
+  // Advisory only: no network, and an invalid declaration is reported elsewhere.
+  try {
+    const manifest = readJson(path.join(activeProfileDir(ws), 'gojo.json'), {});
+    const cacheRoot = bundleCacheRoot(stateDir(), ws, activeProfileDir(ws));
+    const neverSynced = declaredBundleSources(ws, manifest, domain).filter((src) => !bundleSourceSynced(cacheRoot, src));
+    if (neverSynced.length) warnRow(`bundle source(s) never synced: ${neverSynced.map((src) => maskRepository(src.repository)).join(', ')}; run gojo mcp bundle sync`);
+  } catch { /* an invalid bundle source declaration is reported elsewhere */ }
   if (domain.mcp.enabled) {
     const t = mcpTarget(ws);
     report(gwRunning(t), `MCP gateway ${gatewayBase()}`);
@@ -4506,13 +4513,45 @@ function parseSets(list) {
 /** Bundle files are shared by every route with the same build: <name>-<version>-<sha8>.mcpb. */
 const bundleFileName = (b) => `${String(b.name).replace(/[^A-Za-z0-9._-]+/g, '-')}-${String(b.version).replace(/[^A-Za-z0-9._-]+/g, '-')}-${b.sha256.slice(0, 8)}.mcpb`;
 
+function declaredBundleSourcesFor(ws) {
+  return declaredBundleSources(ws, readJson(path.join(activeProfileDir(ws), 'gojo.json'), {}), rawDomain(ws) || {});
+}
+
 function syncDeclaredBundleSources(ws) {
-  const sources = declaredBundleSources(ws, readJson(path.join(activeProfileDir(ws), 'gojo.json'), {}), rawDomain(ws) || {});
+  const sources = declaredBundleSourcesFor(ws);
   if (!sources.length) return [];
   return syncBundleSources({
     sources, stateDir: stateDir(), cacheRoot: bundleCacheRoot(stateDir(), ws, activeProfileDir(ws)),
     inspectBundle, bundleFileName, log: note,
   });
+}
+
+/**
+ * `new`/`configure`: bundle sources never block the workspace. --no-mcp skips
+ * them entirely; otherwise one failing source warns and the rest still sync.
+ * fail() must throw (softErrors) because inspectBundle and the gateway calls
+ * inside sync exit the process otherwise.
+ */
+function syncBundleSourcesForSetup(ws, opts) {
+  let sources;
+  try { sources = declaredBundleSourcesFor(ws); } catch (error) {
+    if (opts.noMcp) return [];
+    warn(`${maskRepository(error.message)}; the workspace is usable, retry with gojo mcp bundle sync`);
+    return [];
+  }
+  if (!sources.length) return [];
+  if (opts.noMcp) { note('bundle sources skipped (--no-mcp)'); return []; }
+  softErrors = true;
+  try {
+    return syncBundleSources({
+      sources, stateDir: stateDir(), cacheRoot: bundleCacheRoot(stateDir(), ws, activeProfileDir(ws)),
+      inspectBundle, bundleFileName, log: note,
+      onSourceError: (source, error) => {
+        if (!(error instanceof UserError) && !error?.code) throw error;
+        warn(`${maskRepository(error.message)}; the workspace is usable, retry with gojo mcp bundle sync`);
+      },
+    });
+  } finally { softErrors = false; }
 }
 
 /** Delete bundle files no route references any more (only *.mcpb directly inside bundles/). */
@@ -4580,7 +4619,9 @@ async function cmdMcpBundle(opts) {
   }
 
   if (sub === 'sync') {
-    const resolutions = syncDeclaredBundleSources(workspaceDir());
+    const ws = workspaceDir();
+    ensureSshAccess(ws); // the loud path keeps the clear missing-key message setup no longer gives
+    const resolutions = syncDeclaredBundleSources(ws);
     if (!resolutions.length) note('no bundleSources declared in the environment or workspace');
     return;
   }
@@ -5706,6 +5747,12 @@ Optional host tools (not required by setup):
   herdr open <group> <repo> [task] [--no-focus] [--recreate] [--json]
                      open (and focus) the repository space or an existing Gojo
                      task worktree as a tab; never clones or creates worktrees
+
+Flags:
+  --no-mcp             new/sync/configure: skip the MCP gateway and client
+                       registration, and do not fetch Git bundle sources
+                       (retry later with gojo mcp bundle sync)
+  --no-plugins         new/sync/configure: skip APM and profile plugins
 
 ${environmentHelp()}`;
 }
