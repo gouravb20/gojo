@@ -4546,7 +4546,7 @@ function syncBundleSourcesForSetup(ws, opts) {
   try {
     return syncBundleSources({
       sources, stateDir: stateDir(), cacheRoot: bundleCacheRoot(stateDir(), ws, activeProfileDir(ws)),
-      inspectBundle, bundleFileName, log: note,
+      inspectBundle, bundleFileName, log: note, nonInteractive: true,
       onSourceError: (source, error) => {
         if (!(error instanceof UserError) && !error?.code) throw error;
         warn(`${maskRepository(error.message)}; the workspace is usable, retry with gojo mcp bundle sync`);

@@ -81,7 +81,7 @@ export function createLifecycleWorktree({ ws, source, sourceGitDir, group, repoN
   // Validate the complete destination before any fetch, ref or worktree mutation.
   activeContextDestination(ws, policy.contextRoot, group, repoName, taskDir);
 
-  const hasOrigin = run(source, ['config', '--local', '--get', 'remote.origin.url']).status === 0;
+  const hasOrigin = run(source, ['remote', 'get-url', 'origin']).status === 0;
   const lockAllowed = Boolean(useLockedBase && lockedCommit);
   if (hasOrigin) output(source, ['fetch', 'origin', '--prune'], 'fetch origin --prune failed');
   else if (!baseOverride && !lockAllowed) fail(`${source}: no origin remote; pass --base explicitly or enable the locked base`);

@@ -118,34 +118,35 @@ export function bundleSourceSynced(cacheRoot, source) {
   return fs.existsSync(path.join(cacheRoot, 'sources', `${bundleSourceKey(source)}.json`));
 }
 
-// Bundle sync no longer runs inside the SSH pre-flight, so it must never stop
-// for a password, passphrase or host-key prompt: non-interactive, bounded.
+// The soft path (new/configure) no longer runs inside the SSH pre-flight, so
+// its git calls must never stop for a password, passphrase or host-key prompt:
+// non-interactive and bounded. The loud `mcp bundle sync` keeps the defaults.
 const GIT_TIMEOUT_MS = 120000;
 const bundleGitEnv = () => {
   const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
   if (!env.GIT_SSH_COMMAND) env.GIT_SSH_COMMAND = 'ssh -oBatchMode=yes -oConnectTimeout=15';
   return env;
 };
-const bundleGitOptions = { encoding: 'utf8', timeout: GIT_TIMEOUT_MS, env: bundleGitEnv() };
-const gitFailure = (r) => (r.error?.code === 'ETIMEDOUT' || r.signal
-  ? `timed out after ${Math.round(GIT_TIMEOUT_MS / 1000)}s`
+const nonInteractiveGitOptions = () => ({ timeout: GIT_TIMEOUT_MS, env: bundleGitEnv() });
+const gitFailure = (r, gitOptions) => (gitOptions?.timeout && (r.error?.code === 'ETIMEDOUT' || r.signal)
+  ? `timed out after ${Math.round(gitOptions.timeout / 1000)}s`
   : (r.stderr || r.stdout || '').trim());
-const git = (repo, args) => spawnSync('git', ['-C', repo, ...args], bundleGitOptions);
-const gitOutput = (repo, args, label) => {
-  const r = git(repo, args);
-  if (r.status !== 0) fail(`${maskRepository(label || `git ${args.join(' ')}`)}: ${maskRepository(gitFailure(r))}`);
+const git = (repo, args, gitOptions = {}) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', ...gitOptions });
+const gitOutput = (repo, args, label, gitOptions) => {
+  const r = git(repo, args, gitOptions);
+  if (r.status !== 0) fail(`${maskRepository(label || `git ${args.join(' ')}`)}: ${maskRepository(gitFailure(r, gitOptions))}`);
   return r.stdout.trim();
 };
-const resolveCommit = (checkout, source) => {
-  if (source.commit) return gitOutput(checkout, ['rev-parse', '--verify', '--end-of-options', `${source.commit}^{commit}`], `bundle source commit ${source.commit} not found`);
+const resolveCommit = (checkout, source, gitOptions) => {
+  if (source.commit) return gitOutput(checkout, ['rev-parse', '--verify', '--end-of-options', `${source.commit}^{commit}`], `bundle source commit ${source.commit} not found`, gitOptions);
   if (source.ref) {
     for (const candidate of [`origin/${source.ref}`, source.ref]) {
-      const r = git(checkout, ['rev-parse', '--verify', '--end-of-options', `${candidate}^{commit}`]);
+      const r = git(checkout, ['rev-parse', '--verify', '--end-of-options', `${candidate}^{commit}`], gitOptions);
       if (r.status === 0) return r.stdout.trim();
     }
     fail(`bundle source ref ${source.ref} not found in ${maskRepository(source.repository)}`);
   }
-  return gitOutput(checkout, ['rev-parse', '--verify', '--end-of-options', 'origin/HEAD^{commit}'], 'could not resolve bundle repository default branch');
+  return gitOutput(checkout, ['rev-parse', '--verify', '--end-of-options', 'origin/HEAD^{commit}'], 'could not resolve bundle repository default branch', gitOptions);
 };
 
 const inside = (candidate, root) => {
@@ -153,10 +154,10 @@ const inside = (candidate, root) => {
   return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 };
 
-function assertCachedOrigin(checkout, source) {
+function assertCachedOrigin(checkout, source, gitOptions) {
   // The stored value, not `git remote get-url`: the latter applies the user's
   // insteadOf/pushInsteadOf rewrites, so a legitimate clone would look foreign.
-  const actual = gitOutput(checkout, ['config', '--local', '--get', 'remote.origin.url'], 'could not read cached bundle source origin');
+  const actual = gitOutput(checkout, ['config', '--local', '--get', 'remote.origin.url'], 'could not read cached bundle source origin', gitOptions);
   let matches = false;
   try {
     const cached = normalizeRepository(actual, 'cached bundle source origin');
@@ -168,22 +169,22 @@ function assertCachedOrigin(checkout, source) {
   if (!matches) fail(`cached bundle source origin does not match declared repository ${maskRepository(source.repository)}`);
 }
 
-function materializeSource(source, stateDir) {
+function materializeSource(source, stateDir, gitOptions = {}) {
   const key = sha256(`${source.repository}\0${source.ref}\0${source.path}`).slice(0, 20);
   const checkout = path.join(stateDir, 'bundle-sources', key);
   fs.mkdirSync(path.dirname(checkout), { recursive: true });
   if (fs.existsSync(checkout) && fs.lstatSync(checkout).isSymbolicLink()) fail(`bundle source checkout is a symlink: ${checkout}`);
   if (!fs.existsSync(path.join(checkout, '.git'))) {
     fs.rmSync(checkout, { recursive: true, force: true });
-    const r = spawnSync('git', ['clone', '--no-checkout', '--', source.repository, checkout], bundleGitOptions);
-    if (r.status !== 0) fail(`could not clone bundle repository ${maskRepository(source.repository)}: ${maskRepository(gitFailure(r))}`);
+    const r = spawnSync('git', ['clone', '--no-checkout', '--', source.repository, checkout], { encoding: 'utf8', ...gitOptions });
+    if (r.status !== 0) fail(`could not clone bundle repository ${maskRepository(source.repository)}: ${maskRepository(gitFailure(r, gitOptions))}`);
   } else {
     // Cache keys are only lookup hints: never fetch from an unverified clone.
-    assertCachedOrigin(checkout, source);
-    gitOutput(checkout, ['fetch', 'origin', '--prune', '--tags'], `could not fetch bundle repository ${maskRepository(source.repository)}`);
+    assertCachedOrigin(checkout, source, gitOptions);
+    gitOutput(checkout, ['fetch', 'origin', '--prune', '--tags'], `could not fetch bundle repository ${maskRepository(source.repository)}`, gitOptions);
   }
-  const commit = resolveCommit(checkout, source);
-  gitOutput(checkout, ['checkout', '--detach', commit, '--'], `could not check out bundle source ${commit}`);
+  const commit = resolveCommit(checkout, source, gitOptions);
+  gitOutput(checkout, ['checkout', '--detach', commit, '--'], `could not check out bundle source ${commit}`, gitOptions);
   const checkoutReal = fs.realpathSync(checkout);
   if (!inside(checkoutReal, fs.realpathSync(path.dirname(checkout)))) fail('bundle source checkout resolves outside its cache');
   const root = path.resolve(checkoutReal, source.path);
@@ -214,7 +215,8 @@ function materializeSource(source, stateDir) {
  * Fetch declared repositories and materialize content-addressed .mcpb files.
  * inspectBundle is supplied by the CLI's existing manifest inspector.
  */
-export function syncBundleSources({ sources, stateDir, cacheRoot, inspectBundle, bundleFileName, log = () => {}, onSourceError }) {
+export function syncBundleSources({ sources, stateDir, cacheRoot, inspectBundle, bundleFileName, log = () => {}, onSourceError, nonInteractive = false }) {
+  const gitOptions = nonInteractive ? nonInteractiveGitOptions() : {};
   const destination = path.join(cacheRoot, 'bundles');
   const markers = path.join(cacheRoot, 'sources');
   fs.mkdirSync(destination, { recursive: true });
@@ -226,7 +228,7 @@ export function syncBundleSources({ sources, stateDir, cacheRoot, inspectBundle,
       if (rawSource.commit) input.commit = rawSource.commit;
       const source = { ...rawSource, ...validateBundleSource(input) };
       if (source.warning) log(`warning: ${source.warning} (${maskRepository(source.repository)})`);
-      const resolved = materializeSource(source, stateDir);
+      const resolved = materializeSource(source, stateDir, gitOptions);
       const bundles = [];
       for (const file of resolved.files) {
         const info = inspectBundle(file);
