@@ -20,7 +20,7 @@ import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, v
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
 
-const VERSION = '0.8.0';
+const VERSION = '0.8.1';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ENV_FILE = path.join(HERE, '.env');
 const EXAMPLE_FILE = path.join(HERE, '.env.example');

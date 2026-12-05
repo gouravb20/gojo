@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.8.1] - 2026-12-05
+
+### Added
+- `gojo repo add <url>` derives the workspace path from the remote URL: an
+  Azure DevOps SSH URL `git@ssh.dev.azure.com:v3/<org>/<project>/<repo>` lands
+  in `repos/<project>/<repo>` (the organization prefix is ignored), the
+  `ssh://` and `https://dev.azure.com/<org>/<project>/_git/<repo>` forms behave
+  the same, and other hosts use `repos/<owner>/<repo>`. `--group` and `--path`
+  still win.
+- `gojo repo add` and `gojo wiki set` pick the branch themselves: `develop`
+  when the remote has it, else `master`, else `wiki` for the wiki; only when
+  none exists do they ask, and in a non-interactive shell they tell you to pass
+  `--ref`. An explicit `--ref` skips the remote check.
+
+### Changed
+- An Azure DevOps URL whose project name is not a plain path segment (for
+  example `My%20Project`) is refused with a request for `--path`, instead of
+  falling back to the team directory.
+
 ## [0.8.0] - 2026-12-05
 
 ### Added
