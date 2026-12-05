@@ -52,6 +52,18 @@ or clone the repo and run it in place (Node 18+; Python 3 for MCP setup and the 
 - Python 3 for MCP setup and the gateway
 - APM only when profile/domain packages are enabled
 
+Optional tools, by feature:
+
+- `gcloud` with Application Default Credentials (`gcloud auth
+  application-default login`) for MCP routes declared with
+  `auth: "google-adc"`.
+- An SSH key approved by the remote host for private repositories and bundle
+  sources; gojo preflights every SSH Git host with `git ls-remote` and names
+  what is missing.
+- the `apm` CLI for `gojo plugins sync` and any profile/domain APM packages.
+- Anything else a team needs is declared per environment in the `checks` list
+  of its `gojo.json` (see Profiles), which `gojo configure` runs and reports.
+
 ```bash
 ./gojo --help                 # macOS/Linux/WSL; ./gojo links to gojo.mjs
 node gojo.mjs --help          # equivalent, portable invocation
@@ -59,6 +71,9 @@ gojo.cmd --help               # native Windows shim
 gojo task --help              # per-command usage (task, repo, worktree, wiki,
                               # artifacts, workspaces, sync, doctor, publish, ...)
 ```
+
+Unknown or stray positional arguments are rejected with
+`error: unexpected argument ...` before any side effect.
 
 `.env` contains only local, non-secret settings; `.env.example` documents the
 supported variables. Credentials live outside this folder and outside the
@@ -104,20 +119,24 @@ be switched away from before it can be forgotten. Older settings containing only
 write.
 
 The effective workspace is resolved in this order: the `--workspace DIR` flag,
-then `GOJO_WORKSPACE` (process environment, then a value persisted in gojo's
-`.env`, which gojo warns about because it shadows the registry), then the
-registered workspace that contains the current directory — including its
-`.worktrees/` and `repos/` trees; a directory whose `domain.json` is not
-registered also matches — then the registry default in `~/.gojo/settings.json`,
-then `~/gojo/gojo`. When the effective workspace is not the registry default, or
+then `GOJO_WORKSPACE` from the process environment, then the registered
+workspace that contains the current directory — including its `.worktrees/`
+and `repos/` trees; a directory whose `domain.json` is not registered also
+matches — then a `GOJO_WORKSPACE` persisted in gojo's `.env` (an
+older-install leftover that nothing in gojo writes; it applies only outside any
+workspace and is warned about when a workspace you stand in wins over it),
+then the registry default in `~/.gojo/settings.json`, then `~/gojo/gojo`.
+When the effective workspace is not the registry default, or
 the current directory sits inside a different one, commands print one
 `==> workspace: <name> (<why>)` line on **stderr**; stdout stays parseable for
 `--json` and `--shell`. A directory that matched only through its `domain.json`
 counts as unregistered: reporting commands (doctor, list, `worktree
 path|whoami|guard`) still work and say so, while mutating commands refuse with
 the `gojo workspaces add <name> <dir>` command to run (`--workspace` and
-`GOJO_WORKSPACE` bypass the gate as explicit choices). `GOJO_WORKSPACE` remains
-an explicit override, so switching the default cannot override it.
+process-environment `GOJO_WORKSPACE` bypass the gate as explicit choices; a
+stale `.env` pin no longer does, so it now hits the unregistered gate too).
+A `GOJO_WORKSPACE` exported in the shell remains an explicit override, so
+switching the default cannot override it; a value persisted in `.env` does not.
 
 gojo ships the **`gojo-setup`** skill, which walks an agent through this whole
 flow from `$HOME`. `gojo skills install` puts it in the Claude config home
@@ -365,10 +384,16 @@ gojo task done t-a1b2c3 && gojo task save -m "done" && gojo task land --push
 - backs up a changed managed asset while preserving unrelated personal assets;
 - installs `skills` entries with `source: "apm"` through APM;
 - installs mandatory profile plugins when enabled by the profile;
-- reconciles MCP state when `mcp.enabled` is true.
+- reconciles MCP state when `mcp.enabled` is true: it starts and reconciles
+  the gateway (also checked by `gojo doctor`). Client registration is not
+  gated by `mcp.enabled` — `gojo configure` and `gojo mcp clients` register
+  the declared routes regardless (see the
+  [MCP client setup guide](docs/mcp-clients.md)).
 
 A second sync with unchanged inputs does not rewrite assets or create backups.
-`--no-plugins` skips APM and profile plugins; `--no-mcp` skips MCP work.
+`--no-plugins` skips APM and profile plugins; `--no-mcp` skips MCP work and
+Git bundle sources (no clone, fetch or SSH probe; retry with
+`gojo mcp bundle sync`).
 
 ### Ignore invariants and local overrides
 
@@ -731,7 +756,9 @@ existing entry handling, and managed Desktop restrictions.
 the engine build differ from what is running. `mcp down` only stops a process
 that identifies as the gojo engine; it refuses any other listener on the port.
 `mcp check` stops after the initialize response and does not delete reusable
-gateway sessions.
+gateway sessions. `gojo mcp clients` takes no arguments —
+`gojo mcp clients status` is rejected with a pointer at `gojo mcp status`,
+the read-only check.
 
 ### Per-machine connector selection
 
@@ -866,7 +893,15 @@ parameters are rejected. `ref` must not start with `-`, `commit` must be a
 full 40-character SHA, and `path` must stay inside the repository.
 
 Run `gojo mcp bundle sync`; `gojo new` and `gojo configure` also synchronize
- declared sources. The repository is cloned/fetched in gojo's state dir, its
+ declared sources. `--no-mcp` skips bundle sources entirely — no clone, no
+ fetch, no SSH probe of the bundle hosts. Without the flag, `new` and
+ `configure` fetch the sources non-interactively (no password or host-key
+ prompts; each Git call is bounded to two minutes), and a source that cannot
+ be reached only prints a `warning:` naming it — the command still finishes,
+ the workspace stays usable, and `gojo mcp bundle sync` is the retry (that
+ command stays loud and exits 1 on failure). `gojo doctor` warns once about
+ declared sources that have never synced, also when `--no-mcp` was used
+ deliberately. The repository is cloned/fetched in gojo's state dir, its
 `path` is searched recursively for `.mcpb` files, and each file is materialized
 by content hash under `~/.local/share/gojo/bundle-files/`. Nothing is written
 back into a workspace, home, bundled or Git-backed environment. The engine
@@ -904,7 +939,10 @@ the list of files to stage).
 
 An environment's `plugins.json` declares the APM packages every workspace on it
 must have (`profiles/base/plugins.json` is empty). Domain `skills` entries can
-declare additional versioned APM packages.
+declare additional versioned APM packages. Its `marketplace` block names the APM
+marketplace gojo registers; the ref may be declared as `marketplace.ref` or as
+a `#ref` suffix on `marketplace.repo` (a declared `ref` wins), and gojo passes
+the ref to `apm` exactly once.
 
 ```bash
 gojo plugins status

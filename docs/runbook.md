@@ -114,14 +114,17 @@ only the registry; it is not a cleanup or deletion command.
 The effective workspace is selected in this order:
 
 1. `--workspace DIR` for that one run
-2. `GOJO_WORKSPACE` from the process environment, then a `GOJO_WORKSPACE`
-   persisted in gojo's `.env` (an older-install leftover; gojo warns that it
-   shadows the registry or the current directory and names the `.env`)
+2. `GOJO_WORKSPACE` from the process environment
 3. the registered workspace that contains the current directory, including its
    `.worktrees/` and `repos/` trees; a directory containing a `domain.json`
    that is not registered also matches
-4. `workspace` in `~/.gojo/settings.json` (the registry default)
-5. `~/gojo/gojo` (or a legacy `~/gojo/domain.json` installation)
+4. a `GOJO_WORKSPACE` persisted in gojo's `.env` (an older-install leftover;
+   nothing in gojo writes it). It applies only outside any workspace — when the
+   current directory is inside a different workspace, gojo uses that workspace
+   and warns once that the `.env` value is ignored there (silently for the
+   `worktree guard` hook)
+5. `workspace` in `~/.gojo/settings.json` (the registry default)
+6. `~/gojo/gojo` (or a legacy `~/gojo/domain.json` installation)
 
 When the effective workspace differs from the registry default, or the current
 directory sits inside a different workspace, commands print one
@@ -130,7 +133,9 @@ directory sits inside a different workspace, commands print one
 `domain.json` is treated as unregistered: reporting commands (doctor, `list`,
 `worktree path|whoami|guard`) work and say `unregistered`, while mutating
 commands refuse and name the `gojo workspaces add <name> <dir>` command to run.
-`--workspace` and `GOJO_WORKSPACE` are explicit and bypass that gate.
+`--workspace` and a process-environment `GOJO_WORKSPACE` are explicit and
+bypass that gate; a stale `.env` pin does not — standing in an unregistered
+checkout with one now hits the unregistered gate.
 
 `gojo new` makes the new workspace the registry default only when it is the
 first one, when the recorded default's `domain.json` no longer exists, or with
@@ -140,8 +145,9 @@ notes when the current directory is inside another workspace. On an existing
 installation, `gojo init --workspace <path>` registers the cloned workspace
 but does not switch the default; follow it with `gojo workspaces use <name>`.
 
-If `gojo workspaces use` reports an override, either unset it for the current
-shell or edit the local `.env` that set it:
+If `gojo workspaces use` reports an override, unset it for the current shell;
+a value persisted in the local `.env` (reported as such) applies only outside
+any workspace and is removed by deleting that line:
 
 ```bash
 unset GOJO_WORKSPACE
@@ -232,9 +238,19 @@ declared repositories are not supported.
 
 `gojo sync` starts the MCP gateway when `mcp.enabled` is true. Pass `--no-mcp`
 to reconcile everything else without touching MCP — use it for setup-only runs
-when the gateway is not wanted yet. Client registration is separate:
+when the gateway is not wanted yet; it also skips Git bundle sources entirely
+(no clone, fetch or SSH probe of bundle hosts). Client registration is separate:
 `gojo mcp clients` and `gojo configure` write the declared client entries
 even when `mcp.enabled` is false.
+
+Without the flag, `gojo new` and `gojo configure` synchronize declared bundle
+sources non-interactively (no password or host-key prompts; each Git call is
+bounded to two minutes). An unreachable source only prints a `warning:` naming
+it and suggesting `gojo mcp bundle sync`; the command still finishes and the
+workspace stays usable. `gojo mcp bundle sync` itself stays loud and exits 1 on
+failure. `gojo doctor` warns once about declared sources that have never
+synced — including for users who deliberately run everything with `--no-mcp`;
+the warning clears after a successful `gojo mcp bundle sync`.
 
 ## 6. Team and user branches
 
@@ -421,6 +437,12 @@ Multiple public and private sources can be combined. `ref` follows updates;
 `commit` pins the source. Catalog SHA-256 pins still verify every route. Cached
 old bundle versions are retained so existing pins do not break.
 
+`gojo mcp bundle sync` is the loud path: it preflights SSH access to the
+bundle hosts and exits 1 on any failure. `gojo new` and `gojo configure` fetch
+the sources softly instead (see section 5): non-interactive, bounded, warnings
+only — and `--no-mcp` skips them altogether. `gojo doctor` reports declared
+sources that have never synced as one `WARN` line.
+
 If a bundle is replaced or repacked, its content hash changes. Update both the
 content-addressed file name and `sha256` in the environment's MCP catalog, then
 run bundle sync and doctor. Never disable hash verification.
@@ -491,7 +513,8 @@ workspace's `.claude/settings.json` is machine-local and not published — copy
 
 | Symptom | Action |
 |---|---|
-| Commands operate on the wrong workspace | Run `gojo workspaces`; the `==> workspace:` stderr line names the effective one and why. Inspect `GOJO_WORKSPACE` and `.env`. |
+| Commands operate on the wrong workspace | Run `gojo workspaces`; the `==> workspace:` stderr line names the effective one and why. Inspect `GOJO_WORKSPACE` (the shell variable wins everywhere; a value persisted in `.env` applies only outside any workspace). |
+| `error: unexpected argument ...` | The command takes no such positional argument; nothing ran. Check `gojo <command> --help` for the valid form (`gojo mcp status` is the read-only gateway check). |
 | `... has a domain.json but is not registered` | Reporting commands work here; to change anything, register it (`gojo workspaces add <name> <dir>`) or pass `--workspace <dir>` for one run. |
 | `gojo doctor` says the engine or domain changed | Run `gojo sync --update-lock`, review the lock diff, rerun doctor. |
 | `error: <message>` | An expected user-facing failure (bad input, refused state). Fix what the message names; there is no stack by design. |
@@ -500,6 +523,8 @@ workspace's `.claude/settings.json` is machine-local and not published — copy
 | A workspace is listed as missing `domain.json` | It is a legacy/non-gojo checkout or the path is wrong. Restore the domain or register the correct path. |
 | `gojo doctor` warns about `.<name>.gojo-prev-*` | Your original folder was kept after an adoption. Check the adopted clone, then remove the `.gojo-prev-*` directory with `rm -rf`. |
 | Bundle source path does not exist | Check `path`, `ref`/`commit`, repository access, then rerun `gojo mcp bundle sync`. |
+| `bundle source(s) never synced` in `gojo doctor` | The declared source has no successful sync marker. Run `gojo mcp bundle sync`. The warning also appears while you deliberately use `--no-mcp`, which never fetches bundle sources. |
+| `warning: ... retry with gojo mcp bundle sync` during `new`/`configure` | A bundle source was unreachable; the workspace is still complete. Fix access and rerun `gojo mcp bundle sync`. |
 | Bundle SHA mismatch | Restore the exact pinned artifact or deliberately update the catalog file name and hash; never bypass verification. |
 | Unexpected old CLI after upgrade | Check `command -v gojo`, `gojo --version`, and competing brew/npm/pnpm installations. |
 

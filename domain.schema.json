@@ -154,7 +154,8 @@
       "type": "object",
       "properties": {
         "enabled": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Whether `gojo sync` starts and reconciles the MCP gateway; also gates the gateway check in `gojo doctor`. Does not gate client registration: `gojo configure` and `gojo mcp clients` register `mcp.servers` regardless (use `--no-mcp` or `GOJO_MCP_SYNC_CLIENTS=0` to skip)."
         },
         "gateway": {
           "type": "string",

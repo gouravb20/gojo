@@ -20,16 +20,49 @@
 - The `==> workspace: <name> (<why>)` line on stderr when the effective
   workspace is not the registry default or the current directory is inside
   another one; stdout stays parseable for `--json`/`--shell`.
+- `gojo doctor` warns once about declared bundle sources that have never
+  synced (`run gojo mcp bundle sync`), without using the network; the warning
+  also appears for users who deliberately run `--no-mcp`, which never fetches
+  them.
 
 ### Changed
-- Workspace resolution: the `--workspace` flag, then `GOJO_WORKSPACE`
-  (process environment, then a value persisted in `.env`), then the workspace
-  containing the current directory (registered workspaces, and directories
-  with a `domain.json`), then the registry default, then `~/gojo/gojo`.
-  Commands run inside a workspace now operate on that workspace. Mutating
-  commands refuse a directory that matched only through an unregistered
-  `domain.json` (`gojo workspaces add` or `--workspace` required); reporting
-  commands work and say `unregistered`.
+- Workspace resolution: the `--workspace` flag, then `GOJO_WORKSPACE` from
+  the process environment, then the workspace containing the current
+  directory (registered workspaces, and directories with a `domain.json`),
+  then a `GOJO_WORKSPACE` persisted in gojo's `.env` (an older-install
+  leftover that nothing in gojo writes; it applies only outside any workspace
+  and is warned about when a workspace you stand in wins over it — silently
+  for the `worktree guard` hook), then the registry default, then
+  `~/gojo/gojo`. Commands run inside a workspace now operate on that
+  workspace. Mutating commands refuse a directory that matched only through
+  an unregistered `domain.json` (`gojo workspaces add` or `--workspace`
+  required); reporting commands work and say `unregistered`. A stale `.env`
+  pin no longer bypasses that gate: standing in an unregistered checkout with
+  one now hits the unregistered gate.
+- Commands reject unknown or stray positional arguments before any side
+  effect (`error: unexpected argument ...`; `gojo mcp clients status` points
+  at `gojo mcp status`). Scripts that relied on extra arguments being
+  silently ignored now fail with exit 1.
+- `--no-mcp` skips Git bundle sources entirely: no clone, fetch or SSH probe
+  of bundle hosts (retry later with `gojo mcp bundle sync`). Without the
+  flag, `gojo new` and `gojo configure` fetch bundle sources softly —
+  non-interactive (no password or host-key prompts), bounded to two minutes
+  per Git call — and an unreachable source only prints a `warning:`; the
+  command still finishes with exit 0. `gojo mcp bundle sync` stays loud and
+  exits 1 on failure.
+- Profile `plugins.json` `marketplace`: the ref may be declared as
+  `marketplace.ref` or as a `#ref` suffix on `marketplace.repo` (a declared
+  `ref` wins). gojo passes the ref to `apm` exactly once — `apm marketplace
+  add` refuses a `repo#ref` value combined with `--ref`.
+
+### Fixed
+- Origin checks read the stored Git configuration
+  (`git config --local --get remote.origin.url` and `--get-all
+  remote.origin.pushurl`) instead of `git remote get-url`, so global or
+  system `insteadOf`/`pushInsteadOf` rewrites no longer cause false blocking
+  errors: cached bundle source clones (`cached bundle source origin does not
+  match`), `gojo publish` origin/push-URL checks, and worktree ownership
+  markers, which now record the declared URL instead of a rewritten one.
 - `gojo new` no longer switches the registry default silently. A new
   workspace becomes the default only when it is the first one, when the
   recorded default's `domain.json` no longer exists, or with `--default`;
