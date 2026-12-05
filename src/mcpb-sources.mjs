@@ -121,13 +121,13 @@ export function bundleSourceSynced(cacheRoot, source) {
 // The soft path (new/configure) no longer runs inside the SSH pre-flight, so
 // its git calls must never stop for a password, passphrase or host-key prompt:
 // non-interactive and bounded. The loud `mcp bundle sync` keeps the defaults.
-const GIT_TIMEOUT_MS = 120000;
-const bundleGitEnv = () => {
+export const GIT_TIMEOUT_MS = 120000;
+export const bundleGitEnv = () => {
   const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
   if (!env.GIT_SSH_COMMAND) env.GIT_SSH_COMMAND = 'ssh -oBatchMode=yes -oConnectTimeout=15';
   return env;
 };
-const nonInteractiveGitOptions = () => ({ timeout: GIT_TIMEOUT_MS, env: bundleGitEnv() });
+export const nonInteractiveGitOptions = () => ({ timeout: GIT_TIMEOUT_MS, env: bundleGitEnv() });
 const gitFailure = (r, gitOptions) => (gitOptions?.timeout && (r.error?.code === 'ETIMEDOUT' || r.signal)
   ? `timed out after ${Math.round(gitOptions.timeout / 1000)}s`
   : (r.stderr || r.stdout || '').trim());
