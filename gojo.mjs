@@ -4908,8 +4908,19 @@ function pluginConfigProblems(doc) {
     else {
       const source = gitSourceProblem(mp.repo);
       if (source && source !== 'file') problems.push(`marketplace.repo ${source}`);
-      const ref = gitRefProblem(mp.ref);
-      if (ref) problems.push(`marketplace.ref ${ref}`);
+      // The ref may ride on the repo as `#ref`; ensureMarketplace splits it off
+      // before apm sees it, so an embedded ref alone is a valid declaration.
+      const hash = typeof mp.repo === 'string' ? mp.repo.lastIndexOf('#') : -1;
+      const embedded = hash > 0 ? mp.repo.slice(hash + 1) : '';
+      if (mp.ref !== undefined && mp.ref !== '') {
+        const ref = gitRefProblem(mp.ref);
+        if (ref) problems.push(`marketplace.ref ${ref}`);
+      } else if (!embedded) {
+        problems.push('marketplace.ref must be a non-empty string (or name it as #ref in marketplace.repo)');
+      } else {
+        const ref = gitRefProblem(embedded);
+        if (ref) problems.push(`marketplace.repo #ref ${ref}`);
+      }
     }
   }
   return problems;
