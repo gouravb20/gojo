@@ -45,21 +45,27 @@ project settings, hooks or MCP config that could leak into the new workspace.
      `gojo new <name> --team <teamName> --user <username> --profile <environment>`
    - Otherwise: `gojo new <name> --team <teamName> --user <username>` (uses the bundled `base` environment).
    `gojo new` refuses a non-empty target, records the workspace in
-   `~/.gojo/settings.json`, installs gojo's skills into the workspace and runs
-   the first sync. Add `--no-plugins` when the environment's mandatory plugins
-   cannot be installed yet.
-4. **Configure.** `cd ~/gojo/<name> && gojo configure -y`. Read the environment
-   checks it reports; fix or report each failing one. Orca and herdr are
-   optional: mention `gojo orca install` and `gojo herdr` as available commands,
-   but do not prompt for them, probe them, or install them during setup.
+   `~/.gojo/settings.json` (it becomes the default only when it is the first
+   workspace, when the default is stale, or with `--default`), installs gojo's
+   skills into the workspace and runs the first sync. Add `--no-plugins` when
+   the environment's mandatory plugins cannot be installed yet, and `--no-mcp`
+   when the user does not want MCP work or the gateway during setup — a plain
+   sync starts the gateway when the environment enables MCP.
+4. **Configure.** `cd ~/gojo/<name> && gojo configure -y --no-mcp` (drop
+   `--no-mcp` only when the user asked for MCPs during setup). Read the
+   environment checks it reports; fix or report each failing one. Orca and
+   herdr are optional: mention `gojo orca install` and `gojo herdr` as
+   available commands, but do not prompt for them, probe them, or install
+   them during setup.
 5. **Verify.** `gojo doctor` (every line `ok`, including "no .claude-home
    shim"), `gojo mcps` (available / needed / configured counts) and
    `gojo profile list` (the environment resolves as `workspace`).
-6. **MCPs (optional).** `gojo configure` registers declared MCPs in Claude Code,
-   Cursor, and Claude Desktop where local MCPs are permitted. For an existing
-   setup, run `gojo mcp clients` to register them without starting the gateway.
-   To add a route, use `gojo add-mcp <name> --no-start`; the user enters credentials
-   interactively.
+6. **MCPs (optional).** `gojo mcp clients` registers the declared MCPs in Claude
+   Code, Cursor, and Claude Desktop without starting the gateway (registration
+   is not gated by `mcp.enabled`; only the user decides whether to run it).
+   To add a route, use `gojo add-mcp <name> --no-start`; the user enters
+   credentials interactively. `gojo mcp status` is the read-only check;
+   `gojo mcp up` starts the gateway and is run only when the user asks.
 7. **Report.** Workspace path, environment, doctor result, MCP counts, and
    anything skipped (plugins, gateway, credentials) with the command that
    finishes it.
@@ -73,5 +79,7 @@ project settings, hooks or MCP config that could leak into the new workspace.
 - Team was not set: `gojo branch --team <teamName>`.
 - Wrong username branch: `gojo settings set username <username>`, then
   `gojo branch` (or `gojo branch --user <username>` to switch and remember it).
-- Wrong workspace is active: `gojo settings set workspace <path>`, and unset any
-  exported `GOJO_WORKSPACE`.
+- Wrong workspace is active: `gojo workspaces use <name>` (or
+  `gojo settings set workspace <path>`), and unset any exported
+  `GOJO_WORKSPACE`. Commands run inside a workspace operate on that workspace;
+  the `==> workspace:` stderr line names the effective one.

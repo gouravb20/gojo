@@ -52,8 +52,9 @@ gojo doctor
 ```
 
 This creates `~/gojo/team1`, scaffolds `domain.json`, installs gojo's skills,
-registers the workspace, makes it active, and performs the first sync. With no
-name, the default is `~/gojo/gojo`.
+registers the workspace (making it the registry default when it is the first
+one; later workspaces need `--default` or `gojo workspaces use`), and performs
+the first sync. With no name, the default is `~/gojo/gojo`.
 
 Setup reuses installed tools without a blanket version check. It still runs
 checks declared by the environment, such as VPN status. Orca and herdr are not
@@ -74,6 +75,8 @@ To copy an existing environment without copying its credentials:
 gojo new team2 --team your-team --env-from /path/to/environment
 ```
 
+The copied profile is named after the environment directory's basename; pass
+`--profile <name>` as well when the domain expects a specific profile name.
 `--path` overrides the destination for one command. `GOJO_WORKSPACE_HOME`
 changes the default parent directory. Existing legacy workspaces rooted
 directly at `~/gojo` remain valid.
@@ -110,9 +113,32 @@ only the registry; it is not a cleanup or deletion command.
 
 The effective workspace is selected in this order:
 
-1. `GOJO_WORKSPACE` from the process environment or gojo `.env`
-2. `workspace` in `~/.gojo/settings.json`
-3. `~/gojo/gojo` (or a legacy `~/gojo/domain.json` installation)
+1. `--workspace DIR` for that one run
+2. `GOJO_WORKSPACE` from the process environment, then a `GOJO_WORKSPACE`
+   persisted in gojo's `.env` (an older-install leftover; gojo warns that it
+   shadows the registry or the current directory and names the `.env`)
+3. the registered workspace that contains the current directory, including its
+   `.worktrees/` and `repos/` trees; a directory containing a `domain.json`
+   that is not registered also matches
+4. `workspace` in `~/.gojo/settings.json` (the registry default)
+5. `~/gojo/gojo` (or a legacy `~/gojo/domain.json` installation)
+
+When the effective workspace differs from the registry default, or the current
+directory sits inside a different workspace, commands print one
+`==> workspace: <name> (<why>)` line on **stderr**; stdout stays parseable for
+`--json` and `--shell`. A directory that matched only through its
+`domain.json` is treated as unregistered: reporting commands (doctor, `list`,
+`worktree path|whoami|guard`) work and say `unregistered`, while mutating
+commands refuse and name the `gojo workspaces add <name> <dir>` command to run.
+`--workspace` and `GOJO_WORKSPACE` are explicit and bypass that gate.
+
+`gojo new` makes the new workspace the registry default only when it is the
+first one, when the recorded default's `domain.json` no longer exists, or with
+`--default`; otherwise it registers the workspace and prints
+`default stays <name>`. `gojo workspaces use <name>` switches the default and
+notes when the current directory is inside another workspace. On an existing
+installation, `gojo init --workspace <path>` registers the cloned workspace
+but does not switch the default; follow it with `gojo workspaces use <name>`.
 
 If `gojo workspaces use` reports an override, either unset it for the current
 shell or edit the local `.env` that set it:
@@ -149,6 +175,29 @@ For a new empty domain repository, use `gojo init --scaffold` and review the
 resulting `domain.json` before syncing. Do not run `init` against a populated,
 unrelated directory; it refuses a non-Git, non-empty target.
 
+### SSH remotes on a fresh machine
+
+gojo clones over SSH and probes every SSH Git host before the first clone
+(BatchMode, no prompts, no automatic `known_hosts` edits) and explains what is
+missing. Prepare a fresh machine once:
+
+1. Install an OpenSSH client and create a key:
+   `ssh-keygen -t ed25519`.
+2. Approve the public key with your Git host — for Azure DevOps, under
+   *User settings > SSH public keys*.
+3. Trust the host key and verify authentication before the first gojo run:
+
+   ```bash
+   git ls-remote <git-url-of-one-repository>
+   ssh -T git@ssh.dev.azure.com     # or git@github.com
+   ```
+
+   Answer `yes` to the known-hosts question once. Both hosts refuse to open a
+   shell on success; a `Permission denied` means the key is not approved yet.
+
+Never embed a personal access token in a repository URL. For HTTPS remotes use
+an approved credential helper (for example Git Credential Manager) instead.
+
 ## 5. Daily reconciliation
 
 From the active workspace:
@@ -180,6 +229,12 @@ clones into empty gitlink directories independently and registers nothing. In
 the default submodule mode `gojo sync` registers each declared repository as a
 workspace submodule (one local commit, never pushed); nested submodules inside
 declared repositories are not supported.
+
+`gojo sync` starts the MCP gateway when `mcp.enabled` is true. Pass `--no-mcp`
+to reconcile everything else without touching MCP — use it for setup-only runs
+when the gateway is not wanted yet. Client registration is separate:
+`gojo mcp clients` and `gojo configure` write the declared client entries
+even when `mcp.enabled` is false.
 
 ## 6. Team and user branches
 
@@ -228,7 +283,61 @@ Read-only inspection and exactly `fetch origin --prune` are allowed. Writes
 belong in a task worktree. Guarded removal is a separate migration stage; do
 not force-remove worktrees.
 
-## 8. Environments and profiles
+## 8. Repositories, wiki, artifacts and tasks
+
+Declare repositories without hand-editing `domain.json`:
+
+```bash
+gojo repo add <git-url> [--ref BRANCH] [--path PATH] [--group G]
+gojo repo list
+gojo repo remove <path-or-group/repo> [--force]
+```
+
+`repo add` only declares: it validates the URL, derives the path and branch,
+and prints the `gojo sync --update-lock` line that clones, registers and locks
+the repository. `repo remove` drops the declaration and lists what is left
+behind — the clone, the submodule registration, its Git data under
+`.git/modules/<name>`, linked task worktrees — each with the command that
+removes it. The next `gojo sync --update-lock` drops the lock entry and
+unregisters the gitlink in one local commit limited to those paths (anything
+else you staged stays staged); the clone is never deleted. `gojo doctor`
+warns while an undeclared repository still has a gitlink; submodules added by
+hand are warned about but left alone, and `gojo worktree list` marks such
+groups `(undeclared)`.
+
+The wiki, artifacts and tasks folders are each either a plain folder or their
+own repository:
+
+```bash
+gojo wiki set <url> [--ref BRANCH]        # then: gojo sync --update-lock
+gojo artifacts set <url> [--ref BRANCH]
+gojo task repo set <url> [--ref BRANCH]
+gojo worktree create artifacts <task>     # task worktree on the artifacts repo
+gojo task add "title" --scope repo --repo Group/service
+gojo task save && gojo task land          # commit on your branch, merge to the team branch
+```
+
+`gojo task share <id>` copies a `mine` task into the workspace tier with a
+fresh id; the original keeps working and is shown as `(shared as <id>)`. Tasks
+move `in-discovery → initialized → working → completed`, with `blocked` and
+`dropped` on the side; see the README "Tasks" section for the full state
+machine and the four tiers.
+
+### From local to shared
+
+`set` on a folder that already has files adopts it instead of failing. `set`
+probes the remote first (an unreachable or empty repository, or a missing
+`--ref` branch, fails before `domain.json` changes) and warns what sync will
+do. `gojo sync` — never `--frozen` — clones the repository beside the folder,
+copies your files in as uncommitted changes (a file already on the remote
+wins; the differing local copy is kept as `<name>.local`), verifies the copy,
+and swaps the folder in atomically. The original folder is kept as
+`.<name>.gojo-prev-*` next to the new clone; check the clone, then remove it
+— `gojo doctor` warns until you do. For tasks, commit the adopted files with
+`gojo task save`; for the wiki, commit and push from the folder (or a
+worktree), then `gojo sync --update-lock`.
+
+## 9. Environments and profiles
 
 ```bash
 gojo profile list
@@ -243,7 +352,7 @@ A workspace may contain multiple environments under `.gojo/profiles/<name>/`.
 The domain selects the active one. Machine-local defaults belong in
 `~/.gojo/settings.json`, not in shared domain files.
 
-## 9. MCP servers and bundles
+## 10. MCP servers and bundles
 
 List and configure routes:
 
@@ -316,7 +425,7 @@ If a bundle is replaced or repacked, its content hash changes. Update both the
 content-addressed file name and `sha256` in the environment's MCP catalog, then
 run bundle sync and doctor. Never disable hash verification.
 
-## 10. Credentials and private content
+## 11. Credentials and private content
 
 - Credentials stay in gojo's local mode-0600 secret store (default
   `~/.gojo.json`) or environment variables, never in `domain.json`, bundle
@@ -331,7 +440,7 @@ run bundle sync and doctor. Never disable hash verification.
   safe for public redistribution. Keep organization-owned and private-mirror
   builds in the organization's private repository.
 
-## 11. Safe Git workflow
+## 12. Safe Git workflow
 
 - Review `git status` before staging; do not commit generated runtime state.
 - Keep `.claude/`, `.worktrees/`, `domain.local.json`, and
@@ -378,14 +487,18 @@ from the team branch, so name it explicitly; init also adopts
 workspace's `.claude/settings.json` is machine-local and not published — copy
 `.claude/settings.example.json` on a fresh machine.
 
-## 12. Troubleshooting
+## 13. Troubleshooting
 
 | Symptom | Action |
 |---|---|
-| Commands operate on the wrong workspace | Run `gojo workspaces`; inspect `GOJO_WORKSPACE` and `.env`. |
+| Commands operate on the wrong workspace | Run `gojo workspaces`; the `==> workspace:` stderr line names the effective one and why. Inspect `GOJO_WORKSPACE` and `.env`. |
+| `... has a domain.json but is not registered` | Reporting commands work here; to change anything, register it (`gojo workspaces add <name> <dir>`) or pass `--workspace <dir>` for one run. |
 | `gojo doctor` says the engine or domain changed | Run `gojo sync --update-lock`, review the lock diff, rerun doctor. |
+| `error: <message>` | An expected user-facing failure (bad input, refused state). Fix what the message names; there is no stack by design. |
+| `internal error: ...; rerun with GOJO_DEBUG=1` | An unexpected gojo failure, not your input. Rerun with `GOJO_DEBUG=1` for the stack and report it. Output piped into a closed reader (for example `| head -1`) exits 0 quietly. |
 | A `.claude-home` error appears | Remove that legacy shim. Claude uses `~/.claude` or `CLAUDE_CONFIG_DIR`; gojo never uses `.claude-home`. |
 | A workspace is listed as missing `domain.json` | It is a legacy/non-gojo checkout or the path is wrong. Restore the domain or register the correct path. |
+| `gojo doctor` warns about `.<name>.gojo-prev-*` | Your original folder was kept after an adoption. Check the adopted clone, then remove the `.gojo-prev-*` directory with `rm -rf`. |
 | Bundle source path does not exist | Check `path`, `ref`/`commit`, repository access, then rerun `gojo mcp bundle sync`. |
 | Bundle SHA mismatch | Restore the exact pinned artifact or deliberately update the catalog file name and hash; never bypass verification. |
 | Unexpected old CLI after upgrade | Check `command -v gojo`, `gojo --version`, and competing brew/npm/pnpm installations. |
@@ -400,9 +513,9 @@ gojo doctor
 
 ## Current limits
 
-Workspace creation, registry, sync, profiles, bundle sources, and safe worktree
-creation are supported. Local worktrees and their ownership metadata stay local
-and ignored; migration does not move or publish them. Session-start worktree
-synchronization, guarded
-worktree removal, hook cutover, and full legacy `.agent-workspace` retirement
-are later migration stages. Do not assume those are automated yet.
+- Existing repositories are not fetched, pulled, reset, or cleaned.
+- `runtime.target` is reserved; MCP supervision is host-only in this bundle.
+- Host reboot recovery remains future work.
+- Skill/plugin adoption and private transcript transfer are designed but not
+  implemented (folder adoption for the wiki, artifacts and tasks repositories
+  is implemented).

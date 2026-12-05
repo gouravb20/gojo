@@ -1,5 +1,58 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Local-to-shared adoption: `gojo wiki set`, `gojo artifacts set` and
+  `gojo task repo set` on a folder that already has files no longer fail at
+  sync. `set` probes the remote first (unreachable, empty, or a missing
+  `--ref` fails before `domain.json` changes) and warns what sync will do;
+  `gojo sync` clones beside the folder, copies the local files into the clone
+  as uncommitted changes (a file already on the remote wins; a differing local
+  file is kept as `<name>.local`), verifies the copy, and swaps the folder in
+  atomically. The original folder is kept as `.<name>.gojo-prev-*`;
+  `gojo doctor` warns until it is removed. `--frozen` does not adopt.
+- `gojo new --default`: explicitly make a new workspace the registry default.
+- Per-command `--help` (`task`, `repo`, `worktree`, `wiki`, `artifacts`,
+  `workspaces`, `sync`, `doctor`, `publish`, ...); `gojo skills list` now
+  reports where each bundled skill is installed (workspace `.claude/skills`,
+  workspace source `.gojo/skills`, Claude config home).
+- The `==> workspace: <name> (<why>)` line on stderr when the effective
+  workspace is not the registry default or the current directory is inside
+  another one; stdout stays parseable for `--json`/`--shell`.
+
+### Changed
+- Workspace resolution: the `--workspace` flag, then `GOJO_WORKSPACE`
+  (process environment, then a value persisted in `.env`), then the workspace
+  containing the current directory (registered workspaces, and directories
+  with a `domain.json`), then the registry default, then `~/gojo/gojo`.
+  Commands run inside a workspace now operate on that workspace. Mutating
+  commands refuse a directory that matched only through an unregistered
+  `domain.json` (`gojo workspaces add` or `--workspace` required); reporting
+  commands work and say `unregistered`.
+- `gojo new` no longer switches the registry default silently. A new
+  workspace becomes the default only when it is the first one, when the
+  recorded default's `domain.json` no longer exists, or with `--default`;
+  otherwise it prints `default stays <name>` and still registers it.
+- `gojo repo add` declares the repository only: it no longer clones and no
+  longer registers a submodule; `gojo sync --update-lock` clones, registers
+  and locks it (a `file://` add no longer prints a git `fatal`).
+- `gojo sync` unregisters the gitlink of a repository that was previously
+  locked and is no longer declared (`.gitmodules` section, gitlink and lock
+  entry dropped in one local commit limited to those paths; other staged
+  files untouched; the clone is never deleted). `gojo repo remove` lists the
+  leftovers — clone, submodule registration, `.git/modules/<name>` Git data,
+  linked task worktrees — with the command that removes each. `gojo doctor`
+  warns about remaining undeclared gitlinks, including hand-added submodules,
+  and `gojo worktree list` marks undeclared groups `(undeclared)`.
+- `gojo task share` refuses dropped tasks, gives the shared copy a fresh id
+  (the original `mine` task keeps working and is marked `(shared as <id>)`
+  in `task list`/`task show`), and warns when the task's parent is not in
+  the workspace tier.
+- Expected failures print `error: <message>` with no stack trace; unexpected
+  ones print `internal error: ...; rerun with GOJO_DEBUG=1 for the stack`.
+  Output piped into a closed reader (for example `| head -1`) exits 0 quietly.
+
 ## [0.9.0] - 2026-12-05
 
 ### Added

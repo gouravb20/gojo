@@ -28,6 +28,15 @@ shared route declarations. `gojo mcp up` runs client registration even
 when the gateway was already running. Set `GOJO_MCP_SYNC_CLIENTS=0` to opt out
 of client config changes, or use `gojo configure --no-mcp` for that invocation.
 
+Two things to keep apart:
+
+- **Registration is not gated by `mcp.enabled`.** `gojo mcp clients` and
+  `gojo configure` write the declared entries even when the domain disables
+  MCP reconciliation. `mcp.enabled` (with `--no-mcp` as the per-run opt-out)
+  controls whether `gojo sync` starts and reconciles the gateway.
+- **`gojo mcp status` is the read-only check.** `gojo mcp clients` (re)writes
+  the client registrations; it is not a status command.
+
 ## Per-machine selection
 
 `domain.json` (`mcp.servers`) is the shared default. A machine can narrow it
@@ -96,3 +105,13 @@ token into the user-level Cursor and Desktop entries it manages; other
 clients must send an `Authorization: Bearer …` header themselves or they will
 no longer connect. The Desktop bridge (`mcp-remote`) is pinned to an exact
 version by gojo.
+
+## Google Cloud authenticated routes
+
+A route whose catalog entry sets `auth: "google-adc"` authenticates to its
+HTTP upstream with Google Cloud Application Default Credentials. Such routes
+need the `gcloud` CLI on this machine and Application Default Credentials
+initialized once (`gcloud auth application-default login`); the gateway mints
+the short-lived token itself and refreshes it, so no token is stored in
+gojo's credential store or any client config. A missing or empty ADC token is
+reported in the gateway log (`gojo mcp logs`).
