@@ -69,7 +69,7 @@ grep -qx '/wiki/' "$W/.gitignore" && ok 'wiki repository is ignored by the works
 W=$(ws legacy "\"repositories\":{\"wiki\":[{\"path\":\"docs-wiki\",\"repo\":\"$WIKI\"}]}")
 S "$W" --update-lock > "$R/s4.log" 2>&1 || { cat "$R/s4.log"; fail 'legacy wiki sync failed'; }
 [[ -f $W/docs-wiki/README.md ]] && [[ -n $(jget "$W/domain.lock.json" 'repositories.docs-wiki.commit') ]] && ok 'single repositories.wiki entry becomes the wiki, same lock key' || fail 'legacy normalization'
-if grep -i 'warning:' "$R/s4.log" | grep -v 'local/file repository\|artifacts are not tracked' | grep -q .; then cat "$R/s4.log"; fail 'list-style wiki normalization warned'; else ok 'list-style wiki normalization is silent'; fi
+if grep -i 'warning:' "$R/s4.log" | grep -v 'local/file repository\|artifacts are not tracked\|repo tasks are not tracked' | grep -q .; then cat "$R/s4.log"; fail 'list-style wiki normalization warned'; else ok 'list-style wiki normalization is silent'; fi
 W=$(ws both "\"wiki\":{\"path\":\"wiki\"},\"repositories\":{\"wiki\":[{\"path\":\"w2\"}]}")
 S "$W" > "$R/s5.log" 2>&1 && fail 'both wiki declarations accepted' || grep -q 'declared twice' "$R/s5.log" && ok 'wiki declared twice fails clearly'
 W=$(ws many "\"repositories\":{\"wiki\":[{\"path\":\"w1\"},{\"path\":\"w2\"}]}")
@@ -84,7 +84,7 @@ W=$(ws art "\"artifacts\":{\"path\":\"artifacts\",\"repo\":\"$ART\",\"ref\":\"tr
 S "$W" --update-lock > "$R/s7.log" 2>&1 || { cat "$R/s7.log"; fail 'artifacts sync failed'; }
 [[ -f $W/artifacts/README.md ]] && [[ $(git -C "$W/artifacts" branch --show-current) == trunk ]] && ok 'artifacts.repo is cloned on its branch' || fail 'artifacts not cloned on branch'
 [[ -z $(jget "$W/domain.lock.json" repositories.artifacts) ]] && ok 'artifacts are not in domain.lock.json' || fail 'artifacts locked'
-! grep -q 'not tracked by Git' "$R/s7.log" && ok 'configured artifacts do not warn' || fail 'unexpected warning'
+! grep -q 'artifacts are not tracked by Git' "$R/s7.log" && ok 'configured artifacts do not warn' || fail 'unexpected warning'
 ! grep -qx '/artifacts/' "$W/.gitignore" && ok 'configured artifacts are not ignored' || fail 'artifacts ignored'
 S "$W" --frozen > "$R/s7b.log" 2>&1 && ok 'frozen sync passes without locking artifacts' || { cat "$R/s7b.log"; fail 'frozen sync'; }
 
@@ -146,7 +146,7 @@ G wiki show --workspace "$W" > "$R/c0.log" 2>&1 && grep -q 'folder tracked by th
 G artifacts set "$ART" --ref trunk --workspace "$W" > "$R/c1.log" 2>&1 || { cat "$R/c1.log"; fail 'artifacts set failed'; }
 [[ $(jget "$W/domain.json" artifacts.repo) == "$ART" && $(jget "$W/domain.json" artifacts.ref) == trunk ]] && grep -q 'gojo sync --update-lock' "$R/c1.log" && ok 'gojo artifacts set records repo and ref and points at sync' || fail 'artifacts set result'
 G artifacts unset --workspace "$W" > "$R/c2.log" 2>&1 || fail 'artifacts unset failed'
-[[ -z $(jget "$W/domain.json" artifacts.repo) ]] && grep -q 'not tracked by Git' "$R/c2.log" && ok 'gojo artifacts unset removes the repo and warns' || { cat "$R/c2.log"; fail 'artifacts unset result'; }
+[[ -z $(jget "$W/domain.json" artifacts.repo) ]] && grep -q 'artifacts are not tracked by Git' "$R/c2.log" && ok 'gojo artifacts unset removes the repo and warns' || { cat "$R/c2.log"; fail 'artifacts unset result'; }
 G wiki set "$WIKI" --workspace "$W" > "$R/c3.log" 2>&1 || fail 'wiki set failed'
 [[ $(jget "$W/domain.json" wiki.repo) == "$WIKI" ]] && ok 'gojo wiki set records the repository' || fail 'wiki set result'
 G wiki unset --workspace "$W" > /dev/null 2>&1; [[ -z $(jget "$W/domain.json" wiki.repo) ]] && ok 'gojo wiki unset removes the repository' || fail 'wiki unset'
