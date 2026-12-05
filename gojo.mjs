@@ -2118,6 +2118,36 @@ function undeclaredRepositoryGitlinks(ws, domain) {
 }
 
 /**
+ * Commit only the given path changes on top of HEAD, without touching the index or anything
+ * else the user staged. `git commit -- <path>` cannot do this for a removed gitlink: it would
+ * re-add the clone that is still on disk. Built with plumbing in a temporary index.
+ * `remove` paths are deleted from the tree; `files` take their working-tree content (or are
+ * deleted when absent). Returns false when it could not commit (no HEAD, no identity, ...).
+ */
+function commitPathsFromHead(ws, message, { remove = [], files = [] }) {
+  const head = gitText(ws, ['rev-parse', '--verify', '-q', 'HEAD']);
+  const gitDir = gitText(ws, ['rev-parse', '--absolute-git-dir']);
+  if (!head || !gitDir) return false;
+  const index = path.join(gitDir, `gojo-index-${process.pid}`);
+  const git = (args) => spawnSync('git', ['-C', ws, ...args], { encoding: 'utf8', env: { ...process.env, GIT_INDEX_FILE: index } });
+  try {
+    if (git(['read-tree', 'HEAD']).status !== 0) return false;
+    for (const rel of remove) if (git(['update-index', '--force-remove', '--', rel]).status !== 0) return false;
+    for (const rel of files) {
+      if (!fs.existsSync(path.join(ws, rel))) { git(['update-index', '--force-remove', '--', rel]); continue; }
+      const blob = git(['hash-object', '-w', '--', rel]);
+      if (blob.status !== 0 || git(['update-index', '--add', '--cacheinfo', `100644,${blob.stdout.trim()},${rel}`]).status !== 0) return false;
+    }
+    const tree = git(['write-tree']);
+    if (tree.status !== 0) return false;
+    if (tree.stdout.trim() === gitText(ws, ['rev-parse', 'HEAD^{tree}'])) return true;
+    const commit = git(['commit-tree', tree.stdout.trim(), '-p', head, '-m', message]);
+    if (commit.status !== 0) return false;
+    return git(['update-ref', '-m', `commit: ${message}`, 'HEAD', commit.stdout.trim(), head]).status === 0;
+  } finally { fs.rmSync(index, { force: true }); }
+}
+
+/**
  * Drop the gitlink and .gitmodules section of repositories that are no longer
  * declared, in ONE path-limited local commit. The clone on disk is never touched.
  */
@@ -2157,8 +2187,7 @@ function unregisterUndeclaredRepositories(ws, domain, lockedPaths = new Set()) {
     }
   }
   const message = `gojo: unregister ${removed.length} ${removed.length === 1 ? 'repository' : 'repositories'}`;
-  const commit = spawnSync('git', ['-C', ws, 'commit', '--no-verify', '-q', '-m', message, '--', ...(touchedModules ? ['.gitmodules'] : []), ...removed], { encoding: 'utf8' });
-  if (commit.status !== 0) warn(`${removed.join(', ')} ${removed.length === 1 ? 'is' : 'are'} unregistered in the index but not committed; commit the removal before publishing`);
+  if (!commitPathsFromHead(ws, message, { remove: removed, files: touchedModules ? ['.gitmodules'] : [] })) warn(`${removed.join(', ')} ${removed.length === 1 ? 'is' : 'are'} unregistered in the index but not committed; commit the removal before publishing`);
   for (const rel of removed) note(`${rel}: unregistered (clone left on disk; git status will list it as untracked until you delete it)`);
   for (const { dir } of absorbed) note(`git data: ${dir} still holds the clone's history; deleting only the clone directory leaves it, deleting it loses unpushed commits`);
   return removed;
