@@ -81,7 +81,7 @@ export function createLifecycleWorktree({ ws, source, sourceGitDir, group, repoN
   // Validate the complete destination before any fetch, ref or worktree mutation.
   activeContextDestination(ws, policy.contextRoot, group, repoName, taskDir);
 
-  const hasOrigin = run(source, ['remote', 'get-url', 'origin']).status === 0;
+  const hasOrigin = run(source, ['config', '--local', '--get', 'remote.origin.url']).status === 0;
   const lockAllowed = Boolean(useLockedBase && lockedCommit);
   if (hasOrigin) output(source, ['fetch', 'origin', '--prune'], 'fetch origin --prune failed');
   else if (!baseOverride && !lockAllowed) fail(`${source}: no origin remote; pass --base explicitly or enable the locked base`);
@@ -108,7 +108,7 @@ export function createLifecycleWorktree({ ws, source, sourceGitDir, group, repoN
   fs.mkdirSync(path.dirname(marker), { recursive: true });
   // The agent identity is <repo>/<task>: grouping uses the real repository,
   // never the worktree folder or branch name. The remote is credential-free.
-  const remote = hasOrigin ? output(source, ['remote', 'get-url', 'origin'], 'origin URL').replace(/\/\/[^/@]*@/, '//') : null;
+  const remote = hasOrigin ? output(source, ['config', '--local', '--get', 'remote.origin.url'], 'origin URL').replace(/\/\/[^/@]*@/, '//') : null;
   fs.writeFileSync(marker, `${JSON.stringify({
     path: path.resolve(destination), branch, base: selected.base, base_ref: selected.baseRef,
     group, repo: repoName, task: taskDir, agent: `${repoName}/${taskDir}`, remote,

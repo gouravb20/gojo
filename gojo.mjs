@@ -22,8 +22,6 @@ import { createLifecycleWorktree, ensureActiveContext, markerPath } from './src/
 import { bundleSourceProblems, declaredBundleSources, bundleCacheRoot, bundleSourceSynced, syncBundleSources, bundleSearchPath, maskRepository } from './src/mcpb-sources.mjs';
 import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, validateWorkspaceRegistry, workspaceContaining, workspaceEntries } from './src/workspaces.mjs';
 
-process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
-
 const VERSION = '0.9.0';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ENV_FILE = path.join(HERE, '.env');
@@ -112,6 +110,7 @@ const defaultWorkspaceDir = () => {
   return nested;
 };
 let workspaceOverride = ''; // --workspace: per-invocation, never persisted
+let guardedInvocation = false; // worktree guard runs per tool call: keep stderr quiet
 let warnedEnvShadow = false;
 let resolvedWorkspace = null;
 const currentDirectory = () => { try { return process.cwd(); } catch { return ''; } };
@@ -133,7 +132,7 @@ function computeWorkspace() {
   // Older gojo versions wrote GOJO_WORKSPACE into the install .env. It is a
   // machine-wide pin: it applies outside any workspace, but a workspace you
   // stand in wins (only the process environment variable beats the cwd).
-  if (persisted && inside && !samePlace(persisted, inside.path) && !warnedEnvShadow) {
+  if (persisted && inside && !guardedInvocation && !samePlace(persisted, inside.path) && !warnedEnvShadow) {
     warnedEnvShadow = true;
     warn(`GOJO_WORKSPACE in ${ENV_FILE} is ignored here (the current directory is in ${inside.name || path.basename(inside.path)}); it applies only outside any workspace`);
   }
@@ -730,8 +729,9 @@ async function cmdSetup(opts) {
 
   if (rawDomain(ws)) ensureDomainIgnores(ws);
   if (!opts.noPlugins && pluginConfig().plugins?.length) {
+    const previousSoftErrors = softErrors;
     softErrors = true;
-    try { syncPlugins(); } catch (e) { warn(`mandatory plugins not synced: ${e.message}`); } finally { softErrors = false; }
+    try { syncPlugins(); } catch (e) { warn(`mandatory plugins not synced: ${e.message}`); } finally { softErrors = previousSoftErrors; }
   }
 
   process.stdout.write(`
@@ -1290,7 +1290,7 @@ function gitSourceProblem(url) {
  * never repaired - gojo does not rewrite a remote.
  */
 function gitOriginUrl(dest) {
-  const r = spawnSync('git', ['-C', dest, 'config', '--get', 'remote.origin.url'], { encoding: 'utf8' });
+  const r = spawnSync('git', ['-C', dest, 'config', '--local', '--get', 'remote.origin.url'], { encoding: 'utf8' });
   if (r.status !== 0) return null;
   return (r.stdout || '').trim() || null;
 }
@@ -4541,6 +4541,7 @@ function syncBundleSourcesForSetup(ws, opts) {
   }
   if (!sources.length) return [];
   if (opts.noMcp) { note('bundle sources skipped (--no-mcp)'); return []; }
+  const previousSoftErrors = softErrors;
   softErrors = true;
   try {
     return syncBundleSources({
@@ -4551,7 +4552,7 @@ function syncBundleSourcesForSetup(ws, opts) {
         warn(`${maskRepository(error.message)}; the workspace is usable, retry with gojo mcp bundle sync`);
       },
     });
-  } finally { softErrors = false; }
+  } finally { softErrors = previousSoftErrors; }
 }
 
 /** Delete bundle files no route references any more (only *.mcpb directly inside bundles/). */
@@ -5843,6 +5844,7 @@ async function main(argv) {
 
   const opts = { hostCreds: false, up: false, noLink: false, workdir: '', follow: false, print: false, positionals: [] };
   const rawGuardArgs = cmd === 'worktree' && rest[0] === 'guard';
+  guardedInvocation = rawGuardArgs;
   for (let i = 0; i < rest.length; i++) {
     if (rawGuardArgs) { opts.positionals = rest; break; } // Git flags belong to the guarded command
     const a = rest[i];

@@ -118,10 +118,22 @@ export function bundleSourceSynced(cacheRoot, source) {
   return fs.existsSync(path.join(cacheRoot, 'sources', `${bundleSourceKey(source)}.json`));
 }
 
-const git = (repo, args) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+// Bundle sync no longer runs inside the SSH pre-flight, so it must never stop
+// for a password, passphrase or host-key prompt: non-interactive, bounded.
+const GIT_TIMEOUT_MS = 120000;
+const bundleGitEnv = () => {
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  if (!env.GIT_SSH_COMMAND) env.GIT_SSH_COMMAND = 'ssh -oBatchMode=yes -oConnectTimeout=15';
+  return env;
+};
+const bundleGitOptions = { encoding: 'utf8', timeout: GIT_TIMEOUT_MS, env: bundleGitEnv() };
+const gitFailure = (r) => (r.error?.code === 'ETIMEDOUT' || r.signal
+  ? `timed out after ${Math.round(GIT_TIMEOUT_MS / 1000)}s`
+  : (r.stderr || r.stdout || '').trim());
+const git = (repo, args) => spawnSync('git', ['-C', repo, ...args], bundleGitOptions);
 const gitOutput = (repo, args, label) => {
   const r = git(repo, args);
-  if (r.status !== 0) fail(`${maskRepository(label || `git ${args.join(' ')}`)}: ${maskRepository((r.stderr || r.stdout || '').trim())}`);
+  if (r.status !== 0) fail(`${maskRepository(label || `git ${args.join(' ')}`)}: ${maskRepository(gitFailure(r))}`);
   return r.stdout.trim();
 };
 const resolveCommit = (checkout, source) => {
@@ -163,8 +175,8 @@ function materializeSource(source, stateDir) {
   if (fs.existsSync(checkout) && fs.lstatSync(checkout).isSymbolicLink()) fail(`bundle source checkout is a symlink: ${checkout}`);
   if (!fs.existsSync(path.join(checkout, '.git'))) {
     fs.rmSync(checkout, { recursive: true, force: true });
-    const r = spawnSync('git', ['clone', '--no-checkout', '--', source.repository, checkout], { encoding: 'utf8' });
-    if (r.status !== 0) fail(`could not clone bundle repository ${maskRepository(source.repository)}: ${maskRepository((r.stderr || '').trim())}`);
+    const r = spawnSync('git', ['clone', '--no-checkout', '--', source.repository, checkout], bundleGitOptions);
+    if (r.status !== 0) fail(`could not clone bundle repository ${maskRepository(source.repository)}: ${maskRepository(gitFailure(r))}`);
   } else {
     // Cache keys are only lookup hints: never fetch from an unverified clone.
     assertCachedOrigin(checkout, source);
