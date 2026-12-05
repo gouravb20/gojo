@@ -63,7 +63,7 @@ W=$(ws wikirepo "\"wiki\":{\"path\":\"wiki\",\"repo\":\"$WIKI\",\"ref\":\"main\"
 S "$W" --update-lock > "$R/s3.log" 2>&1 || { cat "$R/s3.log"; fail 'wiki repo sync failed'; }
 [[ -f $W/wiki/README.md && -d $W/wiki/.git ]] && ok 'wiki.repo is cloned' || fail 'wiki not cloned'
 [[ -n $(jget "$W/domain.lock.json" repositories.wiki.commit) ]] && ok 'wiki.repo is locked like a repository' || fail 'wiki not locked'
-grep -qx '/wiki/' "$W/.gitignore" && ok 'wiki repository is ignored by the workspace' || fail 'wiki not ignored'
+! grep -qx '/wiki/' "$W/.gitignore" && ok 'a wiki repository is a submodule candidate, not ignored by the workspace' || fail 'wiki ignored'
 
 # 4. legacy repositories.wiki
 W=$(ws legacy "\"repositories\":{\"wiki\":[{\"path\":\"docs-wiki\",\"repo\":\"$WIKI\"}]}")

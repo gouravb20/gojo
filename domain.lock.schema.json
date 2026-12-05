@@ -127,7 +127,8 @@
                 }
               },
               "additionalProperties": false
-            }
+            },
+            "description": "Ignored: written by older gojo versions; nested submodules are no longer locked."
           }
         },
         "additionalProperties": false

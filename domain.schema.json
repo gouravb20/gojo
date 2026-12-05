@@ -53,7 +53,8 @@
           "type": "string"
         },
         "submodules": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "true (default): declared repositories are submodules of the workspace repository, registered by gojo sync. false: inventory-only superproject, nothing is registered."
         },
         "wiki": {
           "type": "array",
@@ -248,7 +249,8 @@
           "type": "string"
         },
         "submodules": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Ignored: nested submodules are no longer supported. Remove it; gojo sync and doctor warn about it."
         }
       },
       "required": [
@@ -270,7 +272,8 @@
           "type": "string"
         },
         "submodules": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Ignored: nested submodules are no longer supported. Remove it; gojo sync and doctor warn about it."
         }
       },
       "additionalProperties": false
