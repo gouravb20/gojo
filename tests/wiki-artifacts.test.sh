@@ -69,7 +69,7 @@ S "$W" --update-lock > "$R/s3.log" 2>&1 || { cat "$R/s3.log"; fail 'wiki repo sy
 W=$(ws legacy "\"repositories\":{\"wiki\":[{\"path\":\"docs-wiki\",\"repo\":\"$WIKI\"}]}")
 S "$W" --update-lock > "$R/s4.log" 2>&1 || { cat "$R/s4.log"; fail 'legacy wiki sync failed'; }
 [[ -f $W/docs-wiki/README.md ]] && [[ -n $(jget "$W/domain.lock.json" 'repositories.docs-wiki.commit') ]] && ok 'single repositories.wiki entry becomes the wiki, same lock key' || fail 'legacy normalization'
-if grep -i 'warning:' "$R/s4.log" | grep -v 'local/file repository\|artifacts are not tracked' | grep -q .; then cat "$R/s4.log"; fail 'list-style wiki normalization warned'; else ok 'list-style wiki normalization is silent'; fi
+if grep -i 'warning:' "$R/s4.log" | grep -v 'local/file repository\|artifacts are not tracked\|repo tasks are not tracked' | grep -q .; then cat "$R/s4.log"; fail 'list-style wiki normalization warned'; else ok 'list-style wiki normalization is silent'; fi
 W=$(ws both "\"wiki\":{\"path\":\"wiki\"},\"repositories\":{\"wiki\":[{\"path\":\"w2\"}]}")
 S "$W" > "$R/s5.log" 2>&1 && fail 'both wiki declarations accepted' || grep -q 'declared twice' "$R/s5.log" && ok 'wiki declared twice fails clearly'
 W=$(ws many "\"repositories\":{\"wiki\":[{\"path\":\"w1\"},{\"path\":\"w2\"}]}")
@@ -84,7 +84,7 @@ W=$(ws art "\"artifacts\":{\"path\":\"artifacts\",\"repo\":\"$ART\",\"ref\":\"tr
 S "$W" --update-lock > "$R/s7.log" 2>&1 || { cat "$R/s7.log"; fail 'artifacts sync failed'; }
 [[ -f $W/artifacts/README.md ]] && [[ $(git -C "$W/artifacts" branch --show-current) == trunk ]] && ok 'artifacts.repo is cloned on its branch' || fail 'artifacts not cloned on branch'
 [[ -z $(jget "$W/domain.lock.json" repositories.artifacts) ]] && ok 'artifacts are not in domain.lock.json' || fail 'artifacts locked'
-! grep -q 'not tracked by Git' "$R/s7.log" && ok 'configured artifacts do not warn' || fail 'unexpected warning'
+! grep -q 'artifacts are not tracked by Git' "$R/s7.log" && ok 'configured artifacts do not warn' || fail 'unexpected warning'
 ! grep -qx '/artifacts/' "$W/.gitignore" && ok 'configured artifacts are not ignored' || fail 'artifacts ignored'
 S "$W" --frozen > "$R/s7b.log" 2>&1 && ok 'frozen sync passes without locking artifacts' || { cat "$R/s7b.log"; fail 'frozen sync'; }
 

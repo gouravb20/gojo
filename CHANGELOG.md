@@ -1,8 +1,20 @@
 # Changelog
 
-## [Unreleased]
+## [0.9.0] - 2026-12-05
 
 ### Added
+- `gojo task`: tasks with the states `in-discovery`, `initialized`, `working`,
+  `completed`, plus `blocked` and `dropped`, enforced transitions and parent/child
+  completion rules. Four tiers: `user` (`~/gojo/tasks`), `mine` (workspace user
+  branch only), `workspace` (team branch) and `repo` (a dedicated tasks
+  repository, `tasks/<group>/<repo>/<id>.md`). Commands: `add`, `list`
+  (`--all`, `--scope`, `--repo`, `--state`, `--tree`, `--json`), `show`, `init`,
+  `start`, `block`, `unblock`, `done`, `drop`, `move`, `share`, `save`, `land`
+  and `repo`.
+- `tasks` in `domain.json`: the tasks repository, mounted as a submodule of the
+  workspace like `artifacts`, worked on from a branch named after the user.
+  `gojo publish` records the team branch tip and never stages `mine` tasks on
+  the team branch; `gojo doctor` warns when they are tracked there.
 - Wiki and artifacts repositories are worktree-capable: `gojo worktree create
   artifacts artifacts <task>` (or the shorthand `gojo worktree create artifacts
   <task>`) creates `.worktrees/artifacts/artifacts/<task>` from the artifacts
@@ -82,18 +94,6 @@
   `gojo new` takes `--wiki URL` and `--artifacts URL` and asks for both
   interactively.
 
-- `gojo task`: tasks with the states `in-discovery`, `initialized`, `working`,
-  `completed`, plus `blocked` and `dropped`, enforced transitions and parent/child
-  completion rules. Four tiers: `user` (`~/gojo/tasks`), `mine` (workspace user
-  branch only), `workspace` (team branch) and `repo` (a dedicated tasks
-  repository, `tasks/<group>/<repo>/<id>.md`). Commands: `add`, `list`
-  (`--all`, `--scope`, `--repo`, `--state`, `--tree`, `--json`), `show`, `init`,
-  `start`, `block`, `unblock`, `done`, `drop`, `move`, `share`, `save`, `land`
-  and `repo`.
-- `tasks` in `domain.json`: the tasks repository, mounted as a submodule of the
-  workspace like `artifacts`, worked on from a branch named after the user.
-  `gojo publish` records the team branch tip and never stages `mine` tasks on
-  the team branch; `gojo doctor` warns when they are tracked there.
 
 ### Changed
 - A single `repositories.wiki` entry is read as the top-level `wiki`; declaring
