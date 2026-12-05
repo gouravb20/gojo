@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline/promises';
+import { UserError, describeFatal } from './src/errors.mjs';
 import { sshHostsOf, probeSshHost, sshProblemText } from './src/ssh.mjs';
 import { workspaceIdentity, currentUsername, normalizeUsername, platformName } from './src/identity.mjs';
 import { inspectBranches, selectWorkspaceBranch } from './src/branches.mjs';
@@ -31,7 +32,7 @@ const note = (m) => process.stdout.write(`  ${m}\n`);
 const warn = (m) => process.stderr.write(`warning: ${m}\n`);
 let softErrors = false;
 const fail = (m, code = 1) => {
-  if (softErrors) throw new Error(m);
+  if (softErrors) throw new UserError(m, { exitCode: code });
   process.stderr.write(`error: ${m}\n`);
   process.exit(code);
 };
@@ -4979,9 +4980,9 @@ async function cmdTask(opts) {
       const scope = T.normalizeScope(opts.scope || (ctx.domain ? 'mine' : 'user'));
       const repos = (opts.repoFlags || []).map(T.assertRepoRef);
       if (scope === 'repo') {
-        if (repos.length !== 1) throw new Error('a repo task names exactly one repository (--repo group/repo)');
+        if (repos.length !== 1) throw new UserError('a repo task names exactly one repository (--repo group/repo)');
         const declared = declaredRepositories(ctx.domain).some((r) => r.path === `${ctx.domain.repositories.root}/${repos[0]}`);
-        if (!declared) throw new Error(`${repos[0]} is not a repository declared in domain.json`);
+        if (!declared) throw new UserError(`${repos[0]} is not a repository declared in domain.json`);
       }
       const parent = opts.parent ? T.resolveTask(tasks, opts.parent).id : undefined;
       const now = new Date().toISOString();
@@ -5022,8 +5023,8 @@ async function cmdTask(opts) {
       const tasks = load();
       const task = T.resolveTask(tasks, ref);
       const to = sub === 'move' ? T.assertState(args[1] || fail('usage: gojo task move <id> <state>')) : TASK_STATE_COMMANDS[sub];
-      if (sub === 'start' && task.state === 'blocked') throw new Error('this task is blocked; use gojo task unblock');
-      if (sub === 'unblock' && task.state !== 'blocked') throw new Error(`only a blocked task can be unblocked (this one is ${task.state})`);
+      if (sub === 'start' && task.state === 'blocked') throw new UserError('this task is blocked; use gojo task unblock');
+      if (sub === 'unblock' && task.state !== 'blocked') throw new UserError(`only a blocked task can be unblocked (this one is ${task.state})`);
       const next = T.applyTransition(task, to, { by: ctx.username, reason: opts.reason, tasks });
       T.writeTask(ctx.roots, next);
       say(`${task.id}: ${task.state} -> ${to}`);
@@ -5037,8 +5038,8 @@ async function cmdTask(opts) {
     return locked(() => guard(() => {
       const tasks = load();
       const task = T.resolveTask(tasks, ref);
-      if (task.scope !== 'mine') throw new Error(`only a user+workspace (mine) task can be shared; ${task.id} is ${task.scope}`);
-      if (task.sharedAs) throw new Error(`${task.id} was already shared as ${task.sharedAs}`);
+      if (task.scope !== 'mine') throw new UserError(`only a user+workspace (mine) task can be shared; ${task.id} is ${task.scope}`);
+      if (task.sharedAs) throw new UserError(`${task.id} was already shared as ${task.sharedAs}`);
       const now = new Date().toISOString();
       const copy = {
         ...task, id: T.newTaskId(new Set(tasks.map((t) => t.id))), scope: 'workspace', created: now, updated: now,
@@ -5381,4 +5382,10 @@ async function main(argv) {
   }
 }
 
-await main(process.argv.slice(2));
+try {
+  await main(process.argv.slice(2));
+} catch (e) {
+  const { text, exitCode } = describeFatal(e, { debug: process.env.GOJO_DEBUG === '1' });
+  if (text) process.stderr.write(`${text}\n`);
+  process.exit(exitCode);
+}

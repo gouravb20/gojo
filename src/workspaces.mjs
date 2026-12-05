@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { UserError } from './errors.mjs';
 
 const SIMPLE_NAME = /^[A-Za-z0-9._-]+$/;
 const samePath = (a, b) => {
@@ -10,21 +11,21 @@ const validName = (name) => SIMPLE_NAME.test(name) && !name.startsWith('.');
 
 export function validateWorkspaceRegistry(value) {
   if (value === undefined) return;
-  if (!Array.isArray(value)) throw new Error('workspaces must be an array');
+  if (!Array.isArray(value)) throw new UserError('workspaces must be an array');
   const names = new Set();
   const paths = [];
   for (const [index, entry] of value.entries()) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new Error(`workspaces[${index}] must be an object`);
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new UserError(`workspaces[${index}] must be an object`);
     for (const key of Object.keys(entry)) {
-      if (!['name', 'path', 'teamName'].includes(key)) throw new Error(`workspaces[${index}]: unsupported field '${key}'`);
+      if (!['name', 'path', 'teamName'].includes(key)) throw new UserError(`workspaces[${index}]: unsupported field '${key}'`);
     }
-    if (typeof entry.name !== 'string' || !validName(entry.name)) throw new Error(`workspaces[${index}].name must be one simple path segment`);
-    if (typeof entry.path !== 'string' || !path.isAbsolute(entry.path)) throw new Error(`workspaces[${index}].path must be an absolute path`);
+    if (typeof entry.name !== 'string' || !validName(entry.name)) throw new UserError(`workspaces[${index}].name must be one simple path segment`);
+    if (typeof entry.path !== 'string' || !path.isAbsolute(entry.path)) throw new UserError(`workspaces[${index}].path must be an absolute path`);
     if (entry.teamName !== undefined && (typeof entry.teamName !== 'string' || !validName(entry.teamName))) {
-      throw new Error(`workspaces[${index}].teamName must be a safe branch segment`);
+      throw new UserError(`workspaces[${index}].teamName must be a safe branch segment`);
     }
-    if (names.has(entry.name)) throw new Error(`duplicate workspace name '${entry.name}'`);
-    if (paths.some((p) => samePath(p, entry.path))) throw new Error(`duplicate workspace path '${entry.path}'`);
+    if (names.has(entry.name)) throw new UserError(`duplicate workspace name '${entry.name}'`);
+    if (paths.some((p) => samePath(p, entry.path))) throw new UserError(`duplicate workspace path '${entry.path}'`);
     names.add(entry.name);
     paths.push(entry.path);
   }
@@ -57,12 +58,12 @@ export function findWorkspace(settings, selector) {
 export function registerWorkspace(settings, { name, directory, teamName }, { activate = true } = {}) {
   const resolved = path.resolve(directory);
   name ||= path.basename(resolved);
-  if (!validName(name)) throw new Error('workspace name must be one simple path segment');
-  if (teamName && !validName(teamName)) throw new Error('teamName must be a safe branch segment');
+  if (!validName(name)) throw new UserError('workspace name must be one simple path segment');
+  if (teamName && !validName(teamName)) throw new UserError('teamName must be a safe branch segment');
   const entries = workspaceEntries(settings);
   const byPath = entries.findIndex((entry) => samePath(entry.path, resolved));
   const byName = entries.findIndex((entry) => entry.name === name);
-  if (byName >= 0 && byName !== byPath) throw new Error(`workspace name '${name}' already points to ${entries[byName].path}`);
+  if (byName >= 0 && byName !== byPath) throw new UserError(`workspace name '${name}' already points to ${entries[byName].path}`);
   const previous = byPath >= 0 ? entries[byPath] : {};
   const entry = { name, path: resolved };
   const team = teamName || previous.teamName;
@@ -76,15 +77,15 @@ export function registerWorkspace(settings, { name, directory, teamName }, { act
 
 export function activateWorkspace(settings, selector) {
   const entry = findWorkspace(settings, selector);
-  if (!entry) throw new Error(`unknown workspace '${selector}'; run gojo workspaces list`);
+  if (!entry) throw new UserError(`unknown workspace '${selector}'; run gojo workspaces list`);
   return { ...settings, workspace: entry.path, workspaces: workspaceEntries(settings) };
 }
 
 export function removeWorkspace(settings, selector) {
   const entry = findWorkspace(settings, selector);
-  if (!entry) throw new Error(`unknown workspace '${selector}'; run gojo workspaces list`);
+  if (!entry) throw new UserError(`unknown workspace '${selector}'; run gojo workspaces list`);
   if (settings.workspace && samePath(settings.workspace, entry.path)) {
-    throw new Error(`workspace '${entry.name}' is active; switch to another workspace before forgetting it`);
+    throw new UserError(`workspace '${entry.name}' is active; switch to another workspace before forgetting it`);
   }
   return { ...settings, workspaces: workspaceEntries(settings).filter((candidate) => !samePath(candidate.path, entry.path)) };
 }

@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { UserError } from './errors.mjs';
 
 // `gojo publish`: turn a workspace (domain.json + declared repositories) into a
 // Git superproject. Planning is read-only; only applySuperproject mutates, and
@@ -74,7 +75,7 @@ function generatedFileProblem(root, rel) {
 
 function writeNoFollow(file, text) {
   const problem = generatedPathProblem(file);
-  if (problem) throw new Error(`${file} ${problem}; refusing to write through it`);
+  if (problem) throw new UserError(`${file} ${problem}; refusing to write through it`);
   const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW);
   try { fs.writeFileSync(fd, text); } finally { fs.closeSync(fd); }
 }
@@ -98,7 +99,7 @@ const git = (ws, args, env = {}) => spawnSync('git', ['-C', ws, ...args], {
 
 const gitOutput = (ws, args, label) => {
   const r = git(ws, args);
-  if (r.status !== 0) throw new Error(`${label || `git ${args.join(' ')}`}: ${(r.stderr || r.stdout || '').trim()}`);
+  if (r.status !== 0) throw new UserError(`${label || `git ${args.join(' ')}`}: ${(r.stderr || r.stdout || '').trim()}`);
   return (r.stdout || '').trim();
 };
 
@@ -107,7 +108,7 @@ const isGitRepo = (ws) => fs.existsSync(path.join(ws, '.git'));
 /** Canonical form used only for comparing two remote URLs for equality. */
 export function normalizeRemoteUrl(value) {
   const raw = String(value || '').trim();
-  if (!raw) throw new Error('remote URL must be non-empty');
+  if (!raw) throw new UserError('remote URL must be non-empty');
   const scp = /^([A-Za-z0-9._-]+)@([A-Za-z0-9._-]+):(.+)$/.exec(raw);
   const text = scp && !raw.includes('://') ? `ssh://${scp[1]}@${scp[2]}/${scp[3]}` : raw;
   if (!/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(text)) return path.resolve(text);
@@ -128,39 +129,39 @@ export function normalizeRemoteUrl(value) {
  */
 export function assertCleanRemoteUrl(value, label = 'remote URL') {
   const raw = String(value || '').trim();
-  if (!raw) throw new Error(`${label} must be non-empty`);
-  if (raw.startsWith('-')) throw new Error(`${label} must not start with '-' (option injection)`);
+  if (!raw) throw new UserError(`${label} must be non-empty`);
+  if (raw.startsWith('-')) throw new UserError(`${label} must not start with '-' (option injection)`);
   // eslint-disable-next-line no-control-regex
-  if (/[\x00-\x1f\x7f"\\]/.test(raw)) throw new Error(`${label} contains control characters or quotes`);
-  if (raw.includes('://') && /\s/.test(raw)) throw new Error(`${label} contains whitespace`);
+  if (/[\x00-\x1f\x7f"\\]/.test(raw)) throw new UserError(`${label} contains control characters or quotes`);
+  if (raw.includes('://') && /\s/.test(raw)) throw new UserError(`${label} contains whitespace`);
   const scp = /^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:.+$/.test(raw) && !raw.includes('://');
   if (scp) return raw;
   if (!/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(raw)) return raw; // local path / bare repo
   const url = new URL(raw);
-  if (url.password) throw new Error(`${label} embeds a password (${mask(url.password)}); use a credential helper instead`);
+  if (url.password) throw new UserError(`${label} embeds a password (${mask(url.password)}); use a credential helper instead`);
   if (/^https?:$/.test(url.protocol) && url.username) {
-    throw new Error(`${label} embeds HTTP credentials (${mask(url.username)}); use a credential helper instead`);
+    throw new UserError(`${label} embeds HTTP credentials (${mask(url.username)}); use a credential helper instead`);
   }
   for (const key of url.searchParams.keys()) {
     if (/token|secret|key|password|sig|credential/i.test(key)) {
-      throw new Error(`${label} carries a credential query parameter '${key}'`);
+      throw new UserError(`${label} carries a credential query parameter '${key}'`);
     }
   }
   for (const pattern of SECRET_PATTERNS) {
     const hit = pattern.re.exec(raw);
-    if (hit) throw new Error(`${label} contains ${pattern.name} (${mask(hit[0])})`);
+    if (hit) throw new UserError(`${label} contains ${pattern.name} (${mask(hit[0])})`);
   }
   return raw;
 }
 
 function safeRelative(ws, value, label) {
-  if (typeof value !== 'string' || !value.trim()) throw new Error(`${label} must be a non-empty path`);
+  if (typeof value !== 'string' || !value.trim()) throw new UserError(`${label} must be a non-empty path`);
   // eslint-disable-next-line no-control-regex
-  if (/[\x00-\x1f\x7f"\\]/.test(value)) throw new Error(`${label} contains control characters, quotes or backslashes`);
-  if (path.isAbsolute(value)) throw new Error(`${label} must be relative to the workspace`);
+  if (/[\x00-\x1f\x7f"\\]/.test(value)) throw new UserError(`${label} contains control characters, quotes or backslashes`);
+  if (path.isAbsolute(value)) throw new UserError(`${label} must be relative to the workspace`);
   const root = path.resolve(ws);
   const resolved = path.resolve(root, value);
-  if (resolved === root || !resolved.startsWith(`${root}${path.sep}`)) throw new Error(`${label} escapes the workspace`);
+  if (resolved === root || !resolved.startsWith(`${root}${path.sep}`)) throw new UserError(`${label} escapes the workspace`);
   return path.relative(root, resolved).split(path.sep).join('/');
 }
 
@@ -286,11 +287,11 @@ function resolveRemoteCommit(url, ref) {
     const r = spawnSync('git', ['ls-remote', '--', url, candidate], {
       encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
     });
-    if (r.status !== 0) throw new Error(`git ls-remote failed: ${(r.stderr || '').trim()}`);
+    if (r.status !== 0) throw new UserError(`git ls-remote failed: ${(r.stderr || '').trim()}`);
     const line = (r.stdout || '').split(/\r?\n/).find(Boolean);
     if (line) return line.split(/\s+/)[0];
   }
-  throw new Error(`could not resolve ${ref || 'HEAD'} at the declared remote`);
+  throw new UserError(`could not resolve ${ref || 'HEAD'} at the declared remote`);
 }
 
 /** A declared repo must become a gitlink, never a directory of tracked files. */
@@ -332,7 +333,7 @@ export function planSuperproject(opts = {}) {
     submodulesMode = true, teamName = null, branchTarget = null, origin,
     forceOrigin = false, skipUncloned = false, resolveRemote = false, ignoreRules = null,
   } = opts;
-  if (!ws) throw new Error('planSuperproject requires ws');
+  if (!ws) throw new UserError('planSuperproject requires ws');
   const blocking = [];
   const warnings = [];
   const notes = [];
@@ -652,7 +653,7 @@ export function formatPlan(plan) {
 
 function ensureIgnoreRules(file, rules) {
   const problem = generatedPathProblem(file);
-  if (problem) throw new Error(`${file} ${problem}; refusing to write through it`);
+  if (problem) throw new UserError(`${file} ${problem}; refusing to write through it`);
   let text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
   const lines = text.split(/\r?\n/);
   const missing = rules.filter((r) => !lines.includes(r));
@@ -673,7 +674,7 @@ function acquirePublishLock(gitDir) {
     const pid = Number(fs.readFileSync(path.join(lockDir, 'pid'), 'utf8').trim());
     let alive = false;
     if (pid) { try { process.kill(pid, 0); alive = true; } catch { alive = false; } }
-    if (alive) throw new Error(`another gojo publish is running (pid ${pid}); try again when it finishes`);
+    if (alive) throw new UserError(`another gojo publish is running (pid ${pid}); try again when it finishes`);
     fs.rmSync(lockDir, { recursive: true, force: true });
   }
   fs.mkdirSync(lockDir);
@@ -687,27 +688,27 @@ function acquirePublishLock(gitDir) {
  * Push is exactly HEAD:refs/heads/<target>; no force, tags, -u or recursion.
  */
 export function applySuperproject(ws, plan, { push = false, message = null } = {}) {
-  if (!plan || plan.workspace !== path.resolve(ws)) throw new Error('plan does not match the workspace');
-  if (plan.blocking.length) throw new Error(`publish is blocked:\n${plan.blocking.map((b) => ` - ${b}`).join('\n')}`);
-  if (push && !plan.origin.requested) throw new Error('no origin configured; pass --origin before using --push');
+  if (!plan || plan.workspace !== path.resolve(ws)) throw new UserError('plan does not match the workspace');
+  if (plan.blocking.length) throw new UserError(`publish is blocked:\n${plan.blocking.map((b) => ` - ${b}`).join('\n')}`);
+  if (push && !plan.origin.requested) throw new UserError('no origin configured; pass --origin before using --push');
   const root = plan.workspace;
   if (plan.init) gitOutput(root, ['init', '-b', plan.startBranch, '.'], 'git init failed');
   const branch = currentBranch(root);
-  if (!branch) throw new Error('workspace is on a detached HEAD; check out a branch first');
-  if (!plan.init && branch !== plan.currentBranch) throw new Error(`branch changed since planning (${plan.currentBranch} -> ${branch}); re-run the plan`);
+  if (!branch) throw new UserError('workspace is on a detached HEAD; check out a branch first');
+  if (!plan.init && branch !== plan.currentBranch) throw new UserError(`branch changed since planning (${plan.currentBranch} -> ${branch}); re-run the plan`);
 
   const release = acquirePublishLock(path.join(root, '.git'));
   try {
     // Revalidate generated paths (including parents) at mutation time.
     for (const rel of ['.gitignore', '.gitmodules']) {
       const problem = generatedFileProblem(root, rel);
-      if (problem) throw new Error(`${rel} ${problem}; refusing to write through it`);
+      if (problem) throw new UserError(`${rel} ${problem}; refusing to write through it`);
     }
     ensureIgnoreRules(path.join(root, '.gitignore'), plan.ignoreRules);
     const gitDir = path.join(root, '.git');
     if (fs.lstatSync(gitDir).isDirectory()) {
       const excludeProblem = generatedFileProblem(root, '.git/info/exclude');
-      if (excludeProblem) throw new Error(`.git/info/exclude ${excludeProblem}; refusing to write through it`);
+      if (excludeProblem) throw new UserError(`.git/info/exclude ${excludeProblem}; refusing to write through it`);
       fs.mkdirSync(path.join(gitDir, 'info'), { recursive: true });
       ensureIgnoreRules(path.join(gitDir, 'info', 'exclude'), plan.ignoreRules);
     }
@@ -731,13 +732,13 @@ export function applySuperproject(ws, plan, { push = false, message = null } = {
     const outside = stagedNames.filter((p) => !allowed.has(p));
     if (outside.length) {
       git(root, ['reset', '-q']);
-      throw new Error(`refusing to commit paths outside the publish allowlist: ${outside.join(', ')}`);
+      throw new UserError(`refusing to commit paths outside the publish allowlist: ${outside.join(', ')}`);
     }
     const indexSet = new Set((git(root, ['ls-files', '-z']).stdout || '').split('\0').filter(Boolean));
     const missing = plan.files.filter((f) => !indexSet.has(f));
     if (missing.length) {
       git(root, ['reset', '-q']);
-      throw new Error(`allowlisted files were not staged: ${missing.join(', ')}`);
+      throw new UserError(`allowlisted files were not staged: ${missing.join(', ')}`);
     }
 
     if (plan.submodulesMode) {

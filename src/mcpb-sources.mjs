@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeRemoteUrl } from './superproject.mjs';
+import { UserError } from './errors.mjs';
 
-const fail = (message) => { throw new Error(message); };
+const fail = (message) => { throw new UserError(message); };
 const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
 const fileSha256 = (file) => sha256(fs.readFileSync(file));
 

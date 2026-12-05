@@ -3,8 +3,9 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveContextRoot, selectBaseBranch, taskDirectoryName } from './policy.mjs';
+import { UserError } from '../errors.mjs';
 
-const fail = (message) => { throw new Error(message); };
+const fail = (message) => { throw new UserError(message); };
 const run = (repo, args) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
 const output = (repo, args, label) => {
   const r = run(repo, args);

@@ -1,17 +1,18 @@
 import os from 'node:os';
+import { UserError } from './errors.mjs';
 
 /** gojo's portable OS names, also used as the second branch segment. */
 export function platformName(platform = process.platform) {
   if (platform === 'darwin') return 'mac';
   if (platform === 'win32') return 'windows';
   if (platform === 'linux') return 'linux';
-  throw new Error(`unsupported operating system: ${platform}`);
+  throw new UserError(`unsupported operating system: ${platform}`);
 }
 
 export function branchSegment(value, label) {
   const text = String(value || '').trim();
   if (!/^[A-Za-z0-9._-]+$/.test(text) || text === '.' || text === '..' || text.startsWith('.') || text.endsWith('.') || text.endsWith('.lock')) {
-    throw new Error(`${label} must be one safe branch segment (letters, digits, dot, underscore or dash)`);
+    throw new UserError(`${label} must be one safe branch segment (letters, digits, dot, underscore or dash)`);
   }
   return text;
 }

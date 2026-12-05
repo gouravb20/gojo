@@ -4,6 +4,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { UserError } from './errors.mjs';
 
 export const STATES = ['in-discovery', 'initialized', 'working', 'blocked', 'completed', 'dropped'];
 export const OPEN_STATES = ['in-discovery', 'initialized', 'working', 'blocked'];
@@ -22,12 +23,12 @@ export const TRANSITIONS = {
 
 export function normalizeScope(value) {
   const scope = SCOPE_ALIASES[value] || value;
-  if (!SCOPES.includes(scope)) throw new Error(`unknown task scope '${value}' (${SCOPES.join('|')}, or user-workspace)`);
+  if (!SCOPES.includes(scope)) throw new UserError(`unknown task scope '${value}' (${SCOPES.join('|')}, or user-workspace)`);
   return scope;
 }
 
 export function assertState(state) {
-  if (!STATES.includes(state)) throw new Error(`unknown task state '${state}' (${STATES.join('|')})`);
+  if (!STATES.includes(state)) throw new UserError(`unknown task state '${state}' (${STATES.join('|')})`);
   return state;
 }
 
@@ -36,7 +37,7 @@ export function assertTransition(from, to) {
   assertState(to);
   if (!TRANSITIONS[from].includes(to)) {
     const allowed = TRANSITIONS[from];
-    throw new Error(`cannot move a ${from} task to ${to}${allowed.length ? ` (allowed: ${allowed.join(', ')})` : ` (${from} is final)`}`);
+    throw new UserError(`cannot move a ${from} task to ${to}${allowed.length ? ` (allowed: ${allowed.join(', ')})` : ` (${from} is final)`}`);
   }
 }
 
@@ -47,7 +48,7 @@ export function openChildren(task, tasks) {
 
 export function assertCanComplete(task, tasks) {
   const open = openChildren(task, tasks);
-  if (open.length) throw new Error(`${task.id} has ${open.length} open child task(s): ${open.map((t) => `${t.id} (${t.state})`).join(', ')}`);
+  if (open.length) throw new UserError(`${task.id} has ${open.length} open child task(s): ${open.map((t) => `${t.id} (${t.state})`).join(', ')}`);
 }
 
 const ID_RE = /^t-[0-9a-z]{6}$/;
@@ -60,7 +61,7 @@ export function newTaskId(existing = new Set(), random = (n) => crypto.randomByt
     for (let i = 0; i < 6; i++) id += (bytes[i] % 36).toString(36);
     if (!existing.has(id)) return id;
   }
-  throw new Error('could not generate a unique task id');
+  throw new UserError('could not generate a unique task id');
 }
 
 const SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -69,7 +70,7 @@ const SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 export function assertRepoRef(ref) {
   const parts = String(ref).split('/');
   if (parts.length !== 2 || !parts.every((p) => SEGMENT_RE.test(p) && p !== '.' && p !== '..' && !p.includes('..'))) {
-    throw new Error(`'${ref}' is not a repository reference (use group/repo)`);
+    throw new UserError(`'${ref}' is not a repository reference (use group/repo)`);
   }
   return parts.join('/');
 }
@@ -103,14 +104,14 @@ export function serializeTask(task) {
 function unscalar(value) {
   const v = value.trim();
   if (v.startsWith('"')) {
-    try { return JSON.parse(v); } catch { throw new Error(`invalid quoted value ${v.slice(0, 30)}`); }
+    try { return JSON.parse(v); } catch { throw new UserError(`invalid quoted value ${v.slice(0, 30)}`); }
   }
   return v;
 }
 
 export function parseTask(text) {
   const match = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(String(text).replace(/\r\n/g, '\n'));
-  if (!match) throw new Error('missing front matter');
+  if (!match) throw new UserError('missing front matter');
   const task = { history: [], repos: [], body: match[2] };
   let inHistory = false;
   for (const line of match[1].split('\n')) {
@@ -129,8 +130,8 @@ export function parseTask(text) {
     else if (key === 'shared-as') task.sharedAs = unscalar(value);
     else task[key] = unscalar(value);
   }
-  for (const key of ['id', 'title', 'scope', 'state']) if (!task[key]) throw new Error(`missing ${key}`);
-  if (!isTaskId(task.id)) throw new Error(`invalid id '${task.id}'`);
+  for (const key of ['id', 'title', 'scope', 'state']) if (!task[key]) throw new UserError(`missing ${key}`);
+  if (!isTaskId(task.id)) throw new UserError(`invalid id '${task.id}'`);
   assertState(task.state);
   return task;
 }
@@ -143,14 +144,14 @@ export function parseTask(text) {
  */
 export function tierRoot(roots, scope) {
   const root = roots[scope];
-  if (!root) throw new Error(`the ${scope} task tier is not available here${scope === 'repo' ? ' (run inside a workspace with a tasks folder)' : scope === 'user' ? '' : ' (run inside a workspace)'}`);
+  if (!root) throw new UserError(`the ${scope} task tier is not available here${scope === 'repo' ? ' (run inside a workspace with a tasks folder)' : scope === 'user' ? '' : ' (run inside a workspace)'}`);
   return root;
 }
 
 export function taskFile(roots, task) {
   const root = tierRoot(roots, task.scope);
   if (task.scope === 'repo') {
-    if ((task.repos || []).length !== 1) throw new Error('a repo task names exactly one repository (--repo group/repo)');
+    if ((task.repos || []).length !== 1) throw new UserError('a repo task names exactly one repository (--repo group/repo)');
     const [group, repo] = assertRepoRef(task.repos[0]).split('/');
     return path.join(root, group, repo, `${task.id}.md`);
   }
@@ -160,13 +161,13 @@ export function taskFile(roots, task) {
 /** Refuse to read or write through a symlink anywhere below the tier root. */
 export function assertInside(root, file) {
   const rel = path.relative(root, file);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`${file} is outside ${root}`);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) throw new UserError(`${file} is outside ${root}`);
   let cur = root;
   for (const part of rel.split(path.sep).filter(Boolean)) {
     cur = path.join(cur, part);
     let st = null;
     try { st = fs.lstatSync(cur); } catch { return; }
-    if (st.isSymbolicLink()) throw new Error(`${cur} is a symbolic link; refusing to follow it`);
+    if (st.isSymbolicLink()) throw new UserError(`${cur} is a symbolic link; refusing to follow it`);
   }
 }
 
@@ -223,8 +224,8 @@ export function resolveTask(tasks, ref) {
   if (exact.length === 1) return exact[0];
   const matches = tasks.filter((t) => t.id.startsWith(wanted));
   if (matches.length === 1) return matches[0];
-  if (!matches.length) throw new Error(`no task matches '${ref}'`);
-  throw new Error(`'${ref}' is ambiguous: ${matches.map((t) => t.id).join(', ')}`);
+  if (!matches.length) throw new UserError(`no task matches '${ref}'`);
+  throw new UserError(`'${ref}' is ambiguous: ${matches.map((t) => t.id).join(', ')}`);
 }
 
 export function filterTasks(tasks, { assignee = null, scope = null, repo = null, state = null } = {}) {

@@ -3,31 +3,32 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { UserError } from './errors.mjs';
 
 const LOCK_RETRY_MS = 50;
 const waitArray = new Int32Array(new SharedArrayBuffer(4));
 
 function requiredText(value, label) {
   if (typeof value !== 'string' || !value || value.includes('\0')) {
-    throw new Error(`${label} must be a non-empty string without NUL bytes`);
+    throw new UserError(`${label} must be a non-empty string without NUL bytes`);
   }
   return value;
 }
 
 function canonicalDirectory(value, label) {
   requiredText(value, label);
-  if (!path.isAbsolute(value)) throw new Error(`${label} must be an absolute path`);
+  if (!path.isAbsolute(value)) throw new UserError(`${label} must be an absolute path`);
   try {
     const resolved = fs.realpathSync(value);
-    if (!fs.statSync(resolved).isDirectory()) throw new Error('not a directory');
+    if (!fs.statSync(resolved).isDirectory()) throw new UserError('not a directory');
     return resolved;
   } catch {
-    throw new Error(`${label} is not an accessible directory: ${value}`);
+    throw new UserError(`${label} is not an accessible directory: ${value}`);
   }
 }
 
 function canonicalOwnedCwds(cwd, ownedCwds) {
-  if (ownedCwds !== undefined && !Array.isArray(ownedCwds)) throw new Error('herdr ownedCwds must be an array');
+  if (ownedCwds !== undefined && !Array.isArray(ownedCwds)) throw new UserError('herdr ownedCwds must be an array');
   return [...new Set([cwd, ...(ownedCwds || []).map((value, index) => (
     canonicalDirectory(value, `herdr ownedCwds[${index}]`)
   ))])];
@@ -56,7 +57,7 @@ function paneHasCwd(panes, roots) {
 
 function snapshotArray(snapshot, key) {
   if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(snapshot[key])) {
-    throw new Error(`herdr snapshot is missing ${key}[]`);
+    throw new UserError(`herdr snapshot is missing ${key}[]`);
   }
   return snapshot[key];
 }
@@ -153,7 +154,7 @@ function sessionContext(env) {
     try {
       socketKey = `socket:${fs.realpathSync(env.HERDR_SOCKET_PATH)}`;
     } catch {
-      throw new Error(`HERDR_SOCKET_PATH does not resolve: ${env.HERDR_SOCKET_PATH}`);
+      throw new UserError(`HERDR_SOCKET_PATH does not resolve: ${env.HERDR_SOCKET_PATH}`);
     }
   }
   if (typeof env.HERDR_SESSION === 'string' && env.HERDR_SESSION.trim()) {
@@ -178,9 +179,9 @@ function emptyMapping() {
 function assertOwnerAndMode(stat, label, directory = false) {
   if (process.platform === 'win32') return;
   const uid = process.getuid?.();
-  if (uid !== undefined && stat.uid !== uid) throw new Error(`insecure ${label}: owner does not match the current user`);
+  if (uid !== undefined && stat.uid !== uid) throw new UserError(`insecure ${label}: owner does not match the current user`);
   if (stat.mode & 0o077) {
-    throw new Error(`insecure ${label}: expected ${directory ? '0700' : '0600'} or stricter permissions`);
+    throw new UserError(`insecure ${label}: expected ${directory ? '0700' : '0600'} or stricter permissions`);
   }
 }
 
@@ -191,9 +192,9 @@ function privateDirectory(directory, label, { create = false } = {}) {
     stat = fs.lstatSync(directory);
   } catch (error) {
     if (error?.code === 'ENOENT' && !create) return false;
-    throw new Error(`invalid ${label} ${directory}: ${error.message}`);
+    throw new UserError(`invalid ${label} ${directory}: ${error.message}`);
   }
-  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`invalid ${label} ${directory}: expected a real directory`);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new UserError(`invalid ${label} ${directory}: expected a real directory`);
   assertOwnerAndMode(stat, `${label} ${directory}`, true);
   return true;
 }
@@ -203,30 +204,30 @@ function parseMappingKey(key, stateFile) {
   try {
     parts = JSON.parse(key);
   } catch {
-    throw new Error(`invalid herdr state file ${stateFile}: malformed entry key`);
+    throw new UserError(`invalid herdr state file ${stateFile}: malformed entry key`);
   }
   if (!Array.isArray(parts) || parts.length !== 4 || parts.some((part) => typeof part !== 'string' || !part)) {
-    throw new Error(`invalid herdr state file ${stateFile}: malformed entry key`);
+    throw new UserError(`invalid herdr state file ${stateFile}: malformed entry key`);
   }
   const [, kind, label, cwd] = parts;
-  if (!['workspace', 'tab'].includes(kind)) throw new Error(`invalid herdr state file ${stateFile}: unknown entry kind`);
+  if (!['workspace', 'tab'].includes(kind)) throw new UserError(`invalid herdr state file ${stateFile}: unknown entry kind`);
   return { kind, label, cwd };
 }
 
 function validateMappingEntry(key, entry, stateFile) {
   const { kind, label, cwd } = parseMappingKey(key, stateFile);
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-    throw new Error(`invalid herdr state file ${stateFile}: malformed entry '${key}'`);
+    throw new UserError(`invalid herdr state file ${stateFile}: malformed entry '${key}'`);
   }
   const id = kind === 'workspace' ? entry.workspaceId : entry.tabId;
   if (typeof id !== 'string' || !id || entry.label !== label || entry.cwd !== cwd || typeof entry.createdAt !== 'string') {
-    throw new Error(`invalid herdr state file ${stateFile}: malformed ${kind} entry '${key}'`);
+    throw new UserError(`invalid herdr state file ${stateFile}: malformed ${kind} entry '${key}'`);
   }
   if (kind === 'workspace' && entry.parentWorkspaceId !== null) {
-    throw new Error(`invalid herdr state file ${stateFile}: workspace entry has a parent`);
+    throw new UserError(`invalid herdr state file ${stateFile}: workspace entry has a parent`);
   }
   if (kind === 'tab' && (typeof entry.parentWorkspaceId !== 'string' || !entry.parentWorkspaceId)) {
-    throw new Error(`invalid herdr state file ${stateFile}: tab entry has no parent`);
+    throw new UserError(`invalid herdr state file ${stateFile}: tab entry has no parent`);
   }
 }
 
@@ -235,13 +236,13 @@ function validatePendingEntry(key, entry, stateFile) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)
       || entry.label !== label || entry.cwd !== cwd || typeof entry.createdAt !== 'string'
       || typeof entry.operationId !== 'string' || !entry.operationId) {
-    throw new Error(`invalid herdr state file ${stateFile}: malformed pending ${kind} entry '${key}'`);
+    throw new UserError(`invalid herdr state file ${stateFile}: malformed pending ${kind} entry '${key}'`);
   }
   if (kind === 'workspace' && entry.parentWorkspaceId !== null) {
-    throw new Error(`invalid herdr state file ${stateFile}: pending workspace has a parent`);
+    throw new UserError(`invalid herdr state file ${stateFile}: pending workspace has a parent`);
   }
   if (kind === 'tab' && (typeof entry.parentWorkspaceId !== 'string' || !entry.parentWorkspaceId)) {
-    throw new Error(`invalid herdr state file ${stateFile}: pending tab has no parent`);
+    throw new UserError(`invalid herdr state file ${stateFile}: pending tab has no parent`);
   }
 }
 
@@ -252,24 +253,24 @@ function readMapping(stateFile) {
     stat = fs.lstatSync(stateFile);
   } catch (error) {
     if (error?.code === 'ENOENT') return emptyMapping();
-    throw new Error(`invalid herdr state file ${stateFile}: ${error.message}`);
+    throw new UserError(`invalid herdr state file ${stateFile}: ${error.message}`);
   }
   if (stat.isSymbolicLink() || !stat.isFile()) {
-    throw new Error(`invalid herdr state file ${stateFile}: expected a regular, non-symlink file`);
+    throw new UserError(`invalid herdr state file ${stateFile}: expected a regular, non-symlink file`);
   }
   assertOwnerAndMode(stat, `herdr state file ${stateFile}`);
   let state;
   try {
     state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
   } catch (error) {
-    throw new Error(`invalid herdr state file ${stateFile}: ${error.message}`);
+    throw new UserError(`invalid herdr state file ${stateFile}: ${error.message}`);
   }
   if (!state || state.version !== 1 || !state.entries || typeof state.entries !== 'object' || Array.isArray(state.entries)) {
-    throw new Error(`invalid herdr state file ${stateFile}: expected version 1 and entries`);
+    throw new UserError(`invalid herdr state file ${stateFile}: expected version 1 and entries`);
   }
   if (state.pending === undefined) state.pending = {};
   if (!state.pending || typeof state.pending !== 'object' || Array.isArray(state.pending)) {
-    throw new Error(`invalid herdr state file ${stateFile}: pending must be an object`);
+    throw new UserError(`invalid herdr state file ${stateFile}: pending must be an object`);
   }
   for (const [key, entry] of Object.entries(state.entries)) validateMappingEntry(key, entry, stateFile);
   for (const [key, entry] of Object.entries(state.pending)) validatePendingEntry(key, entry, stateFile);
@@ -291,7 +292,7 @@ function writeMapping(stateFile, state) {
       try { fs.closeSync(descriptor); } catch { /* preserve the original error */ }
     }
     try { fs.unlinkSync(temporary); } catch { /* preserve the original error */ }
-    throw new Error(`could not write herdr state file ${stateFile}: ${error.message}`);
+    throw new UserError(`could not write herdr state file ${stateFile}: ${error.message}`);
   }
 }
 
@@ -307,7 +308,7 @@ function probeWritableDirectory(directory, label) {
     fs.closeSync(descriptor);
     descriptor = undefined;
   } catch (error) {
-    throw new Error(`${label} is not writable: ${error.message}`);
+    throw new UserError(`${label} is not writable: ${error.message}`);
   } finally {
     if (descriptor !== undefined) {
       try { fs.closeSync(descriptor); } catch { /* best effort */ }
@@ -326,7 +327,7 @@ function validateWritableMapping(stateFile) {
     if (error?.code !== 'ENOENT') throw error;
   }
   if (stat && process.platform !== 'win32' && (stat.mode & 0o777) !== 0o600) {
-    throw new Error(`insecure herdr state file ${stateFile}: expected exactly 0600 permissions`);
+    throw new UserError(`insecure herdr state file ${stateFile}: expected exactly 0600 permissions`);
   }
   probeWritableDirectory(path.dirname(stateFile), 'herdr state directory');
 }
@@ -344,11 +345,11 @@ function errorDetail(stderr, stdout) {
 
 function parseJson(stdout, description) {
   const text = String(stdout || '').trim();
-  if (!text) throw new Error(`${description} returned empty output`);
+  if (!text) throw new UserError(`${description} returned empty output`);
   try {
     return JSON.parse(text);
   } catch {
-    throw new Error(`${description} returned invalid JSON`);
+    throw new UserError(`${description} returned invalid JSON`);
   }
 }
 
@@ -360,7 +361,7 @@ function liveSnapshot(payload) {
 }
 
 function requiredId(value, description) {
-  if (typeof value !== 'string' || !value) throw new Error(`${description} returned no stable id`);
+  if (typeof value !== 'string' || !value) throw new UserError(`${description} returned no stable id`);
   return value;
 }
 
@@ -412,7 +413,7 @@ function acquireLock(lockDir, key, timeoutMs) {
       }
       const assertOwner = () => {
         if (!sameLockOwner(readLockOwner(lockPath), owner)) {
-          throw new Error(`lost herdr reconciliation lock ownership: ${lockPath}`);
+          throw new UserError(`lost herdr reconciliation lock ownership: ${lockPath}`);
         }
       };
       assertOwner();
@@ -445,12 +446,12 @@ function acquireLock(lockDir, key, timeoutMs) {
         try {
           if (!fs.existsSync(lockPath)) fs.renameSync(quarantine, lockPath);
         } catch { /* the owner check below fails closed */ }
-        throw new Error(`herdr reconciliation lock changed during stale recovery: ${lockPath}`);
+        throw new UserError(`herdr reconciliation lock changed during stale recovery: ${lockPath}`);
       }
       // Missing or malformed ownership is never proof of staleness. In
       // particular, do not steal the mkdir-to-owner-write window of a live creator.
       if (Date.now() - started >= timeoutMs) {
-        throw new Error(`timed out waiting for herdr reconciliation lock: ${lockPath}`);
+        throw new UserError(`timed out waiting for herdr reconciliation lock: ${lockPath}`);
       }
       Atomics.wait(waitArray, 0, 0, LOCK_RETRY_MS);
     }
@@ -505,7 +506,7 @@ function createNative(execute, args, kind, label) {
   try {
     return execute(args);
   } catch (error) {
-    throw new Error(`${error.message}; herdr ${kind} creation for '${label}' is uncertain and its pending intent was retained; inspect the session before using --recreate`);
+    throw new UserError(`${error.message}; herdr ${kind} creation for '${label}' is uncertain and its pending intent was retained; inspect the session before using --recreate`);
   }
 }
 
@@ -519,7 +520,7 @@ export function createHerdrClient({
 } = {}) {
   requiredText(bin, 'herdr binary');
   requiredText(stateFile, 'herdr stateFile');
-  if (!path.isAbsolute(stateFile)) throw new Error('herdr stateFile must be an absolute path');
+  if (!path.isAbsolute(stateFile)) throw new UserError('herdr stateFile must be an absolute path');
   const locks = lockDir || path.join(
     env.GOJO_STATE_DIR || path.join(os.homedir(), '.local', 'share', 'gojo'),
     'herdr-locks',
@@ -533,21 +534,21 @@ export function createHerdrClient({
     });
     if (result.error) {
       if (result.error.code === 'ENOENT') {
-        throw new Error("herdr executable not found; run 'gojo herdr' to install it");
+        throw new UserError("herdr executable not found; run 'gojo herdr' to install it");
       }
-      throw new Error(`could not execute herdr: ${result.error.message}`);
+      throw new UserError(`could not execute herdr: ${result.error.message}`);
     }
     const description = `herdr ${args.join(' ')}`;
     if (result.status !== 0) {
       const detail = errorDetail(result.stderr, result.stdout);
-      if (snapshot) throw new Error(`no running herdr session${detail ? `: ${detail}` : ''}`);
-      throw new Error(`${description} failed${detail ? `: ${detail}` : ''}`);
+      if (snapshot) throw new UserError(`no running herdr session${detail ? `: ${detail}` : ''}`);
+      throw new UserError(`${description} failed${detail ? `: ${detail}` : ''}`);
     }
     const payload = parseJson(result.stdout, description);
     if (payload?.error) {
       const detail = payload.error.message || String(payload.error);
-      if (snapshot) throw new Error(`no running herdr session: ${detail}`);
-      throw new Error(`${description} failed: ${detail}`);
+      if (snapshot) throw new UserError(`no running herdr session: ${detail}`);
+      throw new UserError(`${description} failed: ${detail}`);
     }
     return payload?.result ?? payload;
   }
@@ -620,7 +621,7 @@ export function createHerdrClient({
             createdAt: new Date().toISOString(),
           }, assertLockOwner);
         } catch (error) {
-          throw new Error(`${error.message}; native workspace '${workspaceId}' was created but its mapping was not committed; the pending intent was retained`);
+          throw new UserError(`${error.message}; native workspace '${workspaceId}' was created but its mapping was not committed; the pending intent was retained`);
         }
         plan = { status: 'created', workspaceId, warnings: [] };
         created = true;
@@ -720,7 +721,7 @@ export function createHerdrClient({
             createdAt: new Date().toISOString(),
           }, assertLockOwner);
         } catch (error) {
-          throw new Error(`${error.message}; native workspace '${workspaceId}' was created but its mapping was not committed; the pending intent was retained`);
+          throw new UserError(`${error.message}; native workspace '${workspaceId}' was created but its mapping was not committed; the pending intent was retained`);
         }
       }
       if (taskPlan.status === 'create') {
@@ -743,7 +744,7 @@ export function createHerdrClient({
             createdAt: new Date().toISOString(),
           }, assertLockOwner);
         } catch (error) {
-          throw new Error(`${error.message}; native tab '${tabId}' was created but its mapping was not committed; the pending intent was retained`);
+          throw new UserError(`${error.message}; native tab '${tabId}' was created but its mapping was not committed; the pending intent was retained`);
         }
       }
       if (focus) {

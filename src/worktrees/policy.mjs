@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { UserError } from '../errors.mjs';
 
 const DEFAULTS = {
   version: 1,
@@ -20,7 +21,7 @@ const KEYS = {
   task_directory: 'taskDirectory',
   context_root: 'contextRoot',
 };
-const fail = (message) => { throw new Error(message); };
+const fail = (message) => { throw new UserError(message); };
 const strings = (value, label) => {
   if (!Array.isArray(value) || value.some((x) => typeof x !== 'string' || !x)) fail(`${label} must be an array of non-empty strings`);
   return value;
