@@ -1,0 +1,142 @@
+name: publish
+
+# Publishing is version-gated: every push to main runs this workflow, but npm
+# is only touched when package.json names a version that is not on npm yet.
+# npm refuses to overwrite a version, so a merge without a version bump is a
+# no-op. The job then tags the commit, creates the GitHub release and (when a
+# tap token is configured) bumps the Homebrew formula.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write # tag, release and the tap update
+  id-token: write # npm provenance / trusted publishing
+
+concurrency:
+  group: publish-main
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      PACKAGE: "@gouravb20/gojo"
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      BREW_TAP_TOKEN: ${{ secrets.BREW_TAP_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Read the version and check npm
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if npm view "$PACKAGE@$VERSION" version > /dev/null 2>&1; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::$PACKAGE@$VERSION is already on npm; nothing to publish"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install expect
+        if: steps.version.outputs.published == 'false'
+        run: sudo apt-get update && sudo apt-get install -y expect
+
+      - name: Test suites
+        if: steps.version.outputs.published == 'false'
+        shell: bash
+        run: |
+          unset HERDR_ENV HERDR_SESSION HERDR_SOCKET_PATH
+          git config --global protocol.file.allow always
+          bash tests/run.sh || { echo "::warning::suite run failed; retrying once"; bash tests/run.sh; }
+
+      # NODE_AUTH_TOKEN uses the NPM_TOKEN secret when configured; without it,
+      # npm performs OIDC trusted publishing (the package must exist on npm and
+      # list this repository + workflow as its trusted publisher).
+      - name: Publish to npm
+        if: steps.version.outputs.published == 'false'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance --access public
+
+      - name: Tag the release
+        if: steps.version.outputs.published == 'false'
+        run: |
+          set -euo pipefail
+          TAG="v${{ steps.version.outputs.version }}"
+          if git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
+            echo "::notice::tag $TAG already exists; leaving it alone"
+            exit 0
+          fi
+          git tag -a "$TAG" -m "gojo $TAG"
+          git push origin "$TAG"
+
+      - name: Create the GitHub release
+        if: steps.version.outputs.published == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ steps.version.outputs.version }}"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::notice::release $TAG already exists; leaving it alone"
+            exit 0
+          fi
+          gh release create "$TAG" --generate-notes --title "gojo $TAG"
+
+      # The tap lives in another repository, which github.token cannot write to;
+      # BREW_TAP_TOKEN must be a token with repository contents write access on
+      # gouravb20/homebrew-tap. Without it the tap is skipped, not failed.
+      - name: Update the Homebrew tap
+        if: steps.version.outputs.published == 'false' && env.BREW_TAP_TOKEN != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="v${{ steps.version.outputs.version }}"
+          TARBALL="https://github.com/gouravb20/gojo/archive/refs/tags/$TAG.tar.gz"
+          SHA=$(curl -fsSL "$TARBALL" | sha256sum | cut -d' ' -f1)
+          AUTH=$(printf 'x-access-token:%s' "$BREW_TAP_TOKEN" | base64 | tr -d '\n')
+          git clone -q https://github.com/gouravb20/homebrew-tap.git tap
+          python3 - "$TAG" "$TARBALL" "$SHA" <<'PY'
+          import pathlib, re, sys
+          tag, url, sha = sys.argv[1:]
+          formula = pathlib.Path("tap/Formula/gojo.rb")
+          text = formula.read_text()
+          text = re.sub(r'url "[^"]*"', f'url "{url}"', text, count=1)
+          text = re.sub(r'sha256 "[^"]*"', f'sha256 "{sha}"', text, count=1)
+          formula.write_text(text)
+          PY
+          git -C tap config user.name "gojo ci"
+          git -C tap config user.email "56959589+gouravb20@users.noreply.github.com"
+          git -C tap commit -qam "gojo $TAG"
+          git -C tap -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" \
+            push -q origin HEAD
+
+      - name: Homebrew tap not configured
+        if: steps.version.outputs.published == 'false' && env.BREW_TAP_TOKEN == ''
+        run: echo "::notice::Set the BREW_TAP_TOKEN secret (contents write on gouravb20/homebrew-tap) to update the tap automatically"
+
+      - name: Summary
+        run: |
+          {
+            echo "### gojo ${{ steps.version.outputs.version }}"
+            if [ "${{ steps.version.outputs.published }}" = "true" ]; then
+              echo "Already on npm; nothing published."
+            else
+              echo "Published to npm, tagged and released."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
