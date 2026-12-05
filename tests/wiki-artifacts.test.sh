@@ -98,10 +98,136 @@ rmdir "$W/artifacts"
 S "$W" --update-lock > "$R/s8.log" 2>&1 || { cat "$R/s8.log"; fail 'reconfigure sync failed'; }
 ! grep -qx '/artifacts/' "$W/.gitignore" && ! grep -qx '/artifacts/' "$W/.git/info/exclude" && ok 'configuring artifacts removes the stale ignore lines' || fail 'stale ignore remains'
 
-# 7. non-git artifacts folder is refused
-W=$(ws nongit "\"artifacts\":{\"path\":\"artifacts\",\"repo\":\"$ART\"}")
-mkdir -p "$W/artifacts" && echo hi > "$W/artifacts/a.html"
-S "$W" > "$R/s9.log" 2>&1 && fail 'non-git artifacts accepted' || grep -q 'move its files aside' "$R/s9.log" && ok 'existing non-git artifacts folder is refused' && [[ -f $W/artifacts/a.html ]] && ok 'refused folder is left untouched'
+# 7. a non-empty local artifacts folder is adopted into the clone, never overwritten
+AS="$R/adopt-seed"; git init -qb trunk "$AS"
+echo remote > "$AS/shared.txt"; echo same > "$AS/same.txt"; echo readme > "$AS/README.md"; echo '*.tmp' > "$AS/.gitignore"
+git -C "$AS" add . && git -C "$AS" commit -qm seed
+AART="$R/adopt-art.git"; git clone -q --bare "$AS" "$AART"
+W=$(ws adopt)
+git -C "$W" init -qb main
+mkdir -p "$W/artifacts/nested"
+echo '<h1>report</h1>' > "$W/artifacts/report.html"
+echo nested > "$W/artifacts/nested/note.txt"
+echo local-version > "$W/artifacts/shared.txt"
+echo same > "$W/artifacts/same.txt"
+echo hidden > "$W/artifacts/.order"
+echo transient > "$W/artifacts/cache.tmp"
+printf '#!/bin/sh\necho ok\n' > "$W/artifacts/report.sh"; chmod 755 "$W/artifacts/report.sh"
+G artifacts set "$AART" --ref trunk --workspace "$W" > "$R/s9set.log" 2>&1 || { cat "$R/s9set.log"; fail 'artifacts set on a non-empty folder failed'; }
+grep -Eq 'artifacts/ has [0-9]+ local file' "$R/s9set.log" && grep -q 'gojo sync will clone' "$R/s9set.log" && ok 'artifacts set warns that sync will adopt the local files' || { cat "$R/s9set.log"; fail 'adoption warning'; }
+[[ $(jget "$W/domain.json" artifacts.repo) == "$AART" ]] && ok 'artifacts set records the repository after the reachability probe' || fail 'artifacts set result'
+S "$W" --update-lock > "$R/s9sync.log" 2>&1 || { cat "$R/s9sync.log"; fail 'sync adopting artifacts failed'; }
+[[ -d $W/artifacts/.git ]] && ok 'sync replaces the local folder with a clone of the remote' || { cat "$R/s9sync.log"; fail 'no clone'; }
+[[ -f $W/artifacts/report.html && -f $W/artifacts/nested/note.txt && "$(cat "$W/artifacts/.order")" == hidden ]] && ok 'local files are copied into the clone, nested and hidden files included' || { ls -la "$W/artifacts"; fail 'adopted files missing'; }
+grep -q 'report.html' <(git -C "$W/artifacts" status --porcelain -- report.html nested/note.txt) && ok 'adopted files are uncommitted changes in the clone' || { git -C "$W/artifacts" status --short; fail 'adopted files committed'; }
+[[ "$(cat "$W/artifacts/shared.txt")" == remote && "$(cat "$W/artifacts/shared.txt.local")" == local-version ]] && ok 'a remote file keeps the remote content; the local copy is kept as .local' || { ls -la "$W/artifacts"; fail 'collision handling'; }
+[[ ! -e $W/artifacts/same.txt.local && "$(cat "$W/artifacts/same.txt")" == same ]] && ok 'an identical file is not duplicated' || fail 'identical file duplicated'
+[[ $(git -C "$W" ls-files --stage -- artifacts | cut -c1-6) == 160000 ]] && ok 'the adopted artifacts clone is registered as a gitlink' || { git -C "$W" ls-files --stage; fail 'artifacts gitlink missing'; }
+! grep -Eq 'cannot lock|is not a Git repository|move its files aside' "$R/s9sync.log" && ok 'adoption replaces the not-a-repository error' || { cat "$R/s9sync.log"; fail 'old error text'; }
+G doctor --workspace "$W" > "$R/s9doc.log" 2>&1; ! grep -q '^FAIL' "$R/s9doc.log" && ok 'doctor passes after adoption' || { cat "$R/s9doc.log"; fail 'doctor after adoption'; }
+PREV=$(find "$W" -maxdepth 1 -name '.artifacts.gojo-prev-*' | head -1)
+[[ -n $PREV && -d $PREV ]] && ok 'the verified original is kept as a .gojo-prev sibling' || { ls -la "$W"; fail '.gojo-prev not kept'; }
+[[ -z $(find "$W" -maxdepth 1 -name '.artifacts.gojo-adopt-*') ]] && ok 'the adoption temporary folder is removed after the swap' || { ls -la "$W"; fail 'adopt temp remains'; }
+grep -qF "$(basename "$PREV")" "$R/s9sync.log" && grep -q 'rm -rf' "$R/s9sync.log" && ok 'sync prints the kept original and the command that removes it' || { cat "$R/s9sync.log"; fail 'prev not reported'; }
+grep -qF "$(basename "$PREV")" "$W/.git/info/exclude" && ok 'leftover siblings are excluded through .git/info/exclude, not .gitignore' || { cat "$W/.git/info/exclude" 2>/dev/null; fail 'no exclude entry'; }
+! grep -qF "$(basename "$PREV")" "$W/.gitignore" && ok 'the tracked .gitignore is never edited for leftovers' || fail '.gitignore edited'
+G doctor --workspace "$W" > "$R/s9prev-doc.log" 2>&1
+grep -qF "$(basename "$PREV")" "$R/s9prev-doc.log" && ! grep -q '^FAIL' "$R/s9prev-doc.log" && ok 'doctor warns about the kept original without failing' || { cat "$R/s9prev-doc.log"; fail 'doctor prev warning'; }
+[[ "$(cat "$W/artifacts/cache.tmp")" == transient && -x "$W/artifacts/report.sh" ]] && ok 'ignored files are still copied and the executable bit is preserved' || { ls -la "$W/artifacts"; fail 'copy fidelity'; }
+grep -q "1 adopted file(s) are ignored by the repository's .gitignore" "$R/s9sync.log" && ok 'sync reports adopted files the clone .gitignore would hide' || { cat "$R/s9sync.log"; fail 'ignored-file report'; }
+
+# 7b. set on an empty folder does not warn.
+W=$(ws adempty)
+G artifacts set "$AART" --ref trunk --workspace "$W" > "$R/s9empty.log" 2>&1 || { cat "$R/s9empty.log"; fail 'artifacts set on an empty folder failed'; }
+! grep -q 'local file' "$R/s9empty.log" && ok 'set on an empty folder prints no adoption warning' || { cat "$R/s9empty.log"; fail 'unexpected adoption warning'; }
+
+# 7c. a non-empty wiki folder is adopted; the non-Markdown warning still applies.
+WS="$R/wiki-adopt-seed"; git init -qb main "$WS"; echo remote > "$WS/README.md"; echo wiki > "$WS/home.md"
+git -C "$WS" add . && git -C "$WS" commit -qm seed
+WART="$R/wiki-adopt.git"; git clone -q --bare "$WS" "$WART"
+W=$(ws wikiadopt)
+mkdir -p "$W/wiki"
+echo '# notes' > "$W/wiki/notes.md"; echo '<h1>x</h1>' > "$W/wiki/page.html"; echo a > "$W/wiki/.order"
+G wiki set "$WART" --ref main --workspace "$W" > "$R/s9wset.log" 2>&1 || { cat "$R/s9wset.log"; fail 'wiki set on a non-empty folder failed'; }
+grep -q 'gojo sync will clone' "$R/s9wset.log" && ok 'wiki set warns that sync will adopt the local files' || { cat "$R/s9wset.log"; fail 'wiki adoption warning'; }
+S "$W" --update-lock > "$R/s9wsync.log" 2>&1 || { cat "$R/s9wsync.log"; fail 'sync adopting wiki failed'; }
+[[ -d $W/wiki/.git && -f $W/wiki/notes.md && -f $W/wiki/page.html ]] && ok 'the wiki folder becomes a clone holding the local files' || { ls -la "$W/wiki"; fail 'wiki adoption'; }
+! grep -q 'cannot lock wiki' "$R/s9wsync.log" && ok 'no cannot-lock-wiki text after adoption' || { cat "$R/s9wsync.log"; fail 'cannot lock wiki'; }
+grep -q 'wiki/ has 1 non-Markdown file' "$R/s9wsync.log" && ok 'the non-Markdown wiki warning still appears after adoption' || { cat "$R/s9wsync.log"; fail 'markdown warning'; }
+[[ -n $(jget "$W/domain.lock.json" repositories.wiki.commit) ]] && ok 'the adopted wiki is locked' || fail 'wiki not locked'
+# A14: after the user commits the adopted files, a plain sync/doctor is clean again.
+git -C "$W/wiki" add -A && git -C "$W/wiki" -c user.name=Test -c user.email=test@example.invalid commit -qm 'adopt local wiki notes'
+S "$W" --update-lock > "$R/s9wrelock.log" 2>&1 || { cat "$R/s9wrelock.log"; fail 're-lock after wiki commit failed'; }
+[[ $(jget "$W/domain.lock.json" repositories.wiki.commit) == "$(git -C "$W/wiki" rev-parse HEAD)" ]] && ok 'the lock records the committed wiki HEAD' || fail 'wiki re-lock commit'
+G doctor --workspace "$W" > "$R/s9wdoc.log" 2>&1
+! grep -q '^FAIL' "$R/s9wdoc.log" && ! grep -q 'uncommitted changes' "$R/s9wdoc.log" && ok 'doctor is clean once the adopted wiki files are committed' || { cat "$R/s9wdoc.log"; fail 'doctor after wiki commit'; }
+
+# 7g. a wiki folder tracked by the workspace repository is untracked after adoption.
+W=$(ws wikitracked)
+git -C "$W" init -qb main
+mkdir -p "$W/wiki"; echo '# notes' > "$W/wiki/notes.md"; echo a > "$W/wiki/.order"
+git -C "$W" add -A && git -C "$W" commit -qm 'wiki as plain folder'
+G wiki set "$WART" --ref main --workspace "$W" > "$R/s9tset.log" 2>&1 || { cat "$R/s9tset.log"; fail 'tracked wiki set failed'; }
+S "$W" --update-lock > "$R/s9tsync.log" 2>&1 || { cat "$R/s9tsync.log"; fail 'tracked wiki adoption failed'; }
+[[ -d $W/wiki/.git && -f $W/wiki/notes.md ]] && ok 'a tracked wiki folder is adopted like an untracked one' || { cat "$R/s9tsync.log"; fail 'tracked wiki adoption'; }
+[[ -z $(git -C "$W" ls-files -- wiki/notes.md wiki/.order) ]] && [[ $(git -C "$W" ls-files --stage -- wiki | cut -c1-6) == 160000 ]] && ok 'adoption removes the tracked wiki files and registers the gitlink' || { git -C "$W" ls-files --stage; fail 'tracked wiki index'; }
+
+# 7h. a symlinked destination is refused: replacing the link would relocate the user's data.
+W=$(ws symlinkdest "\"artifacts\":{\"path\":\"artifacts\",\"repo\":\"$AART\",\"ref\":\"trunk\"}")
+REAL="$R/real-artifacts"; mkdir -p "$REAL"; echo x > "$REAL/x.html"
+ln -s "$REAL" "$W/artifacts"
+S "$W" --update-lock > "$R/s9link.log" 2>&1 && fail 'a symlinked artifacts destination was adopted' || true
+grep -Eqi 'symlink|relocate' "$R/s9link.log" && ok 'adoption refuses a symlinked destination with a relocation warning' || { cat "$R/s9link.log"; fail 'symlinked dest message'; }
+[[ -L $W/artifacts && -f $REAL/x.html && ! -e $REAL/.git ]] && ok 'the symlinked destination and its target are untouched' || fail 'symlinked dest mutated'
+
+# 7j. with an existing lock and no --update-lock, adoption checks out the locked wiki commit.
+W=$(ws lockadopt "\"wiki\":{\"path\":\"wiki\",\"repo\":\"$WART\",\"ref\":\"main\"}")
+S "$W" --update-lock > "$R/s9lk0.log" 2>&1 || { cat "$R/s9lk0.log"; fail 'locked-adopt setup sync failed'; }
+LOCKED=$(git -C "$W/wiki" rev-parse HEAD)
+git clone -q "$WART" "$R/wart-work" > /dev/null 2>&1
+echo more > "$R/wart-work/more.md"; git -C "$R/wart-work" add . && git -C "$R/wart-work" -c user.name=Test -c user.email=test@example.invalid commit -qm more
+git -C "$R/wart-work" push -q origin main
+[[ $(git --git-dir="$WART" rev-parse main) != "$LOCKED" ]] || fail 'fixture: remote did not advance'
+rm -rf "$W/wiki"; mkdir "$W/wiki"; echo local > "$W/wiki/local.md"
+S "$W" > "$R/s9lk1.log" 2>&1 || { cat "$R/s9lk1.log"; fail 'locked adoption sync failed'; }
+[[ $(git -C "$W/wiki" rev-parse HEAD) == "$LOCKED" ]] && ok 'adoption checks out the locked wiki commit, not the advanced remote' || { git -C "$W/wiki" log --oneline -1; fail 'locked commit not used'; }
+[[ -f $W/wiki/local.md && ! -f $W/wiki/more.md ]] && ok 'the adopted files from the locked commit are present and later remote files are not' || { ls -la "$W/wiki"; fail 'locked adoption content'; }
+[[ $(jget "$W/domain.lock.json" repositories.wiki.commit) == "$LOCKED" ]] && ok 'the lock still records the locked commit after adoption' || fail 'lock changed'
+
+# 7d. a nested .git blocks adoption and leaves the folder byte-identical.
+W=$(ws nestedgit)
+mkdir -p "$W/artifacts/inner"; git -C "$W/artifacts/inner" init -q
+echo keep > "$W/artifacts/keep.txt"
+BEFORE=$(cd "$W/artifacts" && find . -type f -print0 | sort -z | xargs -0 shasum | shasum)
+G artifacts set "$AART" --ref trunk --workspace "$W" > "$R/s9nset.log" 2>&1 || { cat "$R/s9nset.log"; fail 'nested .git setup set failed'; }
+S "$W" --update-lock > "$R/s9nsync.log" 2>&1 && fail 'a folder with a nested .git was adopted' || true
+grep -Eqi 'nested Git repository|inner/\.git' "$R/s9nsync.log" && ok 'adoption refuses a local tree with a nested .git' || { cat "$R/s9nsync.log"; fail 'nested git refusal'; }
+grep -q 'gojo sync' "$R/s9nsync.log" && grep -q 'Nothing was changed' "$R/s9nsync.log" && ok 'the refusal names the recovery command and says nothing changed' || { cat "$R/s9nsync.log"; fail 'recovery text'; }
+AFTER=$(cd "$W/artifacts" && find . -type f -print0 | sort -z | xargs -0 shasum | shasum)
+[[ $BEFORE == "$AFTER" && ! -e $W/artifacts/.git && ! -e $W/artifacts/keep.txt.local ]] && ok 'the refused folder is byte-identical and no .local copy was made' || fail 'nested git mutated the folder'
+
+# 7e. an unreachable repository fails set before domain.json changes.
+W=$(ws unreach)
+mkdir -p "$W/artifacts"; echo x > "$W/artifacts/x.html"
+BEFORE=$(shasum "$W/domain.json")
+G artifacts set "file:///nonexistent/adopt.git" --workspace "$W" > "$R/s9u.log" 2>&1 && fail 'an unreachable artifacts repository was accepted' || true
+grep -q 'artifacts' "$R/s9u.log" && grep -Eqi 'unreachable|not a repository|cannot reach' "$R/s9u.log" && ok 'the unreachable-repository error names the folder and the reason' || { cat "$R/s9u.log"; fail 'unreachable message'; }
+[[ $(shasum "$W/domain.json") == "$BEFORE" && ! -e $W/artifacts/.git ]] && ok 'a failed set leaves domain.json and the folder unchanged' || fail 'failed set mutated state'
+G artifacts set "$AART" --ref no-such-branch --workspace "$W" > "$R/s9ref.log" 2>&1 && fail 'a missing --ref was accepted' || true
+grep -q 'no branch no-such-branch' "$R/s9ref.log" && [[ $(shasum "$W/domain.json") == "$BEFORE" ]] && ok 'a missing --ref is rejected before domain.json changes' || { cat "$R/s9ref.log"; fail 'missing ref message'; }
+git init -q --bare "$R/no-commits.git"
+G artifacts set "$R/no-commits.git" --workspace "$W" > "$R/s9nc.log" 2>&1 && fail 'a repository with no commits was accepted' || true
+grep -q 'no commits' "$R/s9nc.log" && grep -q 'push an initial commit first' "$R/s9nc.log" && [[ $(shasum "$W/domain.json") == "$BEFORE" ]] && ok 'a repository with no commits is rejected before domain.json changes' || { cat "$R/s9nc.log"; fail 'empty remote message'; }
+
+# 7f. frozen sync never adopts and explains the command that does.
+W=$(ws frozenadopt "\"artifacts\":{\"path\":\"artifacts\",\"repo\":\"$ART\",\"ref\":\"trunk\"}")
+S "$W" --update-lock > /dev/null 2>&1 || fail 'frozen-adopt setup sync failed'
+rm -rf "$W/artifacts"; mkdir "$W/artifacts"; echo x > "$W/artifacts/x.html"
+G sync --workspace "$W" --frozen > "$R/s9fz.log" 2>&1 && fail 'frozen sync adopted a folder' || true
+grep -q 'artifacts' "$R/s9fz.log" && grep -q 'gojo sync --update-lock' "$R/s9fz.log" && ok 'frozen sync explains that sync --update-lock adopts' || { cat "$R/s9fz.log"; fail 'frozen adoption message'; }
+[[ -f $W/artifacts/x.html && ! -e $W/artifacts/.git ]] && ok 'frozen sync leaves the local folder untouched' || fail 'frozen mutated the folder'
+G doctor --workspace "$W" > "$R/s9fzd.log" 2>&1
+grep -q 'local files are adopted, never overwritten' "$R/s9fzd.log" && ok 'doctor hints that sync adopts a non-empty not-cloned folder' || { cat "$R/s9fzd.log"; fail 'doctor adoption hint'; }
 
 # 8. detached artifacts clone moves onto its branch
 W=$(ws detached "\"artifacts\":{\"path\":\"artifacts\",\"repo\":\"$ART\",\"ref\":\"trunk\"}")
@@ -177,4 +303,119 @@ S "$W" > "$R/r2.log" 2>&1 && [[ $(git -C "$W" log --oneline | wc -l | tr -d ' ')
 G doctor --workspace "$W" > "$R/r3.log" 2>&1
 ! grep -q 'run gojo publish to record it' "$R/r3.log" && ok 'doctor no longer asks for a publish to record the gitlink' || { cat "$R/r3.log"; fail 'doctor still asks to publish'; }
 
+# ── P2 unit: src/adopt.mjs copies and swaps without losing user data ────────
+node --input-type=module - "$SOURCE/src/adopt.mjs" <<'JSEOF'
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+const A = await import(process.argv[2]);
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gojo-adopt-unit-'));
+const mk = (...p) => { const d = path.join(root, ...p); fs.mkdirSync(d, { recursive: true }); return d; };
+const write = (file, body) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, body); return file; };
+const listing = (dir) => { const out = []; const walk = (d, rel) => { for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) { const r = rel ? `${rel}/${e.name}` : e.name; if (e.isDirectory()) { out.push(`${r}/`); walk(path.join(d, e.name), r); } else if (e.isSymbolicLink()) out.push(`${r}->${fs.readlinkSync(path.join(d, e.name))}`); else out.push(`${r}:${fs.readFileSync(path.join(d, e.name), 'utf8')}`); } }; walk(dir, ''); return out; };
+
+// isAdoptableFolder
+const plain = mk('plain'); write(path.join(plain, 'a.txt'), 'a');
+assert.equal(A.isAdoptableFolder(plain), true);
+const empty = mk('empty');
+assert.equal(A.isAdoptableFolder(empty), false, 'empty folder is not adoptable');
+const dsOnly = mk('ds-only'); write(path.join(dsOnly, '.DS_Store'), 'x');
+assert.equal(A.isAdoptableFolder(dsOnly), false, '.DS_Store alone is empty');
+const cloned = mk('cloned'); write(path.join(cloned, 'a.txt'), 'a'); write(path.join(cloned, '.git'), 'gitdir: elsewhere');
+assert.equal(A.isAdoptableFolder(cloned), false, 'a Git checkout is not adopted');
+assert.equal(A.isAdoptableFolder(path.join(root, 'nope')), false);
+assert.equal(A.hasGitEntry(cloned), true);
+
+// scanLocalFolder / countLocalFiles / preflightLocalFolder
+const scanDir = mk('scan');
+write(path.join(scanDir, 'f1'), '1'); write(path.join(scanDir, 'nested', 'f2'), '2');
+fs.symlinkSync('f1', path.join(scanDir, 'link'));
+fs.writeFileSync(path.join(scanDir, '.DS_Store'), 'x');
+assert.deepEqual(A.countLocalFiles(scanDir), 3, 'files + symlinks, .DS_Store ignored');
+const scan = A.scanLocalFolder(scanDir);
+assert.equal(scan.files, 2); assert.equal(scan.symlinks, 1); assert.equal(scan.directories, 1); assert.deepEqual(scan.blockers, []);
+const blocked = mk('blocked'); mk(path.join('blocked', 'inner', '.git'));
+assert.throws(() => A.preflightLocalFolder(blocked, 'artifacts'), /cannot adopt artifacts\/: inner\/\.git is a nested Git repository/);
+assert.throws(() => A.preflightLocalFolder(blocked, 'artifacts'), /Nothing was changed/);
+try { execFileSync('mkfifo', [path.join(scanDir, 'pipe')]); } catch { /* mkfifo unavailable */ }
+if (fs.existsSync(path.join(scanDir, 'pipe'))) {
+  const withPipe = A.scanLocalFolder(scanDir);
+  assert.ok(withPipe.blockers.some((b) => /not a regular file/.test(b)), 'a FIFO blocks adoption');
+}
+
+// copyLocalInto: copy, identical, collisions, types, symlinks, .DS_Store
+const local = mk('local');
+write(path.join(local, 'fresh.txt'), 'fresh');
+write(path.join(local, 'same.txt'), 'same');
+write(path.join(local, 'differ.txt'), 'local-differ');
+write(path.join(local, 'nested', 'deep', 'note.md'), 'deep');
+write(path.join(local, '.DS_Store'), 'x');
+const dirClash = mk(path.join('local', 'dirclash')); write(path.join(dirClash, 'kid.txt'), 'kid');
+fs.symlinkSync('fresh.txt', path.join(local, 'link.txt'));
+const clone = mk('clone');
+write(path.join(clone, 'same.txt'), 'same');
+write(path.join(clone, 'differ.txt'), 'remote-differ');
+write(path.join(clone, 'differ.txt.local'), 'already-taken');
+write(path.join(clone, 'dirclash'), 'a file where the local side has a directory');
+const result = A.copyLocalInto(local, clone);
+assert.equal(result.copied >= 5, true, JSON.stringify(result));
+assert.equal(result.identical, 1, 'same.txt is identical');
+assert.deepEqual(result.collisions.map((c) => c.rel).sort(), ['differ.txt', 'dirclash']);
+assert.equal(fs.readFileSync(path.join(clone, 'differ.txt'), 'utf8'), 'remote-differ', 'remote content wins');
+assert.equal(fs.readFileSync(path.join(clone, 'differ.txt.local-2'), 'utf8'), 'local-differ', 'the second collision gets .local-2');
+assert.equal(fs.readFileSync(path.join(clone, 'fresh.txt'), 'utf8'), 'fresh');
+assert.equal(fs.readFileSync(path.join(clone, 'nested', 'deep', 'note.md'), 'utf8'), 'deep');
+assert.equal(fs.readlinkSync(path.join(clone, 'link.txt')), 'fresh.txt', 'symlinks are recreated as symlinks');
+assert.ok(fs.statSync(path.join(clone, 'dirclash')).isFile(), 'the remote file at the clashing path wins');
+assert.equal(fs.readFileSync(path.join(clone, 'dirclash.local', 'kid.txt'), 'utf8'), 'kid', 'the local directory is kept as .local');
+assert.equal(fs.existsSync(path.join(clone, '.DS_Store')), false);
+// copyLocalInto never mutates the local folder and preserves mode bits.
+fs.chmodSync(path.join(local, 'fresh.txt'), 0o640);
+A.copyLocalInto(local, mk('clone2'));
+assert.equal(fs.statSync(path.join(root, 'clone2', 'fresh.txt')).mode & 0o777, 0o640);
+
+// A symlinked directory is recreated as a link, never descended.
+const linkLocal = mk('link-local'); mk(path.join('link-local', 'real')); write(path.join(linkLocal, 'real', 'inner.txt'), 'inner');
+fs.symlinkSync('real', path.join(linkLocal, 'real-link'));
+const linkClone = mk('link-clone');
+A.copyLocalInto(linkLocal, linkClone);
+assert.equal(fs.readlinkSync(path.join(linkClone, 'real-link')), 'real');
+assert.equal(fs.existsSync(path.join(linkClone, 'real-link', 'inner.txt')), true, 'the link resolves inside the clone, it was not copied as a tree');
+assert.equal(fs.lstatSync(path.join(linkClone, 'real-link')).isSymbolicLink(), true);
+
+// A7: case-insensitive volumes never overwrite a case-clashing file, and a local x.local is preserved.
+const caseClone = mk('case-clone'); write(path.join(caseClone, 'ReadMe.md'), 'remote-readme');
+if (fs.existsSync(path.join(caseClone, 'README.md'))) { // this volume folds case
+  const caseLocal = mk('case-local');
+  write(path.join(caseLocal, 'README.md'), 'local-readme');
+  write(path.join(caseLocal, 'README.md.local'), 'local-already');
+  const r = A.copyLocalInto(caseLocal, caseClone);
+  assert.equal(fs.readFileSync(path.join(caseClone, 'ReadMe.md'), 'utf8'), 'remote-readme', 'remote content wins on a case clash');
+  assert.ok(r.collisions.some((c) => c.rel === 'README.md'), JSON.stringify(r.collisions));
+  const bodies = ['README.md.local', 'README.md.local-2']
+    .filter((f) => fs.existsSync(path.join(caseClone, f)))
+    .map((f) => fs.readFileSync(path.join(caseClone, f), 'utf8')).sort();
+  assert.deepEqual(bodies, ['local-already', 'local-readme'], 'both local files survive under distinct names');
+}
+
+// swapIn replaces dest with clone and removes the verified copy.
+const dest = mk('swap-dest'); write(path.join(dest, 'old.txt'), 'old');
+const incoming = mk('swap-clone'); write(path.join(incoming, 'new.txt'), 'new');
+const swapped = A.swapIn(dest, incoming);
+assert.deepEqual(listing(dest), ['new.txt:new']);
+assert.equal(fs.existsSync(incoming), false);
+assert.ok(swapped.prev && fs.existsSync(swapped.prev), 'the verified original is kept');
+assert.match(path.basename(swapped.prev), /^\.swap-dest\.gojo-prev-[0-9a-f]{8}$/);
+assert.deepEqual(listing(swapped.prev), ['old.txt:old'], 'the kept original still has the user data');
+// siblingPath stays beside the destination.
+const sibling = A.siblingPath(path.join(root, 'x', 'artifacts'), 'adopt');
+assert.equal(path.dirname(sibling), path.join(root, 'x'));
+assert.match(path.basename(sibling), /^\.artifacts\.gojo-adopt-[0-9a-f]{8}$/);
+// removeQuietly never throws for a missing path.
+A.removeQuietly(path.join(root, 'missing'));
+fs.rmSync(root, { recursive: true, force: true });
+JSEOF
+[[ $? -eq 0 ]] && ok 'src/adopt.mjs adopts, copies, verifies and swaps without losing local files' || fail 'adopt.mjs unit contract'
 echo "all $pass wiki/artifacts tests passed"

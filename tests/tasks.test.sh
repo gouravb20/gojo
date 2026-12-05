@@ -40,6 +40,7 @@ test('transition table allows exactly the decided moves', () => {
 });
 test('invalid transitions name the allowed next states', () => {
   assert.throws(() => T.assertTransition('in-discovery', 'working'), /allowed: initialized, dropped/);
+  assert.throws(() => T.assertTransition('in-discovery', 'working'), /cannot move an in-discovery task to working/);
   assert.throws(() => T.assertTransition('completed', 'working'), /final/);
   assert.throws(() => T.assertState('nope'), /unknown task state/);
 });
@@ -174,6 +175,22 @@ SK=$(grep -o 't-[0-9a-z]\{6\}' "$R/sh.log" | sed -n 2p)
 [[ -f $W/.gojo/tasks/workspace/$SK.md ]] && grep -q "^shared-as: $SK" "$W/.gojo/tasks/mine/$SM.md" && ok 'share copies a mine task into the workspace tier and records shared-as' || fail 'share result'
 T "$W" share "$SM" > /dev/null 2>&1 && fail 'double share accepted' || ok 'a task cannot be shared twice'
 T "$W" share "$K" > /dev/null 2>&1 && fail 'share of workspace task accepted' || ok 'only mine tasks can be shared'
+grep -q "shared $SM as $SK in the workspace tier" "$R/sh.log" && ok 'share output names the original and the shared task' || { cat "$R/sh.log"; fail 'share ids in output'; }
+T "$W" show "$SM" > "$R/shshow.log" 2>&1 || { cat "$R/shshow.log"; fail 'show of a shared original failed'; }
+grep -q "shared as $SK" "$R/shshow.log" && ok 'task show marks the original with the shared id' || { cat "$R/shshow.log"; fail 'show shared marker'; }
+T "$W" list --all > "$R/shlist.log" 2>&1
+grep -Eq "$SM .*\(shared as $SK\)" "$R/shlist.log" && ok 'list --all marks the shared original instead of showing it as a live task' || { cat "$R/shlist.log"; fail 'list shared marker'; }
+T "$W" list --all --json > "$R/shlist.json" 2> /dev/null
+node -e "const a=JSON.parse(require('fs').readFileSync('$R/shlist.json','utf8'));const t=a.find(x=>x.id==='$SM');if(!t||t.sharedAs!=='$SK')throw new Error('json sharedAs '+JSON.stringify(t));if('shared as' in t)throw new Error('json gained a text marker');" && ok 'list --json keeps the sharedAs field and adds no text marker' || { cat "$R/shlist.json"; fail 'json shared marker'; }
+SD=$(T "$W" add 'dropped share' | idof); T "$W" drop "$SD" > /dev/null
+T "$W" share "$SD" > "$R/shdrop.log" 2>&1 && fail 'share of a dropped task accepted' || grep -q 'cannot share a dropped task' "$R/shdrop.log" && ok 'a dropped task cannot be shared' || { cat "$R/shdrop.log"; fail 'dropped share message'; }
+MP=$(T "$W" add 'mine parent' | idof); MC=$(T "$W" add 'child of a mine parent' --parent "$MP" | idof)
+T "$W" share "$MC" > "$R/shparent.log" 2>&1 || { cat "$R/shparent.log"; fail 'share of a child failed'; }
+grep -q "parent $MP is not in the workspace tier; the shared copy has no parent" "$R/shparent.log" && ok 'share warns when the parent is not in the workspace tier' || { cat "$R/shparent.log"; fail 'share parent warning'; }
+T "$W" add 'workspace child of a mine parent' --scope workspace --parent "$MP" > "$R/addparent.log" 2>&1 || { cat "$R/addparent.log"; fail 'workspace task with a mine parent failed'; }
+grep -q 'warning:.*parent' "$R/addparent.log" && grep -q "$MP" "$R/addparent.log" && grep -q 'not published with this workspace task' "$R/addparent.log" && ok 'a shared-scope task with a mine parent warns that it will not be published together' || { cat "$R/addparent.log"; fail 'add parent warning'; }
+GT=$(T "$W" add 'grammar check' | idof)
+T "$W" start "$GT" > "$R/grammar.log" 2>&1 && fail 'in-discovery start accepted' || grep -q 'cannot move an in-discovery task to working' "$R/grammar.log" && ok 'transition messages use the right article (an in-discovery task)' || { cat "$R/grammar.log"; fail 'article grammar'; }
 
 # concurrent adds
 for i in 1 2 3 4 5 6 7 8; do ( T "$W" add "parallel $i" --scope workspace > "$R/par$i.log" 2>&1 ) & done; wait
@@ -260,4 +277,26 @@ EMPTY="$R/empty"; mkdir -p "$EMPTY"
 UO=$(G task --workspace "$EMPTY" add 'standalone' | idof); [[ -f $R/gh/tasks/$UO.md ]] && ok 'outside a workspace tasks default to the user tier' || fail 'standalone add'
 G task --workspace "$EMPTY" add 'x' --scope workspace > "$R/o.log" 2>&1 && fail 'workspace tier outside workspace' || grep -q 'not available' "$R/o.log" && ok 'workspace tiers are unavailable outside a workspace'
 
+# ── P2: a local tasks folder is adopted when tasks.repo is declared ─────────
+W5=$(ws tasksadopt "\"teamName\":\"team1\",\"repositories\":{\"items\":[{\"path\":\"repos/grp/app\",\"repo\":\"$CODE\",\"ref\":\"main\",\"submodules\":false}]}")
+S "$W5" --update-lock > "$R/ta-s0.log" 2>&1 || { cat "$R/ta-s0.log"; fail 'tasks adoption setup sync failed'; }
+PRE=$(T "$W5" add 'pre-adopt repo task' --scope repo --repo grp/app | idof)
+[[ -f $W5/tasks/grp/app/$PRE.md ]] || fail 'precondition: local repo task file'
+echo local-readme > "$W5/tasks/README.md"
+G task repo set "$TREPO" --ref main --workspace "$W5" > "$R/ta-set.log" 2>&1 || { cat "$R/ta-set.log"; fail 'task repo set on a non-empty folder failed'; }
+grep -q 'gojo sync will clone' "$R/ta-set.log" && ok 'task repo set warns that sync will adopt the local tasks' || { cat "$R/ta-set.log"; fail 'tasks adoption warning'; }
+S "$W5" --update-lock > "$R/ta-sync.log" 2>&1 || { cat "$R/ta-sync.log"; fail 'sync adopting tasks failed'; }
+[[ -d $W5/tasks/.git ]] && ok 'sync replaces the local tasks folder with the clone' || { cat "$R/ta-sync.log"; fail 'tasks not cloned'; }
+[[ $(git -C "$W5/tasks" branch --show-current) == alice ]] && ok 'the tasks clone is on the user branch before the files are copied' || { git -C "$W5/tasks" branch; fail 'tasks user branch'; }
+[[ -f $W5/tasks/grp/app/$PRE.md ]] && ok 'the repo task added before adoption survives in the clone' || fail 'pre-adopt task lost'
+[[ "$(cat "$W5/tasks/README.md")" == tasksrepo && "$(cat "$W5/tasks/README.md.local")" == local-readme ]] && ok 'a task file colliding with the remote keeps both copies' || { ls -la "$W5/tasks"; fail 'tasks collision'; }
+T "$W5" list --scope repo | grep -q "$PRE" && ok 'list --scope repo still shows the adopted task' || { T "$W5" list --scope repo; fail 'adopted task not listed'; }
+T "$W5" save -m 'adopt local tasks' > "$R/ta-save.log" 2>&1 || { cat "$R/ta-save.log"; fail 'save after adoption failed'; }
+[[ $(git -C "$W5/tasks" log -1 --format=%s) == 'adopt local tasks' && $(git -C "$W5/tasks" branch --show-current) == alice ]] && ok 'task save commits the adopted task on the user branch' || { cat "$R/ta-save.log"; fail 'save after adoption'; }
+T "$W5" land --push > "$R/ta-land.log" 2>&1 || { cat "$R/ta-land.log"; fail 'land after adoption failed'; }
+git --git-dir="$TREPO" show "main:grp/app/$PRE.md" > /dev/null 2>&1 && ok 'task land publishes the adopted task on the bare remote default branch' || { cat "$R/ta-land.log"; fail 'land after adoption'; }
+
+# Bare `gojo task` keeps listing.
+T "$W" > "$R/bare.log" 2>&1 || { cat "$R/bare.log"; fail 'bare gojo task failed'; }
+grep -q 't-' "$R/bare.log" && ok 'bare gojo task still lists tasks' || { cat "$R/bare.log"; fail 'bare task list'; }
 echo "all $pass task tests passed"

@@ -28,10 +28,10 @@ printf '%s\n' '{"schemaVersion":1,"name":"test-env","version":"1","features":{},
 printf '%s\n' '{"servers":{"one":{"url":"https://one.invalid/mcp"},"two":{"url":"https://two.invalid/mcp"}}}' > "$R/test-env/mcp-catalog.json"
 printf '%s\n' '{"plugins":[]}' > "$R/test-env/plugins.json"
 printf '%s\n' 'placeholder=not-a-credential' > "$R/test-env/mcp/.env"
-G new work --env-from "$R/test-env" --no-plugins > $R/new3.log 2>&1 || { tail -5 $R/new3.log; fail 'gojo new work --env-from failed'; }
+G new work --env-from "$R/test-env" --no-plugins --default > $R/new3.log 2>&1 || { tail -5 $R/new3.log; fail 'gojo new work --env-from failed'; }
 [[ -f $HOME/gojo/work/.gojo/profiles/test-env/mcp-catalog.json ]] && ok 'environment copied with --env-from' || fail 'env not copied'
 [[ ! -e $HOME/gojo/work/.gojo/profiles/test-env/mcp/.env ]] && ok 'environment credentials (.env) not copied' || fail 'mcp/.env copied'
-grep -q '"workspace": "'"$HOME"'/gojo/work"' $HOME/.gojo/settings.json && ok 'second new switches the default workspace' || fail 'workspace not switched'
+grep -q '"workspace": "'"$HOME"'/gojo/work"' $HOME/.gojo/settings.json && ok 'new --default switches the default workspace' || fail 'workspace not switched'
 G profile list 2>&1 | grep -q "test-env *workspace $HOME/gojo/work/.gojo/profiles/test-env" && ok 'copied environment resolves as workspace env' || { G profile list; fail 'profile list'; }
 G mcps > "$R/mcps.log" 2>&1 && head -1 "$R/mcps.log" | grep -q ': 2 available,' && ok 'copied environment: 2 MCPs available from new workspace' || { head -2 "$R/mcps.log"; fail 'mcps'; }
 mkdir $HOME/gojo/work/.claude-home
@@ -90,4 +90,17 @@ p,repo=sys.argv[1:]; d=json.load(open(p)); d['repositories']['items']=[{'path':'
 PY
 G sync --update-lock --no-plugins > "$R/gitlink-clone.log" 2>&1 || { cat "$R/gitlink-clone.log"; fail 'empty gitlink clone'; }
 [[ -e $HOME/gojo/work/repos/child/.git ]] && G doctor > "$R/gitlink-doctor.log" 2>&1 && ok 'empty inventory gitlinks are cloned without submodule checkout' || { cat "$R/gitlink-clone.log" "$R/gitlink-doctor.log" 2>/dev/null; fail 'gitlink clone'; }
+# ── P5: per-command help and skills locations ───────────────────────────────
+G task --help > "$R/help-task.log" 2>&1 || { cat "$R/help-task.log"; fail 'task --help failed'; }
+grep -q 'task share' "$R/help-task.log" && ! grep -q 'workspaces use' "$R/help-task.log" && ok 'task --help prints the task block only' || { cat "$R/help-task.log"; fail 'task help scope'; }
+G repo --help > "$R/help-repo.log" 2>&1
+grep -q -- '--force' "$R/help-repo.log" && ! grep -q 'worktree create' "$R/help-repo.log" && ok 'repo --help lists remove --force without unrelated blocks' || { cat "$R/help-repo.log"; fail 'repo help'; }
+G worktree --help > "$R/help-worktree.log" 2>&1
+grep -q 'artifacts|wiki' "$R/help-worktree.log" && ok 'worktree --help documents the artifacts|wiki shorthand' || { cat "$R/help-worktree.log"; fail 'worktree help shorthand'; }
+G workspaces --help > "$R/help-workspaces.log" 2>&1
+grep -q 'workspaces use' "$R/help-workspaces.log" && ! grep -q 'task share' "$R/help-workspaces.log" && ok 'workspaces --help prints the workspaces block only' || { cat "$R/help-workspaces.log"; fail 'workspaces help'; }
+G task --help > /dev/null 2>&1 && G new --help > "$R/help-new.log" 2>&1
+grep -q -- '--default' "$R/help-new.log" && ok 'new --help documents --default' || { cat "$R/help-new.log"; fail 'new help --default'; }
+G skills list > "$R/skills-list.log" 2>&1
+grep -q 'installed: workspace' "$R/skills-list.log" && grep -q '.claude/skills' "$R/skills-list.log" && ok 'skills list reports the workspace-installed copy' || { cat "$R/skills-list.log"; fail 'skills list locations'; }
 echo "PASS: $pass gojo-new tests"

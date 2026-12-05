@@ -57,8 +57,21 @@ G worktree create group code-infra agent/claude/125-infra >/dev/null 2>&1
 [[ "$(git -C "$WS/.worktrees/group/code-infra/agent-claude-125-infra" rev-parse HEAD)" == "$(git -C "$SEED" rev-parse master)" ]] && ok 'master-first pattern selects origin/master' || fail 'master first'
 G worktree create group special agent/claude/126-release >/dev/null 2>&1
 [[ "$(git -C "$WS/.worktrees/group/special/agent-claude-126-release" rev-parse HEAD)" == "$(git -C "$SEED" rev-parse release)" ]] && ok 'per-repository override selects its configured base' || fail 'override'
-if G worktree create group code agent/claude/123-demo > "$R/existing.log" 2>&1; then fail 'existing branch reused'; fi
+G worktree create group code agent/claude/123-demo > "$R/existing.log" 2>&1; rc=$?
+[[ $rc == 1 ]] && ok 're-creating an existing worktree exits 1' || { cat "$R/existing.log"; fail "existing worktree exit code $rc"; }
 grep -q 'already exists' "$R/existing.log" && ok 'existing task/branch is never reused silently' || fail 'existing branch refusal'
+# P3: uncaught user errors print one "error:" line, never a Node stack.
+grep -q '^error: worktree already exists' "$R/existing.log" && ok 'an existing worktree reports a single error: line' || { cat "$R/existing.log"; fail 'missing error: prefix'; }
+! grep -q '^    at ' "$R/existing.log" && ! grep -q '^Error: ' "$R/existing.log" && ok 'an existing worktree prints no stack trace' || { cat "$R/existing.log"; fail 'stack leaked'; }
+G worktree create group code 'bad name!' > "$R/badname.log" 2>&1; rc=$?
+[[ $rc == 1 ]] && ok 'an invalid branch name exits 1' || { cat "$R/badname.log"; fail "invalid name exit code $rc"; }
+grep -q '^error: invalid Git branch name: bad name!' "$R/badname.log" && ok 'an invalid branch name reports a single error: line' || { cat "$R/badname.log"; fail 'invalid name message'; }
+! grep -q '^    at ' "$R/badname.log" && ok 'an invalid branch name prints no stack trace' || { cat "$R/badname.log"; fail 'invalid name stack'; }
+# GOJO_DEBUG=1 must not regress; a stack there is allowed.
+GOJO_DEBUG=1 G worktree create group code agent/claude/123-demo > "$R/existing-debug.log" 2>&1; rc=$?
+[[ $rc == 1 ]] && grep -q 'already exists' "$R/existing-debug.log" && ok 'GOJO_DEBUG=1 still reports the same user error and exit code' || { cat "$R/existing-debug.log"; fail 'GOJO_DEBUG regression'; }
+GOJO_DEBUG=1 G worktree create group code 'bad name!' > "$R/badname-debug.log" 2>&1; rc=$?
+[[ $rc == 1 ]] && grep -q 'invalid Git branch name' "$R/badname-debug.log" && ok 'GOJO_DEBUG=1 does not crash on an invalid branch name' || { cat "$R/badname-debug.log"; fail 'GOJO_DEBUG invalid name'; }
 mkdir -p "$WS/repos/other/code"; git clone -q "$REMOTE" "$WS/repos/other/code"
 if G worktree create other code agent/claude/127-group > "$R/group.log" 2>&1; then fail 'disallowed group accepted'; fi
 grep -q 'group is not allowed' "$R/group.log" && ok 'repository group policy is enforced' || fail 'group guard'
@@ -158,4 +171,45 @@ grep -q 'no origin remote' "$R/without-lock.log" && ok 'CLI does not use a locke
 G worktree create group local agent/claude/132-cli-locked --locked-base > "$R/with-lock.log" 2>&1 || { cat "$R/with-lock.log"; fail 'CLI locked-base fallback'; }
 [[ "$(git -C "$WS/.worktrees/group/local/agent-claude-132-cli-locked" rev-parse HEAD)" == "$(git -C "$LOCAL" rev-parse HEAD)" ]] \
   && ok 'CLI --locked-base falls back to the validated lock when no policy remote exists' || fail 'CLI locked-base commit'
+# P3: src/errors.mjs contract (pure, no process needed).
+node --input-type=module - "$B/src/errors.mjs" <<'JSEOF'
+import assert from 'node:assert/strict';
+const { UserError, describeFatal } = await import(process.argv[2]);
+const user = new UserError('nope');
+assert.equal(user.name, 'UserError');
+assert.ok(user instanceof Error);
+assert.deepEqual(describeFatal(user), { text: 'error: nope', exitCode: 1 });
+assert.deepEqual(describeFatal(new UserError('go away', { exitCode: 2 })), { text: 'error: go away', exitCode: 2 });
+const internal = describeFatal(new TypeError('boom'));
+assert.equal(internal.exitCode, 1);
+assert.ok(internal.text.startsWith('internal error: boom'), internal.text);
+assert.ok(internal.text.includes('GOJO_DEBUG=1'), internal.text);
+assert.ok(!internal.text.includes(' at '), 'no stack without debug');
+const debugged = describeFatal(new TypeError('boom'), { debug: true });
+assert.equal(debugged.exitCode, 1);
+assert.ok(debugged.text.includes(' at '), 'stack with debug');
+assert.deepEqual(describeFatal(new ReferenceError('x is not defined')).text.startsWith('internal error:'), true);
+for (const code of ['EACCES', 'ENOENT', 'ENOSPC']) {
+  assert.deepEqual(describeFatal(Object.assign(new Error('cannot do it'), { code })), { text: 'error: cannot do it', exitCode: 1 }, code);
+}
+const bare = describeFatal('plain string');
+assert.ok(bare.text.startsWith('internal error:'), bare.text);
+assert.ok(bare.text.includes('plain string'), bare.text);
+assert.ok(describeFatal('plain string', { debug: true }).text.includes('plain string'));
+assert.deepEqual(describeFatal(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })), { text: '', exitCode: 0 });
+// A numeric or non-system `code` is not a user error.
+assert.ok(describeFatal(Object.assign(new Error('x'), { code: 42 })).text.startsWith('internal error:'));
+assert.ok(describeFatal(Object.assign(new Error('x'), { code: 'not-a-code' })).text.startsWith('internal error:'));
+JSEOF
+[[ $? -eq 0 ]] && ok 'describeFatal classifies user, system, internal, debug and EPIPE errors' || fail 'errors.mjs contract'
+# A3: a large listing piped into head must exit quietly, not raise an unhandled EPIPE.
+python3 -I - "$WS/domain.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p))
+d.setdefault('repositories',{})['items']=[{'path':f'repos/bulk/r{i}','repo':f'file:///nonexistent/bulk-{i}.git','ref':'main'} for i in range(4000)]
+json.dump(d,open(p,'w'))
+PY
+G repo list --workspace "$WS" 2> "$R/epipe.err" | head -1 > "$R/epipe.out"
+[[ $(wc -l < "$R/epipe.out" | tr -d ' ') == 1 ]] && grep -q '^repos/bulk/r' "$R/epipe.out" && ok 'a large listing piped into head yields its first line' || { head -2 "$R/epipe.out"; fail 'epipe first line'; }
+! grep -q "Unhandled 'error' event" "$R/epipe.err" && ! grep -q 'EPIPE' "$R/epipe.err" && ok 'closing stdout early raises no unhandled EPIPE' || { cat "$R/epipe.err"; fail 'unhandled EPIPE'; }
 echo "PASS: $pass worktree lifecycle tests"

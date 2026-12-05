@@ -84,10 +84,13 @@ S "$W" --update-lock > "$R/s6.log" 2>&1 || { cat "$R/s6.log"; fail 'legacy field
 grep -q 'repositories\[\].submodules is ignored' "$R/s6.log" && ok 'sync warns that a per-repository submodules field is ignored' || { cat "$R/s6.log"; fail 'no sync warning'; }
 G doctor --workspace "$W" > "$R/d6.log" 2>&1; grep -q 'WARN.*submodules is ignored' "$R/d6.log" && ok 'doctor warns about the same field' || { cat "$R/d6.log"; fail 'no doctor warning'; }
 
-# 7. repo add registers the repository straight away in submodule mode.
+# 7. repo add is declaration-only; sync clones and registers in submodule mode.
 W=$(ws add "" "[]")
 G repo add "$OTHER" --ref main --workspace "$W" > "$R/a7.log" 2>&1 || { cat "$R/a7.log"; fail 'repo add failed'; }
-[[ $(git -C "$W" ls-files --stage repos | grep -c '^160000') == 1 && -e $W/repos/t/other/.git ]] && ok 'repo add registers the new repository as a submodule' || { cat "$R/a7.log"; fail 'repo add registration'; }
+[[ ! -e $W/repos/t/other && ! -f $W/.gitmodules ]] && ok 'repo add is declaration-only: no clone, no submodule' || { cat "$R/a7.log"; fail 'repo add cloned or registered'; }
+grep -qi 'fatal\|could not register' "$R/a7.log" && fail 'repo add printed transport/registration noise' || ok 'repo add prints no fatal or could-not-register line'
+S "$W" --update-lock > "$R/s7.log" 2>&1 || { cat "$R/s7.log"; fail 'sync after repo add failed'; }
+[[ $(git -C "$W" ls-files --stage repos | grep -c '^160000') == 1 && -e $W/repos/t/other/.git ]] && ok 'sync clones and registers the declared repository' || { cat "$R/s7.log"; fail 'sync registration'; }
 G repo add "$OTHER" --path repos/t/x --submodules --workspace "$W" > /dev/null 2>&1 && fail '--submodules accepted' || ok 'repo add no longer accepts --submodules'
 
 # 8. a published workspace clones with one-level submodules only.
@@ -98,4 +101,65 @@ git clone -q "$W" "$R/consumer" > /dev/null 2>&1
 G sync --workspace "$R/consumer" --no-plugins --no-mcp --frozen > "$R/s8.log" 2>&1 || { cat "$R/s8.log"; fail 'consumer frozen sync failed'; }
 [[ -f $R/consumer/repos/g/app/app.txt && -z $(ls -A "$R/consumer/repos/g/app/vendor/lib" 2>/dev/null) ]] && ok 'a fresh clone initialises declared repositories but not their nested submodules' || { cat "$R/s8.log"; fail 'consumer init'; }
 
+# 9. sync unregisters gitlinks whose repository is no longer declared.
+ART_SEED="$R/art-seed"; git init -qb main "$ART_SEED"; echo art > "$ART_SEED/a.md"
+git -C "$ART_SEED" add . && git -C "$ART_SEED" commit -qm art
+ART="$R/art.git"; git clone -q --bare "$ART_SEED" "$ART"
+W=$(ws unreg "" "$ITEMS")
+# Hand-built absorbed fixtures (0.9.0 semantics): git itself cloned and absorbed these.
+git -C "$W" submodule add -q "$APP" repos/g/app > /dev/null 2>&1 || fail 'fixture: absorbed app'
+git -C "$W" submodule add -q "$OTHER" repos/g/other > /dev/null 2>&1 || fail 'fixture: absorbed other'
+git -C "$W" submodule add -q "$OTHER" vendor/foreign > /dev/null 2>&1 || fail 'fixture: foreign'
+git -C "$W" submodule add -q "$LIB" repos/g/hand > /dev/null 2>&1 || fail 'fixture: hand-added'
+git -C "$W" commit -qm absorbed
+[[ -d "$W/.git/modules" ]] || fail 'fixture: no absorbed Git data'
+node -e "const f='$W/domain.json',d=JSON.parse(require('fs').readFileSync(f));d.artifacts={path:'artifacts',repo:'$ART',ref:'main'};require('fs').writeFileSync(f,JSON.stringify(d))"
+S "$W" --update-lock > "$R/s9a.log" 2>&1 || { cat "$R/s9a.log"; fail 'unregister setup sync failed'; }
+grep -q 'vendor/foreign' "$W/.gitmodules" && grep -q 'repos/g/app' "$W/.gitmodules" || fail 'fixture: foreign/declared submodules missing'
+G worktree create g other agent/test/wt --workspace "$W" > "$R/s9wt.log" 2>&1 || { cat "$R/s9wt.log"; fail 'worktree before removal failed'; }
+G repo remove g/other --workspace "$W" > "$R/s9rm.log" 2>&1 || { cat "$R/s9rm.log"; fail 'repo remove before unregister failed'; }
+G doctor --workspace "$W" > "$R/s9d.log" 2>&1
+grep -q 'repos/g/other: submodule of a repository no longer declared; run gojo sync to unregister it' "$R/s9d.log" && ok 'doctor warns about a gitlink whose repository was removed' || { cat "$R/s9d.log"; fail 'doctor undeclared warning'; }
+grep -Eq 'WARN repos/g/hand: .*(publish|manual|git rm --cached|never)' "$R/s9d.log" && ok 'doctor warns about a hand-added submodule under repos/ with the way out' || { cat "$R/s9d.log"; fail 'doctor hand-added warning'; }
+grep -q '^FAIL.*repos/g/hand' "$R/s9d.log" && fail 'the undeclared warning must not fail doctor' || ok 'the undeclared gitlink is a warning, not a failure'
+echo keep > "$W/keep.txt"; git -C "$W" add keep.txt
+S "$W" --update-lock > "$R/s9b.log" 2>&1 || { cat "$R/s9b.log"; fail 'unregister sync failed'; }
+grep -q 'repos/g/other: unregistered (clone left on disk' "$R/s9b.log" && ok 'sync reports the unregistered repository and keeps its clone' || { cat "$R/s9b.log"; fail 'unregister notice'; }
+grep -q 'modules/' "$R/s9b.log" && ok 'the unregister output names the absorbed Git data directory' || { cat "$R/s9b.log"; fail 'absorbed module path'; }
+! git -C "$W" ls-files --stage | grep 'repos/g/other' | grep -q '^160000' && ok 'the removed repository gitlink is gone from the index' || { git -C "$W" ls-files --stage; fail 'gitlink remains'; }
+! grep -q 'repos/g/other' "$W/.gitmodules" && ok '.gitmodules no longer has a section for the removed repository' || { cat "$W/.gitmodules"; fail '.gitmodules section remains'; }
+grep -Eq '^gojo: unregister 1 repositor(y|ies)$' <<< "$(git -C "$W" log -1 --format=%s)" && ok 'the unregistration is one local commit' || { git -C "$W" log --oneline; fail 'unregister commit'; }
+[[ -e $W/repos/g/other/.git ]] && ok 'the clone is left on disk after unregistration' || fail 'clone deleted'
+[[ $(git -C "$W" diff --cached --name-only) == keep.txt ]] && ok 'an unrelated staged file stays staged after the unregister commit' || { git -C "$W" status --short; fail 'staged file consumed'; }
+grep -q 'vendor/foreign' "$W/.gitmodules" && grep -q 'artifacts' "$W/.gitmodules" && ok 'a foreign submodule outside repos/ and the artifacts submodule survive' || { cat "$W/.gitmodules"; fail 'foreign/artifacts submodule removed'; }
+git -C "$W" ls-files --stage | grep -q 'repos/g/app' && ok 'declared repository gitlinks are untouched' || fail 'declared gitlink removed'
+git -C "$W" ls-files --stage repos/g/hand | grep -q '^160000' && grep -q 'repos/g/hand' "$W/.gitmodules" && ok 'a hand-added submodule under repos/ is never unregistered' || { git -C "$W" ls-files --stage; cat "$W/.gitmodules"; fail 'hand-added submodule removed'; }
+H=$(git -C "$W" rev-parse HEAD)
+S "$W" --update-lock > "$R/s9c.log" 2>&1 || { cat "$R/s9c.log"; fail 'second unregister sync failed'; }
+[[ $(git -C "$W" rev-parse HEAD) == "$H" ]] && ok 'a second sync unregisters nothing' || fail 'unregister not idempotent'
+G doctor --workspace "$W" > "$R/s9e.log" 2>&1
+! grep -q 'repos/g/other' "$R/s9e.log" && ! grep -q '^FAIL' "$R/s9e.log" && ok 'the removed repository no longer warns after unregistration' || { cat "$R/s9e.log"; fail 'doctor after unregister'; }
+grep -q 'repos/g/hand' "$R/s9e.log" && ok 'the hand-added submodule keeps its warning (sync will not remove it)' || { cat "$R/s9e.log"; fail 'hand warning gone'; }
+G worktree create artifacts artifacts awt --workspace "$W" > "$R/s9awt.log" 2>&1 || { cat "$R/s9awt.log"; fail 'artifacts worktree after unregister failed'; }
+G worktree list --workspace "$W" > "$R/s9l.log" 2>&1
+grep -q 'g/other  (1 worktree)  (undeclared)' "$R/s9l.log" && ok 'worktree list marks a removed repository as undeclared' || { cat "$R/s9l.log"; fail 'worktree list undeclared'; }
+grep -q 'artifacts/artifacts  (1 worktree)$' "$R/s9l.log" && ok 'worktree list leaves a configured top-level repository unmarked' || { cat "$R/s9l.log"; fail 'artifacts group marked undeclared'; }
+G worktree list --json --workspace "$W" > "$R/s9j.json" 2> /dev/null
+node -e "
+const a=JSON.parse(require('fs').readFileSync('$R/s9j.json','utf8'));
+const other=a.find(g=>g.group==='g'&&g.repo==='other');
+if(!other||other.declared!==false)throw new Error('other not declared:false '+JSON.stringify(a.map(g=>[g.group,g.repo,g.declared])));
+const art=a.find(g=>g.group==='artifacts'&&g.repo==='artifacts');
+if(!art||art.declared!==true)throw new Error('artifacts not declared:true '+JSON.stringify(a));
+if(a.some(g=>g.declared===undefined))throw new Error('declared missing');
+" && ok 'worktree list --json adds declared:false (removed) and declared:true (configured artifacts)' || { cat "$R/s9j.json"; fail 'worktree list json declared'; }
+# 10. inventory-only mode leaves gitlinks to publish; doctor says so.
+W=$(ws invdrop "" "$ITEMS")
+S "$W" --update-lock > /dev/null 2>&1 || fail 'inventory-drop setup sync failed'
+node -e "const f='$W/domain.json',d=JSON.parse(require('fs').readFileSync(f));d.repositories.submodules=false;d.repositories.items=d.repositories.items.filter(i=>!i.path.endsWith('/other'));require('fs').writeFileSync(f,JSON.stringify(d))"
+G doctor --workspace "$W" > "$R/s10d.log" 2>&1
+grep -q 'repos/g/other: submodule of a repository no longer declared; gojo publish drops it' "$R/s10d.log" && ok 'inventory-only doctor points at publish instead of sync' || { cat "$R/s10d.log"; fail 'inventory undeclared warning'; }
+H=$(git -C "$W" rev-parse HEAD)
+S "$W" --update-lock > "$R/s10s.log" 2>&1 || { cat "$R/s10s.log"; fail 'inventory-only sync after removal failed'; }
+git -C "$W" ls-files --stage | grep -q 'repos/g/other' && [[ $(git -C "$W" rev-parse HEAD) == "$H" ]] && ok 'inventory-only sync leaves gitlinks for publish' || { git -C "$W" ls-files --stage; fail 'inventory gitlink dropped'; }
 echo "all $pass submodule default tests passed"

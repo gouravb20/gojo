@@ -26,6 +26,8 @@ echo '{"servers":{}}' > "$W/.gojo/profiles/p/mcp-catalog.json"
 echo '{"plugins":[]}' > "$W/.gojo/profiles/p/plugins.json"
 echo '{"schemaVersion":1,"profile":"p","teamName":"team1","repositories":{"root":"repos","submodules":false,"items":[]}}' > "$W/domain.json"
 
+G repo list --workspace "$W" > "$R/list-empty.log" 2>&1 || { cat "$R/list-empty.log"; fail 'repo list (empty) failed'; }
+grep -q 'no repositories declared (gojo repo add <url>)' "$R/list-empty.log" && ok 'repo list with nothing declared prints the add hint' || { cat "$R/list-empty.log"; fail 'empty repo list hint'; }
 G repo add "$BARE" --ref main --workspace "$W" > "$R/a1.log" 2>&1 || { cat "$R/a1.log"; fail "repo add failed"; }
 [[ $(jget "$W/domain.json" repositories.items.0.path) == repos/team1/tools && $(jget "$W/domain.json" repositories.items.0.repo) == "$BARE" && $(jget "$W/domain.json" repositories.items.0.ref) == main ]] && ok 'repo add derives <root>/<team>/<name> and records repo and ref' || { cat "$W/domain.json"; fail 'repo add entry'; }
 grep -q 'gojo sync --update-lock' "$R/a1.log" && grep -q 'inventory-only' "$R/a1.log" && ok 'repo add points at sync and notes the inventory-only mode' || { cat "$R/a1.log"; fail 'repo add notes'; }
@@ -46,6 +48,30 @@ G sync --workspace "$W" --update-lock --no-plugins --no-mcp > "$R/s2.log" 2>&1 |
 mkdir -p "$W/repos/team1/tools" && echo change >> "$W/repos/team1/tools/README.md"
 G repo remove tools --workspace "$W" > /dev/null 2>&1 && fail 'dirty clone removed without --force' || ok 'repo remove refuses a dirty clone'
 G repo add "$BARE" --ref main --workspace "$W" > /dev/null 2>&1 && G repo remove team1/tools --force --workspace "$W" > /dev/null 2>&1 && ok 'repo remove --force removes a dirty clone declaration' || fail 'force remove'
+
+# repo add is declaration-only; sync clones and registers (no transport at add time).
+WSUB="$R/ws-sub"; mkdir -p "$WSUB/.gojo/profiles/p"
+cp -R "$W/.gojo/profiles/p/." "$WSUB/.gojo/profiles/p/"
+echo '{"schemaVersion":1,"profile":"p","teamName":"team1","repositories":{"root":"repos","items":[]}}' > "$WSUB/domain.json"
+git -C "$WSUB" init -qb main
+G repo add "$BARE" --ref main --workspace "$WSUB" > "$R/a-sub.log" 2>&1 || { cat "$R/a-sub.log"; fail 'repo add (submodule mode) failed'; }
+! grep -qi 'fatal' "$R/a-sub.log" && ! grep -q 'could not register' "$R/a-sub.log" && ok 'repo add in submodule mode prints no fatal or registration failure' || { cat "$R/a-sub.log"; fail 'repo add transport noise'; }
+[[ ! -e $WSUB/repos/team1/tools && ! -f $WSUB/.gitmodules ]] && ok 'repo add only declares: no clone and no submodule yet' || { cat "$R/a-sub.log"; fail 'repo add mutated the workspace'; }
+G sync --workspace "$WSUB" --update-lock --no-plugins --no-mcp > "$R/s-sub.log" 2>&1 || { cat "$R/s-sub.log"; fail 'sync after add (submodule mode) failed'; }
+[[ -d $WSUB/repos/team1/tools/.git ]] && [[ $(git -C "$WSUB" ls-files --stage repos | grep -c '^160000') == 1 ]] && ok 'sync clones and registers the declared repository as a submodule' || { cat "$R/s-sub.log"; fail 'sync registration'; }
+G worktree create team1 tools agent/test/wt --workspace "$WSUB" > "$R/w-sub.log" 2>&1 || { cat "$R/w-sub.log"; fail 'worktree for remove leftovers failed'; }
+G repo remove team1/tools --workspace "$WSUB" > "$R/rm-sub.log" 2>&1 || { cat "$R/rm-sub.log"; fail 'repo remove (submodule mode) failed'; }
+grep -q 'repos/team1/tools' "$R/rm-sub.log" && grep -qi 'clone' "$R/rm-sub.log" && grep -qi 'worktree remove' "$R/rm-sub.log" && ok 'repo remove lists the clone and how to remove the linked task worktree' || { cat "$R/rm-sub.log"; fail 'repo remove leftovers'; }
+grep -q 'next: gojo sync --update-lock' "$R/rm-sub.log" && grep -qi 'unregister' "$R/rm-sub.log" && ok 'repo remove says sync drops the lock entry and unregisters the gitlink' || { cat "$R/rm-sub.log"; fail 'repo remove next line'; }
+# A hand-built absorbed submodule (the 0.9.0 shape): git clones into .git/modules.
+WABS="$R/ws-abs"; mkdir -p "$WABS/.gojo/profiles/p"; cp -R "$W/.gojo/profiles/p/." "$WABS/.gojo/profiles/p/"
+echo "{\"schemaVersion\":1,\"profile\":\"p\",\"teamName\":\"team1\",\"repositories\":{\"root\":\"repos\",\"items\":[{\"path\":\"repos/team1/tools\",\"repo\":\"$BARE\",\"ref\":\"main\"}]}}" > "$WABS/domain.json"
+git -C "$WABS" init -qb main
+git -C "$WABS" submodule add -q "$BARE" repos/team1/tools > /dev/null 2>&1 || fail 'fixture: absorbed submodule'
+git -C "$WABS" commit -qm absorbed > /dev/null 2>&1
+[[ -d "$WABS/.git/modules" ]] || fail 'fixture: no absorbed Git data'
+G repo remove repos/team1/tools --workspace "$WABS" > "$R/rm-abs.log" 2>&1 || { cat "$R/rm-abs.log"; fail 'repo remove (absorbed) failed'; }
+grep -q 'modules/' "$R/rm-abs.log" && grep -qi 'outlives the clone' "$R/rm-abs.log" && ok 'repo remove names the absorbed Git data directory that outlives the clone' || { cat "$R/rm-abs.log"; fail 'repo remove absorbed modules'; }
 
 # Path from the URL: Azure DevOps organization is ignored, the project is the group directory.
 declared_path() { jget "$W/domain.json" "repositories.items.$1.path"; }
