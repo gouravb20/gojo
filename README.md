@@ -177,7 +177,8 @@ migration has been performed beyond the `gojo.json` profile manifest.
     claude/                optional complete shared Claude configuration
 
   docs/                    curated agent-related context
-  wiki/                    documentation for humans and agents
+  wiki/                    Markdown-only documentation, written for humans
+  artifacts/               HTML and Markdown outputs, a Git submodule
   repos/                   code repositories and submodules
   .worktrees/              derived worktrees; always ignored
   .claude/                 generated local runtime state; always ignored
@@ -186,16 +187,59 @@ migration has been performed beyond the `gojo.json` profile manifest.
 `context.source` is the manifest setting for the agent documentation folder;
 new domains default it to `docs`.
 
-`docs/`, `wiki/`, and `repos/` are consumption conventions, not access
-boundaries. Anything committed is visible to people and agents with repository
-access. Never put secrets in the manifest, local override, `.gojo/`, `docs/`, or
-`wiki/`.
+`docs/`, `wiki/`, `artifacts/`, and `repos/` are consumption conventions, not
+access boundaries. Anything committed is visible to people and agents with
+repository access. Never put secrets in the manifest, local override, `.gojo/`,
+`docs/`, `wiki/`, or `artifacts/`.
+
+### Wiki and artifacts
+
+```mermaid
+flowchart LR
+  D[docs/ agent context] --- W[wiki/ Markdown for humans] --- A[artifacts/ HTML + Markdown]
+  W -. optional .-> WR[(wiki repository)]
+  A -. Git submodule .-> AR[(artifacts repository)]
+```
+
+```json
+{
+  "wiki":      { "path": "wiki",      "repo": "<git-url>", "ref": "main" },
+  "artifacts": { "path": "artifacts", "repo": "<git-url>", "ref": "main" }
+}
+```
+
+Both keys are optional; `path` defaults to the key name and `repo`/`ref` are
+only needed when the folder has its own repository.
+
+- **`wiki`** is Markdown-only documentation that people read first and agents
+  may also consult. Without `repo` it is a folder tracked by the workspace
+  repository. With `repo` it is an independent clone, ignored by the workspace
+  repository and recorded in `domain.lock.json` like any declared repository.
+  `gojo sync` and `gojo doctor` warn about files that are not Markdown
+  (`.order` and dotfiles are allowed); put HTML in `artifacts/`.
+- **`artifacts`** holds HTML and Markdown outputs that the team shares through
+  Git: rendered reports, dashboards, generated pages. With `artifacts.repo` the
+  folder is a Git submodule of the workspace: `gojo sync` clones it on its
+  branch and registers the submodule (`.gitmodules` plus the gitlink, committed
+  locally) right away, so `git add` never offers to embed the folder; it is not
+  detached and not locked, since artifacts change often, and `gojo publish`
+  records its current commit as the gitlink. Without
+  `artifacts.repo` the folder is local to this machine, ignored by Git, and may
+  be lost: `gojo sync` and `gojo doctor` warn about that every time.
+
+`gojo new` asks for both repository URLs (`--wiki URL` and `--artifacts URL`
+skip the questions; a blank answer keeps the local folder). Change them later
+with `gojo wiki set <url> [--ref BRANCH]` and `gojo artifacts set <url>
+[--ref BRANCH]` (`unset` removes the repository, `show` prints the current
+setting), then run `gojo sync --update-lock`.
 
 ### Documentation conventions
 
 - Use `docs/` for architecture invariants, service/repository maps, operating
   procedures, durable decisions, and other curated agent context.
-- Use `wiki/` for documentation intended for both humans and agents.
+- Use `wiki/` for Markdown prose written for people: guides, runbooks, notes.
+- Use `artifacts/` for rendered or HTML outputs; agents save generated reports
+  and pages there, not in `wiki/` or `docs/`.
 - **Prefer Mermaid for diagrams.** Embed Mermaid source in Markdown so diagrams
   are reviewable, diffable, and editable through Git.
 
@@ -203,7 +247,8 @@ access. Never put secrets in the manifest, local override, `.gojo/`, `docs/`, or
 
 `gojo sync` currently:
 
-- creates the layout and missing repository/wiki clones;
+- creates the layout and missing repository, wiki and artifacts clones (a
+  wiki or artifacts folder without a repository is created empty);
 - initializes and synchronizes submodules recursively only when
   `repositories.submodules` is true;
 - materializes `.gojo/skills` and `.gojo/hooks` into their `.claude`

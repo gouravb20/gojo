@@ -4,13 +4,14 @@
   "profile": "base",
   "repositories": {
     "root": "repos",
-    "wiki": [
-      {
-        "path": "wiki"
-      }
-    ],
     "items": [],
     "submodules": true
+  },
+  "wiki": {
+    "path": "wiki"
+  },
+  "artifacts": {
+    "path": "artifacts"
   },
   "context": {
     "source": "docs"

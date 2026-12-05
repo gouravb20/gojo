@@ -1,5 +1,27 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- `wiki` in `domain.json`: Markdown-only documentation for humans, either a
+  folder tracked by the workspace repository or its own repository (`wiki.repo`,
+  cloned and locked like a declared repository). `gojo sync` and `gojo doctor`
+  warn about non-Markdown files.
+- `artifacts` in `domain.json`: HTML and Markdown outputs shared through a Git
+  submodule of the workspace (`artifacts.repo`). Cloned on its branch, not
+  locked; `gojo sync` registers the submodule (`.gitmodules` + gitlink, local
+  commit) so a plain `git add` never embeds the folder; `gojo publish` records
+  the current commit as the gitlink. Without a
+  repository the folder is local, ignored, and every `sync` and `doctor`
+  warns that it may be lost.
+- `gojo wiki` and `gojo artifacts` (`show`, `set <url> [--ref]`, `unset`);
+  `gojo new` takes `--wiki URL` and `--artifacts URL` and asks for both
+  interactively.
+
+### Changed
+- A single `repositories.wiki` entry is read as the top-level `wiki`; declaring
+  both, or more than one, is an error.
+
 ## 0.7.0
 
 ### Added
