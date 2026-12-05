@@ -53,7 +53,9 @@ project settings, hooks or MCP config that could leak into the new workspace.
    sync starts the gateway when the environment enables MCP.
 4. **Configure.** `cd ~/gojo/<name> && gojo configure -y --no-mcp` (drop
    `--no-mcp` only when the user asked for MCPs during setup). Read the
-   environment checks it reports; fix or report each failing one. Orca and
+   environment checks it reports; fix or report each failing one. Optional
+   tools by feature (gcloud ADC, SSH key, apm) are listed in the README's
+   Requirements section. Orca and
    herdr are optional: mention `gojo orca install` and `gojo herdr` as
    available commands, but do not prompt for them, probe them, or install
    them during setup.
