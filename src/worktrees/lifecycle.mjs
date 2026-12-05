@@ -104,8 +104,12 @@ export function createLifecycleWorktree({ ws, source, sourceGitDir, group, repoN
   output(source, ['worktree', 'add', '-b', branch, destination, commit], 'git worktree add failed');
   const marker = markerPath(sourceGitDir, destination);
   fs.mkdirSync(path.dirname(marker), { recursive: true });
+  // The agent identity is <repo>/<task>: grouping uses the real repository,
+  // never the worktree folder or branch name. The remote is credential-free.
+  const remote = hasOrigin ? output(source, ['remote', 'get-url', 'origin'], 'origin URL').replace(/\/\/[^/@]*@/, '//') : null;
   fs.writeFileSync(marker, `${JSON.stringify({
     path: path.resolve(destination), branch, base: selected.base, base_ref: selected.baseRef,
+    group, repo: repoName, task: taskDir, agent: `${repoName}/${taskDir}`, remote,
     created_by: 'gojo', created_at: now.toISOString(),
   }, null, 2)}\n`);
   const context = ensureActiveContext(ws, policy.contextRoot, group, repoName, taskDir);

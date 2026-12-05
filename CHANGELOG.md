@@ -14,6 +14,15 @@
   the current commit as the gitlink. Without a
   repository the folder is local, ignored, and every `sync` and `doctor`
   warns that it may be lost.
+- Agent identity: worktree ownership markers record `<repo>/<task>`, group,
+  repository, task and a credential-free remote; `gojo worktree list` groups
+  worktrees by repository (with `--json`), and `gojo worktree whoami`
+  (`--json`, `--shell`) names the current directory.
+- `gojo shell-init zsh|bash`: opt-in `claude` shell function that exports
+  `GOJO_AGENT*`, warns in read-only main clones, and consults herdr only when
+  `GOJO_HERDR=1`; `GOJO_NO_WRAP=1` bypasses it.
+- `gojo repo add|list|remove`: declare or drop a repository in `domain.json`
+  with the same URL, path and ref validation sync applies.
 - `gojo wiki` and `gojo artifacts` (`show`, `set <url> [--ref]`, `unset`);
   `gojo new` takes `--wiki URL` and `--artifacts URL` and asks for both
   interactively.

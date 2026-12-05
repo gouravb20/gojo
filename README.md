@@ -379,7 +379,8 @@ gojo worktree create <group> <repo> <task> [--base ref] [--locked-base] [--herdr
 gojo worktree path <group> <repo> <task>
 gojo worktree context-path <group> <repo> <task>
 gojo worktree guard <group> <repo> <git-subcommand> [args...]
-gojo worktree list
+gojo worktree list [--json]
+gojo worktree whoami [--json|--shell]
 ```
 
 The source is `repos/<group>/<repo>/`. Creation fetches `origin --prune`, cuts
@@ -424,6 +425,38 @@ With a policy file, `agent/team/123-task` maps by default to
 its original nested task path. Active notes go to `context_root` and are local
 only. Removal, session-start base merges and hook cutover remain later migration
 stages; existing worktrees are never removed by sync.
+
+### Agent identity
+
+Every worktree has an agent name, `<repo>/<task>` (for example
+`amazon-ebay-amazon-data-sharing-beam/kyc-source-tables`). The ownership marker
+records the group, repository, task, branch and a credential-free remote, so
+tools group worktrees by the real repository even when the folder is named
+after a branch. `gojo worktree whoami` prints the identity of the current
+directory (`workspace/<name>` at the workspace root, `<repo>/main` in a
+read-only main clone), and `gojo worktree list` groups worktrees by repository,
+marking the ones gojo did not create.
+
+`gojo shell-init zsh|bash` prints an opt-in `claude` shell function for
+`eval "$(gojo shell-init)"`. It never replaces the binary: it exports
+`GOJO_AGENT*` for the session, warns when `claude` starts inside a read-only
+main clone, and only when `GOJO_HERDR=1` is set *and* herdr is installed does it
+offer to open the worktree in herdr. `command claude` and `GOJO_NO_WRAP=1`
+always bypass it.
+
+### Declaring repositories
+
+```bash
+gojo repo add <git-url | group/repo> [--ref BRANCH] [--path PATH] [--group G] [--submodules|--no-submodules]
+gojo repo list
+gojo repo remove <path-or-group/repo> [--force]
+```
+
+`repo add` validates the URL, path and ref with the same rules sync applies,
+refuses paths that overlap existing repositories or gojo's reserved folders,
+and points at `gojo sync --update-lock`, which clones the repository and pins
+its commit. `repo remove` only drops the declaration; the clone stays on disk
+and a dirty clone needs `--force`.
 
 ## Profiles
 
