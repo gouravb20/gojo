@@ -115,8 +115,9 @@ let workspaceOverride = ''; // --workspace: per-invocation, never persisted
 let warnedEnvShadow = false;
 let resolvedWorkspace = null;
 const currentDirectory = () => { try { return process.cwd(); } catch { return ''; } };
-// Precedence: --workspace, GOJO_WORKSPACE (environment or .env), the workspace
-// containing the current directory, the registry default, ~/gojo/gojo.
+// Precedence: --workspace, GOJO_WORKSPACE (process environment), the workspace
+// containing the current directory, GOJO_WORKSPACE persisted in .env, the
+// registry default, ~/gojo/gojo.
 function resolveWorkspace() {
   if (workspaceOverride) return { dir: workspaceOverride, source: 'flag' };
   if (resolvedWorkspace) return resolvedWorkspace;
@@ -129,18 +130,17 @@ function computeWorkspace() {
   const cwd = currentDirectory();
   const inside = cwd ? workspaceContaining(cwd, entries) : null;
   const persisted = readEnv().GOJO_WORKSPACE;
-  if (persisted) {
-    // Older gojo versions wrote GOJO_WORKSPACE into the install .env. It is
-    // honoured for compatibility, but it hides the workspace registry and the
-    // workspace of the current directory.
-    if (!warnedEnvShadow) {
-      if (settings.workspace && !samePlace(persisted, settings.workspace)) {
-        warnedEnvShadow = true;
-        warn(`GOJO_WORKSPACE=${persisted} in ${ENV_FILE} shadows the registry's workspace ${settings.workspace}; remove that line to use the registry`);
-      } else if (inside && !samePlace(persisted, inside.path)) {
-        warnedEnvShadow = true;
-        warn(`GOJO_WORKSPACE=${persisted} in ${ENV_FILE} overrides the workspace of the current directory (${inside.path}); remove that line to use it`);
-      }
+  // Older gojo versions wrote GOJO_WORKSPACE into the install .env. It is a
+  // machine-wide pin: it applies outside any workspace, but a workspace you
+  // stand in wins (only the process environment variable beats the cwd).
+  if (persisted && inside && !samePlace(persisted, inside.path) && !warnedEnvShadow) {
+    warnedEnvShadow = true;
+    warn(`GOJO_WORKSPACE in ${ENV_FILE} is ignored here (the current directory is in ${inside.name || path.basename(inside.path)}); it applies only outside any workspace`);
+  }
+  if (persisted && !inside) {
+    if (!warnedEnvShadow && settings.workspace && !samePlace(persisted, settings.workspace)) {
+      warnedEnvShadow = true;
+      warn(`GOJO_WORKSPACE=${persisted} in ${ENV_FILE} shadows the registry's workspace ${settings.workspace}; remove that line to use the registry`);
     }
     return { dir: posixPath(persisted), source: 'env', origin: 'file' };
   }
@@ -149,6 +149,11 @@ function computeWorkspace() {
   return { dir: posixPath(defaultWorkspaceDir()), source: 'fallback' };
 }
 function workspaceDir() { return resolveWorkspace().dir; }
+function sourceLabel(effective) {
+  if (effective.source === 'fallback') return 'default';
+  if (effective.source === 'env' && effective.origin === 'file') return 'GOJO_WORKSPACE in .env';
+  return effective.source;
+}
 function samePlace(a, b) {
   const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
   return real(a) === real(b);
@@ -307,9 +312,12 @@ function updateGojoSettings(mutate) {
 }
 
 function warnWorkspaceOverride(dir) {
-  const override = process.env.GOJO_WORKSPACE || readEnv().GOJO_WORKSPACE;
-  if (override && path.resolve(override) !== path.resolve(dir)) {
-    warn(`GOJO_WORKSPACE=${override} (environment or ${ENV_FILE}) still takes precedence; unset it to use this workspace`);
+  const fromEnv = process.env.GOJO_WORKSPACE;
+  const fromFile = readEnv().GOJO_WORKSPACE;
+  if (fromEnv) {
+    if (path.resolve(fromEnv) !== path.resolve(dir)) warn(`GOJO_WORKSPACE=${fromEnv} (environment) still takes precedence; unset it to use this workspace`);
+  } else if (fromFile && path.resolve(fromFile) !== path.resolve(dir)) {
+    warn(`GOJO_WORKSPACE in ${ENV_FILE} still applies outside any workspace and shadows the registry default; remove that line to use ${dir} there`);
   }
 }
 
@@ -5150,10 +5158,10 @@ function cmdWorkspaces(opts) {
     }
     if (!entries.length) note('none registered; gojo new [name] creates and registers one');
     note(`registry: ${gojoSettingsFile()}`);
-    const override = process.env.GOJO_WORKSPACE || readEnv().GOJO_WORKSPACE;
-    if (override) note(`override: GOJO_WORKSPACE=${override}`);
+    if (process.env.GOJO_WORKSPACE) note(`override: GOJO_WORKSPACE=${process.env.GOJO_WORKSPACE} (environment)`);
+    else if (readEnv().GOJO_WORKSPACE) note(`override: GOJO_WORKSPACE=${readEnv().GOJO_WORKSPACE} (${ENV_FILE}; applies only outside any workspace)`);
     const effective = resolveWorkspace();
-    note(`effective: ${workspaceLabel(effective.dir)} (${effective.source === 'fallback' ? 'default' : effective.source})`);
+    note(`effective: ${workspaceLabel(effective.dir)} (${sourceLabel(effective)})`);
     return;
   }
   try {
@@ -5208,7 +5216,7 @@ function cmdSettings(opts) {
     note('defaultProfile is used only when scaffolding a new domain');
     const active = resolveWorkspace();
     note(`workspace: ${settings.workspace || '(not set)'}  (active: ${active.dir})`);
-    note(`active: ${active.dir} (${active.source === 'fallback' ? 'default' : active.source})`);
+    note(`active: ${active.dir} (${sourceLabel(active)})`);
     note(`workspaces: ${workspaceEntries(settings).length} registered (gojo workspaces list)`);
     note(`username: ${settings.username || `(detected: ${currentUsername()})`}  (branch <user>/${platformName()})`);
     return;
