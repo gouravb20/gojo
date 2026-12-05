@@ -37,7 +37,7 @@ export function assertTransition(from, to) {
   assertState(to);
   if (!TRANSITIONS[from].includes(to)) {
     const allowed = TRANSITIONS[from];
-    throw new UserError(`cannot move a ${from} task to ${to}${allowed.length ? ` (allowed: ${allowed.join(', ')})` : ` (${from} is final)`}`);
+    throw new UserError(`cannot move ${/^[aeiou]/i.test(from) ? 'an' : 'a'} ${from} task to ${to}${allowed.length ? ` (allowed: ${allowed.join(', ')})` : ` (${from} is final)`}`);
   }
 }
 

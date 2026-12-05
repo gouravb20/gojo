@@ -358,9 +358,16 @@ function cmdSkills(opts) {
   const names = bundledSkillNames();
   if (sub === 'list') {
     say(`skills bundled with gojo ${VERSION} (${names.length})`);
+    const home = claudeSkillsDir();
+    let ws = null;
+    try { const dir = workspaceDir(); if (fs.existsSync(domainFile(dir))) ws = dir; } catch { /* no workspace is fine */ }
     for (const n of names) {
-      const installed = fs.existsSync(path.join(claudeSkillsDir(), n, 'SKILL.md'));
-      note(`${n.padEnd(24)} ${installed ? `installed in ${claudeSkillsDir()}` : 'not installed (gojo skills install)'}`);
+      const here = [];
+      if (ws && fs.existsSync(path.join(ws, '.claude', 'skills', n, 'SKILL.md'))) here.push('workspace (.claude/skills)');
+      if (ws && fs.existsSync(path.join(ws, '.gojo', 'skills', n, 'SKILL.md'))) here.push('workspace source (.gojo/skills)');
+      const inHome = fs.existsSync(path.join(home, n, 'SKILL.md'));
+      if (inHome) here.push(`Claude home (${home})`);
+      note(`${n.padEnd(24)} installed: ${here.join(', ') || 'nowhere'}${inHome ? '' : `; not in ${home} (gojo skills install)`}`);
     }
     return;
   }
@@ -3090,7 +3097,7 @@ async function cmdRepo(opts) {
   }
   if (sub === 'remove') {
     const target = opts.positionals[1];
-    if (!target) fail('usage: gojo repo remove <path-or-group/repo> [--force]');
+    if (!target) fail('usage: gojo repo remove <path|group/repo> [--force]');
     const norm = (p) => String(p).replace(/^\/+|\/+$/g, '');
     const match = (item) => { const p = normalizeRepo(item).path; return norm(p) === norm(target) || (norm(p).endsWith(`/${norm(target)}`)); };
     const hits = items.filter(match);
@@ -3167,7 +3174,7 @@ async function cmdWorktree(opts) {
     const group = opts.positionals[1];
     const repo = opts.positionals[2];
     const task = opts.positionals[3];
-    if (!group || !repo || !task) fail('usage: gojo worktree create <group> <repo> <task> [--base ref] [--locked-base] [--herdr]');
+    if (!group || !repo || !task) fail('usage: gojo worktree create <group> <repo> <task> [--base ref] [--locked-base] [--herdr] | gojo worktree create artifacts|wiki <task>');
     const source = worktreeSource(ws, domain, group, repo);
     if (herdr && (!herdrRepoDeclarations(ws, domain).has(`${group}/${repo}`) || !isMainCheckout(source))) {
       fail(`${group}/${repo}: --herdr requires a declared main checkout`);
@@ -5319,7 +5326,7 @@ function taskContext(opts) {
 }
 
 function taskLine(t) {
-  return `${t.id} ${t.state.padEnd(12)} ${t.scope.padEnd(9)} ${(t.assignee || '-').padEnd(10)} ${(t.repos || []).join(',') || '-'}  ${t.title}`;
+  return `${t.id} ${t.state.padEnd(12)} ${t.scope.padEnd(9)} ${(t.assignee || '-').padEnd(10)} ${(t.repos || []).join(',') || '-'}  ${t.title}${t.sharedAs ? `  (shared as ${t.sharedAs})` : ''}`;
 }
 
 function tasksRepoDir(ctx) {
@@ -5361,7 +5368,11 @@ async function cmdTask(opts) {
         const declared = declaredRepositories(ctx.domain).some((r) => r.path === `${ctx.domain.repositories.root}/${repos[0]}`);
         if (!declared) throw new UserError(`${repos[0]} is not a repository declared in domain.json`);
       }
-      const parent = opts.parent ? T.resolveTask(tasks, opts.parent).id : undefined;
+      const parentTask = opts.parent ? T.resolveTask(tasks, opts.parent) : null;
+      const parent = parentTask?.id;
+      if (parentTask && ['workspace', 'repo'].includes(scope) && ['mine', 'user'].includes(parentTask.scope)) {
+        warn(`parent ${parentTask.id} is a ${parentTask.scope} task and is not published with this ${scope} task`);
+      }
       const now = new Date().toISOString();
       const task = {
         id: T.newTaskId(new Set(tasks.map((t) => t.id))), title, scope, state: 'in-discovery', parent, assignee: ctx.username,
@@ -5390,6 +5401,7 @@ async function cmdTask(opts) {
     return guard(() => {
       const task = T.resolveTask(load(), args[0] || fail('usage: gojo task show <id>'));
       process.stdout.write(`${fs.readFileSync(task.file, 'utf8')}`);
+      if (task.sharedAs) note(`shared as ${task.sharedAs}; the workspace copy is the live task`);
       note(`file: ${task.file}`);
     });
   }
@@ -5415,6 +5427,7 @@ async function cmdTask(opts) {
     return locked(() => guard(() => {
       const tasks = load();
       const task = T.resolveTask(tasks, ref);
+      if (task.state === 'dropped') throw new UserError('cannot share a dropped task');
       if (task.scope !== 'mine') throw new UserError(`only a user+workspace (mine) task can be shared; ${task.id} is ${task.scope}`);
       if (task.sharedAs) throw new UserError(`${task.id} was already shared as ${task.sharedAs}`);
       const now = new Date().toISOString();
@@ -5423,9 +5436,13 @@ async function cmdTask(opts) {
         parent: tasks.some((t) => t.id === task.parent && t.scope === 'workspace') ? task.parent : undefined,
         sharedAs: undefined, history: [...(task.history || []), { state: task.state, at: now, by: ctx.username }],
       };
+      if (task.parent && !copy.parent) {
+        warn(`parent ${task.parent} is not in the workspace tier; the shared copy has no parent (share the parent first, then link it)`);
+      }
       T.writeTask(ctx.roots, copy);
       T.writeTask(ctx.roots, { ...task, sharedAs: copy.id, updated: now });
       say(`shared ${task.id} as ${copy.id} in the workspace tier (commit it on the team branch)`);
+      note(`${task.id} stays as your private record and now points at ${copy.id}; work on ${copy.id}`);
     }));
   }
 
@@ -5504,8 +5521,8 @@ function environmentHelp() {
   return `Environment (optional overrides, also readable from .env; the defaults need none):\n${rows.join('\n')}\n`;
 }
 
-function help() {
-  process.stdout.write(`gojo — declarative agent-workspace reconciler
+function helpText() {
+  return `gojo — declarative agent-workspace reconciler
 
 Usage: gojo <command> [options]   (gojo --version prints the version)
 
@@ -5541,7 +5558,8 @@ Domain workspace:
                      (alias: setup; no optional tool prompts)
   wiki [show|set <url> [--ref BRANCH]|unset]
                      the Markdown-only, human-first wiki: a workspace folder or
-                     its own repository (cloned and locked)
+                     its own repository (cloned and locked; set looks for a
+                     wiki branch)
   artifacts [show|set <url> [--ref BRANCH]|unset]
                      HTML and Markdown artifacts shared through a Git submodule;
                      without a repository they are local only and may be lost
@@ -5564,6 +5582,8 @@ Domain workspace:
                      locally, --push also pushes (never forces, never pushes child
                      repos). Run gojo sync --update-lock first.
   worktree create <group> <repo> <task> [--base ref] [--locked-base] [--herdr [--no-focus]]
+  worktree create artifacts|wiki <task> [--base ref] [--herdr [--no-focus]]
+                     shorthand for the artifacts or wiki repository's own task worktree
                      --locked-base: with no policy remote base, start from the
                      commit domain.lock.json pins for the repository
   worktree path <group> <repo> <task>
@@ -5573,13 +5593,19 @@ Domain workspace:
                      (<repo>/<task>)
   worktree whoami [--json|--shell]
                      the agent identity of the current directory
-  repo list|add|remove
-                     declare a repository in domain.json (add <url> [--ref B]
-                     [--path P] [--group G]),
-                     or remove one. The path comes from the URL (Azure DevOps:
+  repo list
+  repo add <url|group/repo> [--ref B] [--path P] [--group G]
+                     declare a repository in domain.json (it does not clone).
+                     The path comes from the URL (Azure DevOps:
                      <root>/<project>/<repo>, organization ignored) and the
-                     branch is develop, else master, else main, else asked. wiki set looks
-                     for a wiki branch. Run gojo sync --update-lock afterwards
+                     branch is develop, else master, else main, else asked.
+                     Run gojo sync --update-lock afterwards to clone, register
+                     and lock it
+  repo remove <path|group/repo> [--force]
+                     drop the declaration; gojo sync --update-lock then drops
+                     its lock entry and unregisters its submodule, while the
+                     clone and its worktrees stay on disk (--force skips the
+                     dirty-clone check)
   shell-init [zsh|bash]
                      opt-in shell integration: a claude function that exports
                      GOJO_AGENT and warns in read-only main clones; with
@@ -5638,7 +5664,26 @@ Optional host tools (not required by setup):
                      open (and focus) the repository space or an existing Gojo
                      task worktree as a tab; never clones or creates worktrees
 
-${environmentHelp()}`);
+${environmentHelp()}`;
+}
+
+function help() { process.stdout.write(helpText()); }
+
+/**
+ * Only the entries of one command, cut from the global help text so the two never drift:
+ * an entry starts at a line indented by exactly two spaces and runs over its deeper-indented lines.
+ */
+function commandHelp(cmd) {
+  const wanted = { tasks: 'task', workspace: 'workspaces', setup: 'configure' }[cmd] || cmd;
+  const blocks = [];
+  let current = null;
+  for (const line of helpText().split('\n')) {
+    if (/^  \S/.test(line)) { current = [line]; blocks.push(current); }
+    else if (current && /^ {3,}\S/.test(line)) current.push(line);
+    else current = null;
+  }
+  const selected = blocks.filter((block) => /^  (\S+)/.exec(block[0])?.[1] === wanted);
+  return selected.length ? `${selected.map((block) => block.join('\n')).join('\n')}\n` : '';
 }
 
 // ── main ────────────────────────────────────────────────────────────────────
@@ -5714,7 +5759,7 @@ async function main(argv) {
     else if (a === '--profile') opts.profile = rest[++i] || '';
     else if (a === '--name') opts.name = rest[++i] || '';
     else if (a === '--set') (opts.set ||= []).push(rest[++i] || '');
-    else if (a === '-h' || a === '--help') { help(); return; }
+    else if (a === '-h' || a === '--help') { const text = cmd ? commandHelp(cmd) : ''; if (text) process.stdout.write(text); else help(); return; }
     else if (a === '-v' || a === '--version') { console.log(`gojo ${VERSION}`); return; }
     else if (a.startsWith('-')) fail(`unknown option: ${a} (see gojo --help)`);
     else opts.positionals.push(a); // e.g. `gojo orca start`
