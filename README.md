@@ -128,10 +128,13 @@ gojo uses `~/.gojo/settings.json` `defaultProfile`, then the bundled default
 it (`profiles/<name>/`, `~/.gojo/profiles/<name>/`) or come from Git.
 `--no-plugins` and `--no-mcp` defer those reconcilers.
 
-Gojo clones missing declared repositories. When `repositories.submodules` is
-true (the default), it also synchronizes submodules recursively. Set it to
+Gojo clones missing declared repositories. By default each declared repository
+is a submodule of the workspace repository: `gojo sync` registers it
+(`.gitmodules` plus a gitlink, committed locally in one commit that holds only
+those paths; nothing is pushed). Nested submodules inside a declared repository
+are not supported and never initialized. Set `repositories.submodules` to
 `false` for an inventory-only superproject: existing empty gitlink directories
-are cloned into independently, but no submodule checkout or update is run.
+are cloned into independently, and gojo registers nothing.
 Gojo does **not** pull, reset, or clean existing repository clones.
 
 ## `domain.json` versus `gojo.json`
@@ -249,8 +252,9 @@ setting), then run `gojo sync --update-lock`.
 
 - creates the layout and missing repository, wiki and artifacts clones (a
   wiki or artifacts folder without a repository is created empty);
-- initializes and synchronizes submodules recursively only when
-  `repositories.submodules` is true;
+- registers each declared repository as a workspace submodule (one level, never
+  recursive) unless `repositories.submodules` is `false`, and skips this under
+  `--frozen`;
 - materializes `.gojo/skills` and `.gojo/hooks` into their `.claude`
   subdirectories. A local asset entry with `target: "claude"` instead
   materializes every top-level item from its source into `.claude` (for example
@@ -296,7 +300,7 @@ fail closed. Credentials do not belong there.
 The first complete sync writes deterministic `domain.lock.json`, with no
 timestamp or machine-local source paths. It records:
 
-- declared repository commits, plus recursive submodule commits when enabled;
+- declared repository commits;
 - context, skill, hook, and shared MCP-source hashes;
 - the selected profile's name, source kind, ref, commit, and asset hash;
 - profile content hashes, and the gojo engine version (`lockFormat: 2`);
@@ -447,7 +451,7 @@ always bypass it.
 ### Declaring repositories
 
 ```bash
-gojo repo add <git-url | group/repo> [--ref BRANCH] [--path PATH] [--group G] [--submodules|--no-submodules]
+gojo repo add <git-url | group/repo> [--ref BRANCH] [--path PATH] [--group G]
 gojo repo list
 gojo repo remove <path-or-group/repo> [--force]
 ```
@@ -831,7 +835,7 @@ gojo publish --origin git@host:team/workspace.git --push     # commit and push t
   pushes the child repositories.
 
 Teammates consume a published workspace with `git clone -b <branch> <url>`
-(recursive submodules unless inventory-only) or `gojo init <url> --branch
+(submodules are initialized one level deep unless inventory-only) or `gojo init <url> --branch
 <branch>`, then `gojo sync --frozen` and `gojo doctor`. The remote's default
 branch may differ from the team branch, so name the branch explicitly; init
 also adopts `origin/<teamName>` when the local common branch is missing. A

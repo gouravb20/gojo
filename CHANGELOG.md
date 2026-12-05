@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- Declared repositories are workspace submodules by default. `gojo sync` and
+  `gojo repo add` register each cloned repository (and the wiki repository)
+  as a submodule of the workspace: `.gitmodules` plus a gitlink, committed
+  locally in one commit that holds only those paths. Nothing is pushed, a
+  path already tracked as normal files is refused, and `--frozen` registers
+  nothing. Inventory-only (`repositories.submodules: false`) is unchanged.
+- Nested submodules are no longer supported: clones are not recursive, locks
+  no longer record per-repository `submodules`, and gojo never runs
+  `git submodule ... --recursive`.
+
+### Removed
+- `gojo repo add --submodules` / `--no-submodules` and the per-repository
+  `submodules` field in `domain.json`. A leftover field is ignored; `sync` and
+  `doctor` warn about it.
+
 ## [0.8.1] - 2026-12-05
 
 ### Added

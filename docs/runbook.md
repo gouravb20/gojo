@@ -176,8 +176,10 @@ rerun `gojo sync --update-lock`.
 Normal sync does not pull, reset, or clean existing repository clones. Main
 clones are reference checkouts; make task changes in task worktrees. For an
 inventory-only superproject, set `repositories.submodules` to `false`: gojo
-clones into empty gitlink directories independently and never runs recursive
-submodule checkout or update.
+clones into empty gitlink directories independently and registers nothing. In
+the default submodule mode `gojo sync` registers each declared repository as a
+workspace submodule (one local commit, never pushed); nested submodules inside
+declared repositories are not supported.
 
 ## 6. Team and user branches
 
@@ -368,7 +370,7 @@ child repos.
 *Dry-run exceptions: resolving a Git-backed profile may clone/fetch it into
 gojo's state cache before planning, and `--resolve-remote` queries the remote.
 
-Consumers use `git clone -b <branch> <url>` (recursive submodules unless the
+Consumers use `git clone -b <branch> <url>` (one-level submodules unless the
 domain is inventory-only) or `gojo init <url> --branch <branch>`, then run
 `gojo sync --frozen` and `gojo doctor`. The remote's default branch may differ
 from the team branch, so name it explicitly; init also adopts

@@ -490,8 +490,8 @@ async function cmdSetup(opts) {
     note('inventory-only workspace; skipping submodule checkout');
   } else if (fs.existsSync(path.join(ws, '.git'))) {
     note('already a git clone; initialising submodules');
-    const r = spawnSync('git', ['-C', ws, 'submodule', 'update', '--init', '--recursive'], { stdio: 'inherit' });
-    if (r.status !== 0) warn('submodule update failed; re-run later with git submodule update --init --recursive');
+    const r = spawnSync('git', ['-C', ws, 'submodule', 'update', '--init'], { stdio: 'inherit' });
+    if (r.status !== 0) warn('submodule update failed; re-run later with git submodule update --init');
   } else if (!url) {
     warn('AGENT_WORKSPACE_GIT_SSH is not set, so no repository was cloned.');
     note('set it in .env or pass --git-ssh git@<host>:<owner>/<repo>.git');
@@ -1415,6 +1415,13 @@ function repositoryEntries(domain) {
   return [...(domain.wiki ? [domain.wiki] : []), ...(domain.repositories?.items || [])];
 }
 
+const IGNORED_SUBMODULES_TEXT = 'repositories[].submodules is ignored: nested submodules are not supported; remove it from domain.json';
+
+/** True when any repository (or the wiki) still carries the removed per-repository submodules field. */
+function ignoredRepositorySubmodules(domain) {
+  return repositoryEntries(domain).map(normalizeRepo).some((repo) => repo && typeof repo === 'object' && Object.hasOwn(repo, 'submodules'));
+}
+
 const slashPath = (p) => `/${String(p).replace(/^\/+|\/+$/g, '')}/`;
 
 function ensureIgnoreRules(file, rules) {
@@ -1440,8 +1447,11 @@ function localWorktreePath(ws, domain) {
 
 function domainIgnoreRules(domain, ws = workspaceDir()) {
   if (!domain) return DOMAIN_IGNORES;
-  const extra = repositoryEntries(domain)
-    .map(normalizeRepo).filter((r) => r.repo).map((r) => slashPath(r.path));
+  // Inventory-only workspaces ignore their clones; in submodule mode the clones
+  // are submodules of the workspace and must stay visible to Git, like artifacts.
+  const extra = domain.repositories?.submodules === false
+    ? repositoryEntries(domain).map(normalizeRepo).filter((r) => r.repo).map((r) => slashPath(r.path))
+    : [];
   // Unconfigured artifacts stay machine-local; a configured artifacts
   // submodule must stay visible to Git so its gitlink can be tracked.
   if (domain.artifacts && !domain.artifacts.repo) extra.push(slashPath(domain.artifacts.path));
@@ -1460,7 +1470,11 @@ function removeIgnoreRules(file, rules) {
 
 function ensureDomainIgnores(ws, domain = null) {
   const rules = domainIgnoreRules(domain, ws);
-  const stale = domain?.artifacts?.repo ? [slashPath(domain.artifacts.path)] : [];
+  const stale = [
+    ...(domain?.artifacts?.repo ? [slashPath(domain.artifacts.path)] : []),
+    ...(domain && domain.repositories?.submodules !== false
+      ? repositoryEntries(domain).map(normalizeRepo).filter((r) => r.repo).map((r) => slashPath(r.path)) : []),
+  ];
   ensureIgnoreRules(path.join(ws, '.gitignore'), rules);
   if (stale.length) removeIgnoreRules(path.join(ws, '.gitignore'), stale);
   const gitDir = path.join(ws, '.git');
@@ -1654,26 +1668,9 @@ function repositoryDirty(repo) {
   return gitOutput(repo, ['status', '--porcelain'], `could not inspect repository state in ${repo}`).length > 0;
 }
 
-function submoduleLocks(repo) {
-  if (!fs.existsSync(path.join(repo, '.gitmodules'))) return [];
-  const output = gitOutput(repo, ['submodule', 'status', '--recursive'], `could not resolve submodules in ${repo}`);
-  const result = [];
-  for (const line of output.split(/\r?\n/).filter(Boolean)) {
-    const state = line[0];
-    if (state === '-' || state === 'U') fail(`uninitialized or conflicted submodule in ${repo}; run gojo sync`);
-    const match = /^[ +]([0-9a-f]{40,64}) (.+)$/.exec(line);
-    if (!match) fail(`could not parse submodule status in ${repo}`);
-    const subPath = match[2].replace(/ \([^)]*\)$/, '');
-    result.push({ path: subPath, commit: match[1] });
-  }
-  return result.sort((a, b) => a.path.localeCompare(b.path));
-}
-
-function repositoryLock(ws, repo, defaultSubmodules) {
+function repositoryLock(ws, repo) {
   const dest = safeDomainPath(ws, repo.path, 'repository path');
-  const entry = { commit: repositoryHead(dest), requestedRef: repo.ref || null };
-  if (repo.submodules ?? defaultSubmodules) entry.submodules = submoduleLocks(dest);
-  return entry;
+  return { commit: repositoryHead(dest), requestedRef: repo.ref || null };
 }
 
 function assertLockableRepositories(ws, domain, allowMissing = true) {
@@ -1708,10 +1705,6 @@ function lockedRepositoryProblems(ws, domain, lock, allowMissing = false) {
     // closed so --frozen cannot bless a clone whose origin was repointed.
     const origin = repositoryOriginProblem(ws, repo, dest);
     if (origin && !origin.missing) problems.push(`${repo.path}: ${origin.text}`);
-    if ((repo.submodules ?? domain.repositories.submodules) && entry.submodules) {
-      const actual = submoduleLocks(dest);
-      if (JSON.stringify(actual) !== JSON.stringify(entry.submodules)) problems.push(`${repo.path}: submodule commits differ from domain.lock.json`);
-    }
   }
   for (const key of Object.keys(entries)) {
     if (!declaredRepositories(domain).some((repo) => repo.path === key)) problems.push(`${key}: stale lock entry not declared by domain.json`);
@@ -1722,7 +1715,7 @@ function lockedRepositoryProblems(ws, domain, lock, allowMissing = false) {
 function buildDomainLock(ws, domain, previous, resolutions) {
   const repositories = {};
   for (const repo of declaredRepositories(domain)) {
-    repositories[repo.path] = repositoryLock(ws, repo, domain.repositories.submodules);
+    repositories[repo.path] = repositoryLock(ws, repo);
   }
   const raw = rawDomain(ws);
   const runtime = { target: raw.runtime?.target || 'host' };
@@ -1747,12 +1740,20 @@ function buildDomainLock(ws, domain, previous, resolutions) {
   };
 }
 
+/**
+ * Initialise workspace submodules that are not cloned yet (a fresh `git clone`
+ * of a published workspace). Submodules that already exist are left alone: gojo
+ * never moves a clone to its gitlink commit and never rewrites its remote.
+ * One level only; nested submodules are never initialised.
+ */
 function syncSubmodules(ws, label = 'workspace') {
   if (!fs.existsSync(path.join(ws, '.gitmodules'))) return;
-  say(`updating submodules: ${label}`);
-  const sync = spawnSync('git', ['-C', ws, 'submodule', 'sync', '--recursive'], { encoding: 'utf8' });
-  if (sync.status !== 0) fail(`git submodule sync failed in ${ws}: ${(sync.stderr || '').trim()}`);
-  const update = spawnSync('git', ['-C', ws, 'submodule', 'update', '--init', '--recursive'], { encoding: 'utf8' });
+  const status = spawnSync('git', ['-C', ws, 'submodule', 'status'], { encoding: 'utf8' });
+  if (status.status !== 0) fail(`git submodule status failed in ${ws}: ${(status.stderr || '').trim()}`);
+  const missing = (status.stdout || '').split('\n').filter((line) => line.startsWith('-')).map((line) => line.slice(1).trim().split(/\s+/)[1]).filter(Boolean);
+  if (!missing.length) return;
+  say(`initialising ${missing.length} submodule${missing.length === 1 ? '' : 's'}: ${label}`);
+  const update = spawnSync('git', ['-C', ws, 'submodule', 'update', '--init', '--', ...missing], { encoding: 'utf8' });
   if (update.status !== 0) fail(`git submodule update failed in ${ws}: ${(update.stderr || '').trim().slice(-500)}`);
 }
 
@@ -1764,7 +1765,7 @@ function repositoryDestinationMissing(dest) {
   return fs.statSync(dest).isDirectory() && fs.readdirSync(dest).filter((name) => name !== '.DS_Store').length === 0;
 }
 
-function reconcileRepository(ws, item, defaultSubmodules = true, locked = null) {
+function reconcileRepository(ws, item, locked = null) {
   const repo = normalizeRepo(item);
   const dest = safeDomainPath(ws, repo.path, 'repository path');
   if (repositoryDestinationMissing(dest)) {
@@ -1775,7 +1776,6 @@ function reconcileRepository(ws, item, defaultSubmodules = true, locked = null) 
     say(`cloning ${repo.path}${locked?.commit ? ` at ${locked.commit.slice(0, 12)}` : ''}`);
     const args = ['clone'];
     if (locked?.commit) args.push('--no-checkout');
-    else if (repo.submodules ?? defaultSubmodules) args.push('--recurse-submodules');
     if (repo.ref) args.push('--branch', repo.ref);
     args.push('--', repo.repo, dest);
     const r = spawnSync('git', args, { encoding: 'utf8' });
@@ -1784,11 +1784,9 @@ function reconcileRepository(ws, item, defaultSubmodules = true, locked = null) 
       const checkout = spawnSync('git', ['-C', dest, 'checkout', '--detach', locked.commit], { encoding: 'utf8' });
       if (checkout.status !== 0) fail(`locked commit ${locked.commit} is unavailable in ${repo.path}: ${(checkout.stderr || '').trim().slice(-400)}`);
     }
-    if ((repo.submodules ?? defaultSubmodules) && fs.existsSync(path.join(dest, '.gitmodules'))) syncSubmodules(dest, repo.path);
     return;
   }
   if (repo.repo && !fs.existsSync(path.join(dest, '.git'))) fail(`${dest} exists but is not a Git repository`);
-  if ((repo.submodules ?? defaultSubmodules) && fs.existsSync(path.join(dest, '.git'))) syncSubmodules(dest, repo.path);
 }
 
 const artifactsUntrackedText = (rel) =>
@@ -1800,36 +1798,75 @@ function gitText(cwd, args) {
   return r.status === 0 ? (r.stdout || '').trim() : null;
 }
 
+/** True when `ws` is itself the top level of a Git repository (not merely inside one). */
+function workspaceIsGitRoot(ws) {
+  const top = gitText(ws, ['rev-parse', '--show-toplevel']);
+  return top !== null && realpathLoose(top) === realpathLoose(ws);
+}
+
 /**
- * Register a configured artifacts clone as a Git submodule of the workspace
- * straight away, so .gitmodules and the gitlink exist before the first
- * publish. Without it, a plain `git add` offers to record the directory as an
- * embedded repository. Only edits this workspace's own repository: the
- * workspace may be an inventory-only superproject for its declared repos,
- * which keeps their submodules disabled; artifacts are shared by design, so
- * their submodule is enabled here. Local commit only; never pushes.
+ * Register clones as Git submodules of the workspace repository: `.gitmodules`
+ * plus a gitlink per path, committed locally in ONE commit that contains only
+ * those paths (anything else the user staged stays staged). Without it a plain
+ * `git add` offers to record the directory as an embedded repository.
+ *
+ * `entries` are { path, repo, branch? }. A path that already has a gitlink is
+ * skipped (so this is idempotent); a path tracked as normal files is refused.
+ * Returns the registered paths. It never pushes, never rewrites .gitmodules
+ * sections it does not own, and does nothing outside a Git repository.
  */
+function registerWorkspaceSubmodules(ws, entries, { message }) {
+  if (!entries.length || !workspaceIsGitRoot(ws)) return [];
+  const registered = [];
+  for (const entry of entries) {
+    const rel = String(entry.path).replace(/^\/+|\/+$/g, ''); // relative to the workspace root
+    if (!rel) continue;
+    if ((gitText(ws, ['ls-files', '--stage', '--', rel]) || '').startsWith('160000 ')) continue;
+    if (gitText(ws, ['ls-files', '--', rel])) {
+      warn(`${rel} is tracked as normal files in the workspace repository; refusing to turn it into a submodule`);
+      continue;
+    }
+    const args = ['submodule', 'add', '--force', ...(entry.branch ? ['--branch', entry.branch] : []), '--', entry.repo, rel];
+    const r = spawnSync('git', ['-C', ws, ...args], { encoding: 'utf8' });
+    if (r.status !== 0) { warn(`could not register ${rel} as a submodule: ${maskTextUrls((r.stderr || '').trim().slice(-300))}`); continue; }
+    registered.push({ rel, branch: entry.branch || null });
+  }
+  if (!registered.length) return [];
+  const rels = registered.map((r) => r.rel);
+  const commit = spawnSync('git', ['-C', ws, 'commit', '--no-verify', '-q', '-m', message(rels), '--', '.gitmodules', ...rels], { encoding: 'utf8' });
+  if (commit.status !== 0) {
+    warn(`${rels.join(', ')} ${rels.length === 1 ? 'is' : 'are'} staged as submodules but not committed; commit .gitmodules and ${rels.length === 1 ? 'it' : 'them'} before publishing`);
+    return rels;
+  }
+  for (const r of registered) note(`${r.rel}: registered as a submodule${r.branch ? ` on ${r.branch}` : ''}`);
+  return rels;
+}
+
+const submoduleCommitMessage = (rels) =>
+  `gojo: register ${rels.length} ${rels.length === 1 ? 'repository as a submodule' : 'repositories as submodules'}`;
+
+/** Declared repositories (those with a URL) that are cloned and not yet a gitlink in the workspace. */
+function registerDeclaredRepositories(ws, domain) {
+  if (domain.repositories.submodules === false) return [];
+  const pending = declaredRepositories(domain).filter((repo) => {
+    const rel = String(repo.path).replace(/^\/+|\/+$/g, '');
+    const dest = safeDomainPath(ws, repo.path, 'repository path');
+    return fs.existsSync(path.join(dest, '.git')) && !(workspaceIsGitRoot(ws) && (gitText(ws, ['ls-files', '--stage', '--', rel]) || '').startsWith('160000 '));
+  });
+  if (!pending.length) return [];
+  // Not a Git repository yet (a fresh `gojo new` workspace): nothing to register; a later sync does it.
+  if (!workspaceIsGitRoot(ws)) return [];
+  return registerWorkspaceSubmodules(ws, pending.map((repo) => ({ path: repo.path, repo: repo.repo, branch: repo.ref || null })), { message: submoduleCommitMessage });
+}
+
+/** Register a configured artifacts clone as the artifacts submodule (one commit). */
 function registerArtifactsSubmodule(ws, domain) {
   const artifacts = domain.artifacts;
   if (!artifacts?.repo) return;
-  const rel = artifacts.path.replace(/^\/+|\/+$/g, ''); // e.g. 'artifacts', relative to the workspace root
+  const rel = artifacts.path.replace(/^\/+|\/+$/g, '');
   if (!rel) return;
-  if (gitText(ws, ['rev-parse', '--git-dir']) === null) return; // no workspace repository yet; publish initialises it
-  if ((gitText(ws, ['ls-files', '--stage', '--', rel]) || '').startsWith('160000 ')) return;
-  if (gitText(ws, ['ls-files', '--', rel])) {
-    warn(`${rel} is tracked as normal files in the workspace repository; refusing to turn it into a submodule`);
-    return;
-  }
-  const branch = artifacts.ref || artifactsBranch(path.resolve(ws, rel), null);
-  const r = spawnSync('git', ['-C', ws, 'submodule', 'add', '--force', ...(branch ? ['--branch', branch] : []), '--', artifacts.repo, rel], { encoding: 'utf8' });
-  if (r.status !== 0) { warn(`could not register ${rel} as a submodule: ${maskTextUrls((r.stderr || '').trim().slice(-300))}`); return; }
-  const message = `gojo: register ${rel} as the artifacts submodule`;
-  const commit = spawnSync('git', ['-C', ws, 'commit', '--no-verify', '-q', '-m', message, '--', '.gitmodules', rel], { encoding: 'utf8' });
-  if (commit.status !== 0) {
-    warn(`${rel} submodule is staged but not committed; commit .gitmodules and ${rel} before publishing`);
-    return;
-  }
-  note(`${rel}: registered as a submodule${branch ? ` on ${branch}` : ''}`);
+  registerWorkspaceSubmodules(ws, [{ path: rel, repo: artifacts.repo, branch: artifacts.ref || artifactsBranch(path.resolve(ws, rel), null) }],
+    { message: () => `gojo: register ${rel} as the artifacts submodule` });
 }
 
 /** The branch an artifacts clone should be on: the declared ref, else origin's default. */
@@ -2491,7 +2528,7 @@ async function cmdRepo(opts) {
   }
   if (sub === 'add') {
     let target = opts.positionals[1];
-    if (!target) fail('usage: gojo repo add <git-url | group/repo> [--ref BRANCH] [--submodules] [--no-submodules]');
+    if (!target) fail('usage: gojo repo add <git-url | group/repo> [--ref BRANCH] [--path PATH] [--group G]');
     if (/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(target) && !target.includes(':')) {
       // A group/repo shorthand derives the URL like gojo init does.
       const [group, repo] = target.split('/');
@@ -2529,9 +2566,7 @@ async function cmdRepo(opts) {
     if (opts.ref) { const p = gitRefProblem(opts.ref); if (p) fail(`--ref ${p}`); }
     // Every check above is local; only now look at the remote (develop, then master).
     const ref = await resolveRemoteRef(target, opts.ref, ['develop', 'master'], pathRel);
-    const submodules = opts.submodules === undefined ? undefined : opts.submodules;
     const entry = { path: pathRel, repo: target, ref };
-    if (submodules !== undefined) entry.submodules = submodules;
     updateDomain(ws, (current) => {
       current.repositories ||= { root: rootRel };
       current.repositories.items ||= [];
@@ -2541,8 +2576,12 @@ async function cmdRepo(opts) {
       return current;
     });
     say(`declared ${pathRel} → ${maskGitUrl(target)} (${ref})`);
-    note(`next: gojo sync --update-lock   (clones it and pins the commit in domain.lock.json)`);
-    if (domain.repositories.submodules === false) note('this workspace keeps declared repositories as inventory-only gitlinks (repositories.submodules=false)');
+    if (domain.repositories.submodules !== false && workspaceIsGitRoot(ws)) {
+      registerWorkspaceSubmodules(ws, [{ path: pathRel, repo: target, branch: ref || null }], { message: submoduleCommitMessage });
+    }
+    note(domain.repositories.submodules === false
+      ? 'next: gojo sync --update-lock   (clones it and pins the commit in domain.lock.json; this workspace keeps repositories as inventory-only gitlinks)'
+      : 'next: gojo sync --update-lock   (clones it, registers it as a workspace submodule and pins the commit in domain.lock.json)');
     return;
   }
   if (sub === 'remove') {
@@ -2721,6 +2760,7 @@ async function syncDomain(opts = {}) {
   }
 
   say(`syncing domain: ${ws} (profile ${activeProfileName(ws)})${opts.frozen ? ' [frozen]' : updateLock ? ' [updating lock]' : ''}`);
+  if (ignoredRepositorySubmodules(domain)) warn(IGNORED_SUBMODULES_TEXT);
   // An existing clone whose origin is not the declared URL is reported, not
   // repaired: silently rewriting a remote could repoint someone's checkout.
   for (const problem of existingRepositoryOriginProblems(ws, domain)) {
@@ -2732,8 +2772,9 @@ async function syncDomain(opts = {}) {
   if (domain.repositories.submodules) syncSubmodules(ws);
   for (const item of repositoryEntries(domain)) {
     const repo = normalizeRepo(item);
-    reconcileRepository(ws, item, domain.repositories.submodules, updateLock ? null : previous?.repositories?.[repo.path]);
+    reconcileRepository(ws, item, updateLock ? null : previous?.repositories?.[repo.path]);
   }
+  if (!opts.frozen) registerDeclaredRepositories(ws, domain);
   reconcileArtifacts(ws, domain);
   const nonMarkdown = wikiNonMarkdownFiles(ws, domain);
   if (nonMarkdown.length) {
@@ -2880,9 +2921,10 @@ function doctorDomain(opts = {}) {
     ['docs', safeDomainPath(ws, domain.context.source, 'context.source')],
     ['worktrees', safeDomainPath(ws, domain.worktrees.root, 'worktrees.root', true)],
   ]) report(fs.existsSync(p), `${label} directory: ${p}`);
+  if (ignoredRepositorySubmodules(domain)) warnRow(IGNORED_SUBMODULES_TEXT);
   doctorWikiAndArtifacts(ws, domain, report, warnRow);
   if (domain.repositories.submodules && fs.existsSync(path.join(ws, '.gitmodules'))) {
-    const r = spawnSync('git', ['-C', ws, 'submodule', 'status', '--recursive'], { encoding: 'utf8' });
+    const r = spawnSync('git', ['-C', ws, 'submodule', 'status'], { encoding: 'utf8' });
     const bad = (r.stdout || '').split(/\r?\n/).filter((l) => /^[-U]/.test(l));
     report(r.status === 0 && bad.length === 0, bad.length ? `${bad.length} uninitialized/conflicted submodule(s)` : 'submodules initialized');
   } else if (fs.existsSync(path.join(ws, '.gitmodules'))) {
@@ -4719,7 +4761,7 @@ Domain workspace:
                      the agent identity of the current directory
   repo list|add|remove
                      declare a repository in domain.json (add <url> [--ref B]
-                     [--path P] [--group G] [--submodules|--no-submodules]),
+                     [--path P] [--group G]),
                      or remove one. The path comes from the URL (Azure DevOps:
                      <root>/<project>/<repo>, organization ignored) and the
                      branch is develop, else master, else asked. wiki set looks
@@ -4821,8 +4863,6 @@ async function main(argv) {
     else if (a === '--recreate') opts.recreate = true;
     else if (a === '--json') opts.json = true;
     else if (a === '--shell') opts.shell = true;
-    else if (a === '--submodules') opts.submodules = true;
-    else if (a === '--no-submodules') opts.submodules = false;
     else if (a === '--group') opts.group = rest[++i] || '';
     else if (a === '-y' || a === '--yes') opts.yes = true;
     else if (a === '--export') opts.export = true;
