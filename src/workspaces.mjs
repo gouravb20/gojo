@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { UserError } from './errors.mjs';
 
@@ -88,4 +89,42 @@ export function removeWorkspace(settings, selector) {
     throw new UserError(`workspace '${entry.name}' is active; switch to another workspace before forgetting it`);
   }
   return { ...settings, workspaces: workspaceEntries(settings).filter((candidate) => !samePath(candidate.path, entry.path)) };
+}
+
+const realOrResolved = (dir) => {
+  try { return fs.realpathSync.native(dir); } catch { return path.resolve(dir); }
+};
+const normalizeCase = (value) => (process.platform === 'win32' ? value.toLowerCase() : value);
+export const isWithin = (child, parent) => {
+  const relative = path.relative(normalizeCase(parent), normalizeCase(child));
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+};
+
+/** Quiet check: a directory is a workspace when its domain.json is an object with a numeric schemaVersion. */
+export function looksLikeWorkspace(dir) {
+  try {
+    const domain = JSON.parse(fs.readFileSync(path.join(dir, 'domain.json'), 'utf8'));
+    return Boolean(domain) && typeof domain === 'object' && !Array.isArray(domain) && typeof domain.schemaVersion === 'number';
+  } catch { return false; }
+}
+
+/**
+ * The workspace that contains `cwd`: the registered entry with the longest
+ * matching path (compared by realpath), else the nearest ancestor that looks
+ * like a workspace. Returns { path, name?, registered } or null. A registered
+ * entry keeps its stored path string so output stays stable.
+ */
+export function workspaceContaining(cwd, entries = []) {
+  const here = realOrResolved(cwd);
+  let best = null;
+  let bestLength = -1;
+  for (const entry of entries) {
+    const root = realOrResolved(entry.path);
+    if (isWithin(here, root) && root.length > bestLength) { best = entry; bestLength = root.length; }
+  }
+  if (best) return { path: best.path, name: best.name, registered: true };
+  for (let dir = here; ; dir = path.dirname(dir)) {
+    if (looksLikeWorkspace(dir)) return { path: dir, registered: false };
+    if (path.dirname(dir) === dir) return null;
+  }
 }

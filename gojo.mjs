@@ -18,7 +18,7 @@ import { inspectBranches, selectWorkspaceBranch } from './src/branches.mjs';
 import { loadWorktreePolicy, taskDirectoryName } from './src/worktrees/policy.mjs';
 import { createLifecycleWorktree, ensureActiveContext, markerPath } from './src/worktrees/lifecycle.mjs';
 import { bundleSourceProblems, declaredBundleSources, bundleCacheRoot, syncBundleSources, bundleSearchPath } from './src/mcpb-sources.mjs';
-import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, validateWorkspaceRegistry, workspaceEntries } from './src/workspaces.mjs';
+import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, validateWorkspaceRegistry, workspaceContaining, workspaceEntries } from './src/workspaces.mjs';
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
 
@@ -111,9 +111,17 @@ const defaultWorkspaceDir = () => {
 };
 let workspaceOverride = ''; // --workspace: per-invocation, never persisted
 let warnedEnvShadow = false;
-function workspaceDir() {
-  if (workspaceOverride) return workspaceOverride;
-  if (process.env.GOJO_WORKSPACE) return posixPath(process.env.GOJO_WORKSPACE);
+let resolvedWorkspace = null;
+const currentDirectory = () => { try { return process.cwd(); } catch { return ''; } };
+// Precedence: --workspace, GOJO_WORKSPACE (environment or .env), the workspace
+// containing the current directory, the registry default, ~/gojo/gojo.
+function resolveWorkspace() {
+  if (workspaceOverride) return { dir: workspaceOverride, source: 'flag' };
+  if (resolvedWorkspace) return resolvedWorkspace;
+  return (resolvedWorkspace = computeWorkspace());
+}
+function computeWorkspace() {
+  if (process.env.GOJO_WORKSPACE) return { dir: posixPath(process.env.GOJO_WORKSPACE), source: 'env' };
   const settings = readGojoSettings();
   const persisted = readEnv().GOJO_WORKSPACE;
   if (persisted) {
@@ -123,9 +131,42 @@ function workspaceDir() {
       warnedEnvShadow = true;
       warn(`GOJO_WORKSPACE=${persisted} in ${ENV_FILE} shadows the registry's workspace ${settings.workspace}; remove that line to use the registry`);
     }
-    return posixPath(persisted);
+    return { dir: posixPath(persisted), source: 'env' };
   }
-  return posixPath(settings.workspace || defaultWorkspaceDir());
+  const cwd = currentDirectory();
+  const inside = cwd ? workspaceContaining(cwd, workspaceEntries(settings)) : null;
+  if (inside) return { dir: posixPath(inside.path), source: 'cwd', name: inside.name };
+  if (settings.workspace) return { dir: posixPath(settings.workspace), source: 'default' };
+  return { dir: posixPath(defaultWorkspaceDir()), source: 'fallback' };
+}
+function workspaceDir() { return resolveWorkspace().dir; }
+function workspaceLabel(dir) {
+  try {
+    return findWorkspace(readGojoSettings(), dir)?.name || path.basename(path.resolve(dir));
+  } catch { return path.basename(path.resolve(dir)); }
+}
+const NO_ANNOUNCE = new Set([undefined, 'new', 'init', 'workspaces', 'workspace', 'settings', 'skills', 'identity', 'env', 'run', 'orca', 'shell-init']);
+// One line on stderr (stdout carries parseable output) when the effective
+// workspace is not the registry default.
+function announceWorkspace(cmd, opts) {
+  if (NO_ANNOUNCE.has(cmd) || opts.json || opts.shell) return;
+  if (cmd === 'worktree' && ['whoami', 'path', 'context-path', 'guard'].includes(opts.positionals[0])) return;
+  try {
+    const { dir, source } = resolveWorkspace();
+    const why = { flag: '--workspace', env: 'GOJO_WORKSPACE', cwd: 'current directory' }[source];
+    if (!why) return;
+    const settings = readGojoSettings();
+    if (settings.workspace && path.resolve(settings.workspace) === path.resolve(dir)) return;
+    let suffix = '';
+    if (source === 'env') {
+      const cwd = currentDirectory();
+      const inside = cwd ? workspaceContaining(cwd, workspaceEntries(settings)) : null;
+      if (inside && path.resolve(inside.path) !== path.resolve(dir)) {
+        suffix = `; current directory is in ${inside.name || path.basename(inside.path)}`;
+      }
+    }
+    process.stderr.write(`==> workspace: ${workspaceLabel(dir)} (${why}${suffix})\n`);
+  } catch { /* the command itself reports unreadable settings */ }
 }
 const orcaPidFile = () => path.join(stateDir(), 'orca-serve.pid');
 const orcaLogFile = () => path.join(stateDir(), 'orca-serve.log');
@@ -211,6 +252,7 @@ function updateGojoSettings(mutate) {
   return withFileLock(gojoSettingsFile(), () => {
     const next = mutate(readGojoSettings());
     writeJson(gojoSettingsFile(), next, false);
+    resolvedWorkspace = null; // the registry changed; resolve again on next use
     return next;
   });
 }
@@ -357,6 +399,9 @@ async function cmdNew(opts) {
   assertNoClaudeHomeShim(ws);
   say(`creating workspace ${name} at ${ws}`);
   fs.mkdirSync(ws, { recursive: true });
+  // Everything below targets the new workspace whether or not it becomes the default.
+  workspaceOverride = ws;
+  opts.workspacePath = ws;
 
   // environment: copy one in (--env-from DIR) or use a named one
   let profile = opts.profile || '';
@@ -396,7 +441,14 @@ async function cmdNew(opts) {
   note(`created ${domainFile(ws)} with profile ${profile}`);
   if (!namedProfile(ws, profile)) fail(`environment '${profile}' is not available (use --env-from DIR or gojo profile list)`);
 
-  setDefaultWorkspace(ws, { name, teamName: scaffold.teamName });
+  const before = readGojoSettings();
+  const activate = Boolean(opts.makeDefault) || !before.workspace || !fs.existsSync(domainFile(before.workspace));
+  if (activate) setDefaultWorkspace(ws, { name, teamName: scaffold.teamName });
+  else {
+    rememberWorkspace(ws, { name, teamName: scaffold.teamName, activate: false });
+    const kept = workspaceEntries(before).find((entry) => path.resolve(entry.path) === path.resolve(before.workspace));
+    note(`default stays ${kept?.name || path.basename(before.workspace)}; run gojo workspaces use ${name} (or pass --default)`);
+  }
   if (opts.user) rememberUsername(opts.user);
   await promptFirstMcpSelection(ws, { interactive: !opts.yes });
   await syncDomain({ ...opts, workspacePath: ws });
@@ -4761,6 +4813,8 @@ function cmdWorkspaces(opts) {
     note(`registry: ${gojoSettingsFile()}`);
     const override = process.env.GOJO_WORKSPACE || readEnv().GOJO_WORKSPACE;
     if (override) note(`override: GOJO_WORKSPACE=${override}`);
+    const effective = resolveWorkspace();
+    note(`effective: ${workspaceLabel(effective.dir)} (${effective.source === 'fallback' ? 'default' : effective.source})`);
     return;
   }
   try {
@@ -4775,6 +4829,11 @@ function cmdWorkspaces(opts) {
       note(`team: ${rawDomain(entry.path)?.teamName || '(not set)'}`);
       note(`path: ${entry.path}`);
       warnWorkspaceOverride(entry.path);
+      const cwd = currentDirectory();
+      const inside = cwd ? workspaceContaining(cwd, workspaceEntries(settings)) : null;
+      if (inside && path.resolve(inside.path) !== path.resolve(entry.path)) {
+        note(`note: this directory is in ${inside.name || path.basename(inside.path)}, so commands run here still use ${inside.name || path.basename(inside.path)}`);
+      }
       return;
     }
     if (sub === 'add' || sub === 'register') {
@@ -4808,7 +4867,9 @@ function cmdSettings(opts) {
     say(`settings: ${gojoSettingsFile()}`);
     note(`defaultProfile: ${settings.defaultProfile || '(not set)'}`);
     note('defaultProfile is used only when scaffolding a new domain');
-    note(`workspace: ${settings.workspace || '(not set)'}  (active: ${workspaceDir()})`);
+    const active = resolveWorkspace();
+    note(`workspace: ${settings.workspace || '(not set)'}  (active: ${active.dir})`);
+    note(`active: ${active.dir} (${active.source === 'fallback' ? 'default' : active.source})`);
     note(`workspaces: ${workspaceEntries(settings).length} registered (gojo workspaces list)`);
     note(`username: ${settings.username || `(detected: ${currentUsername()})`}  (branch <user>/${platformName()})`);
     return;
@@ -5134,11 +5195,13 @@ Usage: gojo <command> [options]   (gojo --version prints the version)
 
 Domain workspace:
   new [name] [--team NAME] [--user NAME] [--wiki URL] [--artifacts URL]
-      [--env-from DIR] [--profile NAME] [--path DIR] [--no-plugins] [--no-mcp]
+      [--env-from DIR] [--profile NAME] [--path DIR] [--default] [--no-plugins]
+      [--no-mcp]
                      create ~/gojo/<name> (default ~/gojo/gojo), copy an
-                     environment in, install gojo's skills, record it as the
-                     default workspace and run the first sync; asks for the
-                     wiki and artifacts repositories when interactive
+                     environment in, install gojo's skills, record it (as the
+                     default when it is the first one or --default is given)
+                     and run the first sync; asks for the wiki and artifacts
+                     repositories when interactive
   init <workspace-repo> [--branch NAME] [--scaffold] [--team NAME]
                      clone the domain and run the first sync
   workspaces [list]    list registered workspaces, teams, and the active one
@@ -5281,6 +5344,7 @@ async function main(argv) {
       opts.workspacePath = posixPath(path.resolve(dir));
       workspaceOverride = opts.workspacePath; // this invocation only; never persisted
     }
+    else if (a === '--default') opts.makeDefault = true;
     else if (a === '--orca') opts.orca = true;
     else if (a === '--herdr') opts.herdr = true;
     else if (a === '--origin') opts.origin = rest[++i] || '';
@@ -5340,6 +5404,7 @@ async function main(argv) {
     else opts.positionals.push(a); // e.g. `gojo orca start`
   }
 
+  announceWorkspace(cmd, opts);
   switch (cmd) {
     case 'configure':
     case 'setup': return cmdSetup(opts);
