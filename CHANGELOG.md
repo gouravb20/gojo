@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+- Wiki and artifacts repositories are worktree-capable: `gojo worktree create
+  artifacts artifacts <task>` (or the shorthand `gojo worktree create artifacts
+  <task>`) creates `.worktrees/artifacts/artifacts/<task>` from the artifacts
+  submodule, `wiki` works the same way, and both are exempt from the worktree
+  policy's repository-group list. `worktree path`, `context-path`, `guard`,
+  `list` and `whoami` cover them, and herdr treats them as declared
+  repositories. Agent identity also resolves for repositories whose Git data
+  was absorbed into the workspace's `.git/modules` (every repository added
+  with `repo add`), by reading `core.worktree` when `git worktree list` names
+  the Git directory instead of the working tree.
+
 ### Changed
 - `gojo repo add` falls back to `main` when the remote has neither `develop` nor
   `master`; it asks (or fails without a terminal) only when none of the three

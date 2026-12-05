@@ -392,6 +392,15 @@ from the fresh remote base, refuses to reuse an existing branch/destination,
 and records an ownership marker in the main clone's `.git/gojo-worktrees/`. It
 never moves the main clone's HEAD.
 
+A wiki or artifacts repository is a worktree source too: its group is the
+setting name and its repo is the folder name, so `gojo worktree create
+artifacts artifacts login-page` creates `.worktrees/artifacts/artifacts/
+login-page` from the `artifacts/` submodule, and `gojo worktree create
+artifacts login-page` is shorthand for the same command (`wiki` works the same
+way). These repositories are exempt from the policy's repository-group list,
+`whoami` reports `<folder>/<task>` (for example `artifacts/login-page`), and
+`worktree list` groups their tasks beside the declared repositories.
+
 Base selection, in precedence order:
 
 1. `--base REF` — explicit base; always wins.
