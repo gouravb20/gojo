@@ -69,15 +69,18 @@ jobs:
       # npm performs OIDC trusted publishing (the package must exist on npm and
       # list this repository + workflow as its trusted publisher).
       - name: Publish to npm
+        id: publish
         if: steps.version.outputs.published == 'false'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --provenance --access public
 
       - name: Tag the release
-        if: steps.version.outputs.published == 'false'
+        if: steps.version.outputs.published == 'true' || steps.publish.conclusion == 'success'
         run: |
           set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           TAG="v${{ steps.version.outputs.version }}"
           if git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
             echo "::notice::tag $TAG already exists; leaving it alone"
@@ -87,7 +90,7 @@ jobs:
           git push origin "$TAG"
 
       - name: Create the GitHub release
-        if: steps.version.outputs.published == 'false'
+        if: steps.version.outputs.published == 'true' || steps.publish.conclusion == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -102,7 +105,7 @@ jobs:
       # BREW_TAP_TOKEN must be a token with repository contents write access on
       # gouravb20/homebrew-tap. Without it the tap is skipped, not failed.
       - name: Update the Homebrew tap
-        if: steps.version.outputs.published == 'false' && env.BREW_TAP_TOKEN != ''
+        if: (steps.version.outputs.published == 'true' || steps.publish.conclusion == 'success') && env.BREW_TAP_TOKEN != ''
         shell: bash
         run: |
           set -euo pipefail
@@ -122,12 +125,13 @@ jobs:
           PY
           git -C tap config user.name "gojo ci"
           git -C tap config user.email "56959589+gouravb20@users.noreply.github.com"
+          if git -C tap diff --quiet; then echo "::notice::tap already at $TAG"; exit 0; fi
           git -C tap commit -qam "gojo $TAG"
           git -C tap -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" \
             push -q origin HEAD
 
       - name: Homebrew tap not configured
-        if: steps.version.outputs.published == 'false' && env.BREW_TAP_TOKEN == ''
+        if: (steps.version.outputs.published == 'true' || steps.publish.conclusion == 'success') && env.BREW_TAP_TOKEN == ''
         run: echo "::notice::Set the BREW_TAP_TOKEN secret (contents write on gouravb20/homebrew-tap) to update the tap automatically"
 
       - name: Summary
