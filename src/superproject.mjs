@@ -380,7 +380,10 @@ export function planSuperproject(opts = {}) {
     }
     if (cloned) {
       let head = '';
-      try { head = gitOutput(dest, ['rev-parse', '--verify', 'HEAD'], `${rel}: could not resolve HEAD`); }
+      // pinRef (the tasks clone, which sits on a user branch) publishes the
+      // shared branch tip instead of the checked-out commit.
+      const headSpec = repo.pinRef ? `refs/heads/${repo.pinRef}` : 'HEAD';
+      try { head = gitOutput(dest, ['rev-parse', '--verify', headSpec], `${rel}: could not resolve ${repo.pinRef || 'HEAD'}`); }
       catch (e) { blocking.push(e.message); }
       entry.dirty = Boolean(git(dest, ['status', '--porcelain']).stdout?.trim());
       if (entry.dirty) warnings.push(`${rel}: uncommitted changes are not part of the gitlink`);
@@ -392,7 +395,7 @@ export function planSuperproject(opts = {}) {
           catch { same = cloneUrl === repo.repo; }
           if (!same) blocking.push(`${rel}: clone origin URL differs from the declared domain.json URL`);
         }
-        if (!git(dest, ['for-each-ref', '--contains', 'HEAD', 'refs/remotes']).stdout?.trim()) {
+        if (!git(dest, ['for-each-ref', '--contains', head, 'refs/remotes']).stdout?.trim()) {
           warnings.push(`${rel}: HEAD is not on any remote-tracking branch (local refs may be stale; publish does not fetch)`);
         }
       }

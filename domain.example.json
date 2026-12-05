@@ -13,6 +13,9 @@
   "artifacts": {
     "path": "artifacts"
   },
+  "tasks": {
+    "path": "tasks"
+  },
   "context": {
     "source": "docs"
   },

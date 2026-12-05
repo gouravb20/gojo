@@ -179,6 +179,7 @@ migration has been performed beyond the `gojo.json` profile manifest.
   docs/                    curated agent-related context
   wiki/                    Markdown-only documentation, written for humans
   artifacts/               HTML and Markdown outputs, a Git submodule
+  tasks/                   repo tasks, a Git submodule (see Tasks)
   repos/                   code repositories and submodules
   .worktrees/              derived worktrees; always ignored
   .claude/                 generated local runtime state; always ignored
@@ -187,7 +188,7 @@ migration has been performed beyond the `gojo.json` profile manifest.
 `context.source` is the manifest setting for the agent documentation folder;
 new domains default it to `docs`.
 
-`docs/`, `wiki/`, `artifacts/`, and `repos/` are consumption conventions, not
+`docs/`, `wiki/`, `artifacts/`, `tasks/`, and `repos/` are consumption conventions, not
 access boundaries. Anything committed is visible to people and agents with
 repository access. Never put secrets in the manifest, local override, `.gojo/`,
 `docs/`, `wiki/`, or `artifacts/`.
@@ -232,6 +233,66 @@ skip the questions; a blank answer keeps the local folder). Change them later
 with `gojo wiki set <url> [--ref BRANCH]` and `gojo artifacts set <url>
 [--ref BRANCH]` (`unset` removes the repository, `show` prints the current
 setting), then run `gojo sync --update-lock`.
+
+### Tasks
+
+`gojo task` keeps a work list that follows you across workspaces and repos.
+Every task is one Markdown file with a small front-matter block; the state
+moves along this path:
+
+```mermaid
+stateDiagram-v2
+  [*] --> in-discovery
+  in-discovery --> initialized
+  initialized --> working
+  working --> completed
+  initialized --> blocked
+  working --> blocked
+  blocked --> working
+  in-discovery --> dropped
+  initialized --> dropped
+  working --> dropped
+  blocked --> dropped
+  completed --> [*]
+  dropped --> [*]
+```
+
+A parent cannot complete while a child is `in-discovery`, `initialized`, `working`
+or `blocked`; dropped children do not block it. Tasks are assigned to the user
+who creates them, and `gojo task list` shows yours (`--all` shows everyone's).
+
+| Scope | Lives in | Shared through |
+|---|---|---|
+| `user` | `~/gojo/tasks/` (`GOJO_WORKSPACE_HOME`) | nothing; local to you |
+| `mine` (`user-workspace`, the default) | `.gojo/tasks/mine/` | your workspace user branch (`<user>/<os>`) only |
+| `workspace` | `.gojo/tasks/workspace/` | the team branch |
+| `repo` | the tasks repository, `tasks/<group>/<repo>/<id>.md` | the tasks repository's team branch |
+
+`mine` tasks are never merged into the team branch: `gojo publish` stages them
+only while a user branch is checked out, and `gojo doctor` warns if they are
+tracked on the team branch. `gojo task share <id>` copies one into the
+workspace tier, which is the single path that travels to the team branch.
+
+Repo tasks live in one repository declared like artifacts:
+
+```json
+{ "tasks": { "path": "tasks", "repo": "<git-url>", "ref": "main" } }
+```
+
+`gojo sync` clones it and works on a branch named after your username; its
+default branch is the team branch. `gojo task save [-m MSG]` commits your task
+changes, `gojo task land` merges your branch into the team branch locally, and
+`--push` on either command pushes (never forced). Without `tasks.repo` the
+folder is local, ignored by Git, and `gojo sync` and `gojo doctor` warn that
+repo tasks may be lost. The clone is a submodule of the workspace and
+`gojo publish` records the team branch tip. Manage it with
+`gojo task repo [show|set <url> [--ref BRANCH]|unset]`.
+
+```bash
+gojo task add "Retire the old consumer" --scope repo --repo Group/service
+gojo task init t-a1b2c3 && gojo task start t-a1b2c3
+gojo task done t-a1b2c3 && gojo task save -m "done" && gojo task land --push
+```
 
 ### Documentation conventions
 
