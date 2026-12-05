@@ -63,8 +63,9 @@ export function markerPath(sourceGitDir, destination) {
   return path.join(sourceGitDir, 'gojo-worktrees', `${digest}.json`);
 }
 
-export function createLifecycleWorktree({ ws, source, sourceGitDir, group, repoName, branch, destination, baseOverride, lockedCommit, policy, useLockedBase = false, now = new Date() }) {
-  if (policy.repositoryGroups.length && !policy.repositoryGroups.includes(group)) {
+export function createLifecycleWorktree({ ws, source, sourceGitDir, group, repoName, branch, destination, baseOverride, lockedCommit, policy, useLockedBase = false, topLevel = false, now = new Date() }) {
+  // The wiki and artifacts repositories sit outside the organization's repository groups.
+  if (!topLevel && policy.repositoryGroups.length && !policy.repositoryGroups.includes(group)) {
     fail(`${group}/${repoName}: group is not allowed by worktree policy (${policy.repositoryGroups.join(', ')})`);
   }
   const workspace = path.resolve(ws);

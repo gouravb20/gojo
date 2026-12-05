@@ -2093,8 +2093,28 @@ function worktreeDestination(ws, domain, group, repo, task, taskDir = task) {
   return dest;
 }
 
+/**
+ * The wiki and artifacts repositories are top-level (not under repositories.root).
+ * They are worktree-capable like any declared repository: the group is the
+ * setting name ('artifacts' or 'wiki') and the repo is the folder name, so
+ * gojo worktree create artifacts <task> works. Only configured repositories count.
+ */
+function topLevelRepos(ws, domain) {
+  const found = new Map();
+  for (const group of ['artifacts', 'wiki']) {
+    const section = domain[group];
+    if (!section?.repo || typeof section.path !== 'string') continue;
+    const repo = path.basename(section.path.replace(/\/+$/, ''));
+    if (!/^[A-Za-z0-9._-]+$/.test(repo) || repo === '.' || repo === '..') continue;
+    found.set(`${group}/${repo}`, { group, repo, source: safeDomainPath(ws, section.path, `${group}.path`) });
+  }
+  return found;
+}
+
 function worktreeSource(ws, domain, group, repo) {
   worktreeParts(group, repo, 'task');
+  const top = topLevelRepos(ws, domain).get(`${group}/${repo}`);
+  if (top) return top.source;
   return safeDomainPath(ws, `${domain.repositories.root}/${group}/${repo}`, 'worktree source');
 }
 
@@ -2109,6 +2129,7 @@ function herdrRepoDeclarations(ws, domain) {
     const [group, repo] = parts;
     repos.set(`${group}/${repo}`, { group, repo, source });
   }
+  for (const [key, top] of topLevelRepos(ws, domain)) repos.set(key, top);
   return repos;
 }
 
@@ -2370,11 +2391,26 @@ function worktreeIdentity(ws, domain, dir = process.cwd()) {
   const branch = gitText(dir, ['branch', '--show-current']) || null;
   if (realpathLoose(top) === realpathLoose(ws)) return { kind: 'workspace', agent: `workspace/${path.basename(ws)}`, path: top, branch };
   const linked = Boolean(gitDir && common && realpathLoose(gitDir) !== realpathLoose(common));
-  const main = linked ? path.dirname(common) : top;
-  const root = realpathLoose(safeDomainPath(ws, domain.repositories.root, 'repositories.root'));
-  const parts = path.relative(root, realpathLoose(main)).split(path.sep);
-  if (parts.length !== 2 || parts.some((p) => !AGENT_NAME_RE.test(p) || p === '..' || p === '.')) return null;
-  const [group, repo] = parts;
+  // The first entry of `git worktree list` is the main working tree, wherever its
+  // Git data lives (a submodule's Git directory is under the workspace's .git/modules).
+  const listed = linked ? gitText(top, ['worktree', 'list', '--porcelain']) : null;
+  let main = linked ? (/^worktree (.+)$/m.exec(listed || '')?.[1] || path.dirname(common)) : top;
+  // An absorbed submodule lists its Git directory as the main worktree; its real
+  // working tree is recorded in core.worktree, relative to that Git directory.
+  if (linked && common && realpathLoose(main) === realpathLoose(common)) {
+    const r = spawnSync('git', ['--git-dir', common, 'config', 'core.worktree'], { encoding: 'utf8' });
+    const wt = r.status === 0 ? (r.stdout || '').trim() : '';
+    if (wt) main = path.resolve(common, wt);
+  }
+  let group; let repo;
+  const topLevel = [...topLevelRepos(ws, domain).values()].find((t) => realpathLoose(t.source) === realpathLoose(main));
+  if (topLevel) ({ group, repo } = topLevel);
+  else {
+    const root = realpathLoose(safeDomainPath(ws, domain.repositories.root, 'repositories.root'));
+    const parts = path.relative(root, realpathLoose(main)).split(path.sep);
+    if (parts.length !== 2 || parts.some((p) => !AGENT_NAME_RE.test(p) || p === '..' || p === '.')) return null;
+    [group, repo] = parts;
+  }
   if (!linked) return { kind: 'main', group, repo, task: null, agent: `${repo}/main`, path: top, branch, managed: false };
   const marker = readJson(markerPath(common, top), null);
   const task = marker?.task && AGENT_NAME_RE.test(marker.task) ? marker.task : path.basename(top);
@@ -2407,6 +2443,20 @@ function groupedWorktrees(ws, domain) {
       }
       if (worktrees.length) groups.push({ group, repo, worktrees: worktrees.sort((a, b) => a.task.localeCompare(b.task)) });
     }
+  }
+  for (const top of topLevelRepos(ws, domain).values()) {
+    if (!fs.existsSync(path.join(top.source, '.git'))) continue;
+    const r = spawnSync('git', ['-C', top.source, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' });
+    if (r.status !== 0) continue;
+    const worktrees = [];
+    for (const block of r.stdout.split(/\n\n+/).filter(Boolean)) {
+      const wt = /^worktree (.+)$/m.exec(block)?.[1];
+      if (!wt || realpathLoose(wt) === realpathLoose(top.source) || !fs.existsSync(wt)) continue;
+      const id = worktreeIdentity(ws, domain, wt);
+      if (id?.kind !== 'worktree') continue;
+      worktrees.push({ agent: id.agent, task: id.task, branch: id.branch, path: path.relative(ws, wt) || '.', managed: id.managed });
+    }
+    if (worktrees.length) groups.push({ group: top.group, repo: top.repo, worktrees: worktrees.sort((a, b) => a.task.localeCompare(b.task)) });
   }
   return groups;
 }
@@ -2624,6 +2674,12 @@ async function cmdWorktree(opts) {
   }
   const domain = loadDomain(ws);
   const policy = loadWorktreePolicy(ws, activeProfileDir(ws));
+  const topLevel = topLevelRepos(ws, domain);
+  // `gojo worktree create artifacts <task>` is shorthand for `... artifacts <folder> <task>`.
+  if (['create', 'path', 'context-path'].includes(sub) && opts.positionals.length === 3) {
+    const top = [...topLevel.values()].find((t) => t.group === opts.positionals[1]);
+    if (top) opts.positionals.splice(2, 0, top.repo);
+  }
   if (sub === 'guard') {
     const group = opts.positionals[1];
     const repo = opts.positionals[2];
@@ -2631,7 +2687,7 @@ async function cmdWorktree(opts) {
     if (!group || !repo || !gitArgs.length) fail('usage: gojo worktree guard <group> <repo> <git-subcommand> [args...]');
     const source = worktreeSource(ws, domain, group, repo);
     if (!fs.existsSync(path.join(source, '.git'))) fail(`main clone is not a Git repository: ${source}`);
-    if (policy.repositoryGroups.length && !policy.repositoryGroups.includes(group)) fail(`${group}/${repo}: group is not allowed by worktree policy`);
+    if (!topLevel.has(`${group}/${repo}`) && policy.repositoryGroups.length && !policy.repositoryGroups.includes(group)) fail(`${group}/${repo}: group is not allowed by worktree policy`);
     const denied = guardDenial(gitArgs);
     if (denied) fail(`main clone is read-only: git ${gitArgs.join(' ')} is not allowed in ${source} (${denied}); use a task worktree`);
     note(`allowed: git ${gitArgs.join(' ')} (read-only main-clone operation)`);
@@ -2661,6 +2717,7 @@ async function cmdWorktree(opts) {
     const result = createLifecycleWorktree({
       ws, source, sourceGitDir, group, repoName: repo, branch: task, destination: dest,
       baseOverride: opts.base || '', lockedCommit: lockedBase || '', useLockedBase: Boolean(opts.lockedBase), policy,
+      topLevel: topLevel.has(`${group}/${repo}`),
     });
     say(`created worktree ${result.destination}`);
     note(`branch:  ${result.branch}`);
