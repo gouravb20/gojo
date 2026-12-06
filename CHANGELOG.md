@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.13.0] - 2026-12-07
 
 ### Changed
 - **`gojo init` now turns the current directory into a workspace.** It writes
