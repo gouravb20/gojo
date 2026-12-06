@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.13.1] - 2026-12-07
+
+### Changed
+- `gojo hook` and `gojo worktree guard` no longer appear in `--help`: they are
+  internal handlers that Claude Code hooks call, not user commands. Both still
+  work; `gojo hook --help` keeps its usage line because `gojo doctor` probes it
+  to check that an installed hook can run.
+
 ## [0.13.0] - 2026-12-07
 
 ### Changed

@@ -607,7 +607,6 @@ branch naming inside registered repositories.
 gojo worktree create <group> <repo> <task> [--base ref] [--locked-base] [--herdr]
 gojo worktree path <group> <repo> <task>
 gojo worktree context-path <group> <repo> <task>
-gojo worktree guard <group> <repo> <git-subcommand> [args...]
 gojo worktree list [--json]
 gojo worktree whoami [--json|--shell]
 ```

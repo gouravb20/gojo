@@ -7104,8 +7104,6 @@ Domain workspace:
                      GOJO_HERDR=1 and herdr installed, a worktree opens in herdr
   worktree context-path <group> <repo> <task>
                      local notes directory for one task worktree
-  worktree guard <group> <repo> <git-args...>
-                     allow/deny a Git command in a read-only main clone
 
 Agent capabilities (host processes only):
   mcps [available|needed|configured|missing] [--json]
