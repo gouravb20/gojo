@@ -89,6 +89,7 @@ export function serializeTask(task) {
   if (task.parent) lines.push(`parent: ${task.parent}`);
   lines.push(`assignee: ${scalar(task.assignee || '')}`);
   lines.push(`repos: ${(task.repos || []).join(', ')}`);
+  if (task.branch) lines.push(`branch: ${scalar(task.branch)}`);
   lines.push(`created: ${task.created}`);
   lines.push(`updated: ${task.updated}`);
   lines.push(`source: ${scalar(task.source || 'local')}`);

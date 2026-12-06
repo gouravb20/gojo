@@ -1,0 +1,35 @@
+---
+name: gojo-outputs
+description: Where an agent writes reports, pages and documents in a gojo workspace - HTML to artifacts/, Markdown for people to wiki/, agent context to docs/, diagrams in Mermaid. Use whenever you are about to write a report, page, doc, runbook or diagram into a gojo workspace. Applies only inside a gojo workspace.
+metadata:
+  gojo-scope: workspace
+  min-gojo: "0.11.0"
+---
+
+# gojo: outputs
+
+Works only inside a gojo workspace (`gojo status --json` succeeds).
+
+| You are writing | Put it in |
+|---|---|
+| HTML, a rendered page, a generated report, anything not Markdown | `artifacts/` |
+| Markdown written for people: guides, runbooks, meeting notes | `wiki/` (Markdown only) |
+| Context for agents: architecture invariants, repo/service map, procedures, decisions | `docs/` |
+| Notes about the task you are on | the task (`gojo task note <id> ...`) and the worktree notes dir |
+| Code | a task worktree, never `repos/...` |
+
+The real folder names come from `domain.json` (`wiki.path`, `artifacts.path`,
+`context.source`); the managed block in `CLAUDE.md` states them.
+
+## Rules
+
+- `wiki/` is Markdown-only. HTML there makes `gojo doctor` warn. Move it to `artifacts/`.
+- Diagrams: Mermaid source in a fenced `mermaid` block inside Markdown, so they
+  review and diff in Git. No images of diagrams.
+- Never put secrets, credentials, customer data or raw query rows in any of
+  these folders; they are shared through Git.
+- `artifacts/`, `wiki/` and `tasks/` can be their own repositories (submodules):
+  writing a file does not publish it. Say where the file is and let the user
+  commit and push, or use `gojo worktree create artifacts <task>` for a branch.
+- One topic per file with a descriptive name; update an existing doc rather than
+  adding a near-duplicate.

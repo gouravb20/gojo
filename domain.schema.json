@@ -254,6 +254,10 @@
         "submodules": {
           "type": "boolean",
           "description": "Ignored: nested submodules are no longer supported. Remove it; gojo sync and doctor warn about it."
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional one-line purpose of the repository; shown in the Repositories table of the managed CLAUDE.md block."
         }
       },
       "required": [

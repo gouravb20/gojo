@@ -967,6 +967,113 @@ published — copy `.claude/settings.example.json` on a fresh machine instead.
 Inventory-only workspaces (`repositories.submodules: false`) publish the same
 way.
 
+## Working with agents
+
+gojo gives a Claude agent inside a workspace four things: skills that explain
+the workflow, a generated `CLAUDE.md` section with the rules, hooks that enforce
+them, and JSON commands it can parse.
+
+### Skills, scoped to a workspace
+
+`gojo-setup` runs from your home directory and lives in the Claude config home.
+Every other bundled skill drives work inside a gojo workspace, so it installs
+into a workspace or the gojo directory by default:
+
+```bash
+gojo skills install --scope workspace [name...]   # <workspace>/.claude/skills (default for these skills)
+gojo skills install --scope directory [name...]   # ~/gojo/.claude/skills, for sessions started in ~/gojo
+gojo skills install --scope user [name...]        # Claude config home; no name installs every skill
+gojo skills list                                  # kind and every place each skill is installed
+```
+
+`gojo new` already copies them into the workspace. Claude Code loads project
+skills from the directory where the session started up to the repository root,
+so a session started in a task worktree or a main clone (separate repositories)
+does not see the workspace's skills. Install them at user level
+(`--scope user`) if you work from those directories: every skill checks
+`gojo status --json` first and stops outside a workspace, and states the
+minimum gojo version (0.11.0), so a user-level copy stays inert everywhere
+except inside a gojo workspace.
+
+| Skill | Use |
+|---|---|
+| `gojo-workspace` | orientation: where you are, where code, notes and outputs go |
+| `gojo-task-start` | create a task and its worktrees; never edit a main clone |
+| `gojo-cross-repo-change` | one change across repositories: one worktree each, shared plan, merge order |
+| `gojo-task-finish` | test, commit, push, open PRs, record links, remove worktrees |
+| `gojo-repo-onboard` | add a repository, lock it, update the repository map |
+| `gojo-mcp` | find and fix missing connectors; the user types credentials |
+| `gojo-doctor` | sort `doctor` output into "safe for the agent" and "needs the user" |
+| `gojo-outputs` | HTML -> `artifacts/`, human Markdown -> `wiki/`, agent context -> `docs/` |
+| `gojo-publish` | dry run, then ask before `--apply`, then ask before `--push` |
+
+### Managed `CLAUDE.md` section
+
+`gojo agents-md` (also run by `gojo sync`; `--no-agents` skips it) writes the
+workspace rules and a repository table between `<!-- gojo:begin -->` and
+`<!-- gojo:end -->` in the workspace `CLAUDE.md` (and `AGENTS.md` if it exists).
+Everything outside the markers is yours. The table's Purpose column comes from
+an optional `description` on each repository in `domain.json`. `--check` exits 1
+when the block is stale; `gojo doctor` warns about it.
+
+### Hooks
+
+`gojo sync` installs these in `<workspace>/.claude/settings.local.json` (local,
+ignored by Git; other settings and hooks are kept). `gojo hooks
+[status|install|uninstall] [--scope workspace|user]` manages them by hand.
+
+| Event | What it does |
+|---|---|
+| `SessionStart` | injects `gojo status` (identity, lock drift, active tasks, MCP health) |
+| `PreToolUse` Edit/Write/MultiEdit/NotebookEdit | blocks paths inside `repos/<group>/<repo>`, with the exact `gojo worktree create` command |
+| `PreToolUse` Bash | blocks git writes in a main clone (same allowlist as `worktree guard`, follows `cd` and `git -C`) and any route to `~/.gojo.json` or `gojo env --export` |
+| `PreToolUse` Read | blocks reading the credentials file |
+| `Stop` | once per stop, when a task worktree has changes newer than its notes |
+
+The handlers are `gojo hook <event>`, so hook behavior always matches the
+installed CLI. A hook that fails or cannot classify something allows it, and does
+nothing outside a gojo workspace. Limits: the Bash check recognizes git commands
+(including `cd` and `-C`), not arbitrary writes such as `sed -i` in a main clone,
+and Claude reads the settings of the checkout it starts in: a session started
+inside a main clone or task worktree does not load the workspace's
+`settings.local.json`. Use `gojo hooks install --scope user` (it writes
+`~/.claude/settings.json`) to cover those; the hooks stay inert outside a
+workspace.
+
+### Commands for agents
+
+```bash
+gojo status [--json]            # workspace, here (workspace|main|worktree), lock/repo drift, worktrees, tasks, MCP, agent setup
+gojo doctor --json              # {ok, failures, warnings, checks[{level, text}]}
+gojo mcps --json                # also: gojo repo list --json, gojo worktree list --json
+gojo task start <id> --repo G/a --repo G/b --worktrees [--branch NAME]
+                                # one worktree per repo, one branch (default: the task id), recorded in the task notes
+gojo task status <id> [--json]  # per-repo worktree path, branch, dirty, unpushed
+gojo task note <id> "text"      # dated line under the task's Notes
+gojo task done <id> --cleanup   # complete; remove clean, pushed worktrees (others stay, reported)
+gojo foreach [--task T] [--repo G/r]... [--json] -- <command...>
+gojo worktree remove <group> <repo> <task> [--force]
+gojo worktree prune [--merged] [--apply]
+gojo repo update [group/repo] [--ff-only]
+```
+
+`worktree remove` refuses uncommitted changes, commits that are on no remote,
+worktrees gojo did not create, and being run from inside the worktree; it keeps
+the local notes and only deletes a branch Git considers merged. `worktree
+prune` forgets worktrees whose folder vanished; `--merged` lists (and with
+`--apply` removes) clean worktrees whose commits all reached their base (older
+worktrees without a recorded base commit are never auto-removed). `foreach`
+without `--task` runs in every main clone and refuses git writes there.
+`repo update` only fast-forwards to `origin/<ref>` (a clone on a detached locked
+commit is detached at the new tip), skips dirty clones, and leaves re-pinning to
+`gojo sync --update-lock`.
+
+Exit codes: `0` success; `1` an error or a failed check (`doctor` with a FAIL
+row, `status`/`worktree whoami` outside a workspace, `foreach` with a failing
+run, `agents-md --check` with a stale block, `repo update` with a fetch error).
+`--json` output goes to stdout; warnings and the `==> workspace:` line go to
+stderr.
+
 ## Optional host tools
 
 `gojo configure` (also `gojo setup`) does not run a general version check or
@@ -1021,7 +1128,10 @@ domain you can copy into a fresh workspace.
 
 ## Current limits
 
-- Existing repositories are not fetched, pulled, reset, or cleaned.
+- `gojo sync` never fetches, pulls, resets or cleans existing repositories;
+  `gojo repo update` is the explicit, fast-forward-only way to move them.
+- Closing herdr tabs on `worktree remove`, `sync --dry-run --json`, and exposing
+  status/whoami/task tools through the MCP gateway are not implemented.
 - `runtime.target` is reserved; MCP supervision is host-only in this bundle.
 - Host reboot recovery remains future work.
 - Skill/plugin adoption and private transcript transfer are designed but not

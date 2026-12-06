@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### Added (agent support)
+- Scoped skills: `gojo-workspace`, `gojo-task-start`, `gojo-cross-repo-change`,
+  `gojo-task-finish`, `gojo-repo-onboard`, `gojo-mcp`, `gojo-doctor`,
+  `gojo-outputs` and `gojo-publish`. `gojo skills install --scope
+  workspace|directory|user`: workspace skills install into one workspace,
+  `~/gojo`, or (for sessions that start inside a clone or worktree, where
+  Claude Code cannot see workspace skills) the Claude config home; they gate
+  themselves on `gojo status --json`, so a user-level copy stays inert outside
+  a workspace. `gojo-setup` keeps the home-directory install.
+- `gojo status [--json]`, `--json` on `doctor`, `mcps` and `repo list`.
+- `gojo agents-md [--check]` and a managed `CLAUDE.md`/`AGENTS.md` section
+  written by `gojo sync` (`--no-agents` skips); optional `description` on a
+  declared repository feeds its Purpose column.
+- Claude Code hooks (`gojo hook`, `gojo hooks install|uninstall|status`):
+  SessionStart context, a PreToolUse guard for main clones and credentials, and
+  a Stop reminder to update task notes; installed by `sync` into
+  `.claude/settings.local.json`.
+- `gojo worktree remove` and `worktree prune [--merged] [--apply]`,
+  `gojo repo update` (fast-forward only), `gojo foreach`.
+- `gojo task start --repo ... --worktrees` (one worktree per repository on one
+  branch), `task status`, `task note`, `task done --cleanup`; tasks record an
+  optional `branch`.
+
+### Fixed
+- `gojo worktree whoami` reported `managed: false` (and `worktree list` "not
+  created by gojo") for gojo-made worktrees when the workspace path went through
+  a symlink, such as `/var` on macOS.
+
 ### Added
 - Local-to-shared adoption: `gojo wiki set`, `gojo artifacts set` and
   `gojo task repo set` on a folder that already has files no longer fail at
