@@ -34,6 +34,9 @@ import {
 } from './src/trust.mjs';
 import { bundleSourceProblems, declaredBundleSources, bundleCacheRoot, bundleSourceSynced, syncBundleSources, bundleSearchPath, maskRepository } from './src/mcpb-sources.mjs';
 import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, validateWorkspaceRegistry, workspaceContaining, workspaceEntries } from './src/workspaces.mjs';
+import { cfg, DEFAULT_WORKSPACE_NAME, defaultWorkspaceDir, ENV_FILE, ENV_NAME_RE, EXAMPLE_FILE, gatewayBase, hasCmd, inMsys, posixPath, readEnv, secretsFile, stateDir, winNative, workspaceHome, HERE } from './src/core/env.mjs';
+import { heldLocks, pidAlive, readJson, readJsonStrict, setEnvKey, tryChmod, withFileLock, writeFileAtomic, writeJson } from './src/core/files.mjs';
+import { readSecrets, updateSecrets } from './src/core/secrets.mjs';
 import {
   INCOMPLETE_SETUP_IGNORE, INCOMPLETE_SETUP_RELATIVE, assertCopyTreeMissing,
   assertDomainMatchesIncompleteSetup, armPendingRecovery, clearPendingRecovery,
@@ -44,7 +47,6 @@ import {
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
 const VERSION = (() => {
   try { return readPackageVersion(HERE); }
   catch (err) {
@@ -53,82 +55,14 @@ const VERSION = (() => {
     process.exit(err.exitCode);
   }
 })();
-const ENV_FILE = path.join(HERE, '.env');
-const EXAMPLE_FILE = path.join(HERE, '.env.example');
 
 const preparedPluginSurfaces = new Map();
 
 // ── platform ────────────────────────────────────────────────────────────────
-const winNative = process.platform === 'win32';
-const inMsys = Boolean(process.env.MSYSTEM); // Git Bash / MSYS sets this
 
 // ── .env ────────────────────────────────────────────────────────────────────
-function readEnv() {
-  const out = {};
-  if (!fs.existsSync(ENV_FILE)) return out;
-  for (const raw of fs.readFileSync(ENV_FILE, 'utf8').split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line || line.startsWith('#')) continue;
-    const i = line.indexOf('=');
-    if (i < 1) continue;
-    let v = line.slice(i + 1).trim();
-    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
-    out[line.slice(0, i).trim()] = v;
-  }
-  return out;
-}
-
-/** Resolve KEY: real environment first, then .env, then default. */
-function cfg(key, def = '') {
-  if (process.env[key]) return process.env[key];
-  const v = readEnv()[key];
-  return v !== undefined && v !== '' ? v : def;
-}
-
-/** Set KEY in .env (creates it from .env.example). LF endings, no BOM. */
-function setEnvKey(key, value) {
-  if (!ENV_NAME_RE.test(key) || /[\r\n\0]/.test(String(value))) fail(`refusing to write ${key} to ${ENV_FILE}: invalid name or multi-line value`);
-  withFileLock(ENV_FILE, () => {
-    let text = fs.existsSync(ENV_FILE)
-      ? fs.readFileSync(ENV_FILE, 'utf8')
-      : (fs.existsSync(EXAMPLE_FILE) ? fs.readFileSync(EXAMPLE_FILE, 'utf8') : '');
-    const line = `${key}=${value}`;
-    const re = new RegExp(`^${key}=.*$`, 'm');
-    if (re.test(text)) text = text.replace(re, line);
-    else {
-      if (text && !text.endsWith('\n')) text += '\n';
-      text += `${line}\n`;
-    }
-    writeFileAtomic(ENV_FILE, text);
-  });
-}
-
-/** Compose accepts forward slashes on Windows and avoids backslash escaping. */
-const posixPath = (p) => String(p).replace(/\\/g, '/');
-
-function hasCmd(cmd, args = ['--version']) {
-  return !spawnSync(cmd, args, { stdio: 'ignore' }).error;
-}
-
-function tryChmod(p, mode) { try { fs.chmodSync(p, mode); } catch { /* not supported (Windows) */ } }
 
 // ── host mode: workspace, tools, Orca and herdr on this machine ─────────────
-// Nothing here needs Docker. `gojo setup` prepares the host.
-const stateDir = () => {
-  const d = cfg('GOJO_STATE_DIR', path.join(os.homedir(), '.local', 'share', 'gojo'));
-  fs.mkdirSync(d, { recursive: true });
-  return d;
-};
-const DEFAULT_WORKSPACE_NAME = 'gojo';
-const workspaceHome = () => posixPath(cfg('GOJO_WORKSPACE_HOME', path.join(os.homedir(), DEFAULT_WORKSPACE_NAME)));
-const defaultWorkspaceDir = () => {
-  const home = workspaceHome();
-  const nested = path.join(home, DEFAULT_WORKSPACE_NAME);
-  // Keep pre-registry installations at ~/gojo working until they are moved or
-  // explicitly registered at another path. New installations use ~/gojo/gojo.
-  if (fs.existsSync(path.join(home, 'domain.json')) && !fs.existsSync(path.join(nested, 'domain.json'))) return home;
-  return nested;
-};
 let workspaceOverride = ''; // --workspace: per-invocation, never persisted
 let warnedEnvShadow = false;
 let resolvedWorkspace = null;
@@ -958,140 +892,8 @@ function cmdOrcaStatus() {
 }
 
 // ── MCP management ──────────────────────────────────────────────────────────
-// Layout in the workspace:
-//   .gojo/       shared through git: workspace assets, mcp/ gateway sources
-//   .claude/     local only (skills, plugins, state) - kept out of git
-//   domain.json  shared workspace desired state
-//   ~/.gojo.json LOCAL credential store, outside the workspace, mode 0600
-const secretsFile = () => cfg('GOJO_SECRETS_FILE', path.join(os.homedir(), '.gojo.json'));
-const gatewayBase = () => cfg('GOJO_MCP_GATEWAY', `http://127.0.0.1:${cfg('GOJO_MCP_PORT', '3100')}`);
 
-/**
- * Read a JSON file. A missing file yields `fallback`; a file that exists but
- * does not parse is reported (warning) and also yields `fallback`. Callers that
- * will write the file back must use readJsonStrict instead, so a corrupt file is
- * never silently replaced by a default.
- */
-function readJson(file, fallback) {
-  let text;
-  try { text = fs.readFileSync(file, 'utf8'); }
-  catch (e) {
-    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return fallback;
-    warn(`cannot read ${file}: ${e.message}`);
-    return fallback;
-  }
-  try { return JSON.parse(text); }
-  catch (e) { warn(`${file} is invalid JSON (ignored): ${e.message}`); return fallback; }
-}
 
-/** Like readJson, but a parse or read error (anything except ENOENT) is fatal. */
-function readJsonStrict(file, fallback, { object = true } = {}) {
-  let text;
-  try { text = fs.readFileSync(file, 'utf8'); }
-  catch (e) {
-    if (e.code === 'ENOENT') return fallback;
-    return fail(`cannot read ${file}: ${e.message}`);
-  }
-  let doc;
-  try { doc = JSON.parse(text); }
-  catch (e) { return fail(`${file} is invalid JSON; fix or move it aside (nothing was changed): ${e.message}`); }
-  if (object && (!doc || typeof doc !== 'object' || Array.isArray(doc))) fail(`${file} must contain a JSON object`);
-  return doc;
-}
-
-/**
- * Atomic replace: write a sibling temp file (created exclusively), fsync it,
- * then rename over the target. `mode` defaults to the target's current mode.
- */
-function writeFileAtomic(file, data, { mode } = {}) {
-  const dir = path.dirname(file);
-  fs.mkdirSync(dir, { recursive: true });
-  let want = mode;
-  if (want === undefined) {
-    try { want = fs.statSync(file).mode & 0o777; } catch { want = 0o666; }
-  }
-  const tmp = path.join(dir, `.${path.basename(file)}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
-  const fd = fs.openSync(tmp, 'wx', want);
-  try {
-    fs.writeFileSync(fd, data);
-    fs.fsyncSync(fd);
-  } catch (e) {
-    fs.closeSync(fd);
-    fs.rmSync(tmp, { force: true });
-    throw e;
-  }
-  fs.closeSync(fd);
-  if (mode !== undefined) tryChmod(tmp, mode); // umask must not widen nor narrow an explicit mode
-  try { fs.renameSync(tmp, file); }
-  catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
-  try { const d = fs.openSync(dir, 'r'); try { fs.fsyncSync(d); } finally { fs.closeSync(d); } } catch { /* not supported (Windows) */ }
-}
-
-function writeJson(file, obj, backup = true, options = {}) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  if (backup && fs.existsSync(file)) fs.copyFileSync(file, `${file}.bak`);
-  writeFileAtomic(file, `${JSON.stringify(obj, null, 2)}\n`, options);
-}
-
-/**
- * Cross-process mutual exclusion for read-modify-write of one file: an atomic
- * mkdir of `<file>.lock` holding the owner's pid and host. A lock whose owner
- * is a dead process on this host is reclaimed; any other lock is waited for.
- */
-function withFileLock(file, fn, { timeoutMs = Number(cfg('GOJO_LOCK_TIMEOUT_MS', '15000')) } = {}) {
-  const lock = `${file}.lock`;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const owner = path.join(lock, 'owner');
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      fs.mkdirSync(lock, { mode: 0o700 });
-      fs.writeFileSync(owner, JSON.stringify({ pid: process.pid, host: os.hostname() }));
-      break;
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-      let info = null;
-      try { info = JSON.parse(fs.readFileSync(owner, 'utf8')); } catch { /* being written */ }
-      if (info?.host === os.hostname() && Number.isInteger(info.pid) && !pidAlive(info.pid)) {
-        fs.rmSync(lock, { recursive: true, force: true });
-        continue;
-      }
-      if (Date.now() > deadline) fail(`${file} is locked by ${info ? `pid ${info.pid} on ${info.host}` : 'another gojo process'}; retry, or remove ${lock} if no gojo is running`);
-      sleep(50);
-    }
-  }
-  heldLocks.add(lock); // fail() exits without running finally blocks
-  try { return fn(); }
-  finally { fs.rmSync(lock, { recursive: true, force: true }); heldLocks.delete(lock); }
-}
-const heldLocks = new Set();
-process.on('exit', () => { for (const lock of heldLocks) { try { fs.rmSync(lock, { recursive: true, force: true }); } catch { /* best effort */ } } });
-
-function pidAlive(pid) {
-  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
-}
-
-const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/** The local credential store (~/.gojo.json): a flat object of string values. */
-function readSecrets() {
-  const doc = readJsonStrict(secretsFile(), {});
-  for (const [k, v] of Object.entries(doc)) {
-    if (typeof v !== 'string') fail(`${secretsFile()}: value of ${k} must be a string`);
-  }
-  return doc;
-}
-
-/** Locked read-modify-write of the credential store; written atomically at 0600. */
-function updateSecrets(mutate) {
-  const file = secretsFile();
-  return withFileLock(file, () => {
-    const store = readSecrets();
-    const result = mutate(store);
-    writeJson(file, store, false, { mode: 0o600 });
-    return result;
-  });
-}
 // ── domain and profiles ─────────────────────────────────────────────────────
 // domain.json is desired state for ONE workspace. A profile supplies reusable
 // organization behavior/defaults; gojo performs the reconciliation. Local
@@ -1994,7 +1796,6 @@ function ensureDomainLayout(ws, domain) {
   ]) fs.mkdirSync(dir, { recursive: true });
 }
 
-
 // ── reproducibility contract and domain.lock.json ───────────────────────────
 // The lock contains shared resolved inputs only. Local overrides, credentials,
 // transcripts, caches and absolute repository source paths never enter it.
@@ -2567,7 +2368,6 @@ function switchTasksUserBranch(dest, domain) {
   if (sw.status !== 0) { warn(`${domain.tasks.path}: could not switch to ${username}: ${(sw.stderr || '').trim().slice(-200)}`); return; }
   note(`${domain.tasks.path}: working on branch ${username}`);
 }
-
 
 // ── adopting local folders ──────────────────────────────────────────────────
 // artifacts/, tasks/ and the wiki start life as local folders. When a repository
