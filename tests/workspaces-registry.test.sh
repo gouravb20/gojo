@@ -104,14 +104,43 @@ G sync > "$R/unreg-sync.log" 2>&1; rc=$?
 [[ $(shasum "$R/unregistered/domain.json") == "$BEFORE_UNREG" && ! -e $R/unregistered/.git && ! -e $R/unregistered/wiki && ! -e $R/unregistered/artifacts && ! -e $R/unregistered/tasks ]] && ok 'the refused sync writes nothing' || { ls -la "$R/unregistered"; fail 'unregistered sync wrote'; }
 G doctor > "$R/unreg-doctor.out" 2> "$R/unreg-doctor.err"; true
 grep -q 'unregistered' "$R/unreg-doctor.out" "$R/unreg-doctor.err" && grep -q "^==> domain doctor: $UP$" "$R/unreg-doctor.out" && ok 'doctor still reports an unregistered workspace and marks it unregistered' || { cat "$R/unreg-doctor.out" "$R/unreg-doctor.err"; fail 'unregistered doctor'; }
-# A1: a .env GOJO_WORKSPACE equal to the registry default still announces the cwd workspace.
+# ── P4: a persisted .env GOJO_WORKSPACE applies only outside any workspace ──
 G workspaces use one > /dev/null 2>&1 || fail 'default one for .env test'
 printf 'GOJO_WORKSPACE=%s\n' "$HOME/gojo/one" > "$B/.env"
+BENV_REAL="$(cd "$B" && pwd -P)/.env"
 cd "$HOME/gojo/two"
 G doctor > "$R/envfile.out" 2> "$R/envfile.err"; true
-BENV_REAL="$(cd "$B" && pwd -P)/.env"
-[[ $(announce "$R/envfile.err") == "==> workspace: one (GOJO_WORKSPACE in $BENV_REAL); current directory is in two" ]] && ok 'a .env workspace equal to the default still announces the cwd workspace' || { cat "$R/envfile.err"; fail '.env announcement'; }
-grep -q 'remove that line' "$R/envfile.err" && grep -q "$HOME/gojo/two" "$R/envfile.err" && ok 'the .env shadow warning also fires when only the cwd workspace differs' || { cat "$R/envfile.err"; fail '.env shadow warning'; }
+[[ $(announce "$R/envfile.err") == "==> workspace: two (current directory)" ]] && ok 'a workspace you stand in beats the .env pin' || { cat "$R/envfile.err"; fail '.env below cwd'; }
+[[ $(grep -Fac "GOJO_WORKSPACE in $BENV_REAL is ignored here (the current directory is in two); it applies only outside any workspace" "$R/envfile.err") == 1 ]] && ok 'the ignored-here warning names the .env and the cwd workspace, exactly once' || { cat "$R/envfile.err"; fail '.env ignored-here warning'; }
+G task add 'pin does not hijack' > "$R/envtask.log" 2>&1 || { cat "$R/envtask.log"; fail 'task add under a .env pin'; }
+ETID=$(grep -o 't-[0-9a-z]\{6\}' "$R/envtask.log" | head -1)
+[[ -f $HOME/gojo/two/.gojo/tasks/mine/$ETID.md ]] && ok 'a .env pin does not redirect a mutating command inside a workspace' || fail '.env hijacked a write'
+cd "$HOME/gojo/one"
+G doctor > "$R/envsame.out" 2> "$R/envsame.err"; true
+[[ -z $(announce "$R/envsame.err") ]] && ! grep -q 'is ignored here' "$R/envsame.err" && grep -q "^==> domain doctor: $HOME/gojo/one$" "$R/envsame.out" && ok 'a .env pin equal to the workspace the cwd is in is silent' || { cat "$R/envsame.err" "$R/envsame.out"; fail '.env equal silent'; }
+cd "$HOME/gojo/two"
+G worktree guard g r status > "$R/envguard.out" 2> "$R/envguard.err"; true
+! grep -q 'is ignored here' "$R/envguard.err" && ok 'the guard hook never prints the ignored-here warning' || { cat "$R/envguard.err"; fail 'guard env warning'; }
+# outside every workspace the pin decides, with its own label and shadow warning
+printf 'GOJO_WORKSPACE=%s\n' "$HOME/gojo/two" > "$B/.env"
+cd "$HOME"
+G doctor > "$R/envhome.out" 2> "$R/envhome.err"; true
+[[ $(announce "$R/envhome.err") == "==> workspace: two (GOJO_WORKSPACE in $BENV_REAL)" ]] && grep -q "^==> domain doctor: $HOME/gojo/two$" "$R/envhome.out" && ok 'outside every workspace the .env pin decides' || { cat "$R/envhome.err" "$R/envhome.out"; fail '.env applies outside'; }
+[[ $(grep -Fac "GOJO_WORKSPACE=$HOME/gojo/two in $BENV_REAL shadows the registry's workspace $HOME/gojo/one; remove that line to use the registry" "$R/envhome.err") == 1 ]] && ok 'a non-default .env pin warns once that it shadows the registry' || { cat "$R/envhome.err"; fail '.env shadow warning'; }
+G workspaces > "$R/envfooter.log" 2>&1
+grep -q "^ *effective: two (GOJO_WORKSPACE in .env)$" "$R/envfooter.log" && ok 'the workspaces footer labels the .env source' || { cat "$R/envfooter.log"; fail '.env footer label'; }
+grep -q "override: GOJO_WORKSPACE=$HOME/gojo/two ($BENV_REAL; applies only outside any workspace)" "$R/envfooter.log" && ok 'workspaces list marks the override as a .env pin' || { cat "$R/envfooter.log"; fail 'override line'; }
+G settings show > "$R/envsettings.log" 2>&1
+grep -q "^ *active: $HOME/gojo/two (GOJO_WORKSPACE in .env)$" "$R/envsettings.log" && ok 'settings show labels the .env source too' || { cat "$R/envsettings.log"; fail 'settings .env label'; }
+G workspaces use "$HOME/gojo/one" > "$R/envuse.log" 2>&1
+grep -qF "GOJO_WORKSPACE in $BENV_REAL still applies outside any workspace and shadows the registry default; remove that line to use $HOME/gojo/one there" "$R/envuse.log" && ok 'workspaces use says the .env pin still applies elsewhere' || { cat "$R/envuse.log"; fail 'use under .env pin'; }
+# a stale .env pin does not bypass the unregistered-cwd gate
+cd "$R/unregistered"
+G sync > "$R/envunreg.log" 2>&1; rc=$?
+[[ $rc -ne 0 ]] && grep -q 'has a domain.json but is not registered' "$R/envunreg.log" && ok 'a stale .env pin does not bypass the unregistered-workspace gate' || { cat "$R/envunreg.log"; fail '.env gate bypass'; }
+WARNLINE=$(grep -an 'is ignored here' "$R/envunreg.log" | head -1 | cut -d: -f1)
+ERRLINE=$(grep -an 'has a domain.json but is not registered' "$R/envunreg.log" | head -1 | cut -d: -f1)
+[[ -n $WARNLINE && -n $ERRLINE && $WARNLINE -lt $ERRLINE ]] && ok 'the ignored-here warning comes before the gate error' || { cat "$R/envunreg.log"; fail 'warning order'; }
 rm -f "$B/.env"
 G workspaces use two > /dev/null 2>&1 || fail 'default two restored'
 cd "$HOME/gojo/one"
@@ -154,6 +183,49 @@ cd "$HOME/gojo/two/repos/grp/tool"
 G worktree guard grp tool status > "$R/guard.out" 2> "$R/guard.err"; rc=$?
 [[ $rc -eq 0 ]] && grep -q 'allowed: git status' "$R/guard.out" && ok 'worktree guard resolves the workspace from the cwd inside a clone' || { cat "$R/guard.err" "$R/guard.out"; fail 'guard cwd resolution'; }
 [[ -z $(announce "$R/guard.err") ]] && ok 'guard prints no workspace announcement' || { cat "$R/guard.err"; fail 'guard announcement'; }
+
+# ── P3: unexpected positional arguments are rejected centrally ──────────────
+cd "$HOME"
+SETTINGS_SUM=$(shasum "$HOME/.gojo/settings.json" | cut -d' ' -f1)
+STRAY_CASES=('sync junk' 'configure junk' 'doctor extra' 'publish junk' 'branch junk' 'repo list extra' 'worktree list extra' 'workspaces list junk' 'mcp down junk' 'mcp status foo')
+stray_all=1
+for c in "${STRAY_CASES[@]}"; do
+  G $c > "$R/stray.out" 2> "$R/stray.err"; rc=$?
+  if [[ $rc -ne 0 ]] && grep -aq "^error: unexpected argument '" "$R/stray.err" && ! grep -aq '^==> workspace:' "$R/stray.err"; then :; else stray_all=0; echo "-- gojo $c"; cat "$R/stray.out" "$R/stray.err"; fi
+done
+[[ $stray_all == 1 ]] && ok 'stray positionals exit 1 with the central error and no workspace announcement' || fail 'stray argument rejection'
+G doctor extra more > "$R/stray2.out" 2> "$R/stray2.err"; true
+grep -aq "^error: unexpected argument 'extra' (+1 more) for gojo doctor (see gojo doctor --help)$" "$R/stray2.err" && ok 'several strays name the first and count the rest' || { cat "$R/stray2.err"; fail 'stray count'; }
+G repo list extra > "$R/stray3.out" 2> "$R/stray3.err"; true
+grep -aq "^error: unexpected argument 'extra' for gojo repo list (see gojo repo --help)$" "$R/stray3.err" && ok 'a stray after a subcommand names the full command path' || { cat "$R/stray3.err"; fail 'subcommand stray'; }
+[[ $(shasum "$HOME/.gojo/settings.json" | cut -d' ' -f1) == "$SETTINGS_SUM" && ! -e $GOJO_STATE_DIR/gateway ]] && ok 'a stray-argument error mutates nothing (gateway state untouched by mcp down junk)' || fail 'stray error mutated state'
+# positive controls: variable-arity commands still accept their arguments
+cd "$HOME/gojo/two"
+G task add three word title > "$R/arity-add.log" 2>&1 && grep -q 'three word title' "$R/arity-add.log" && ok 'task add still joins every word into the title' || { cat "$R/arity-add.log"; fail 'task add arity'; }
+G skills install gojo-setup gojo-setup > "$R/arity-skills.log" 2>&1 && ok 'skills install still takes one or more names' || { cat "$R/arity-skills.log"; fail 'skills install arity'; }
+cd "$HOME/gojo/two/repos/grp/tool"
+G worktree guard grp tool status > "$R/arity-guard.out" 2> "$R/arity-guard.err"; rc=$?
+cd "$HOME" 
+[[ $rc -eq 0 ]] && ok 'worktree guard keeps its raw argument list' || { cat "$R/arity-guard.out" "$R/arity-guard.err"; fail 'guard arity'; }
+# every dispatcher command must have an arity rule
+node - "$B/gojo.mjs" <<'JSEOF'
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const sw = src.indexOf('switch (cmd)');
+const end = src.indexOf('\n  default', sw);
+const cases = [...src.slice(sw, end).matchAll(/case '([^']+)':/g)].map((m) => m[1]);
+const ab = src.indexOf('const ARITY = {');
+const table = src.slice(ab, src.indexOf('\n};', ab));
+const keys = [];
+for (const line of table.split('\n')) {
+  if (!/^ {2}\S/.test(line)) continue;
+  const stripped = line.replace(/\{[^}]*\}/g, '');
+  keys.push(...[...stripped.matchAll(/(?:'([^']+)'|([A-Za-z0-9_]+)):/g)].map((m) => m[1] || m[2]));
+}
+const missing = cases.filter((c) => !keys.includes(c));
+if (missing.length) { console.error('commands without an arity rule: ' + missing.join(', ')); process.exit(1); }
+JSEOF
+[[ $? -eq 0 ]] && ok 'every dispatcher command has an arity table entry' || fail 'arity table coverage'
 
 # ── P1 unit: workspace containment and the quiet workspace check ────────────
 node --input-type=module - "$B/src/workspaces.mjs" <<'JSEOF'

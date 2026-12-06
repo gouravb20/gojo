@@ -73,6 +73,26 @@ git -C "$CHECKOUT" remote set-url origin "$R1"
 : > "$GIT_CALL_LOG"
 G mcp bundle sync > "$R/matching-origin.log" 2>&1 || { cat "$R/matching-origin.log"; fail 'matching cached origin refused'; }
 grep -q 'fetch origin --prune --tags' "$GIT_CALL_LOG" && ok 'matching cached origin is fetched and reused' || { cat "$GIT_CALL_LOG"; fail 'matching origin reuse'; }
+# ── P2: insteadOf rewrites never break cached-origin checks ──────────────────
+mkdir "$R/bundles.git"; git -C "$R/bundles.git" init -qb main
+python3 "$SOURCE/tests/fixtures/make_bundle.py" "$R/bundles.git/gamma.mcpb" --name gamma --version 1.0.0 >/dev/null
+commit "$R/bundles.git" gamma
+printf '[url "file://%s/"]\n\tinsteadOf = https://git.example.invalid/\n' "$R" > "$R/gitconfig-global"
+export GIT_CONFIG_GLOBAL="$R/gitconfig-global" GIT_CONFIG_SYSTEM=/dev/null
+python3 -I - "$WS/domain.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d['mcp']['bundleSources'].append({'repository':'https://git.example.invalid/bundles.git','ref':'main','path':'.'}); json.dump(d,open(p,'w'))
+PY
+G mcp bundle sync > "$R/instead1.log" 2>&1 || { cat "$R/instead1.log"; fail 'insteadOf clone failed'; }
+G mcp bundle sync > "$R/instead2.log" 2>&1 || { cat "$R/instead2.log"; fail 'insteadOf second sync failed'; }
+ok 'a source cloned through insteadOf syncs twice (origin read from stored config)'
+CHECKOUT3=$(for d in "$GOJO_STATE_DIR/bundle-sources"/*; do [[ $(git -C "$d" config --local --get remote.origin.url 2>/dev/null) == https://git.example.invalid/bundles.git ]] && { echo "$d"; break; }; done)
+[[ -n $CHECKOUT3 ]] && ok 'the clone stores the URL as typed, not the insteadOf rewrite' || fail 'stored origin is the rewritten URL'
+[[ $(git -C "$CHECKOUT3" remote get-url origin) == "file://$R/bundles.git" ]] && ok 'git remote get-url still shows the rewrite (the pre-fix read would fail here)' || fail 'get-url not rewritten'
+git -C "$CHECKOUT3" config remote.origin.url "$R2"
+if G mcp bundle sync > "$R/instead-wrong.log" 2>&1; then fail 'a stored origin pointing elsewhere was accepted'; fi
+grep -q 'cached bundle source origin does not match' "$R/instead-wrong.log" && ok 'a genuinely divergent stored origin still blocks the sync' || { cat "$R/instead-wrong.log"; fail 'divergent stored origin'; }
+git -C "$CHECKOUT3" config remote.origin.url https://git.example.invalid/bundles.git
 node --input-type=module - "$B/src/mcpb-sources.mjs" "$R1" <<'JSEOF'
 import assert from 'node:assert/strict';
 const { validateBundleSource } = await import(process.argv[2]);
@@ -103,6 +123,23 @@ for (const repository of [
 }
 JSEOF
 ok 'source protocols are allowlisted and credential/ext/option forms are refused'
+node --input-type=module - "$B/src/mcpb-sources.mjs" <<'JSEOF'
+import assert from 'node:assert/strict';
+const m = await import(process.argv[2]);
+assert.equal(m.GIT_TIMEOUT_MS, 120000);
+delete process.env.GIT_SSH_COMMAND;
+const defaulted = m.bundleGitEnv();
+assert.equal(defaulted.GIT_TERMINAL_PROMPT, '0');
+assert.equal(defaulted.GIT_SSH_COMMAND, 'ssh -oBatchMode=yes -oConnectTimeout=15');
+process.env.GIT_SSH_COMMAND = 'my-ssh-wrapper';
+const kept = m.bundleGitEnv();
+assert.equal(kept.GIT_SSH_COMMAND, 'my-ssh-wrapper', 'a user-set GIT_SSH_COMMAND is never overridden');
+const opts = m.nonInteractiveGitOptions();
+assert.equal(opts.timeout, 120000);
+assert.equal(opts.env.GIT_TERMINAL_PROMPT, '0');
+delete process.env.GIT_SSH_COMMAND;
+JSEOF
+[[ $? -eq 0 ]] && ok 'the soft clone is non-interactive and bounded (GIT_TERMINAL_PROMPT, BatchMode default, 120s timeout)' || fail 'bundle git env contract'
 python3 -I - "$PROF/gojo.json" <<'PY'
 import json,sys
 p=sys.argv[1]; d=json.load(open(p)); d['bundleSources'][0]['repository']='https://example.invalid/repo.git?access_token=secret123'; json.dump(d,open(p,'w'))
@@ -204,4 +241,65 @@ G mcp bundle list > "$R/informational.log" 2>&1; rc=$?
 export ECHO_API_TOKEN=dummy
 [[ $rc -eq 0 ]] && grep -q "required user_config 'api_token' has no value" "$R/informational.log" && ! grep -q 'bundle integrity check failed' "$R/informational.log" \
   && ok 'missing bundle credentials stay informational and exit zero' || { cat "$R/informational.log"; fail 'informational bundle exit status'; }
+# ── P1: doctor never-synced WARN, markers, soft configure, loud sync ────────
+python3 -I - "$PROF/gojo.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d['bundleSources'][0]['path']='packages'; json.dump(d,open(p,'w'))
+PY
+R3=$R/repo-good; mkdir "$R3"; git -C "$R3" init -qb main
+python3 "$SOURCE/tests/fixtures/make_bundle.py" "$R3/delta.mcpb" --name delta --version 1.0.0 >/dev/null
+commit "$R3" delta; D1=$(sha "$R3/delta.mcpb")
+BAD=$R/never-created.git
+python3 -I - "$WS/domain.json" "$R3" "$BAD" <<'PY'
+import json,sys
+p,r3,bad=sys.argv[1:4]
+d=json.load(open(p))
+d['mcp']['bundleSources'] += [{'repository':r3,'ref':'main','path':'.'},{'repository':bad,'ref':'main','path':'.'}]
+json.dump(d,open(p,'w'))
+PY
+G doctor > "$R/doc1.log" 2>&1; true
+[[ $(grep -ac 'bundle source(s) never synced: ' "$R/doc1.log") == 1 ]] && grep "bundle source(s) never synced" "$R/doc1.log" | grep -q "$R3" && grep "bundle source(s) never synced" "$R/doc1.log" | grep -q "$BAD" && grep -q 'run gojo mcp bundle sync' "$R/doc1.log" \
+  && ok 'P1: doctor lists every never-synced source on one WARN line' || { cat "$R/doc1.log"; fail 'P1: doctor never-synced WARN'; }
+G configure -y > "$R/cfg-soft.log" 2>&1 && ok 'P1: configure exits 0 with a failing source' || { cat "$R/cfg-soft.log"; fail 'P1: configure soft exit'; }
+[[ $(grep -ac '; the workspace is usable, retry with gojo mcp bundle sync' "$R/cfg-soft.log") == 1 ]] && ok 'P1: configure warns exactly once for the failing source' || { cat "$R/cfg-soft.log"; fail 'P1: configure soft warning'; }
+[[ -f "$CACHE/delta-1.0.0-${D1:0:8}.mcpb" ]] && ok 'P1: the good source is still cached beside the failing one' || fail 'P1: good source not cached'
+MARKERS=$(dirname "$CACHE")/sources
+[[ $(ls "$MARKERS"/*.json 2>/dev/null | wc -l | tr -d ' ') -ge 1 ]] && ok 'P1: a successful source writes a sync marker' || fail 'P1: no marker written'
+G doctor > "$R/doc2.log" 2>&1; true
+grep "bundle source(s) never synced" "$R/doc2.log" | grep -q "$BAD" && ! grep "bundle source(s) never synced" "$R/doc2.log" | grep -q "$R3" \
+  && ok 'P1: the WARN line shrinks to the still-failing source after a soft configure' || { cat "$R/doc2.log"; fail 'P1: doctor after soft configure'; }
+if G mcp bundle sync > "$R/loud.log" 2>&1; then fail 'P1: loud sync accepted a missing source'; fi
+grep -q '^error: ' "$R/loud.log" && ok 'P1: mcp bundle sync stays loud (exit 1) on a failing source' || { cat "$R/loud.log"; fail 'P1: loud sync'; }
+mkdir "$BAD"; git -C "$BAD" init -qb main
+python3 "$SOURCE/tests/fixtures/make_bundle.py" "$BAD/epsilon.mcpb" --name epsilon --version 1.0.0 >/dev/null
+commit "$BAD" epsilon
+G mcp bundle sync > "$R/loud2.log" 2>&1 || { cat "$R/loud2.log"; fail 'P1: loud sync after healing the source'; }
+G doctor > "$R/doc3.log" 2>&1; true
+! grep -q 'bundle source(s) never synced' "$R/doc3.log" && ok 'P1: the WARN is gone after a successful mcp bundle sync' || { cat "$R/doc3.log"; fail 'P1: doctor WARN after sync'; }
+mv "$R3" "$R3.away"
+G doctor > "$R/doc4.log" 2>&1; true
+! grep -q 'bundle source(s) never synced' "$R/doc4.log" && ok 'P1: doctor needs no network: markers answer while the remote is unreachable' || { cat "$R/doc4.log"; fail 'P1: offline doctor'; }
+mv "$R3.away" "$R3"
+rm -rf "$MARKERS"
+G doctor > "$R/doc5.log" 2>&1; true
+grep -q 'bundle source(s) never synced' "$R/doc5.log" && ok 'P1: a hand-wiped marker cache makes doctor warn again' || { cat "$R/doc5.log"; fail 'P1: wiped markers'; }
+# ── P1: a rejected SSH key stops the loud sync before any clone ─────────────
+cat > "$R/bin/ssh" <<'SH'
+#!/bin/bash
+echo "git@ssh.example.invalid: Permission denied (publickey)." >&2
+exit 255
+SH
+chmod +x "$R/bin/ssh"
+python3 -I - "$WS/domain.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p))
+d['mcp']['bundleSources'].append({'repository':'ssh://git@ssh.example.invalid/team/bundles.git','ref':'main','path':'.'})
+json.dump(d,open(p,'w'))
+PY
+: > "$GIT_CALL_LOG"
+if G mcp bundle sync > "$R/sshkey.log" 2>&1; then fail 'P1: bundle sync passed with a rejected key'; fi
+grep -q '^error: SSH access is not set up:' "$R/sshkey.log" && ! grep -q 'clone' "$GIT_CALL_LOG" \
+  && ok 'P1: a rejected key stops the loud sync before any clone' || { cat "$R/sshkey.log"; cat "$GIT_CALL_LOG"; fail 'P1: rejected key'; }
+rm -f "$R/bin/ssh"
+
 echo "PASS: $pass MCPB source tests"
