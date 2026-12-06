@@ -105,7 +105,9 @@ G configure -y --profile payoneer --no-plugins --no-mcp > "$R/gen.log" 2>&1 || t
 [[ -f "$HOME/.ssh/id_rsa" && -f "$HOME/.ssh/id_rsa.pub" ]] && grep -q 'created rsa-4096 SSH key for profile payoneer' "$R/gen.log" \
   && grep -qF "$(cut -d' ' -f1,2 "$HOME/.ssh/id_rsa.pub")" "$R/gen.log" \
   && ok '9 payoneer with no key: an RSA key is created and its public key is printed' || { cat "$R/gen.log"; fail '9 generate'; }
-[[ "$(stat -f %Lp "$HOME/.ssh/id_rsa" 2>/dev/null || stat -c %a "$HOME/.ssh/id_rsa")" == 600 ]] && ok '9 private key is mode 600' || fail '9 mode'
+# GNU stat first: BSD `stat -f` prints filesystem details before failing on Linux.
+file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+[[ "$(file_mode "$HOME/.ssh/id_rsa")" == 600 ]] && ok '9 private key is mode 600' || fail '9 mode'
 
 before=$(cksum < "$HOME/.ssh/id_rsa")
 G configure -y --profile payoneer --no-plugins --no-mcp > "$R/gen2.log" 2>&1 || true
