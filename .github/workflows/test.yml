@@ -41,7 +41,8 @@ jobs:
           HERDR_SOCKET_PATH: ''
         run: |
           unset HERDR_ENV HERDR_SESSION HERDR_SOCKET_PATH
-          bash tests/run.sh || { echo "::warning::suite run failed; retrying once"; bash tests/run.sh; }
+          # One run, no retry: a flaky failure must fail the job and be fixed.
+          bash tests/run.sh
   syntax:
     name: syntax
     runs-on: ubuntu-latest

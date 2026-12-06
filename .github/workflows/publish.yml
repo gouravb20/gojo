@@ -66,7 +66,8 @@ jobs:
         run: |
           unset HERDR_ENV HERDR_SESSION HERDR_SOCKET_PATH
           git config --global protocol.file.allow always
-          bash tests/run.sh || { echo "::warning::suite run failed; retrying once"; bash tests/run.sh; }
+          # One run, no retry: a flaky failure must stop the release.
+          bash tests/run.sh
 
       # NODE_AUTH_TOKEN uses the NPM_TOKEN secret when configured; without it,
       # npm performs OIDC trusted publishing (the package must exist on npm and

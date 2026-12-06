@@ -80,6 +80,41 @@
     "tasks": {
       "$ref": "#/$defs/tasks"
     },
+    "experimental": {
+      "type": "object",
+      "description": "Switches for features outside the stable core. Omitted keys mean enabled, so existing workspaces keep every feature; a team profile sets a key to false to disable it. Booleans only. Precedence per key: --experimental flag, GOJO_EXPERIMENTAL, domain.local.json, machine settings, this block, the profile gojo.json, then the built-in default (enabled).",
+      "properties": {
+        "tasks": {
+          "type": "boolean",
+          "description": "The gojo task system (all task subcommands) and the tasks repository phase of sync."
+        },
+        "adoption": {
+          "type": "boolean",
+          "description": "Folder adoption: wiki, artifacts and task-repo set over existing files, and the adoption phase of sync."
+        },
+        "publish": {
+          "type": "boolean",
+          "description": "gojo publish (share a workspace as a Git superproject)."
+        },
+        "herdr": {
+          "type": "boolean",
+          "description": "The herdr integration and the --herdr flag."
+        },
+        "artifacts": {
+          "type": "boolean",
+          "description": "Artifacts mounted as a Git submodule. The local artifacts output folder is unaffected."
+        },
+        "orca": {
+          "type": "boolean",
+          "description": "The orca integration."
+        },
+        "foreach": {
+          "type": "boolean",
+          "description": "gojo foreach (run a command in every repository)."
+        }
+      },
+      "additionalProperties": false
+    },
     "context": {
       "type": "object",
       "properties": {
