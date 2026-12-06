@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.14.0] - 2026-12-07
 
 ### Changed
 - **Help is rebuilt around a command registry** (`src/cli-help.mjs`). Every
