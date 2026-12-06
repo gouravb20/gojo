@@ -192,7 +192,7 @@ function workspaceLabel(dir) {
     return findWorkspace(readGojoSettings(), dir)?.name || path.basename(path.resolve(dir));
   } catch { return path.basename(path.resolve(dir)); }
 }
-const NO_ANNOUNCE = new Set([undefined, 'new', 'init', 'trust', 'workspaces', 'workspace', 'settings', 'skills', 'identity', 'env', 'run', 'orca', 'shell-init', 'hook']);
+const NO_ANNOUNCE = new Set([undefined, 'new', 'init', 'clone', 'trust', 'workspaces', 'workspace', 'settings', 'skills', 'identity', 'env', 'run', 'orca', 'shell-init', 'hook']);
 const READ_ONLY_SUBCOMMANDS = {
   worktree: ['list', 'path', 'context-path', 'whoami', 'guard'],
   repo: ['list'],
@@ -3869,6 +3869,56 @@ async function syncDomain(opts = {}) {
   note('domain sync complete');
 }
 
+/** Repository name from a Git URL or scp-style path: the last segment without `.git`. */
+function repoNameFromGitUrl(url) {
+  const tail = String(url).replace(/[?#].*$/, '').replace(/\/+$/, '').split(/[/:\\]/).pop() || '';
+  return tail.replace(/\.git$/, '');
+}
+
+/**
+ * gojo clone <git-url> [dir]: clone a team workspace and run its first sync.
+ * The destination is `dir`, else ./<repo-name> in the directory the command runs
+ * in, else (--home) <gojo directory>/<repo-name>. A workspace may live anywhere:
+ * the registry stores its absolute path. It may not live inside another
+ * workspace, where commands would resolve to the outer one.
+ */
+async function cmdClone(opts) {
+  const url = opts.positionals[0] || fail('usage: gojo clone <git-url> [dir] [--home] [--branch NAME] [--default] [--trust]');
+  const dirArg = opts.positionals[1];
+  if (opts.home && dirArg) fail('--home and an explicit directory are mutually exclusive');
+  assertGitSource(url, 'workspace repository');
+  let dest;
+  if (dirArg) dest = path.resolve(dirArg);
+  else {
+    const name = repoNameFromGitUrl(url);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) fail(`cannot derive a directory name from the URL; pass one: gojo clone <git-url> <dir>`);
+    dest = path.join(opts.home ? workspaceHome() : path.resolve(currentDirectory() || '.'), name);
+  }
+  dest = posixPath(dest);
+  if (fs.existsSync(dest) && (!fs.statSync(dest).isDirectory() || fs.readdirSync(dest).length)) {
+    fail(`${dest} already exists and is not empty; pick another directory, or run gojo init <url> --workspace ${dest} to use an existing workspace clone there`);
+  }
+  const parent = path.dirname(dest);
+  const outer = workspaceContaining(parent, workspaceEntries(readGojoSettings()));
+  if (outer) {
+    fail(`${dest} would be inside the workspace ${outer.path}; run gojo clone from outside it, pass a directory elsewhere, or use --home (${workspaceHome()})`);
+  }
+  const before = readGojoSettings();
+  // Refuse a registry name clash now, not after the clone and first sync ran.
+  const clash = workspaceEntries(before).find((entry) => entry.name === path.basename(dest) && !samePlace(entry.path, dest));
+  if (clash) fail(`a workspace named '${path.basename(dest)}' is already registered at ${clash.path}; pass a different directory name: gojo clone <git-url> <dir>`);
+  opts.workspacePath = dest;
+  workspaceOverride = dest;
+  await initDomain({ ...opts, positionals: [url], scaffold: false });
+  const activate = opts.makeDefault || !before.workspace || !fs.existsSync(domainFile(before.workspace));
+  if (activate) setDefaultWorkspace(dest, { teamName: rawDomain(dest)?.teamName });
+  else {
+    const kept = workspaceEntries(before).find((entry) => path.resolve(entry.path) === path.resolve(before.workspace));
+    note(`default stays ${kept?.name || path.basename(before.workspace)}; run gojo workspaces use ${path.basename(dest)} (or pass --default)`);
+  }
+  note(`cloned into ${dest}; next: cd ${dest} && gojo doctor`);
+}
+
 async function initDomain(opts) {
   const repo = opts.positionals[0];
   if (!repo && !opts.scaffold) fail('usage: gojo init <workspace-repository> | gojo init --scaffold [--team NAME]');
@@ -6831,8 +6881,12 @@ Domain workspace:
                      and run the first sync; asks for the wiki and artifacts
                      repositories when interactive. --resume completes the
                      recorded setup in --path without prompting or overwriting
+  clone <git-url> [dir] [--home] [--branch NAME] [--default] [--trust]
+                     clone a team workspace into ./<repo-name> (or dir; --home
+                     puts it under ~/gojo), register it, run the first sync.
+                     Never inside another workspace
   init <workspace-repo> [--branch NAME] [--scaffold] [--team NAME] [--trust]
-                     clone the domain and run the first sync
+                     clone the domain into the current workspace and sync
   trust [--show|--revoke] [--json] [--workspace DIR]
                      review, explicitly record, or revoke this machine's trust
                      in the shared commands, plugins, hooks, assets and MCPs
@@ -7055,7 +7109,7 @@ const WORKSPACES_ARITY = { list: 0, use: 1, switch: 1, add: 2, register: 2, remo
 const REPO_ARITY = { list: 0, add: 1, remove: 1, update: 1 };
 const ARITY = {
   sync: 0, configure: 0, setup: 0, trust: 0, doctor: 0, publish: 0, branch: 0, identity: 0, env: 0, status: 0, 'agents-md': 0, foreach: 0, hook: 1,
-  new: 1, init: 1, 'add-mcp': 1, 'shell-init': 1, mcps: 1,
+  new: 1, init: 1, clone: 2, 'add-mcp': 1, 'shell-init': 1, mcps: 1,
   run: Infinity,
   worktree: { list: 0, whoami: 0, path: 3, 'context-path': 3, create: 3, remove: 3, prune: 0 },
   repo: REPO_ARITY,
@@ -7124,6 +7178,7 @@ async function main(argv) {
       workspaceOverride = opts.workspacePath; // this invocation only; never persisted
     }
     else if (a === '--default') opts.makeDefault = true;
+    else if (a === '--home') opts.home = true;
     else if (a === '--orca') opts.orca = true;
     else if (a === '--herdr') opts.herdr = true;
     else if (a === '--origin') opts.origin = rest[++i] || '';
@@ -7209,8 +7264,9 @@ async function main(argv) {
   invocationOptions = opts;
   checkArity(cmd, opts, rest);
   if (opts.resume && cmd !== 'new') fail('--resume is only valid with gojo new');
-  if (opts.trust && !['new', 'init', 'sync', 'configure', 'setup'].includes(cmd)) {
-    fail('--trust is only valid with gojo new, init, sync or configure');
+  if (opts.home && cmd !== 'clone') fail('--home is only valid with gojo clone');
+  if (opts.trust && !['new', 'init', 'clone', 'sync', 'configure', 'setup'].includes(cmd)) {
+    fail('--trust is only valid with gojo new, init, clone, sync or configure');
   }
   if (cmd && Object.hasOwn(ARITY, cmd)) runTrustMigration(cmd);
   requireRegisteredWorkspace(cmd, opts);
@@ -7251,6 +7307,7 @@ async function main(argv) {
     }
     case 'herdr': return cmdHerdr(opts);
     case 'init': return initDomain(opts);
+    case 'clone': return cmdClone(opts);
     case 'new': return cmdNew(opts);
     case 'identity': return cmdIdentity(opts);
     case 'branch': return cmdBranch(opts);

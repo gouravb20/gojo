@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `gojo clone <git-url> [dir] [--home] [--branch NAME] [--default] [--trust]`
+  clones a team workspace into `./<repo-name>` of the current directory (or
+  `dir`, or the gojo directory with `--home`), registers it and runs the first
+  sync. It refuses a non-empty destination, a destination inside another
+  workspace, and a folder name already registered for another path, all before
+  cloning. Workspaces may live anywhere; `~/gojo` is only the default parent.
+
 ## [0.12.0] - 2026-12-06
 
 ### Action required
