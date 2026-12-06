@@ -74,4 +74,19 @@ OUT=$(cd "$WT" && GOJO_NO_WRAP=1 GOJO_WORKSPACE="$W" bash -c "source '$R/init.sh
 OUT=$(cd "$WT" && GOJO_HERDR=1 GOJO_WORKSPACE="$W" bash -c "source '$R/init.sh'; claude" 2>/dev/null)
 [[ $OUT == "fake-claude agent=$AGENT args=" ]] && ok 'GOJO_HERDR=1 with no herdr session falls back to plain claude' || fail "herdr fallback: $OUT"
 
+# ── P2: the ownership marker records the declared URL, not an insteadOf rewrite ──
+printf '[url "file://%s/"]\n\tinsteadOf = https://git.example.invalid/\n' "$R" > "$R/home/.gitconfig"
+W2="$R/ws2"; mkdir -p "$W2/.gojo/profiles/p"
+echo '{"schemaVersion":1,"name":"p","version":"1","features":{},"sync":{"plugins":false,"mcp":false}}' > "$W2/.gojo/profiles/p/gojo.json"
+echo '{"servers":{}}' > "$W2/.gojo/profiles/p/mcp-catalog.json"
+echo '{"plugins":[]}' > "$W2/.gojo/profiles/p/plugins.json"
+HTTPS_URL="https://git.example.invalid/code.git"
+echo "{\"schemaVersion\":1,\"profile\":\"p\",\"repositories\":{\"root\":\"repos\",\"submodules\":false,\"items\":[{\"path\":\"repos/Team/code\",\"repo\":\"$HTTPS_URL\"}]}}" > "$W2/domain.json"
+G sync --workspace "$W2" --no-plugins --no-mcp > "$R/sync2.log" 2>&1 || { cat "$R/sync2.log"; fail 'sync through insteadOf failed'; }
+[[ $(git -C "$W2/repos/Team/code" config --local --get remote.origin.url) == "$HTTPS_URL" ]] && ok 'the clone stores the URL as typed' || fail 'clone rewrote the stored origin'
+G worktree create Team code marker-insteadof --workspace "$W2" --base origin/main > "$R/c2.log" 2>&1 || { cat "$R/c2.log"; fail 'worktree create on an insteadOf clone'; }
+MARK2=$(grep 'owner:' "$R/c2.log" | awk '{print $2}')
+grep -q "\"remote\": \"$HTTPS_URL\"" "$MARK2" && ok 'the marker records the declared URL, not the insteadOf rewrite' || { cat "$MARK2"; fail 'marker remote'; }
+: > "$R/home/.gitconfig"
+
 echo "all $pass agent identity tests passed"

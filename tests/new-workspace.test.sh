@@ -103,4 +103,38 @@ G task --help > /dev/null 2>&1 && G new --help > "$R/help-new.log" 2>&1
 grep -q -- '--default' "$R/help-new.log" && ok 'new --help documents --default' || { cat "$R/help-new.log"; fail 'new help --default'; }
 G skills list > "$R/skills-list.log" 2>&1
 grep -q 'installed: workspace' "$R/skills-list.log" && grep -q '.claude/skills' "$R/skills-list.log" && ok 'skills list reports the workspace-installed copy' || { cat "$R/skills-list.log"; fail 'skills list locations'; }
+# ── P1: a broken bundle source never blocks new or configure ───────────────
+mkdir -p "$R/bundle-env"
+printf '%s\n' '{"schemaVersion":1,"name":"bundle-env","version":"1","features":{},"sync":{"plugins":false,"mcp":false},"bundleSources":[{"repository":"'"$R"'/missing-bundles.git","ref":"main","path":"."}]}' > "$R/bundle-env/gojo.json"
+G new bund --env-from "$R/bundle-env" --no-plugins --team acme-team --user alice > $R/newb.log 2>&1 && ok 'P1: a broken bundle source does not fail gojo new' || { cat $R/newb.log; fail 'P1: new with a broken bundle source'; }
+[[ $(grep -ac '; the workspace is usable, retry with gojo mcp bundle sync' $R/newb.log) == 1 ]] && ok 'P1: new warns once per failed source and points at mcp bundle sync' || { cat $R/newb.log; fail 'P1: bundle soft-failure warning'; }
+grep -aq "missing-bundles.git" $R/newb.log && ok 'P1: the warning names the failing source' || { cat $R/newb.log; fail 'P1: warning names the source'; }
+grep -aq '^==> workspace bund ready: ' $R/newb.log && ok 'P1: new still reports the workspace ready' || { cat $R/newb.log; fail 'P1: ready line'; }
+[[ -e $HOME/gojo/bund/.git ]] && ok 'P1: the workspace is a Git root despite the broken source' || fail 'P1: no .git after a bundle failure'
+[[ "$(git -C "$HOME/gojo/bund" symbolic-ref --short HEAD)" == "alice/$OS_NAME" ]] && ok 'P1: HEAD is the unborn user branch after a bundle failure' || fail 'P1: user branch after bundle failure'
+G configure -y --workspace "$HOME/gojo/bund" --no-mcp > $R/cfgb.log 2>&1 && ! grep -q 'the workspace is usable' $R/cfgb.log && [[ $(grep -ac 'bundle sources skipped (--no-mcp)' $R/cfgb.log) == 1 ]] && ok 'P1: configure --no-mcp skips bundle sources with one note' || { cat $R/cfgb.log; fail 'P1: configure --no-mcp'; }
+BUNDLES_BEFORE=$(find "$GOJO_STATE_DIR/bundle-sources" -mindepth 1 -maxdepth 1 2>/dev/null | sort)
+BUNDLES_AFTER=$(find "$GOJO_STATE_DIR/bundle-sources" -mindepth 1 -maxdepth 1 2>/dev/null | sort)
+[[ "$BUNDLES_BEFORE" == "$BUNDLES_AFTER" ]] && ok 'P1: --no-mcp never clones a bundle repository' || fail 'P1: bundle clone under --no-mcp'
+! find "$GOJO_STATE_DIR/bundle-files" -type d -name sources 2>/dev/null | grep -q . && ok 'P1: no source-synced marker exists without a successful sync' || fail 'P1: marker written without a sync'
+# --no-mcp also skips the SSH probe and clone of an ssh:// bundle source.
+mkdir -p "$R/ssh-env"
+printf '%s\n' '{"schemaVersion":1,"name":"ssh-env","version":"1","features":{},"sync":{"plugins":false,"mcp":false},"bundleSources":[{"repository":"ssh://git@127.0.0.1:9/repo.git","ref":"main","path":"."}]}' > "$R/ssh-env/gojo.json"
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" > "%s/ssh-called"\nexit 255\n' "$R" > "$R/ssh-stub"; chmod +x "$R/ssh-stub"
+rm -f "$R/ssh-called"
+GIT_SSH_COMMAND="$R/ssh-stub" G new nosh --env-from "$R/ssh-env" --no-plugins --no-mcp --team acme-team --user alice > $R/newn.log 2>&1 && ok 'P1: new --no-mcp succeeds with an ssh bundle source' || { cat $R/newn.log; fail 'P1: new --no-mcp ssh source'; }
+[[ ! -e $R/ssh-called ]] && ok 'P1: --no-mcp never probes or clones the bundle host' || fail 'P1: ssh invoked under --no-mcp'
+rm -f "$R/ssh-called"
+GIT_SSH_COMMAND="$R/ssh-stub" G new softssh --env-from "$R/ssh-env" --no-plugins --team acme-team --user alice > $R/news.log 2>&1 && ok 'P1: a failing ssh bundle source still ends new ready' || { cat $R/news.log; fail 'P1: new with ssh bundle source'; }
+grep -aq '; the workspace is usable, retry with gojo mcp bundle sync' $R/news.log && ok 'P1: the ssh clone failure is a soft warning' || { cat $R/news.log; fail 'P1: ssh soft warning'; }
+[[ -e $R/ssh-called ]] && ok 'P1: the soft clone respects a user-set GIT_SSH_COMMAND' || fail 'P1: user GIT_SSH_COMMAND not used'
+# With GIT_SSH_COMMAND unset, gojo defaults to a non-interactive BatchMode ssh.
+mkdir -p "$R/bin2"
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s/ssh-argv"\nexit 255\n' "$R" > "$R/bin2/ssh"; chmod +x "$R/bin2/ssh"
+rm -f "$R/ssh-argv"
+( unset GIT_SSH_COMMAND; PATH="$R/bin2:$PATH" G new batchssh --env-from "$R/ssh-env" --no-plugins --team acme-team --user alice > $R/newbatch.log 2>&1 ) && ok 'P1: an ssh bundle source never blocks new without GIT_SSH_COMMAND' || { cat $R/newbatch.log; fail 'P1: new without GIT_SSH_COMMAND'; }
+grep -q -- '-oBatchMode=yes' "$R/ssh-argv" && ok 'P1: the soft clone defaults to BatchMode ssh when GIT_SSH_COMMAND is unset' || { cat "$R/ssh-argv"; fail 'P1: BatchMode default'; }
+grep -aq '; the workspace is usable, retry with gojo mcp bundle sync' $R/newbatch.log && ok 'P1: the failed BatchMode probe is still a soft warning' || { cat $R/newbatch.log; fail 'P1: batchssh soft warning'; }
+G --help > $R/help-global.log 2>&1
+grep -q '^  --no-mcp' $R/help-global.log && grep -qi 'do not fetch Git bundle sources' $R/help-global.log && grep -qi 'mcp bundle sync' $R/help-global.log && ok 'P1: the Flags block documents that --no-mcp skips bundle sources' || { cat $R/help-global.log; fail 'P1: --no-mcp help text'; }
 echo "PASS: $pass gojo-new tests"

@@ -19,7 +19,9 @@ gojo mcp check            # verify initialize handshakes for the declared routes
 
 If the shell sets `GOJO_WORKSPACE`, it takes precedence over the selected
 workspace. To target one workspace without changing the default, run
-`GOJO_WORKSPACE=/path/to/workspace gojo mcp clients`.
+`GOJO_WORKSPACE=/path/to/workspace gojo mcp clients`. A `GOJO_WORKSPACE`
+persisted in gojo's `.env` does not beat the workspace you stand in; it
+applies only outside any workspace.
 
 `gojo configure` also registers clients without starting the gateway. To add
 another route and enter its credentials without starting the gateway, use
@@ -33,9 +35,11 @@ Two things to keep apart:
 - **Registration is not gated by `mcp.enabled`.** `gojo mcp clients` and
   `gojo configure` write the declared entries even when the domain disables
   MCP reconciliation. `mcp.enabled` (with `--no-mcp` as the per-run opt-out)
-  controls whether `gojo sync` starts and reconciles the gateway.
+  controls whether `gojo sync` starts and reconciles the gateway, and whether
+  `gojo doctor` checks it.
 - **`gojo mcp status` is the read-only check.** `gojo mcp clients` (re)writes
-  the client registrations; it is not a status command.
+  the client registrations; it is not a status command and takes no arguments —
+  `gojo mcp clients status` is rejected with a pointer at `gojo mcp status`.
 
 ## Per-machine selection
 

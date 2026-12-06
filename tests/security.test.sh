@@ -687,4 +687,63 @@ export GOJO_WORKSPACE=$R/init-badref
 expect_fail '24: init --branch rejects an unsafe ref name' "branch must not start with '-'|not a valid Git ref" G init "$BARE" --branch '--upload-pack=x' --no-plugins --no-mcp
 unset GOJO_WORKSPACE
 
+# ── P2: apm marketplace registration splits repo#ref (stub apm) ────────────
+APMDIR=$R/apm-bin; mkdir -p "$APMDIR"
+cat > "$APMDIR/apm" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" >> "$(dirname "$0")/../apm-argv"
+if [[ $1 == marketplace && $2 == add ]]; then
+  hash=0; ref=0
+  for a in "$@"; do [[ $a == *'#'* ]] && hash=1; [[ $a == --ref || $a == --branch ]] && ref=1; done
+  if [[ $hash == 1 && $ref == 1 ]]; then echo 'Do not combine a git URL #ref with --ref or --branch' >&2; exit 2; fi
+fi
+exit 0
+SH
+chmod +x "$APMDIR/apm"
+WSP=$(mkws plugmp); export GOJO_WORKSPACE=$WSP
+PROFP=$WSP/.gojo/profiles/plugmp; mkdir -p "$PROFP"
+printf '%s\n' '{"schemaVersion":1,"name":"plugmp","sync":{"plugins":true,"mcp":false}}' > "$PROFP/gojo.json"
+jset "$WSP/domain.json" "d['profile']='plugmp'"
+python3 -I - "$PROFP/plugins.json" "$R" <<'PY'
+import json, sys
+json.dump({'marketplace': {'name': 'acme-market', 'repo': sys.argv[2] + '/mp.git#main', 'ref': 'main'},
+           'plugins': [{'name': 'hello', 'kind': 'apm', 'package': 'hello'}]}, open(sys.argv[1], 'w'))
+PY
+PATH="$APMDIR:$PATH" G plugins sync > "$R/mp1.log" 2>&1 || { cat "$R/mp1.log"; fail 'plugins sync with a marketplace'; }
+grep -Eq '^==> registering APM marketplace acme-market at [^#]+ \(main\)$' "$R/mp1.log" && ok 'P2: the say line prints the base and the ref without #' || { cat "$R/mp1.log"; fail 'P2: marketplace say line'; }
+grep -q "^marketplace add $R/mp.git --name acme-market --ref main$" "$R/apm-argv" && ok 'P2: marketplace add passes --ref once and never a repo#ref' || { cat "$R/apm-argv"; fail 'P2: marketplace add argv'; }
+! grep -q '#' "$R/apm-argv" && ok 'P2: no apm invocation ever sees a #' || { cat "$R/apm-argv"; fail 'P2: hash in apm argv'; }
+: > "$R/apm-argv"
+python3 -I - "$PROFP/plugins.json" "$R" <<'PY'
+import json, sys
+json.dump({'marketplace': {'name': 'acme-market', 'repo': sys.argv[2] + '/mp.git#v1', 'ref': 'v2'},
+           'plugins': [{'name': 'hello', 'kind': 'apm', 'package': 'hello'}]}, open(sys.argv[1], 'w'))
+PY
+PATH="$APMDIR:$PATH" G plugins sync > "$R/mp2.log" 2>&1 || { cat "$R/mp2.log"; fail 'plugins sync embedded ref'; }
+grep -q "^marketplace add $R/mp.git --name acme-market --ref v2$" "$R/apm-argv" && ok 'P2: an embedded #ref is split out and the declared ref wins' || { cat "$R/apm-argv"; fail 'P2: embedded ref split'; }
+: > "$R/apm-argv"
+python3 -I - "$PROFP/plugins.json" "$R" <<'PY'
+import json, sys
+json.dump({'marketplace': {'name': 'acme-market', 'repo': sys.argv[2] + '/mp.git#v1'},
+           'plugins': [{'name': 'hello', 'kind': 'apm', 'package': 'hello'}]}, open(sys.argv[1], 'w'))
+PY
+PATH="$APMDIR:$PATH" G plugins sync > "$R/mp2b.log" 2>&1 || { cat "$R/mp2b.log"; fail 'plugins sync embedded-only ref'; }
+grep -q "^marketplace add $R/mp.git --name acme-market --ref v1$" "$R/apm-argv" && ok 'P2: an embedded #ref alone is split into --ref' || { cat "$R/apm-argv"; fail 'P2: embedded-only ref split'; }
+python3 -I - "$PROFP/plugins.json" "$R" <<'PY'
+import json, sys
+json.dump({'marketplace': {'name': 'acme-market', 'repo': sys.argv[2] + '/mp.git#bad..ref'},
+           'plugins': [{'name': 'hello', 'kind': 'apm', 'package': 'hello'}]}, open(sys.argv[1], 'w'))
+PY
+if PATH="$APMDIR:$PATH" G plugins sync > "$R/mp2c.log" 2>&1; then cat "$R/mp2c.log"; fail 'P2: an invalid embedded ref was accepted'; fi
+grep -q 'marketplace.repo #ref is not a valid Git ref name' "$R/mp2c.log" && ok 'P2: an invalid embedded #ref is reported' || { cat "$R/mp2c.log"; fail 'P2: invalid embedded ref'; }
+# A marketplace with neither a declared ref nor an embedded one is rejected.
+python3 -I - "$PROFP/plugins.json" "$R" <<'PY'
+import json, sys
+json.dump({'marketplace': {'name': 'acme-market', 'repo': sys.argv[2] + '/mp.git'},
+           'plugins': [{'name': 'hello', 'kind': 'apm', 'package': 'hello'}]}, open(sys.argv[1], 'w'))
+PY
+if PATH="$APMDIR:$PATH" G plugins sync > "$R/mp3.log" 2>&1; then cat "$R/mp3.log"; fail 'P2: a ref-less marketplace was accepted'; fi
+grep -q 'marketplace.ref must be a non-empty string' "$R/mp3.log" && ok 'P2: a ref-less marketplace config is rejected by validation' || { cat "$R/mp3.log"; fail 'P2: ref-less marketplace'; }
+unset GOJO_WORKSPACE
+
 echo "PASS: $pass security tests"

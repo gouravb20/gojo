@@ -10,7 +10,7 @@ const fail = (message) => { throw new UserError(message); };
 const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
 const fileSha256 = (file) => sha256(fs.readFileSync(file));
 
-const maskRepository = (value) => String(value)
+export const maskRepository = (value) => String(value)
   .replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/@]+@/g, '$1***@')
   .replace(/([?&][^=&\s]*(?:token|secret|key|password|sig|credential)[^=&\s]*=)[^&\s]*/gi, '$1***');
 
@@ -108,22 +108,45 @@ export function bundleCacheRoot(stateDir, ws, environmentDir) {
   return path.join(stateDir, 'bundle-files', key);
 }
 
-const git = (repo, args) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
-const gitOutput = (repo, args, label) => {
-  const r = git(repo, args);
-  if (r.status !== 0) fail(`${maskRepository(label || `git ${args.join(' ')}`)}: ${maskRepository((r.stderr || r.stdout || '').trim())}`);
+/** Identity of one declared source: the marker key and the checkout-cache key shape. */
+export function bundleSourceKey(source) {
+  return sha256(`${source.repository}\0${source.ref || ''}\0${source.commit || ''}\0${source.path || '.'}`).slice(0, 20);
+}
+
+/** A source counts as synced once sync wrote its marker under <cacheRoot>/sources. Never pruned. */
+export function bundleSourceSynced(cacheRoot, source) {
+  return fs.existsSync(path.join(cacheRoot, 'sources', `${bundleSourceKey(source)}.json`));
+}
+
+// The soft path (new/configure) no longer runs inside the SSH pre-flight, so
+// its git calls must never stop for a password, passphrase or host-key prompt:
+// non-interactive and bounded. The loud `mcp bundle sync` keeps the defaults.
+export const GIT_TIMEOUT_MS = 120000;
+export const bundleGitEnv = () => {
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  if (!env.GIT_SSH_COMMAND) env.GIT_SSH_COMMAND = 'ssh -oBatchMode=yes -oConnectTimeout=15';
+  return env;
+};
+export const nonInteractiveGitOptions = () => ({ timeout: GIT_TIMEOUT_MS, env: bundleGitEnv() });
+const gitFailure = (r, gitOptions) => (gitOptions?.timeout && (r.error?.code === 'ETIMEDOUT' || r.signal)
+  ? `timed out after ${Math.round(gitOptions.timeout / 1000)}s`
+  : (r.stderr || r.stdout || '').trim());
+const git = (repo, args, gitOptions = {}) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', ...gitOptions });
+const gitOutput = (repo, args, label, gitOptions) => {
+  const r = git(repo, args, gitOptions);
+  if (r.status !== 0) fail(`${maskRepository(label || `git ${args.join(' ')}`)}: ${maskRepository(gitFailure(r, gitOptions))}`);
   return r.stdout.trim();
 };
-const resolveCommit = (checkout, source) => {
-  if (source.commit) return gitOutput(checkout, ['rev-parse', '--verify', '--end-of-options', `${source.commit}^{commit}`], `bundle source commit ${source.commit} not found`);
+const resolveCommit = (checkout, source, gitOptions) => {
+  if (source.commit) return gitOutput(checkout, ['rev-parse', '--verify', '--end-of-options', `${source.commit}^{commit}`], `bundle source commit ${source.commit} not found`, gitOptions);
   if (source.ref) {
     for (const candidate of [`origin/${source.ref}`, source.ref]) {
-      const r = git(checkout, ['rev-parse', '--verify', '--end-of-options', `${candidate}^{commit}`]);
+      const r = git(checkout, ['rev-parse', '--verify', '--end-of-options', `${candidate}^{commit}`], gitOptions);
       if (r.status === 0) return r.stdout.trim();
     }
     fail(`bundle source ref ${source.ref} not found in ${maskRepository(source.repository)}`);
   }
-  return gitOutput(checkout, ['rev-parse', '--verify', '--end-of-options', 'origin/HEAD^{commit}'], 'could not resolve bundle repository default branch');
+  return gitOutput(checkout, ['rev-parse', '--verify', '--end-of-options', 'origin/HEAD^{commit}'], 'could not resolve bundle repository default branch', gitOptions);
 };
 
 const inside = (candidate, root) => {
@@ -131,8 +154,10 @@ const inside = (candidate, root) => {
   return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 };
 
-function assertCachedOrigin(checkout, source) {
-  const actual = gitOutput(checkout, ['remote', 'get-url', 'origin'], 'could not read cached bundle source origin');
+function assertCachedOrigin(checkout, source, gitOptions) {
+  // The stored value, not `git remote get-url`: the latter applies the user's
+  // insteadOf/pushInsteadOf rewrites, so a legitimate clone would look foreign.
+  const actual = gitOutput(checkout, ['config', '--local', '--get', 'remote.origin.url'], 'could not read cached bundle source origin', gitOptions);
   let matches = false;
   try {
     const cached = normalizeRepository(actual, 'cached bundle source origin');
@@ -144,22 +169,22 @@ function assertCachedOrigin(checkout, source) {
   if (!matches) fail(`cached bundle source origin does not match declared repository ${maskRepository(source.repository)}`);
 }
 
-function materializeSource(source, stateDir) {
+function materializeSource(source, stateDir, gitOptions = {}) {
   const key = sha256(`${source.repository}\0${source.ref}\0${source.path}`).slice(0, 20);
   const checkout = path.join(stateDir, 'bundle-sources', key);
   fs.mkdirSync(path.dirname(checkout), { recursive: true });
   if (fs.existsSync(checkout) && fs.lstatSync(checkout).isSymbolicLink()) fail(`bundle source checkout is a symlink: ${checkout}`);
   if (!fs.existsSync(path.join(checkout, '.git'))) {
     fs.rmSync(checkout, { recursive: true, force: true });
-    const r = spawnSync('git', ['clone', '--no-checkout', '--', source.repository, checkout], { encoding: 'utf8' });
-    if (r.status !== 0) fail(`could not clone bundle repository ${maskRepository(source.repository)}: ${maskRepository((r.stderr || '').trim())}`);
+    const r = spawnSync('git', ['clone', '--no-checkout', '--', source.repository, checkout], { encoding: 'utf8', ...gitOptions });
+    if (r.status !== 0) fail(`could not clone bundle repository ${maskRepository(source.repository)}: ${maskRepository(gitFailure(r, gitOptions))}`);
   } else {
     // Cache keys are only lookup hints: never fetch from an unverified clone.
-    assertCachedOrigin(checkout, source);
-    gitOutput(checkout, ['fetch', 'origin', '--prune', '--tags'], `could not fetch bundle repository ${maskRepository(source.repository)}`);
+    assertCachedOrigin(checkout, source, gitOptions);
+    gitOutput(checkout, ['fetch', 'origin', '--prune', '--tags'], `could not fetch bundle repository ${maskRepository(source.repository)}`, gitOptions);
   }
-  const commit = resolveCommit(checkout, source);
-  gitOutput(checkout, ['checkout', '--detach', commit, '--'], `could not check out bundle source ${commit}`);
+  const commit = resolveCommit(checkout, source, gitOptions);
+  gitOutput(checkout, ['checkout', '--detach', commit, '--'], `could not check out bundle source ${commit}`, gitOptions);
   const checkoutReal = fs.realpathSync(checkout);
   if (!inside(checkoutReal, fs.realpathSync(path.dirname(checkout)))) fail('bundle source checkout resolves outside its cache');
   const root = path.resolve(checkoutReal, source.path);
@@ -190,32 +215,41 @@ function materializeSource(source, stateDir) {
  * Fetch declared repositories and materialize content-addressed .mcpb files.
  * inspectBundle is supplied by the CLI's existing manifest inspector.
  */
-export function syncBundleSources({ sources, stateDir, cacheRoot, inspectBundle, bundleFileName, log = () => {} }) {
+export function syncBundleSources({ sources, stateDir, cacheRoot, inspectBundle, bundleFileName, log = () => {}, onSourceError, nonInteractive = false }) {
+  const gitOptions = nonInteractive ? nonInteractiveGitOptions() : {};
   const destination = path.join(cacheRoot, 'bundles');
+  const markers = path.join(cacheRoot, 'sources');
   fs.mkdirSync(destination, { recursive: true });
   const resolutions = [];
   for (const rawSource of sources) {
-    const input = { repository: rawSource.repository, path: rawSource.path };
-    if (rawSource.ref) input.ref = rawSource.ref;
-    if (rawSource.commit) input.commit = rawSource.commit;
-    const source = { ...rawSource, ...validateBundleSource(input) };
-    if (source.warning) log(`warning: ${source.warning} (${maskRepository(source.repository)})`);
-    const resolved = materializeSource(source, stateDir);
-    const bundles = [];
-    for (const file of resolved.files) {
-      const info = inspectBundle(file);
-      if (info.sha256 !== fileSha256(file)) fail(`${file}: bundle digest changed while reading it`);
-      const name = bundleFileName(info);
-      const target = path.join(destination, name);
-      if (!fs.existsSync(target) || fileSha256(target) !== info.sha256) {
-        const tmp = `${target}.tmp-${process.pid}`;
-        fs.copyFileSync(file, tmp);
-        fs.renameSync(tmp, target);
+    try {
+      const input = { repository: rawSource.repository, path: rawSource.path };
+      if (rawSource.ref) input.ref = rawSource.ref;
+      if (rawSource.commit) input.commit = rawSource.commit;
+      const source = { ...rawSource, ...validateBundleSource(input) };
+      if (source.warning) log(`warning: ${source.warning} (${maskRepository(source.repository)})`);
+      const resolved = materializeSource(source, stateDir, gitOptions);
+      const bundles = [];
+      for (const file of resolved.files) {
+        const info = inspectBundle(file);
+        if (info.sha256 !== fileSha256(file)) fail(`${file}: bundle digest changed while reading it`);
+        const name = bundleFileName(info);
+        const target = path.join(destination, name);
+        if (!fs.existsSync(target) || fileSha256(target) !== info.sha256) {
+          const tmp = `${target}.tmp-${process.pid}`;
+          fs.copyFileSync(file, tmp);
+          fs.renameSync(tmp, target);
+        }
+        bundles.push({ name, sha256: info.sha256 });
       }
-      bundles.push({ name, sha256: info.sha256 });
+      resolutions.push({ ...source, commit: resolved.commit, checkout: resolved.checkout, bundles });
+      fs.mkdirSync(markers, { recursive: true });
+      fs.writeFileSync(path.join(markers, `${bundleSourceKey(source)}.json`), `${JSON.stringify({ commit: resolved.commit, at: new Date().toISOString() })}\n`);
+      log(`bundle source ${maskRepository(source.repository)}@${resolved.commit.slice(0, 12)}: ${bundles.length} bundle(s)`);
+    } catch (error) {
+      if (!onSourceError) throw error;
+      onSourceError(rawSource, error);
     }
-    resolutions.push({ ...source, commit: resolved.commit, checkout: resolved.checkout, bundles });
-    log(`bundle source ${maskRepository(source.repository)}@${resolved.commit.slice(0, 12)}: ${bundles.length} bundle(s)`);
   }
   // Never prune older content-addressed bundles here: the catalog may still
   // pin one after the source repository advances. Upgrade is a catalog change.

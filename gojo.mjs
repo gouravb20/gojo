@@ -20,7 +20,7 @@ import { inspectBranches, selectWorkspaceBranch } from './src/branches.mjs';
 import { loadWorktreePolicy, resolveContextRoot, taskDirectoryName } from './src/worktrees/policy.mjs';
 import * as agent from './src/agent.mjs';
 import { createLifecycleWorktree, ensureActiveContext, markerPath } from './src/worktrees/lifecycle.mjs';
-import { bundleSourceProblems, declaredBundleSources, bundleCacheRoot, syncBundleSources, bundleSearchPath } from './src/mcpb-sources.mjs';
+import { bundleSourceProblems, declaredBundleSources, bundleCacheRoot, bundleSourceSynced, syncBundleSources, bundleSearchPath, maskRepository } from './src/mcpb-sources.mjs';
 import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, validateWorkspaceRegistry, workspaceContaining, workspaceEntries } from './src/workspaces.mjs';
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
@@ -114,11 +114,13 @@ const defaultWorkspaceDir = () => {
   return nested;
 };
 let workspaceOverride = ''; // --workspace: per-invocation, never persisted
+let guardedInvocation = false; // worktree guard runs per tool call: keep stderr quiet
 let warnedEnvShadow = false;
 let resolvedWorkspace = null;
 const currentDirectory = () => { try { return process.cwd(); } catch { return ''; } };
-// Precedence: --workspace, GOJO_WORKSPACE (environment or .env), the workspace
-// containing the current directory, the registry default, ~/gojo/gojo.
+// Precedence: --workspace, GOJO_WORKSPACE (process environment), the workspace
+// containing the current directory, GOJO_WORKSPACE persisted in .env, the
+// registry default, ~/gojo/gojo.
 function resolveWorkspace() {
   if (workspaceOverride) return { dir: workspaceOverride, source: 'flag' };
   if (resolvedWorkspace) return resolvedWorkspace;
@@ -131,18 +133,17 @@ function computeWorkspace() {
   const cwd = currentDirectory();
   const inside = cwd ? workspaceContaining(cwd, entries) : null;
   const persisted = readEnv().GOJO_WORKSPACE;
-  if (persisted) {
-    // Older gojo versions wrote GOJO_WORKSPACE into the install .env. It is
-    // honoured for compatibility, but it hides the workspace registry and the
-    // workspace of the current directory.
-    if (!warnedEnvShadow) {
-      if (settings.workspace && !samePlace(persisted, settings.workspace)) {
-        warnedEnvShadow = true;
-        warn(`GOJO_WORKSPACE=${persisted} in ${ENV_FILE} shadows the registry's workspace ${settings.workspace}; remove that line to use the registry`);
-      } else if (inside && !samePlace(persisted, inside.path)) {
-        warnedEnvShadow = true;
-        warn(`GOJO_WORKSPACE=${persisted} in ${ENV_FILE} overrides the workspace of the current directory (${inside.path}); remove that line to use it`);
-      }
+  // Older gojo versions wrote GOJO_WORKSPACE into the install .env. It is a
+  // machine-wide pin: it applies outside any workspace, but a workspace you
+  // stand in wins (only the process environment variable beats the cwd).
+  if (persisted && inside && !guardedInvocation && !samePlace(persisted, inside.path) && !warnedEnvShadow) {
+    warnedEnvShadow = true;
+    warn(`GOJO_WORKSPACE in ${ENV_FILE} is ignored here (the current directory is in ${inside.name || path.basename(inside.path)}); it applies only outside any workspace`);
+  }
+  if (persisted && !inside) {
+    if (!warnedEnvShadow && settings.workspace && !samePlace(persisted, settings.workspace)) {
+      warnedEnvShadow = true;
+      warn(`GOJO_WORKSPACE=${persisted} in ${ENV_FILE} shadows the registry's workspace ${settings.workspace}; remove that line to use the registry`);
     }
     return { dir: posixPath(persisted), source: 'env', origin: 'file' };
   }
@@ -151,6 +152,11 @@ function computeWorkspace() {
   return { dir: posixPath(defaultWorkspaceDir()), source: 'fallback' };
 }
 function workspaceDir() { return resolveWorkspace().dir; }
+function sourceLabel(effective) {
+  if (effective.source === 'fallback') return 'default';
+  if (effective.source === 'env' && effective.origin === 'file') return 'GOJO_WORKSPACE in .env';
+  return effective.source;
+}
 function samePlace(a, b) {
   const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
   return real(a) === real(b);
@@ -310,9 +316,12 @@ function updateGojoSettings(mutate) {
 }
 
 function warnWorkspaceOverride(dir) {
-  const override = process.env.GOJO_WORKSPACE || readEnv().GOJO_WORKSPACE;
-  if (override && path.resolve(override) !== path.resolve(dir)) {
-    warn(`GOJO_WORKSPACE=${override} (environment or ${ENV_FILE}) still takes precedence; unset it to use this workspace`);
+  const fromEnv = process.env.GOJO_WORKSPACE;
+  const fromFile = readEnv().GOJO_WORKSPACE;
+  if (fromEnv) {
+    if (path.resolve(fromEnv) !== path.resolve(dir)) warn(`GOJO_WORKSPACE=${fromEnv} (environment) still takes precedence; unset it to use this workspace`);
+  } else if (fromFile && path.resolve(fromFile) !== path.resolve(dir)) {
+    warn(`GOJO_WORKSPACE in ${ENV_FILE} still applies outside any workspace and shadows the registry default; remove that line to use ${dir} there`);
   }
 }
 
@@ -563,13 +572,13 @@ async function cmdNew(opts) {
   if (opts.user) rememberUsername(opts.user);
   await promptFirstMcpSelection(ws, { interactive: !opts.yes });
   await syncDomain({ ...opts, workspacePath: ws });
-  syncDeclaredBundleSources(ws);
   if (opts.team) {
     const state = selectWorkspaceBranch(ws, scaffold, { username: usernameOverride(opts) });
     note(`branches: common ${state.commonBranch}, user ${state.userBranch}; now on ${state.target}`);
   } else {
     note('team not set; run gojo branch --team <teamName> when ready');
   }
+  syncBundleSourcesForSetup(ws, opts);
   say(`workspace ${name} ready: ${ws}`);
   note('next: gojo configure, then gojo doctor');
 }
@@ -621,17 +630,17 @@ function runEnvironmentChecks(ws) {
 const sshProbes = new Map();
 
 /** Remote URLs declared by domain.json (and, once resolvable, the profile). */
-function declaredRemoteUrls(ws, { profile = false } = {}) {
+function declaredRemoteUrls(ws, { profile = false, bundles = true } = {}) {
   const domain = rawDomain(ws) || {};
   const urls = [];
   for (const item of domain.repositories?.items || []) if (item && typeof item === 'object') urls.push(item.repo);
   for (const key of ['wiki', ...SHARED_FOLDERS]) urls.push(domain[key]?.repo);
-  for (const src of domain.mcp?.bundleSources || []) urls.push(src?.repository);
+  if (bundles) for (const src of domain.mcp?.bundleSources || []) urls.push(src?.repository);
   const declaration = profileDeclaration(ws);
   if (declaration && !['auto', 'bundled', 'home', 'workspace'].includes(declaration.source)) urls.push(declaration.source);
   if (profile) {
     const manifest = readJson(path.join(activeProfileDir(ws), 'gojo.json'), {});
-    for (const src of manifest.bundleSources || []) urls.push(src?.repository);
+    if (bundles) for (const src of manifest.bundleSources || []) urls.push(src?.repository);
   }
   return urls.filter((u) => typeof u === 'string' && u);
 }
@@ -647,7 +656,7 @@ function probeSshRemote(remote) {
  * { label, status, text }; status 'ok' means authenticated, 'network' means
  * unreachable (advisory), anything else is a missing/rejected key.
  */
-function sshAccessRows(ws, extraUrls = []) {
+function sshAccessRows(ws, extraUrls = [], { bundles = true } = {}) {
   const rows = [];
   const seen = new Set();
   const check = (urls) => {
@@ -664,18 +673,18 @@ function sshAccessRows(ws, extraUrls = []) {
       });
     }
   };
-  check([...extraUrls, ...(rawDomain(ws) ? declaredRemoteUrls(ws) : [])]);
+  check([...extraUrls, ...(rawDomain(ws) ? declaredRemoteUrls(ws, { bundles }) : [])]);
   // The profile's own sources can only be read once it resolves, which for a
   // Git profile needs the access just checked.
   if (rawDomain(ws) && rows.every((r) => r.status === 'ok' || r.status === 'network')) {
-    try { check(declaredRemoteUrls(ws, { profile: true })); } catch { /* an unresolvable profile is reported elsewhere */ }
+    try { check(declaredRemoteUrls(ws, { profile: true, bundles })); } catch { /* an unresolvable profile is reported elsewhere */ }
   }
   return rows;
 }
 
 /** Stop before cloning when a needed SSH key is missing; offline hosts only warn. */
-function ensureSshAccess(ws, extraUrls = []) {
-  const rows = sshAccessRows(ws, extraUrls);
+function ensureSshAccess(ws, extraUrls = [], options = {}) {
+  const rows = sshAccessRows(ws, extraUrls, options);
   for (const row of rows.filter((r) => r.status === 'network')) warn(row.text);
   const bad = rows.filter((r) => !['ok', 'network'].includes(r.status));
   if (bad.length) fail(`SSH access is not set up:\n  ${bad.map((r) => r.text).join('\n  ')}`);
@@ -717,7 +726,7 @@ async function cmdSetup(opts) {
   assertNoClaudeHomeShim(ws);
   const url = opts.gitSsh || cfg('AGENT_WORKSPACE_GIT_SSH');
   say(`workspace: ${ws}`);
-  ensureSshAccess(ws, url ? [url] : []);
+  ensureSshAccess(ws, url ? [url] : [], { bundles: false });
 
   if (fs.existsSync(path.join(ws, '.git')) && rawDomain(ws)?.repositories?.submodules === false) {
     note('inventory-only workspace; skipping submodule checkout');
@@ -738,7 +747,7 @@ async function cmdSetup(opts) {
       stdio: 'inherit', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
     });
     if (r.status !== 0) fail('git clone failed (check SSH access and that the URL is the SSH form)');
-    ensureSshAccess(ws); // the clone brought the domain: its repositories may use other hosts
+    ensureSshAccess(ws, [], { bundles: false }); // the clone brought the domain: its repositories may use other hosts
     // Same rule as gojo init: an inventory-only superproject must not check
     // out its gitlinks; submodule-mode domains initialize after the clone.
     if (rawDomain(ws)?.repositories?.submodules !== false) syncSubmodules(ws);
@@ -767,7 +776,7 @@ async function cmdSetup(opts) {
 
   await configureProfile(ws, opts);
   if (!opts.noMcp && !syncClients(ws)) process.exitCode = 1;
-  syncDeclaredBundleSources(ws);
+  syncBundleSourcesForSetup(ws, opts);
 
   runEnvironmentChecks(ws);
 
@@ -777,8 +786,9 @@ async function cmdSetup(opts) {
 
   if (rawDomain(ws)) ensureDomainIgnores(ws);
   if (!opts.noPlugins && pluginConfig().plugins?.length) {
+    const previousSoftErrors = softErrors;
     softErrors = true;
-    try { syncPlugins(); } catch (e) { warn(`mandatory plugins not synced: ${e.message}`); } finally { softErrors = false; }
+    try { syncPlugins(); } catch (e) { warn(`mandatory plugins not synced: ${e.message}`); } finally { softErrors = previousSoftErrors; }
   }
 
   process.stdout.write(`
@@ -1337,7 +1347,7 @@ function gitSourceProblem(url) {
  * never repaired - gojo does not rewrite a remote.
  */
 function gitOriginUrl(dest) {
-  const r = spawnSync('git', ['-C', dest, 'config', '--get', 'remote.origin.url'], { encoding: 'utf8' });
+  const r = spawnSync('git', ['-C', dest, 'config', '--local', '--get', 'remote.origin.url'], { encoding: 'utf8' });
   if (r.status !== 0) return null;
   return (r.stdout || '').trim() || null;
 }
@@ -3444,7 +3454,7 @@ function syncDomainApmPackages(domain) {
 async function syncDomain(opts = {}) {
   refreshProfileSources = Boolean(opts.updateLock);
   const ws = opts.workspacePath || workspaceDir();
-  ensureSshAccess(ws);
+  ensureSshAccess(ws, [], { bundles: false });
   const domain = loadDomain(ws);
   const domainSha = jsonSha256(rawDomain(ws));
   if (opts.frozen && opts.updateLock) fail('--frozen and --update-lock are mutually exclusive');
@@ -3721,6 +3731,13 @@ function doctorDomain(opts = {}) {
     if (row.status === 'network') warnRow(row.text);
     else report(row.status === 'ok', row.text);
   }
+  // Advisory only: no network, and an invalid declaration is reported elsewhere.
+  try {
+    const manifest = readJson(path.join(activeProfileDir(ws), 'gojo.json'), {});
+    const cacheRoot = bundleCacheRoot(stateDir(), ws, activeProfileDir(ws));
+    const neverSynced = declaredBundleSources(ws, manifest, domain).filter((src) => !bundleSourceSynced(cacheRoot, src));
+    if (neverSynced.length) warnRow(`bundle source(s) never synced: ${neverSynced.map((src) => maskRepository(src.repository)).join(', ')}; run gojo mcp bundle sync`);
+  } catch { /* an invalid bundle source declaration is reported elsewhere */ }
   if (domain.mcp.enabled) {
     const t = mcpTarget(ws);
     report(gwRunning(t), `MCP gateway ${gatewayBase()}`);
@@ -4664,13 +4681,46 @@ function parseSets(list) {
 /** Bundle files are shared by every route with the same build: <name>-<version>-<sha8>.mcpb. */
 const bundleFileName = (b) => `${String(b.name).replace(/[^A-Za-z0-9._-]+/g, '-')}-${String(b.version).replace(/[^A-Za-z0-9._-]+/g, '-')}-${b.sha256.slice(0, 8)}.mcpb`;
 
+function declaredBundleSourcesFor(ws) {
+  return declaredBundleSources(ws, readJson(path.join(activeProfileDir(ws), 'gojo.json'), {}), rawDomain(ws) || {});
+}
+
 function syncDeclaredBundleSources(ws) {
-  const sources = declaredBundleSources(ws, readJson(path.join(activeProfileDir(ws), 'gojo.json'), {}), rawDomain(ws) || {});
+  const sources = declaredBundleSourcesFor(ws);
   if (!sources.length) return [];
   return syncBundleSources({
     sources, stateDir: stateDir(), cacheRoot: bundleCacheRoot(stateDir(), ws, activeProfileDir(ws)),
     inspectBundle, bundleFileName, log: note,
   });
+}
+
+/**
+ * `new`/`configure`: bundle sources never block the workspace. --no-mcp skips
+ * them entirely; otherwise one failing source warns and the rest still sync.
+ * fail() must throw (softErrors) because inspectBundle and the gateway calls
+ * inside sync exit the process otherwise.
+ */
+function syncBundleSourcesForSetup(ws, opts) {
+  let sources;
+  try { sources = declaredBundleSourcesFor(ws); } catch (error) {
+    if (opts.noMcp) return [];
+    warn(`${maskRepository(error.message)}; the workspace is usable, retry with gojo mcp bundle sync`);
+    return [];
+  }
+  if (!sources.length) return [];
+  if (opts.noMcp) { note('bundle sources skipped (--no-mcp)'); return []; }
+  const previousSoftErrors = softErrors;
+  softErrors = true;
+  try {
+    return syncBundleSources({
+      sources, stateDir: stateDir(), cacheRoot: bundleCacheRoot(stateDir(), ws, activeProfileDir(ws)),
+      inspectBundle, bundleFileName, log: note, nonInteractive: true,
+      onSourceError: (source, error) => {
+        if (!(error instanceof UserError) && !error?.code) throw error;
+        warn(`${maskRepository(error.message)}; the workspace is usable, retry with gojo mcp bundle sync`);
+      },
+    });
+  } finally { softErrors = previousSoftErrors; }
 }
 
 /** Delete bundle files no route references any more (only *.mcpb directly inside bundles/). */
@@ -4738,7 +4788,9 @@ async function cmdMcpBundle(opts) {
   }
 
   if (sub === 'sync') {
-    const resolutions = syncDeclaredBundleSources(workspaceDir());
+    const ws = workspaceDir();
+    ensureSshAccess(ws); // the loud path keeps the clear missing-key message setup no longer gives
+    const resolutions = syncDeclaredBundleSources(ws);
     if (!resolutions.length) note('no bundleSources declared in the environment or workspace');
     return;
   }
@@ -5024,8 +5076,19 @@ function pluginConfigProblems(doc) {
     else {
       const source = gitSourceProblem(mp.repo);
       if (source && source !== 'file') problems.push(`marketplace.repo ${source}`);
-      const ref = gitRefProblem(mp.ref);
-      if (ref) problems.push(`marketplace.ref ${ref}`);
+      // The ref may ride on the repo as `#ref`; ensureMarketplace splits it off
+      // before apm sees it, so an embedded ref alone is a valid declaration.
+      const hash = typeof mp.repo === 'string' ? mp.repo.lastIndexOf('#') : -1;
+      const embedded = hash > 0 ? mp.repo.slice(hash + 1) : '';
+      if (mp.ref !== undefined && mp.ref !== '') {
+        const ref = gitRefProblem(mp.ref);
+        if (ref) problems.push(`marketplace.ref ${ref}`);
+      } else if (!embedded) {
+        problems.push('marketplace.ref must be a non-empty string (or name it as #ref in marketplace.repo)');
+      } else {
+        const ref = gitRefProblem(embedded);
+        if (ref) problems.push(`marketplace.repo #ref ${ref}`);
+      }
     }
   }
   return problems;
@@ -5054,8 +5117,14 @@ function ensureMarketplace() {
   if (!mp) return;
   const listed = runApm(['marketplace', 'list']);
   if ((listed.stdout || '').includes(mp.name)) { note(`apm marketplace: ${mp.name} (registered)`); return; }
-  say(`registering APM marketplace ${mp.name} at ${mp.ref}`);
-  const r = runApm(['marketplace', 'add', `${mp.repo}#${mp.ref}`, '--name', mp.name, '--ref', mp.ref]);
+  // `apm marketplace add` refuses a repo#ref value combined with --ref, so the
+  // ref is split out of the repo spec and passed only through --ref.
+  const hash = mp.repo.lastIndexOf('#');
+  const base = hash > 0 ? mp.repo.slice(0, hash) : mp.repo;
+  const embedded = hash > 0 ? mp.repo.slice(hash + 1) : '';
+  const ref = mp.ref || embedded;
+  say(`registering APM marketplace ${mp.name} at ${base}${ref ? ` (${ref})` : ''}`);
+  const r = runApm(['marketplace', 'add', base, '--name', mp.name, ...(ref ? ['--ref', ref] : [])]);
   if (r.status !== 0) fail(`could not register APM marketplace ${mp.name}: ${(r.stderr || r.stdout || '').trim().slice(-400)}`);
   note(`apm marketplace: ${mp.name} (registered)`);
 }
@@ -5316,10 +5385,10 @@ function cmdWorkspaces(opts) {
     }
     if (!entries.length) note('none registered; gojo new [name] creates and registers one');
     note(`registry: ${gojoSettingsFile()}`);
-    const override = process.env.GOJO_WORKSPACE || readEnv().GOJO_WORKSPACE;
-    if (override) note(`override: GOJO_WORKSPACE=${override}`);
+    if (process.env.GOJO_WORKSPACE) note(`override: GOJO_WORKSPACE=${process.env.GOJO_WORKSPACE} (environment)`);
+    else if (readEnv().GOJO_WORKSPACE) note(`override: GOJO_WORKSPACE=${readEnv().GOJO_WORKSPACE} (${ENV_FILE}; applies only outside any workspace)`);
     const effective = resolveWorkspace();
-    note(`effective: ${workspaceLabel(effective.dir)} (${effective.source === 'fallback' ? 'default' : effective.source})`);
+    note(`effective: ${workspaceLabel(effective.dir)} (${sourceLabel(effective)})`);
     return;
   }
   try {
@@ -5374,7 +5443,7 @@ function cmdSettings(opts) {
     note('defaultProfile is used only when scaffolding a new domain');
     const active = resolveWorkspace();
     note(`workspace: ${settings.workspace || '(not set)'}  (active: ${active.dir})`);
-    note(`active: ${active.dir} (${active.source === 'fallback' ? 'default' : active.source})`);
+    note(`active: ${active.dir} (${sourceLabel(active)})`);
     note(`workspaces: ${workspaceEntries(settings).length} registered (gojo workspaces list)`);
     note(`username: ${settings.username || `(detected: ${currentUsername()})`}  (branch <user>/${platformName()})`);
     return;
@@ -6390,6 +6459,12 @@ Optional host tools (not required by setup):
                      open (and focus) the repository space or an existing Gojo
                      task worktree as a tab; never clones or creates worktrees
 
+Flags:
+  --no-mcp             new/sync/configure: skip the MCP gateway and client
+                       registration, and do not fetch Git bundle sources
+                       (retry later with gojo mcp bundle sync)
+  --no-plugins         new/sync/configure: skip APM and profile plugins
+
 ${environmentHelp()}`;
 }
 
@@ -6481,6 +6556,7 @@ async function main(argv) {
   const opts = { hostCreds: false, up: false, noLink: false, workdir: '', follow: false, print: false, positionals: [] };
   if (cmd === 'foreach') { const at = rest.indexOf('--'); if (at >= 0) { opts.foreachArgs = rest.slice(at + 1); rest = rest.slice(0, at); } }
   const rawGuardArgs = cmd === 'worktree' && rest[0] === 'guard';
+  guardedInvocation = rawGuardArgs;
   for (let i = 0; i < rest.length; i++) {
     if (rawGuardArgs) { opts.positionals = rest; break; } // Git flags belong to the guarded command
     const a = rest[i];

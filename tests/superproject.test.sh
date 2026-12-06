@@ -266,6 +266,46 @@ test('a different existing origin blocks unless --force-origin', () => {
   applySuperproject(ws, forced, { push: false });
   assert.equal(git(ws, ['remote', 'get-url', 'origin']), forced.origin.url);
 });
+test('insteadOf rewrites do not block publish: the stored clone origin is compared', () => {
+  fs.writeFileSync(path.join(R, 'home', '.gitconfig'), `[url "file://${R}/"]\n\tinsteadOf = https://git.example.invalid/\n`);
+  const s = seedRepo('insteadof');
+  const httpsUrl = `https://git.example.invalid/${path.basename(s.bare)}`;
+  const repos = [{ path: 'repos/group/s', url: httpsUrl, commit: s.head }];
+  const ws = workspace('insteadof', { repos, cloned: [{ url: httpsUrl, path: 'repos/group/s' }] });
+  assert.equal(git(path.join(ws, 'repos/group/s'), ['config', '--local', '--get', 'remote.origin.url']), httpsUrl, 'clone stores the URL as typed');
+  assert.equal(git(path.join(ws, 'repos/group/s'), ['remote', 'get-url', 'origin']), `file://${R}/${path.basename(s.bare)}`, 'the rewrite is active (the pre-fix read would differ)');
+  const plan = planSuperproject(baseOptions(ws, repos));
+  assert.equal(plan.ok, true, plan.blocking.join('\n'));
+  assert.ok(!plan.blocking.some((l) => l.includes('differs')));
+  fs.writeFileSync(path.join(R, 'home', '.gitconfig'), '');
+});
+test('pushInsteadOf on the workspace origin does not block publish', () => {
+  fs.writeFileSync(path.join(R, 'home', '.gitconfig'), `[url "file://${R}/"]\n\tinsteadOf = https://git.example.invalid/\n\tpushInsteadOf = https://git.example.invalid/\n`);
+  const origin = `${dir('pushinstead-origin')}.git`;
+  git(R, ['init', '-q', '--bare', origin]);
+  const httpsOrigin = `https://git.example.invalid/${path.basename(origin)}`;
+  const ws = workspace('pushinstead', { repos: declared });
+  git(ws, ['init', '-qb', 'main', '.']);
+  git(ws, ['remote', 'add', 'origin', httpsOrigin]);
+  const plan = planSuperproject(baseOptions(ws, declared, { origin: httpsOrigin }));
+  assert.equal(plan.origin.action, 'keep');
+  assert.equal(plan.ok, true, plan.blocking.join('\n'));
+  assert.ok(!plan.blocking.some((l) => l.includes('differs')));
+  fs.writeFileSync(path.join(R, 'home', '.gitconfig'), '');
+});
+test('a stored pushurl that really differs blocks the publish', () => {
+  const origin = `${dir('divpush-origin')}.git`;
+  git(R, ['init', '-q', '--bare', origin]);
+  const other = `${dir('divpush-other')}.git`;
+  git(R, ['init', '-q', '--bare', other]);
+  const ws = workspace('divpush', { repos: declared });
+  git(ws, ['init', '-qb', 'main', '.']);
+  git(ws, ['remote', 'add', 'origin', origin]);
+  git(ws, ['config', 'remote.origin.pushurl', other]);
+  const plan = planSuperproject(baseOptions(ws, declared, { origin }));
+  assert.equal(plan.ok, false);
+  assert.ok(plan.blocking.some((l) => l.includes('origin pushurl differs from its URL; fix the remote before publishing')));
+});
 test('apply refuses a blocked plan and reports all blockers', () => {
   const ws = workspace('blocked', { repos: declared, lock: false });
   const plan = planSuperproject(baseOptions(ws, declared));

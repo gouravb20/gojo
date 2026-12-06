@@ -108,7 +108,7 @@ export function createLifecycleWorktree({ ws, source, sourceGitDir, group, repoN
   fs.mkdirSync(path.dirname(marker), { recursive: true });
   // The agent identity is <repo>/<task>: grouping uses the real repository,
   // never the worktree folder or branch name. The remote is credential-free.
-  const remote = hasOrigin ? output(source, ['remote', 'get-url', 'origin'], 'origin URL').replace(/\/\/[^/@]*@/, '//') : null;
+  const remote = hasOrigin ? output(source, ['config', '--local', '--get', 'remote.origin.url'], 'origin URL').replace(/\/\/[^/@]*@/, '//') : null;
   fs.writeFileSync(marker, `${JSON.stringify({
     path: path.resolve(destination), branch, base: selected.base, base_ref: selected.baseRef, base_commit: commit,
     group, repo: repoName, task: taskDir, agent: `${repoName}/${taskDir}`, remote,

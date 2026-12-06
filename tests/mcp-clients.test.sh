@@ -131,6 +131,12 @@ printf '%s\n' '{"mcp":{"servers":["selected"]}}' > "$L"
 started=1
 G mcp up > "$R/local-up.log" 2>&1 || { cat "$R/local-up.log"; exit 1; }
 [[ $(gateway_routes) == selected ]]
+# P3 positive control: mcp check still accepts several route names (the
+# handshake itself 502s here because the upstream is example.invalid; the
+# control is that both names reach the check, not the arity error).
+rc=0; G mcp check selected selected > "$R/check-two.log" 2>&1 || rc=$?
+[[ $rc -eq 1 ]] && grep -q 'handshake check (2 server(s))' "$R/check-two.log" && [[ $(grep -c '^ *FAIL selected' "$R/check-two.log") == 2 ]] && ! grep -q 'unexpected argument' "$R/check-two.log" \
+  && echo 'ok 12b - mcp check still accepts several route names' || { cat "$R/check-two.log"; exit 1; }
 G mcp down > "$R/local-down.log" 2>&1 || { cat "$R/local-down.log"; exit 1; }
 started=0
 echo 'ok 12 - the gateway serves only the local subset'
@@ -215,4 +221,13 @@ G mcp use needy selected > "$R/use-missing.log" < /dev/null
 grep -Fq 'missing credentials for needy: NEEDY_SECRET (run gojo add-mcp needy)' "$R/use-missing.log"
 ! grep -Fq 'missing credentials for selected' "$R/use-missing.log"
 echo 'ok 20 - missing credentials are reported with an add-mcp suggestion'
-printf '%s\n' 'PASS: 20 MCP client tests'
+# P3: `mcp clients status` is a stray argument, not a status call; configs stay byte-identical.
+G mcp clients > "$R/clients-refresh.log" 2>&1
+SUM() { if [[ -f $1 ]]; then shasum "$1" | cut -d" " -f1; else echo missing; fi; }
+K_SUM=$(SUM "$K"); C_SUM=$(SUM "$C"); D_SUM=$(SUM "$D")
+G mcp clients status > "$R/clients-status.out" 2> "$R/clients-status.err" && exit 1
+grep -Fq "unexpected argument 'status' for gojo mcp clients; use gojo mcp status (read-only) to check the gateway" "$R/clients-status.err"
+! grep -q '==> workspace:' "$R/clients-status.err"
+[[ $(SUM "$K") == "$K_SUM" && $(SUM "$C") == "$C_SUM" && $(SUM "$D") == "$D_SUM" ]]
+echo 'ok 21 - mcp clients status is rejected with a pointer to mcp status and leaves every client config untouched'
+printf '%s\n' 'PASS: 22 MCP client tests'
