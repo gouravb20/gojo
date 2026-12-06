@@ -40,6 +40,9 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Release version and packaged-tree gate
+        run: GOJO_RELEASE_GATE=1 bash tests/release-version.test.sh
+
       - name: Read the version and check npm
         id: version
         run: |

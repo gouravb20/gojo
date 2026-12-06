@@ -12,7 +12,7 @@ trap cleanup EXIT
 B=$R/bundle; mkdir -p "$B" "$R/home" "$R/bin" "$R/outside"
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd); export SOURCE
 cd "$SOURCE" || exit 1
-cp gojo.mjs domain.example.json domain.schema.json domain.lock.schema.json .env.example "$B/"
+cp gojo.mjs package.json domain.example.json domain.schema.json domain.lock.schema.json .env.example "$B/"
 cp -R profiles mcp skills src "$B/"
 export HOME="$R/home" GOJO_STATE_DIR="$R/state" GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$R/home/.claude" GOJO_CONFIG_HOME="$R/config"
 export PATH="$R/bin:$PATH"
@@ -362,7 +362,8 @@ G publish --origin 'git@git.example.invalid:team/ws.git' > "$R/pub.log" 2>&1; rc
 [[ $rc -ne 0 ]] && grep -q 'BLOCKING' "$R/pub.log" && grep -Fq '***@git.example.invalid/old/ws.git' "$R/pub.log" && ! grep -q PUBLISHSECRET "$R/pub.log" \
   && ok '15c: a blocked publish plan masks the existing origin credentials (text)' || { cat "$R/pub.log"; fail 'publish text leak'; }
 G publish --origin 'git@git.example.invalid:team/ws.git' --json > "$R/pub.json" 2> "$R/pub.err"; rc=$?
-[[ $rc -ne 0 ]] && grep -Fq '***@git.example.invalid/old/ws.git' "$R/pub.json" && ! grep -q PUBLISHSECRET "$R/pub.json" "$R/pub.err" \
+[[ $rc -eq 1 ]] && node -e 'const p = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (p.ok !== false || !p.blocking.some(s => s.includes("origin already points"))) process.exit(1)' "$R/pub.json" \
+  && grep -Fq '***@git.example.invalid/old/ws.git' "$R/pub.json" && ! grep -q PUBLISHSECRET "$R/pub.json" "$R/pub.err" \
   && ok '15c: a blocked publish plan masks the existing origin credentials (--json)' || { cat "$R/pub.json" "$R/pub.err"; fail 'publish json leak'; }
 
 # ── 20: gateway launch contract (fake engine, random port) ─────────────────

@@ -8,7 +8,7 @@ B=$R/bundle; mkdir -p "$B" "$R/home"
 WS=$R/ws; mkdir -p "$WS/.gojo" "$WS/repos/group"
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd); export SOURCE
 cd "$SOURCE" || exit 1
-cp gojo.mjs domain.example.json domain.schema.json domain.lock.schema.json .env.example "$B/"
+cp gojo.mjs package.json domain.example.json domain.schema.json domain.lock.schema.json .env.example "$B/"
 cp -R profiles mcp skills src "$B/"
 export HOME="$R/home" GOJO_STATE_DIR="$R/state" GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$R/home/.claude" GOJO_WORKSPACE="$WS"
 unset GOJO_PROFILE GOJO_CONFIG_HOME

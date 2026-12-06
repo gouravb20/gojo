@@ -720,15 +720,20 @@ function acquirePublishLock(gitDir) {
 export function applySuperproject(ws, plan, { push = false, message = null } = {}) {
   if (!plan || plan.workspace !== path.resolve(ws)) throw new UserError('plan does not match the workspace');
   if (plan.blocking.length) throw new UserError(`publish is blocked:\n${plan.blocking.map((b) => ` - ${b}`).join('\n')}`);
-  if (push && !plan.origin.requested) throw new UserError('no origin configured; pass --origin before using --push');
   const root = plan.workspace;
-  if (plan.init) gitOutput(root, ['init', '-b', plan.startBranch, '.'], 'git init failed');
-  const branch = currentBranch(root);
-  if (!branch) throw new UserError('workspace is on a detached HEAD; check out a branch first');
-  if (!plan.init && branch !== plan.currentBranch) throw new UserError(`branch changed since planning (${plan.currentBranch} -> ${branch}); re-run the plan`);
-
-  const release = acquirePublishLock(path.join(root, '.git'));
+  let branch = plan.currentBranch || plan.startBranch;
+  let commit = null;
+  let committed = false;
+  let pushed = false;
+  let release;
+  const report = () => ({ commit, sha: commit, committed, branch, targetBranch: plan.targetBranch, pushed, origin: plan.origin.requested, repositories: plan.repos.length, files: plan.files.length });
   try {
+    if (push && !plan.origin.requested) throw new UserError('no origin configured; pass --origin before using --push');
+    if (plan.init) gitOutput(root, ['init', '-b', plan.startBranch, '.'], 'git init failed');
+    branch = currentBranch(root);
+    if (!branch) throw new UserError('workspace is on a detached HEAD; check out a branch first');
+    if (!plan.init && branch !== plan.currentBranch) throw new UserError(`branch changed since planning (${plan.currentBranch} -> ${branch}); re-run the plan`);
+    release = acquirePublishLock(path.join(root, '.git'));
     // Revalidate generated paths (including parents) at mutation time.
     for (const rel of ['.gitignore', '.gitmodules']) {
       const problem = generatedFileProblem(root, rel);
@@ -777,24 +782,27 @@ export function applySuperproject(ws, plan, { push = false, message = null } = {
       }
     }
 
-    let committed = false;
-    let commit = git(root, ['rev-parse', '--verify', 'HEAD']).status === 0 ? gitOutput(root, ['rev-parse', 'HEAD']) : null;
+    commit = git(root, ['rev-parse', '--verify', 'HEAD']).status === 0 ? gitOutput(root, ['rev-parse', 'HEAD']) : null;
     if (git(root, ['diff', '--cached', '--quiet']).status !== 0) {
       gitOutput(root, ['commit', '-m', message || plan.commitMessage], 'git commit failed');
-      commit = gitOutput(root, ['rev-parse', 'HEAD']);
       committed = true;
+      commit = gitOutput(root, ['rev-parse', 'HEAD']);
     }
 
     if (plan.origin.action === 'add') gitOutput(root, ['remote', 'add', '--', 'origin', plan.origin.requested], 'git remote add failed');
     else if (plan.origin.action === 'replace') gitOutput(root, ['remote', 'set-url', '--', 'origin', plan.origin.requested], 'git remote set-url failed');
 
-    let pushed = false;
     if (push) {
       gitOutput(root, ['-c', 'push.recurseSubmodules=no', 'push', '--no-follow-tags', 'origin', plan.refspec], 'git push failed');
       pushed = true;
     }
-    return { commit, sha: commit, committed, branch, targetBranch: plan.targetBranch, pushed, origin: plan.origin.requested, repositories: plan.repos.length, files: plan.files.length };
+    return report();
+  } catch (error) {
+    // In a failed apply, report only commits made by this invocation.
+    if (!committed) commit = null;
+    if (error instanceof Error) error.publishReport = report();
+    throw error;
   } finally {
-    release();
+    release?.();
   }
 }

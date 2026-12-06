@@ -591,6 +591,7 @@ test('domain strings cannot inject gitmodules sections or git options', () => {
 // change the consumer's CLI mid-test.
 const ENGINE = dir('engine');
 fs.copyFileSync(GOJO, path.join(ENGINE, 'gojo.mjs'));
+fs.copyFileSync(path.join(process.env.SOURCE, 'package.json'), path.join(ENGINE, 'package.json'));
 for (const f of ['domain.schema.json', 'domain.lock.schema.json']) {
   fs.copyFileSync(path.join(process.env.SOURCE, f), path.join(ENGINE, f));
 }

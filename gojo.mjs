@@ -12,6 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline/promises';
 import { UserError, describeFatal } from './src/errors.mjs';
+import { readPackageVersion } from './src/version.mjs';
 import { gitmodulesNamesForPaths, undeclaredGitlinks } from './src/superproject.mjs';
 import { adoptionLeftovers, copyLocalInto, countLocalFiles, isAdoptableFolder, isSymlinkedFolder, preflightLocalFolder, removeQuietly, siblingPath, swapIn } from './src/adopt.mjs';
 import { sshHostsOf, probeSshHost, sshProblemText } from './src/ssh.mjs';
@@ -25,8 +26,15 @@ import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, v
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
 
-const VERSION = '0.11.0';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const VERSION = (() => {
+  try { return readPackageVersion(HERE); }
+  catch (err) {
+    if (!(err instanceof UserError)) throw err;
+    process.stderr.write(`error: ${err.message}\n`);
+    process.exit(err.exitCode);
+  }
+})();
 const ENV_FILE = path.join(HERE, '.env');
 const EXAMPLE_FILE = path.join(HERE, '.env.example');
 
@@ -2848,21 +2856,41 @@ async function cmdPublish(opts) {
     forceOrigin: Boolean(opts.forceOrigin), skipUncloned: Boolean(opts.skipUncloned),
     resolveRemote: Boolean(opts.resolveRemote), ignoreRules: domainIgnoreRules(domain, ws),
   });
-  // Defense in depth: the plan can carry an existing origin URL, and a remote
-  // may embed credentials. Mask every URL that reaches stdout/stderr, in text
-  // and in --json alike, even if the planner already redacted its own output.
+  // Defense in depth: mask every URL that reaches stdout/stderr, even when
+  // the planner already redacted its output.
+  const writeJsonResult = (value) => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
   const safePlan = maskDeepUrls(plan);
-  if (opts.json && !(opts.apply || opts.push)) process.stdout.write(`${JSON.stringify(safePlan, null, 2)}\n`);
-  else process.stdout.write(`${sp.formatPlan(safePlan)}\n`);
-  for (const w of safePlan.warnings || []) warn(w);
-  if (safePlan.blocking?.length) {
+  if (!opts.json) process.stdout.write(`${sp.formatPlan(safePlan)}\n`);
+  for (const warning of safePlan.warnings) warn(warning);
+  if (!safePlan.ok) {
+    if (opts.json) writeJsonResult(safePlan);
     for (const problem of safePlan.blocking) process.stderr.write(`error: ${problem}\n`);
     process.exitCode = 1;
     return;
   }
-  if (!opts.apply && !opts.push) { note('dry run: nothing was changed. Add --apply to commit locally, --push to also push.'); return; }
-  const report = sp.applySuperproject(ws, plan, { push: Boolean(opts.push) });
-  if (opts.json) process.stdout.write(`${JSON.stringify(maskDeepUrls(report), null, 2)}\n`);
+  if (!opts.apply && !opts.push) {
+    const trailer = 'dry run: nothing was changed. Add --apply to commit locally, --push to also push.';
+    if (opts.json) {
+      writeJsonResult(safePlan);
+      process.stderr.write(`  ${trailer}\n`);
+    } else note(trailer);
+    return;
+  }
+  const mode = opts.push ? 'push' : 'apply';
+  let report;
+  try {
+    report = sp.applySuperproject(ws, plan, { push: Boolean(opts.push) });
+  } catch (err) {
+    if (!opts.json) throw err;
+    const failed = maskDeepUrls({
+      committed: false, commit: null, ...err?.publishReport, mode, ok: false, pushed: false, error: err instanceof Error ? err.message : String(err),
+    });
+    writeJsonResult(failed);
+    process.stderr.write(`error: ${failed.error}\n`);
+    process.exitCode = 1;
+    return;
+  }
+  if (opts.json) writeJsonResult(maskDeepUrls({ ...report, mode, ok: true }));
   else {
     say(report.commit ? `committed ${String(report.commit).slice(0, 12)} on ${report.branch}` : 'superproject already up to date');
     if (opts.push) note(report.pushed ? `pushed ${plan.targetBranch || report.branch} to origin` : 'not pushed');
