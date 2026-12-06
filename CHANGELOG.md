@@ -1,6 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [0.15.1] - 2026-12-07
+
+### Added
+- `gojo configure` creates an SSH key (`~/.ssh/id_<type>`) and prints its
+  public key to register when the selected profile declares a key policy and
+  the machine has none. Profiles declare it with `"ssh": {"keyType", "bits"}`
+  in `gojo.json`; profiles without a policy never get a key generated, and an
+  existing key is never overwritten.
+- `gojo boot` runs `gojo configure` (an alias).
 
 ### Fixed
 - `gojo doctor` no longer crashes with a ReferenceError when the lock has a
