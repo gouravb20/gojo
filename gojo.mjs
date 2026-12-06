@@ -4209,7 +4209,7 @@ function doctorDomain(opts = {}) {
     for (const problem of identityProblems) report(false, `lock ${problem}`);
     for (const problem of lockedRepositoryProblems(ws, domain, lock)) report(false, `lock ${problem}`);
     for (const item of lock.packages || []) {
-      if (item.pending) warnRow(`locked package ${item.name} is pending plugin resolution; install APM (${APM_INSTALL_URL}) and run gojo sync --update-lock, or use --no-plugins`);
+      if (item.pending) warnRow(`locked package ${item.name} is pending plugin resolution; install APM (see README) and run gojo sync --update-lock, or use --no-plugins`);
       else report(!(item.source === 'apm' && !item.version) && !(item.source === 'git' && !item.commit), `locked package ${item.name}`);
     }
     if (!identityProblems.length) report(true, 'domain, profile and local assets match lock');
