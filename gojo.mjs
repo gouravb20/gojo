@@ -23,6 +23,13 @@ import * as agent from './src/agent.mjs';
 import { createLifecycleWorktree, ensureActiveContext, markerPath } from './src/worktrees/lifecycle.mjs';
 import { bundleSourceProblems, declaredBundleSources, bundleCacheRoot, bundleSourceSynced, syncBundleSources, bundleSearchPath, maskRepository } from './src/mcpb-sources.mjs';
 import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, validateWorkspaceRegistry, workspaceContaining, workspaceEntries } from './src/workspaces.mjs';
+import {
+  INCOMPLETE_SETUP_IGNORE, INCOMPLETE_SETUP_RELATIVE, assertCopyTreeMissing,
+  assertDomainMatchesIncompleteSetup, armPendingRecovery, clearPendingRecovery,
+  copyTreeMissing, installPendingRecoveryHint, pendingRecoveryCommand,
+  physicalChildPath, readIncompleteSetup, removeIncompleteSetup, resolveResumeCreationOptions,
+  resumeCommand, tryReadIncompleteSetup, writeIncompleteSetup,
+} from './src/new-setup.mjs';
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
 
@@ -499,94 +506,154 @@ function cmdBranch(opts) {
 }
 
 async function cmdNew(opts) {
-  // Team comes first in interactive setup: it names the shared workspace branch.
-  if (!opts.team && !opts.yes && process.stdin.isTTY) {
-    opts.team = await askText('Team name (shared branch)', DEFAULT_WORKSPACE_NAME);
+  const resuming = Boolean(opts.resume);
+  if (resuming && opts.workspacePath) fail('--workspace cannot be combined with --resume; use --path to select the incomplete workspace');
+
+  let name = opts.positionals[0] || DEFAULT_WORKSPACE_NAME;
+  let ws = posixPath(opts.path ? path.resolve(opts.path) : path.join(workspaceHome(), name));
+  let marker = null;
+  let creation;
+  let existingDomain = null;
+
+  if (resuming) {
+    // A resume never prompts: every creation choice comes from the marker.
+    marker = readIncompleteSetup(ws);
+    if (opts.positionals[0] && opts.positionals[0] !== marker.name) {
+      fail(`workspace name '${opts.positionals[0]}' does not match the incomplete setup '${marker.name}'; nothing was changed`);
+    }
+    name = marker.name;
+    creation = resolveResumeCreationOptions(marker, opts);
+    for (const key of ['wiki', 'artifacts']) if (creation[key]) assertGitSource(creation[key], key);
+    if (creation.team) workspaceIdentity({ teamName: creation.team }, { username: creation.user });
+    existingDomain = rawDomain(ws);
+    assertDomainMatchesIncompleteSetup(existingDomain, marker, domainFile(ws));
+  } else {
+    // Team comes first in interactive setup: it names the shared workspace branch.
+    if (!opts.team && !opts.yes && process.stdin.isTTY) {
+      opts.team = await askText('Team name (shared branch)', DEFAULT_WORKSPACE_NAME);
+    }
+    if (opts.user) opts.user = normalizeUsername(opts.user);
+    if (!opts.user && !opts.yes && process.stdin.isTTY) {
+      opts.user = await askText(`Username (user branch <user>/${platformName()})`, settingsUsername() || currentUsername());
+    }
+    if (opts.wiki === undefined && !opts.yes && process.stdin.isTTY) {
+      opts.wiki = await askText('Wiki repository URL (blank = wiki/ inside this workspace)', '');
+    }
+    if (opts.artifacts === undefined && !opts.yes && process.stdin.isTTY) {
+      opts.artifacts = await askText('Artifacts repository URL (blank = local only, not tracked)', '');
+    }
+    for (const [label, url] of [['wiki', opts.wiki], ['artifacts', opts.artifacts]]) if (url) assertGitSource(url, label);
+    if (!/^[A-Za-z0-9._-]+$/.test(name) || name.startsWith('.')) fail('workspace name must be one simple path segment, e.g. gojo');
+    if (fs.existsSync(ws) && fs.readdirSync(ws).filter((n) => n !== '.DS_Store').length) {
+      const incomplete = tryReadIncompleteSetup(ws);
+      if (incomplete) fail(`valid incomplete-setup marker found; run ${resumeCommand(incomplete.name, ws)}`);
+      fail(`${ws} already exists and is not empty; choose another name or remove it first`);
+    }
   }
-  // The user branch is <username>/<os>. The username is asked once and stored
-  // machine-locally, so a person cloning their own workspace keeps their branch.
-  if (opts.user) opts.user = normalizeUsername(opts.user);
-  if (!opts.user && !opts.yes && process.stdin.isTTY) {
-    opts.user = await askText(`Username (user branch <user>/${platformName()})`, settingsUsername() || currentUsername());
+
+  const source = creation?.envFrom || (opts.envFrom ? physicalChildPath(opts.envFrom) : null);
+  const profile = creation?.profile || opts.profile || (source ? path.basename(source) : '') ||
+    cfg('GOJO_PROFILE', '') || readGojoSettings().defaultProfile || DEFAULT_PROFILE;
+  if (!/^[A-Za-z0-9._-]+$/.test(profile) || profile === '.' || profile === '..') fail('environment name must be one simple path segment');
+  const workspaceEnvironment = path.join(ws, '.gojo', 'profiles', profile, 'gojo.json');
+  const sourceAvailable = Boolean(source && fs.existsSync(path.join(source, 'gojo.json')));
+  if (source && !sourceAvailable && (!resuming || !fs.existsSync(workspaceEnvironment))) {
+    fail(`${source} is not an environment (no gojo.json); nothing was changed`);
   }
-  if (opts.wiki === undefined && !opts.yes && process.stdin.isTTY) {
-    opts.wiki = await askText('Wiki repository URL (blank = wiki/ inside this workspace)', '');
-  }
-  if (opts.artifacts === undefined && !opts.yes && process.stdin.isTTY) {
-    opts.artifacts = await askText('Artifacts repository URL (blank = local only, not tracked)', '');
-  }
-  for (const [label, url] of [['wiki', opts.wiki], ['artifacts', opts.artifacts]]) {
-    if (url) assertGitSource(url, label);
-  }
-  const name = opts.positionals[0] || DEFAULT_WORKSPACE_NAME;
-  if (!/^[A-Za-z0-9._-]+$/.test(name) || name.startsWith('.')) fail('workspace name must be one simple path segment, e.g. gojo');
-  const ws = posixPath(opts.path ? path.resolve(opts.path) : path.join(workspaceHome(), name));
-  if (fs.existsSync(ws) && fs.readdirSync(ws).filter((n) => n !== '.DS_Store').length) {
-    fail(`${ws} already exists and is not empty; choose another name or remove it first`);
+
+  if (!creation) {
+    const effectiveUser = opts.user
+      ? normalizeUsername(opts.user)
+      : opts.team ? normalizeUsername(settingsUsername() || currentUsername()) : null;
+    if (opts.team) workspaceIdentity({ teamName: opts.team }, { username: effectiveUser });
+    creation = {
+      team: opts.team || null,
+      user: effectiveUser,
+      profile,
+      envFrom: source,
+      wiki: opts.wiki || null,
+      artifacts: opts.artifacts || null,
+      makeDefault: Boolean(opts.makeDefault),
+      noPlugins: Boolean(opts.noPlugins),
+      noMcp: Boolean(opts.noMcp),
+      noAgents: Boolean(opts.noAgents),
+    };
   }
   assertNoClaudeHomeShim(ws);
-  say(`creating workspace ${name} at ${ws}`);
-  fs.mkdirSync(ws, { recursive: true });
-  // Everything below targets the new workspace whether or not it becomes the default.
+
+  // Validate every copy destination before the first write. In particular, a
+  // symlinked .gojo/profiles must not turn resume into a partial scaffold.
+  const environmentFilter = (f) => !/(^|\/)(\.DS_Store|out|__pycache__|logs)$/.test(f) && !/\/mcp\/\.env(\..*)?$/.test(f);
+  const copies = [];
+  if (sourceAvailable) copies.push({ source, destination: path.join(ws, '.gojo', 'profiles', profile), filter: environmentFilter });
+  for (const skill of bundledSkillNames()) {
+    copies.push({ source: path.join(bundledSkillsDir(), skill), destination: path.join(ws, '.gojo', 'skills', skill), filter: () => true });
+  }
+  for (const item of copies) assertCopyTreeMissing(item.source, item.destination, { filter: item.filter, destinationRoot: ws });
+
+  const recovery = resumeCommand(name, ws);
+  if (resuming) {
+    say(`resuming workspace ${name} at ${ws}`);
+    armPendingRecovery(recovery);
+  } else {
+    say(`creating workspace ${name} at ${ws}`);
+    fs.mkdirSync(ws, { recursive: true });
+    writeIncompleteSetup(ws, {
+      schemaVersion: 1,
+      marker: 'gojo-new-incomplete',
+      name,
+      createdAt: new Date().toISOString(),
+      engineVersion: VERSION,
+      options: creation,
+    });
+    armPendingRecovery(recovery);
+  }
+  // Everything below targets the new workspace whether or not it becomes default.
   workspaceOverride = ws;
   opts.workspacePath = ws;
 
-  // environment: copy one in (--env-from DIR) or use a named one
-  let profile = opts.profile || '';
-  if (opts.envFrom) {
-    const src = path.resolve(opts.envFrom);
-    if (!fs.existsSync(path.join(src, 'gojo.json'))) fail(`${src} is not an environment (no gojo.json)`);
-    profile ||= path.basename(src);
-    if (!/^[A-Za-z0-9._-]+$/.test(profile)) fail('environment name must be one simple path segment');
-    const dest = path.join(ws, '.gojo', 'profiles', profile);
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.cpSync(src, dest, {
-      recursive: true,
-      filter: (f) => !/(^|\/)(\.DS_Store|out|__pycache__|logs)$/.test(f) && !/\/mcp\/\.env(\..*)?$/.test(f),
-    });
-    note(`copied environment ${profile} from ${src} (credentials stay in ${secretsFile()})`);
-  }
-  profile ||= cfg('GOJO_PROFILE', '') || readGojoSettings().defaultProfile || DEFAULT_PROFILE;
+  for (const item of copies) copyTreeMissing(item.source, item.destination, { filter: item.filter, destinationRoot: ws });
+  if (sourceAvailable) note(`copied environment ${profile} from ${source} (credentials stay in ${secretsFile()})`);
+  else if (source) note(`source environment ${source} is unavailable; using the existing workspace copy`);
 
-  // gojo's bundled skills (gojo-setup, ...) become workspace skills
-  for (const n of bundledSkillNames()) {
-    const dest = path.join(ws, '.gojo', 'skills', n);
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.cpSync(path.join(bundledSkillsDir(), n), dest, { recursive: true });
+  if (!existingDomain) {
+    const scaffold = readJson(path.join(HERE, 'domain.example.json'), null);
+    if (!scaffold) fail('packaged domain.example.json is invalid');
+    scaffold.profile = profile;
+    if (creation.team) scaffold.teamName = creation.team;
+    if (creation.wiki) scaffold.wiki = { ...(scaffold.wiki || {}), path: scaffold.wiki?.path || 'wiki', repo: creation.wiki };
+    if (creation.artifacts) scaffold.artifacts = { ...(scaffold.artifacts || {}), path: scaffold.artifacts?.path || 'artifacts', repo: creation.artifacts };
+    writeJson(domainFile(ws), scaffold, false);
+    note(`created ${domainFile(ws)} with profile ${profile}`);
   }
+  const schemaDest = path.join(ws, 'domain.schema.json');
+  if (!fs.existsSync(schemaDest)) fs.copyFileSync(path.join(HERE, 'domain.schema.json'), schemaDest);
 
-  const scaffold = readJson(path.join(HERE, 'domain.example.json'), null);
-  if (!scaffold) fail('packaged domain.example.json is invalid');
-  scaffold.profile = profile;
-  if (opts.team) {
-    workspaceIdentity({ ...scaffold, teamName: opts.team }); // validate before writing
-    scaffold.teamName = opts.team;
-  }
-  if (opts.wiki) scaffold.wiki = { ...(scaffold.wiki || {}), path: scaffold.wiki?.path || 'wiki', repo: opts.wiki };
-  if (opts.artifacts) scaffold.artifacts = { ...(scaffold.artifacts || {}), path: scaffold.artifacts?.path || 'artifacts', repo: opts.artifacts };
-  writeJson(domainFile(ws), scaffold, false);
-  fs.copyFileSync(path.join(HERE, 'domain.schema.json'), path.join(ws, 'domain.schema.json'));
-  note(`created ${domainFile(ws)} with profile ${profile}`);
+  // Git and branch selection precede every fallible reconciliation step. Resume
+  // deliberately uses the persisted domain, preserving edits to other fields.
+  const branchDomain = rawDomain(ws);
+  const branchState = ensureWorkspaceGit(ws, branchDomain, { username: creation.user, selectBranch: true });
+  if (branchDomain?.teamName) note(`branches: common ${branchState.commonBranch}, user ${branchState.userBranch}; now on ${branchState.target}`);
+  else note('team not set; run gojo branch --team <teamName> when ready');
   if (!namedProfile(ws, profile)) fail(`environment '${profile}' is not available (use --env-from DIR or gojo profile list)`);
 
   const before = readGojoSettings();
-  const activate = Boolean(opts.makeDefault) || !before.workspace || !fs.existsSync(domainFile(before.workspace));
-  if (activate) setDefaultWorkspace(ws, { name, teamName: scaffold.teamName });
+  const activate = creation.makeDefault || !before.workspace || !fs.existsSync(domainFile(before.workspace));
+  if (activate) setDefaultWorkspace(ws, { name, teamName: branchDomain?.teamName });
   else {
-    rememberWorkspace(ws, { name, teamName: scaffold.teamName, activate: false });
+    rememberWorkspace(ws, { name, teamName: branchDomain?.teamName, activate: false });
     const kept = workspaceEntries(before).find((entry) => path.resolve(entry.path) === path.resolve(before.workspace));
     note(`default stays ${kept?.name || path.basename(before.workspace)}; run gojo workspaces use ${name} (or pass --default)`);
   }
-  if (opts.user) rememberUsername(opts.user);
-  await promptFirstMcpSelection(ws, { interactive: !opts.yes });
-  await syncDomain({ ...opts, workspacePath: ws });
-  if (opts.team) {
-    const state = selectWorkspaceBranch(ws, scaffold, { username: usernameOverride(opts) });
-    note(`branches: common ${state.commonBranch}, user ${state.userBranch}; now on ${state.target}`);
-  } else {
-    note('team not set; run gojo branch --team <teamName> when ready');
-  }
-  syncBundleSourcesForSetup(ws, opts);
+  if (creation.user) rememberUsername(creation.user);
+  await promptFirstMcpSelection(ws, { interactive: !resuming && !opts.yes });
+  await syncDomain({ ...opts, ...creation, workspacePath: ws, deferSubmoduleRegistration: true });
+  syncBundleSourcesForSetup(ws, { ...opts, ...creation });
+
+  // A soft bundle/plugin warning is still a completed setup. Only a fully
+  // successful marker removal disarms the process-exit recovery hint.
+  removeIncompleteSetup(ws, name);
+  clearPendingRecovery();
   say(`workspace ${name} ready: ${ws}`);
   note('next: gojo configure, then gojo doctor');
 }
@@ -734,6 +801,8 @@ async function cmdSetup(opts) {
   assertNoClaudeHomeShim(ws);
   const url = opts.gitSsh || cfg('AGENT_WORKSPACE_GIT_SSH');
   say(`workspace: ${ws}`);
+  const existingDomain = rawDomain(ws);
+  if (existingDomain) ensureWorkspaceGit(ws, existingDomain, { username: usernameOverride(opts) });
   ensureSshAccess(ws, url ? [url] : [], { bundles: false });
 
   if (fs.existsSync(path.join(ws, '.git')) && rawDomain(ws)?.repositories?.submodules === false) {
@@ -1748,7 +1817,7 @@ function ensureDomainIgnores(ws, domain = null) {
 
 function trackedIgnoredPaths(ws, domain = null) {
   if (!fs.existsSync(path.join(ws, '.git'))) return [];
-  const paths = ['.claude', '.worktrees', 'domain.local.json'];
+  const paths = ['.claude', '.worktrees', 'domain.local.json', INCOMPLETE_SETUP_RELATIVE];
   const worktree = localWorktreePath(ws, domain);
   if (worktree) paths.push(worktree);
   const r = spawnSync('git', ['-C', ws, 'ls-files', '-z', '--', ...new Set(paths)], { encoding: 'utf8' });
@@ -1878,7 +1947,7 @@ function validatePackagePins(ws, domain) {
   }
 }
 
-function packageLocks(ws, domain, previous, resolutions) {
+function packageLocks(ws, domain, previous, resolutions, { allowPending = false } = {}) {
   const result = [];
   for (const item of domain.skills || []) {
     if (item.source !== 'apm') continue;
@@ -1897,6 +1966,13 @@ function packageLocks(ws, domain, previous, resolutions) {
         item.name === name && item.source === 'git' && item.repository === plugin.repo &&
         item.ref === plugin.ref && item.path === (plugin.path || '') && item.commit);
       if (!resolved?.commit) {
+        if (allowPending) {
+          result.push({
+            name, source: 'git', repository: plugin.repo, ref: plugin.ref,
+            path: plugin.path || '', pending: true,
+          });
+          continue;
+        }
         fail(`cannot lock ${plugin.name} without a resolved Git commit; run without --no-plugins first`);
       }
       result.push({
@@ -1977,7 +2053,7 @@ function lockedRepositoryProblems(ws, domain, lock, allowMissing = false) {
   return problems;
 }
 
-function buildDomainLock(ws, domain, previous, resolutions) {
+function buildDomainLock(ws, domain, previous, resolutions, { allowPendingPlugins = false } = {}) {
   const repositories = {};
   for (const repo of declaredRepositories(domain)) {
     repositories[repo.path] = repositoryLock(ws, repo);
@@ -2000,7 +2076,7 @@ function buildDomainLock(ws, domain, previous, resolutions) {
     },
     repositories,
     assets: domainAssetLocks(ws, domain),
-    packages: packageLocks(ws, domain, previous, resolutions),
+    packages: packageLocks(ws, domain, previous, resolutions, { allowPending: allowPendingPlugins }),
     runtime,
   };
 }
@@ -2049,7 +2125,7 @@ function reconcileRepository(ws, item, locked = null, key = null) {
     if (repo.ref) args.push('--branch', repo.ref);
     args.push('--', repo.repo, dest);
     const r = spawnSync('git', args, { encoding: 'utf8' });
-    if (r.status !== 0) fail(`could not clone ${maskGitUrl(repo.repo)}: ${maskTextUrls((r.stderr || '').trim().slice(-500))}`);
+    if (r.status !== 0) fail(`could not clone ${key ? `${key} ` : ''}${maskGitUrl(repo.repo)}: ${maskTextUrls((r.stderr || '').trim().slice(-500))}`);
     if (locked?.commit) {
       const checkout = spawnSync('git', ['-C', dest, 'checkout', '--detach', locked.commit], { encoding: 'utf8' });
       if (checkout.status !== 0) fail(`locked commit ${locked.commit} is unavailable in ${repo.path}: ${(checkout.stderr || '').trim().slice(-400)}`);
@@ -2075,6 +2151,38 @@ function gitText(cwd, args) {
 function workspaceIsGitRoot(ws) {
   const top = gitText(ws, ['rev-parse', '--show-toplevel']);
   return top !== null && realpathLoose(top) === realpathLoose(ws);
+}
+
+/** Keep the gojo-owned recovery marker out of Git without editing .gitignore. */
+function ensureIncompleteSetupExclude(ws) {
+  const gitDir = path.join(ws, '.git');
+  try {
+    if (!fs.lstatSync(gitDir).isDirectory()) return;
+    const info = path.join(gitDir, 'info');
+    fs.mkdirSync(info, { recursive: true });
+    const file = path.join(info, 'exclude');
+    const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    if (current.split(/\r?\n/).includes(INCOMPLETE_SETUP_IGNORE)) return;
+    fs.appendFileSync(file, `${current && !current.endsWith('\n') ? '\n' : ''}${INCOMPLETE_SETUP_IGNORE}\n`);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+
+/** Create a missing workspace repository; new/resume also selects its branches. */
+function ensureWorkspaceGit(ws, domain, { username = null, selectBranch = false } = {}) {
+  const missing = !workspaceIsGitRoot(ws);
+  if (missing) {
+    fs.mkdirSync(ws, { recursive: true });
+    const result = spawnSync('git', ['-C', ws, 'init'], { encoding: 'utf8' });
+    if (result.status !== 0) fail(`could not initialize workspace Git repository: ${(result.stderr || result.stdout || '').trim()}`);
+    note('initialized workspace Git repository');
+  }
+  ensureIncompleteSetupExclude(ws);
+  if (domain?.teamName && (missing || selectBranch)) {
+    return selectWorkspaceBranch(ws, domain, { username: username || undefined });
+  }
+  return { ...inspectBranches(ws, domain, username ? { username } : {}), target: null, changed: false };
 }
 
 /**
@@ -2173,8 +2281,8 @@ function artifactsBranch(dest, declared) {
  * a detached lock commit) and stay out of domain.lock.json: they change too
  * often to pin, and gojo publish records the current commit as the gitlink.
  */
-function reconcileSharedFolder(ws, domain, key) {
-  reconcileSharedFolderCore(ws, domain, key);
+function reconcileSharedFolder(ws, domain, key, options = {}) {
+  reconcileSharedFolderCore(ws, domain, key, options);
   if (key === 'tasks' && domain.tasks.repo) ensureTasksUserBranch(ws, domain);
 }
 
@@ -2417,7 +2525,7 @@ function adoptFolder(ws, domain, { key, entry, dest }, locks) {
       : `next: commit and push from ${rel}/ (or from a worktree: gojo worktree create ${key} <task>)`);
 }
 
-function reconcileSharedFolderCore(ws, domain, key) {
+function reconcileSharedFolderCore(ws, domain, key, { deferSubmoduleRegistration = false } = {}) {
   const artifacts = domain[key];
   const dest = safeDomainPath(ws, artifacts.path, `${key}.path`);
   if (!artifacts.repo) {
@@ -2434,7 +2542,7 @@ function reconcileSharedFolderCore(ws, domain, key) {
     args.push('--', artifacts.repo, dest);
     const r = spawnSync('git', args, { encoding: 'utf8' });
     if (r.status !== 0) fail(`could not clone ${key} ${maskGitUrl(artifacts.repo)}: ${maskTextUrls((r.stderr || '').trim().slice(-500))}`);
-    registerSharedSubmodule(ws, domain, key);
+    if (!deferSubmoduleRegistration) registerSharedSubmodule(ws, domain, key);
     return;
   }
   if (!fs.existsSync(path.join(dest, '.git'))) {
@@ -2442,7 +2550,7 @@ function reconcileSharedFolderCore(ws, domain, key) {
   }
   const origin = repositoryOriginProblem(ws, artifacts, dest);
   if (origin && !origin.missing) warn(`${artifacts.path}: ${origin.text}; the remote was not changed`);
-  else if (!origin) registerSharedSubmodule(ws, domain, key);
+  else if (!origin && !deferSubmoduleRegistration) registerSharedSubmodule(ws, domain, key);
   if (gitText(dest, ['symbolic-ref', '-q', '--short', 'HEAD'])) return;
   // A recursive submodule update leaves the checkout detached at the gitlink;
   // commits made there would be lost, so move a clean checkout onto its branch.
@@ -3482,8 +3590,11 @@ function syncDomainApmPackages(domain) {
 async function syncDomain(opts = {}) {
   refreshProfileSources = Boolean(opts.updateLock);
   const ws = opts.workspacePath || workspaceDir();
-  ensureSshAccess(ws, [], { bundles: false });
   const domain = loadDomain(ws);
+  // A locally scaffolded workspace is still a Git workspace. Ordinary sync
+  // repairs a missing repository; new/resume have already selected branches.
+  ensureWorkspaceGit(ws, domain, { username: usernameOverride(opts) });
+  ensureSshAccess(ws, [], { bundles: false });
   const domainSha = jsonSha256(rawDomain(ws));
   if (opts.frozen && opts.updateLock) fail('--frozen and --update-lock are mutually exclusive');
   const previous = readDomainLock(ws, opts.frozen);
@@ -3529,11 +3640,11 @@ async function syncDomain(opts = {}) {
     const repo = normalizeRepo(item);
     reconcileRepository(ws, item, updateLock ? null : previous?.repositories?.[repo.path], item === domain.wiki ? 'wiki' : null);
   }
-  if (!opts.frozen) {
+  if (!opts.frozen && !opts.deferSubmoduleRegistration) {
     registerDeclaredRepositories(ws, domain);
     unregisterUndeclaredRepositories(ws, domain, new Set(Object.keys(previous?.repositories || {}).map(slashTrim)));
   }
-  for (const key of SHARED_FOLDERS) reconcileSharedFolder(ws, domain, key);
+  for (const key of SHARED_FOLDERS) reconcileSharedFolder(ws, domain, key, { deferSubmoduleRegistration: Boolean(opts.deferSubmoduleRegistration) });
   const nonMarkdown = wikiNonMarkdownFiles(ws, domain);
   if (nonMarkdown.length) {
     warn(`${domain.wiki.path}/ has ${nonMarkdown.length} non-Markdown file(s); the wiki is Markdown-only, put HTML in ${domain.artifacts.path}/ (gojo doctor lists them)`);
@@ -3577,6 +3688,7 @@ async function syncDomain(opts = {}) {
 
 async function initDomain(opts) {
   const repo = opts.positionals[0];
+  if (!repo && !opts.scaffold) fail('usage: gojo init <workspace-repository> | gojo init --scaffold [--team NAME]');
   const ws = opts.workspacePath || workspaceDir();
   if (repo) {
     if (opts.branch) {
@@ -3703,6 +3815,8 @@ function doctorDomain(opts = {}) {
   const report = (ok, text) => { rows.push({ level: ok ? 'ok' : 'fail', text }); if (!opts.json) note(`${ok ? 'ok  ' : 'FAIL'} ${text}`); if (!ok) failures++; };
   const warnRow = (text) => { rows.push({ level: 'warn', text }); if (!opts.json) note(`WARN ${text}`); }; // advisory, never fails the doctor
   if (!opts.json) say(`domain doctor: ${ws}`);
+  const incomplete = tryReadIncompleteSetup(ws);
+  if (incomplete) warnRow(`incomplete setup: run ${resumeCommand(incomplete.name, ws)}`);
   const shim = claudeHomeShimProblems(ws);
   report(shim.length === 0, shim.length ? shim.join('; ') : 'no .claude-home shim (Claude config: ' + claudeConfigDir() + ')');
   const domain = loadDomain(ws);
@@ -3740,7 +3854,8 @@ function doctorDomain(opts = {}) {
     for (const problem of identityProblems) report(false, `lock ${problem}`);
     for (const problem of lockedRepositoryProblems(ws, domain, lock)) report(false, `lock ${problem}`);
     for (const item of lock.packages || []) {
-      report(!(item.source === 'apm' && !item.version) && !(item.source === 'git' && !item.commit), `locked package ${item.name}`);
+      if (item.pending) warnRow(`locked package ${item.name} is pending plugin resolution; install APM (${APM_INSTALL_URL}) and run gojo sync --update-lock, or use --no-plugins`);
+      else report(!(item.source === 'apm' && !item.version) && !(item.source === 'git' && !item.commit), `locked package ${item.name}`);
     }
     if (!identityProblems.length) report(true, 'domain, profile and local assets match lock');
   }
@@ -5921,6 +6036,10 @@ async function buildStatus(ws, { cwd = process.cwd(), light = false } = {}) {
       profile: activeProfileName(ws), username: ident.username, userBranch: ident.userBranch,
     },
   };
+  const incomplete = tryReadIncompleteSetup(ws);
+  status.setup = incomplete
+    ? { complete: false, resume: resumeCommand(incomplete.name, ws) }
+    : { complete: true, resume: null };
   try { status.here = worktreeIdentity(ws, domain, cwd); } catch { status.here = null; }
   const lock = readDomainLock(ws, false);
   const problems = lock ? [...lockIdentityProblems(ws, domain, lock), ...lockedRepositoryProblems(ws, domain, lock)] : [];
@@ -5978,6 +6097,7 @@ function statusLines(s) {
   else if (h.kind === 'worktree') lines.push(`here: ${h.agent} (task worktree, branch ${h.branch || 'detached'})`);
   else lines.push(`here: ${h.agent} (workspace root)`);
   lines.push(s.lock.present ? (s.lock.ok ? 'lock: ok' : `lock: DRIFT (${s.lock.problems.length}) - ${s.lock.problems.slice(0, 3).join('; ')}${s.lock.problems.length > 3 ? '; ...' : ''}. Ask the user before gojo sync --update-lock`) : 'lock: none (domain.lock.json missing)');
+  if (s.setup && !s.setup.complete) lines.push(`setup: INCOMPLETE - run ${s.setup.resume}`);
   const trees = s.worktrees.reduce((n, g) => n + g.worktrees.length, 0);
   lines.push(`repositories: ${s.repositories.length} declared, ${s.repositories.filter((r) => !r.cloned).length} not cloned; task worktrees: ${trees}`);
   if (s.tasks.active.length) lines.push(`active tasks: ${s.tasks.active.map((t) => `${t.id} "${t.title}"${t.repos.length ? ` [${t.repos.join(', ')}]` : ''}`).join('; ')}`);
@@ -6311,12 +6431,13 @@ Usage: gojo <command> [options]   (gojo --version prints the version)
 Domain workspace:
   new [name] [--team NAME] [--user NAME] [--wiki URL] [--artifacts URL]
       [--env-from DIR] [--profile NAME] [--path DIR] [--default] [--no-plugins]
-      [--no-mcp]
+      [--no-mcp] [--no-agents] [--resume] [--strict]
                      create ~/gojo/<name> (default ~/gojo/gojo), copy an
                      environment in, install gojo's skills, record it (as the
                      default when it is the first one or --default is given)
                      and run the first sync; asks for the wiki and artifacts
-                     repositories when interactive
+                     repositories when interactive. --resume completes the
+                     recorded setup in --path without prompting or overwriting
   init <workspace-repo> [--branch NAME] [--scaffold] [--team NAME]
                      clone the domain and run the first sync
   workspaces [list]    list registered workspaces, teams, and the active one
@@ -6367,10 +6488,10 @@ Domain workspace:
   doctor [--json]      validate domain state and local ignore invariants
                      (--json: {ok, failures, warnings, checks[]}; exit 1 when a check fails)
   status [--json]      one call for an agent: workspace, what the current directory
-                     is (workspace, read-only main clone, task worktree), lock and
-                     repository drift, task worktrees, active tasks, MCP health,
-                     whether CLAUDE.md and the hooks are in place (exit 1 outside
-                     a workspace)
+                     is (workspace, read-only main clone, task worktree), setup
+                     completion/resume command, lock and repository drift, task
+                     worktrees, active tasks, MCP health, whether CLAUDE.md and
+                     the hooks are in place (exit 1 outside a workspace)
   agents-md [--check]  write the managed gojo section of the workspace CLAUDE.md
                      (and AGENTS.md when present) from domain.json; sync does it
                      too (--no-agents skips). --check only reports a stale block
@@ -6617,6 +6738,7 @@ async function main(argv) {
     else if (a === '--no-plugins') opts.noPlugins = true;
     else if (a === '--no-mcp') opts.noMcp = true;
     else if (a === '--no-agents') opts.noAgents = true;
+    else if (a === '--resume') opts.resume = true;
     else if (a === '--worktrees') opts.worktrees = true;
     else if (a === '--merged') opts.merged = true;
     else if (a === '--cleanup') opts.cleanup = true;
@@ -6638,8 +6760,16 @@ async function main(argv) {
     else if (a === '--from') opts.from = rest[++i] || '';
     else if (a === '--path') opts.path = rest[++i] || '';
     else if (a === '--in-domain') opts.inDomain = true;
-    else if (a === '--env-from') opts.envFrom = rest[++i] || '';
-    else if (a === '--team') opts.team = rest[++i] || '';
+    else if (a === '--env-from') {
+      const value = rest[i + 1];
+      if (!value || value.startsWith('-')) fail('--env-from needs a value');
+      opts.envFrom = rest[++i];
+    }
+    else if (a === '--team') {
+      const value = rest[i + 1];
+      if (!value || value.startsWith('-')) fail('--team needs a value');
+      opts.team = rest[++i];
+    }
     else if (a === '--wiki') opts.wiki = rest[++i] || '';
     else if (a === '--artifacts') opts.artifacts = rest[++i] || '';
     else if (a === '--ref') opts.ref = rest[++i] || '';
@@ -6651,7 +6781,11 @@ async function main(argv) {
     else if (a === '-m' || a === '--message') opts.message = rest[++i] || '';
     else if (a === '--body') opts.body = rest[++i] || '';
     else if (a === '--reason') opts.reason = rest[++i] || '';
-    else if (a === '--user') opts.user = rest[++i] || '';
+    else if (a === '--user') {
+      const value = rest[i + 1];
+      if (!value || value.startsWith('-')) fail('--user needs a value');
+      opts.user = rest[++i];
+    }
     else if (a === '--common') opts.common = true;
     else if (a === '--profile') opts.profile = rest[++i] || '';
     else if (a === '--name') opts.name = rest[++i] || '';
@@ -6663,6 +6797,7 @@ async function main(argv) {
   }
 
   checkArity(cmd, opts, rest);
+  if (opts.resume && cmd !== 'new') fail('--resume is only valid with gojo new');
   requireRegisteredWorkspace(cmd, opts);
   announceWorkspace(cmd, opts);
   switch (cmd) {
@@ -6723,6 +6858,7 @@ const reportFatal = (e) => {
 };
 process.on('uncaughtException', reportFatal);
 process.on('unhandledRejection', reportFatal);
+installPendingRecoveryHint();
 try {
   await main(process.argv.slice(2));
 } catch (e) {

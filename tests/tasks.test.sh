@@ -131,14 +131,20 @@ idof() { grep -o 't-[0-9a-z]\{6\}' | head -1; }
 CODE=$(bare code); TREPO=$(bare tasksrepo)
 W=$(ws main "\"teamName\":\"team1\",\"repositories\":{\"items\":[{\"path\":\"repos/grp/app\",\"repo\":\"$CODE\",\"ref\":\"main\",\"submodules\":false}]}")
 S "$W" --update-lock > "$R/s0.log" 2>&1 || { cat "$R/s0.log"; fail 'initial sync failed'; }
-grep -q 'repo tasks are not tracked by Git' "$R/s0.log" && ok 'unconfigured tasks repository warns on sync' || { cat "$R/s0.log"; fail 'no tasks warning'; }
-G doctor --workspace "$W" > "$R/d0.log" 2>&1; grep -q 'WARN repo tasks are not tracked' "$R/d0.log" && ok 'unconfigured tasks repository warns in doctor' || { cat "$R/d0.log"; fail 'doctor tasks warning'; }
+! grep -q 'repo tasks are not tracked by Git\|artifacts are not tracked by Git' "$R/s0.log" && ok 'empty unconfigured task/artifact stores do not warn on sync' || { cat "$R/s0.log"; fail 'empty store warning'; }
+G doctor --workspace "$W" > "$R/d0.log" 2>&1; ! grep -q 'WARN repo tasks are not tracked' "$R/d0.log" && grep -q 'ok   tasks: tasks (empty local folder)' "$R/d0.log" && ok 'doctor treats an empty repo-task store as valid' || { cat "$R/d0.log"; fail 'doctor empty tasks'; }
 
 # tier locations
 U=$(T "$W" add 'user level' --scope user | idof); [[ -f $R/gh/tasks/$U.md ]] && ok 'user tier lives under the gojo home directory' || fail 'user tier path'
 M=$(T "$W" add 'mine level' | idof); [[ -f $W/.gojo/tasks/mine/$M.md ]] && ok 'default scope is user+workspace (.gojo/tasks/mine)' || fail 'mine tier path'
 K=$(T "$W" add 'workspace level' --scope workspace | idof); [[ -f $W/.gojo/tasks/workspace/$K.md ]] && ok 'workspace tier lives in .gojo/tasks/workspace' || fail 'workspace tier path'
+S "$W" > "$R/s0-other-tiers.log" 2>&1
+G doctor --workspace "$W" > "$R/d0-other-tiers.log" 2>&1
+! grep -q 'repo tasks are not tracked by Git' "$R/s0-other-tiers.log" "$R/d0-other-tiers.log" && ok 'user, mine, and workspace tasks never trigger the empty repo-store warning' || fail 'other task tiers triggered repo warning'
 P=$(T "$W" add 'repo level' --scope repo --repo grp/app | idof); [[ -f $W/tasks/grp/app/$P.md ]] && ok 'repo tier is laid out by group/repo in the tasks folder' || fail 'repo tier path'
+S "$W" > "$R/s0-repo-content.log" 2>&1
+G doctor --workspace "$W" > "$R/d0-repo-content.log" 2>&1
+grep -q 'repo tasks are not tracked by Git' "$R/s0-repo-content.log" && grep -q 'WARN repo tasks are not tracked by Git' "$R/d0-repo-content.log" && grep -q 'gojo task repo set' "$R/d0-repo-content.log" && ok 'a repo-scope task triggers the local-store warning and remedy on sync and doctor' || fail 'repo task content warning'
 T "$W" add 'bad repo' --scope repo --repo grp/nope > "$R/e1.log" 2>&1 && fail 'undeclared repo accepted' || grep -q 'not a repository declared' "$R/e1.log" && ok 'repo tasks must name a declared repository'
 T "$W" add 'no repo' --scope repo > "$R/e2.log" 2>&1 && fail 'repo scope without --repo accepted' || grep -q 'exactly one repository' "$R/e2.log" && ok 'repo scope needs --repo'
 T "$W" add 'traversal' --scope repo --repo ../x/y > "$R/e3.log" 2>&1 && fail 'traversal accepted' || ok 'path-traversal repo references are rejected'
@@ -210,14 +216,14 @@ git -C "$W" switch -qc alice/mac
 # publish: mine staged only on user branches; workspace tier always
 G publish --workspace "$W" --json > "$R/pub0.json" 2> "$R/pub0.err"
 node -e "
-const t=require('fs').readFileSync('$R/pub0.json','utf8');const p=JSON.parse(t.slice(0,t.lastIndexOf('\\n}')+2));
+const t=require('fs').readFileSync('$R/pub0.json','utf8');const p=JSON.parse(t);
 if(!p.files.some(f=>f.startsWith('.gojo/tasks/mine/')))throw new Error('mine missing on user branch');
 if(!p.files.some(f=>f.startsWith('.gojo/tasks/workspace/')))throw new Error('workspace tasks missing');
 " && ok 'publish stages mine tasks on a user branch and workspace tasks always' || { cat "$R/pub0.err"; fail 'publish tier paths'; }
 git -C "$W" switch -q team1
 G publish --workspace "$W" --json > "$R/pub1.json" 2> "$R/pub1.err"
 node -e "
-const t=require('fs').readFileSync('$R/pub1.json','utf8');const p=JSON.parse(t.slice(0,t.lastIndexOf('\\n}')+2));
+const t=require('fs').readFileSync('$R/pub1.json','utf8');const p=JSON.parse(t);
 if(p.files.some(f=>f.startsWith('.gojo/tasks/mine/')))throw new Error('mine staged on team branch');
 " && ok 'publish never stages mine tasks on the team branch' || { cat "$R/pub1.err"; fail 'publish team branch'; }
 git -C "$W" switch -q alice/mac
@@ -258,7 +264,7 @@ git -C "$W2" init -qb team1 2>/dev/null; git -C "$W2" config user.email t@e.inva
 G publish --workspace "$W2" --json > "$R/pub2.json" 2> "$R/pub2.err"
 MAIN_TIP=$(git -C "$W2/tasks" rev-parse refs/heads/main)
 node -e "
-const t=require('fs').readFileSync('$R/pub2.json','utf8');const p=JSON.parse(t.slice(0,t.lastIndexOf('\\n}')+2));
+const t=require('fs').readFileSync('$R/pub2.json','utf8');const p=JSON.parse(t);
 const a=p.repos.find(r=>r.path==='tasks');
 if(!a||a.commit!=='$MAIN_TIP'||a.pin!=='head')throw new Error('bad tasks entry '+JSON.stringify(a));
 if(a.commit==='$(git -C "$W2/tasks" rev-parse HEAD)')throw new Error('pinned the user branch');
@@ -270,7 +276,11 @@ W3=$(ws overlap "\"tasks\":{\"path\":\"artifacts\"}")
 S "$W3" > "$R/v1.log" 2>&1 && fail 'tasks == artifacts accepted' || grep -q 'overlaps' "$R/v1.log" && ok 'tasks path overlapping artifacts is rejected'
 W4=$(ws repocmd)
 G task repo set "$TREPO" --ref main --workspace "$W4" > /dev/null 2>&1; [[ $(jget "$W4/domain.json" tasks.repo) == "$TREPO" ]] && ok 'gojo task repo set records the repository' || fail 'task repo set'
-G task repo unset --workspace "$W4" > "$R/ru.log" 2>&1; [[ -z $(jget "$W4/domain.json" tasks.repo) ]] && grep -q 'repo tasks are not tracked' "$R/ru.log" && ok 'gojo task repo unset removes it and warns' || fail 'task repo unset'
+G task repo unset --workspace "$W4" > "$R/ru.log" 2>&1; [[ -z $(jget "$W4/domain.json" tasks.repo) ]] && ! grep -q 'repo tasks are not tracked' "$R/ru.log" && ok 'gojo task repo unset removes it without warning for an empty store' || fail 'task repo unset'
+mkdir -p "$W4/tasks/grp/app"; printf 'local task\n' > "$W4/tasks/grp/app/t-local.md"
+G task repo set "$TREPO" --ref main --workspace "$W4" > /dev/null 2>&1 || fail 'second task repo set'
+G task repo unset --workspace "$W4" > "$R/ru-content.log" 2>&1
+grep -q 'repo tasks are not tracked' "$R/ru-content.log" && ok 'task repo unset still warns when local repo-task content is at risk' || fail 'task repo unset content warning'
 
 # outside any workspace only the user tier exists
 EMPTY="$R/empty"; mkdir -p "$EMPTY"

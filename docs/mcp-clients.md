@@ -25,10 +25,15 @@ applies only outside any workspace.
 
 `gojo configure` also registers clients without starting the gateway. To add
 another route and enter its credentials without starting the gateway, use
-`gojo add-mcp <name> --no-start`. Run `gojo sync --update-lock` after changing
-shared route declarations. `gojo mcp up` runs client registration even
-when the gateway was already running. Set `GOJO_MCP_SYNC_CLIENTS=0` to opt out
-of client config changes, or use `gojo configure --no-mcp` for that invocation.
+`gojo add-mcp <name> --no-start`. To do the same non-interactively, pass the
+route's required credential names in the environment
+(`CORALOGIX_QA_AUTHORIZATION=... gojo add-mcp coralogix-qa --no-start`); the
+values go straight to the mode-0600 store and are never printed. Run
+`gojo sync --update-lock` after changing shared route declarations. Some
+stdio servers need Node 20+; `gojo mcp status` names an older Node. `gojo mcp
+up` runs client registration even when the gateway was already running. Set
+`GOJO_MCP_SYNC_CLIENTS=0` to opt out of client config changes, or use
+`gojo configure --no-mcp` for that invocation.
 
 Two things to keep apart:
 
@@ -40,6 +45,11 @@ Two things to keep apart:
 - **`gojo mcp status` is the read-only check.** `gojo mcp clients` (re)writes
   the client registrations; it is not a status command and takes no arguments —
   `gojo mcp clients status` is rejected with a pointer at `gojo mcp status`.
+  Its `packages:` row appears only when a selected route needs the runtime
+  package directory: zero selected routes and HTTP-only selections print
+  `packages: not needed ...`, while a selected stdio route that runs from
+  `mcp-servers/...` keeps the target/MISSING line and remedy.
+  <!-- pending: item 12 -->
 
 ## Per-machine selection
 

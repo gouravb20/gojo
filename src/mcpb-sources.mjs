@@ -215,7 +215,7 @@ function materializeSource(source, stateDir, gitOptions = {}) {
  * Fetch declared repositories and materialize content-addressed .mcpb files.
  * inspectBundle is supplied by the CLI's existing manifest inspector.
  */
-export function syncBundleSources({ sources, stateDir, cacheRoot, inspectBundle, bundleFileName, log = () => {}, onSourceError, nonInteractive = false }) {
+export function syncBundleSources({ sources, stateDir, cacheRoot, inspectBundle, bundleFileName, log = () => {}, onWarning, onSourceError, nonInteractive = false }) {
   const gitOptions = nonInteractive ? nonInteractiveGitOptions() : {};
   const destination = path.join(cacheRoot, 'bundles');
   const markers = path.join(cacheRoot, 'sources');
@@ -227,7 +227,11 @@ export function syncBundleSources({ sources, stateDir, cacheRoot, inspectBundle,
       if (rawSource.ref) input.ref = rawSource.ref;
       if (rawSource.commit) input.commit = rawSource.commit;
       const source = { ...rawSource, ...validateBundleSource(input) };
-      if (source.warning) log(`warning: ${source.warning} (${maskRepository(source.repository)})`);
+      if (source.warning) {
+        const message = `${source.warning} (${maskRepository(source.repository)})`;
+        if (onWarning) onWarning(message, source);
+        else log(`warning: ${message}`);
+      }
       const resolved = materializeSource(source, stateDir, gitOptions);
       const bundles = [];
       for (const file of resolved.files) {

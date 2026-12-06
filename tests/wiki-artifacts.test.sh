@@ -44,10 +44,19 @@ S() { local d="$1"; shift; G sync --workspace "$d" --no-plugins --no-mcp "$@"; }
 W=$(ws default)
 S "$W" --update-lock > "$R/s1.log" 2>&1 || { cat "$R/s1.log"; fail 'default sync failed'; }
 [[ -d $W/wiki && -d $W/artifacts ]] && ok 'default wiki/ and artifacts/ folders are created' || fail 'default folders missing'
-grep -q 'artifacts are not tracked by Git: artifacts/ is local' "$R/s1.log" && ok 'unconfigured artifacts warn that they may be lost' || { cat "$R/s1.log"; fail 'no artifacts warning'; }
+! grep -q 'artifacts are not tracked by Git\|repo tasks are not tracked by Git' "$R/s1.log" && ok 'empty unconfigured artifact/task stores do not warn on sync' || { cat "$R/s1.log"; fail 'empty store warning'; }
 grep -qx '/artifacts/' "$W/.gitignore" && ok 'unconfigured artifacts are ignored locally' || { cat "$W/.gitignore"; fail 'artifacts not ignored'; }
 [[ -z $(jget "$W/domain.lock.json" repositories.wiki) && -z $(jget "$W/domain.lock.json" repositories.artifacts) ]] && ok 'folder wiki and artifacts have no lock entries' || fail 'unexpected lock entries'
-G doctor --workspace "$W" > "$R/d1.log" 2>&1; grep -q 'ok   wiki: wiki (folder in this workspace)' "$R/d1.log" && grep -q 'WARN artifacts are not tracked' "$R/d1.log" && ok 'doctor reports folder wiki and warns about untracked artifacts' || { cat "$R/d1.log"; fail 'doctor rows'; }
+G doctor --workspace "$W" > "$R/d1.log" 2>&1; grep -q 'ok   wiki: wiki (folder in this workspace)' "$R/d1.log" && grep -q 'ok   artifacts: artifacts (empty local folder)' "$R/d1.log" && ! grep -q 'WARN artifacts are not tracked\|WARN repo tasks are not tracked' "$R/d1.log" && ok 'doctor reports folder wiki and valid empty local stores' || { cat "$R/d1.log"; fail 'doctor rows'; }
+printf '<h1>at risk</h1>\n' > "$W/artifacts/index.html"
+S "$W" > "$R/s1-content.log" 2>&1
+grep -q 'artifacts are not tracked by Git: artifacts/ is local' "$R/s1-content.log" && ok 'unconfigured artifacts warn once user content exists' || { cat "$R/s1-content.log"; fail 'content-triggered sync warning'; }
+G doctor --workspace "$W" > "$R/d1-content.log" 2>&1
+grep -q 'WARN artifacts are not tracked by Git' "$R/d1-content.log" && grep -q 'gojo artifacts set' "$R/d1-content.log" && ok 'doctor warns for local artifact content and retains the remedy' || { cat "$R/d1-content.log"; fail 'content-triggered doctor warning'; }
+rm "$W/artifacts/index.html"
+S "$W" > "$R/s1-empty-again.log" 2>&1
+G doctor --workspace "$W" > "$R/d1-empty-again.log" 2>&1
+! grep -q 'artifacts are not tracked by Git' "$R/s1-empty-again.log" "$R/d1-empty-again.log" && ok 'removing the last artifact clears both local-store warnings' || fail 'empty store warning did not clear'
 
 # 2. Markdown-only
 echo '<h1>x</h1>' > "$W/wiki/page.html"; echo '# ok' > "$W/wiki/ok.md"; echo a > "$W/wiki/.order"
@@ -256,7 +265,7 @@ git -C "$W/artifacts" push -q origin trunk
 HEADC=$(git -C "$W/artifacts" rev-parse HEAD)
 G publish --workspace "$W" --json > "$R/p1.json" 2> "$R/p1.err"
 node -e "
-const t=require('fs').readFileSync('$R/p1.json','utf8');const p=JSON.parse(t.slice(0,t.lastIndexOf('\\n}')+2));
+const t=require('fs').readFileSync('$R/p1.json','utf8');const p=JSON.parse(t);
 const a=p.repos.find(r=>r.path==='artifacts');
 if(!a||a.commit!=='$HEADC'||a.ref!=='trunk'||a.pin!=='head')throw new Error('bad artifacts entry '+JSON.stringify(a));
 if(!/\[submodule \"artifacts\"\]\n\tpath = artifacts\n\turl = .*\n\tbranch = trunk\n/.test(p.gitmodules))throw new Error('gitmodules: '+p.gitmodules);
@@ -272,7 +281,11 @@ G wiki show --workspace "$W" > "$R/c0.log" 2>&1 && grep -q 'folder tracked by th
 G artifacts set "$ART" --ref trunk --workspace "$W" > "$R/c1.log" 2>&1 || { cat "$R/c1.log"; fail 'artifacts set failed'; }
 [[ $(jget "$W/domain.json" artifacts.repo) == "$ART" && $(jget "$W/domain.json" artifacts.ref) == trunk ]] && grep -q 'gojo sync --update-lock' "$R/c1.log" && ok 'gojo artifacts set records repo and ref and points at sync' || fail 'artifacts set result'
 G artifacts unset --workspace "$W" > "$R/c2.log" 2>&1 || fail 'artifacts unset failed'
-[[ -z $(jget "$W/domain.json" artifacts.repo) ]] && grep -q 'not tracked by Git' "$R/c2.log" && ok 'gojo artifacts unset removes the repo and warns' || { cat "$R/c2.log"; fail 'artifacts unset result'; }
+[[ -z $(jget "$W/domain.json" artifacts.repo) ]] && ! grep -q 'not tracked by Git' "$R/c2.log" && ok 'gojo artifacts unset removes the repo without warning for an empty store' || { cat "$R/c2.log"; fail 'artifacts unset result'; }
+mkdir -p "$W/artifacts"; printf 'local\n' > "$W/artifacts/index.html"
+G artifacts set "$ART" --ref trunk --workspace "$W" > /dev/null 2>&1 || fail 'second artifacts set failed'
+G artifacts unset --workspace "$W" > "$R/c2-content.log" 2>&1 || fail 'second artifacts unset failed'
+grep -q 'artifacts are not tracked by Git' "$R/c2-content.log" && ok 'artifacts unset still warns when local user content is at risk' || { cat "$R/c2-content.log"; fail 'artifacts unset content warning'; }
 G wiki set "$WIKI" --ref main --workspace "$W" > "$R/c3.log" 2>&1 || fail 'wiki set failed'
 [[ $(jget "$W/domain.json" wiki.repo) == "$WIKI" ]] && ok 'gojo wiki set records the repository' || fail 'wiki set result'
 G wiki unset --workspace "$W" > /dev/null 2>&1; [[ -z $(jget "$W/domain.json" wiki.repo) ]] && ok 'gojo wiki unset removes the repository' || fail 'wiki unset'
@@ -287,7 +300,7 @@ G new flagged --team t --user u --wiki "$WIKI" --artifacts "$ART" --profile base
 N=$HOME/gojo/flagged
 [[ $(jget "$N/domain.json" wiki.repo) == "$WIKI" && $(jget "$N/domain.json" artifacts.repo) == "$ART" ]] && [[ -f $N/wiki/README.md && -f $N/artifacts/README.md ]] && ok 'gojo new --wiki/--artifacts configures and clones both' || { tail -8 "$R/n1.log"; fail 'new with flags'; }
 G new plain --team t --user u --profile base --no-plugins --no-mcp --yes > "$R/n2.log" 2>&1 || fail 'gojo new plain failed'
-grep -q 'artifacts are not tracked by Git' "$R/n2.log" && [[ -d $HOME/gojo/plain/wiki && -d $HOME/gojo/plain/artifacts ]] && ok 'gojo new without URLs creates local folders and warns' || { tail -8 "$R/n2.log"; fail 'new plain'; }
+! grep -q 'artifacts are not tracked by Git\|repo tasks are not tracked by Git' "$R/n2.log" && [[ -d $HOME/gojo/plain/wiki && -d $HOME/gojo/plain/artifacts ]] && ok 'gojo new without URLs creates valid empty local folders without warnings' || { tail -8 "$R/n2.log"; fail 'new plain'; }
 G new bad --team t --user u --artifacts "ext::sh -c evil" --profile base --no-plugins --no-mcp --yes > "$R/n3.log" 2>&1 && fail 'unsafe --artifacts accepted' || ok 'gojo new rejects an unsafe --artifacts URL'
 
 # 13. a configured artifacts repository is registered as a workspace submodule during sync
@@ -311,6 +324,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 const A = await import(process.argv[2]);
+const L = await import(path.join(process.env.SOURCE, 'src', 'local-stores.mjs'));
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gojo-adopt-unit-'));
 const mk = (...p) => { const d = path.join(root, ...p); fs.mkdirSync(d, { recursive: true }); return d; };
 const write = (file, body) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, body); return file; };
@@ -339,6 +353,22 @@ assert.equal(scan.files, 2); assert.equal(scan.symlinks, 1); assert.equal(scan.d
 const blocked = mk('blocked'); mk(path.join('blocked', 'inner', '.git'));
 assert.throws(() => A.preflightLocalFolder(blocked, 'artifacts'), /cannot adopt artifacts\/: inner\/\.git is a nested Git repository/);
 assert.throws(() => A.preflightLocalFolder(blocked, 'artifacts'), /Nothing was changed/);
+
+// hasUserContent: empty trees are valid, but every user entry/blocker counts.
+assert.equal(L.hasUserContent(path.join(root, 'missing-store')), false);
+const emptyStore = mk('store-empty', 'nested');
+assert.equal(L.hasUserContent(path.join(root, 'store-empty')), false);
+write(path.join(emptyStore, '.DS_Store'), 'x');
+assert.equal(L.hasUserContent(path.join(root, 'store-empty')), false);
+write(path.join(emptyStore, '.hidden'), 'user content');
+assert.equal(L.hasUserContent(path.join(root, 'store-empty')), true);
+assert.equal(L.hasUserContent(blocked), true, 'even an empty nested .git entry is a blocker');
+const linkedEmpty = mk('linked-empty');
+fs.symlinkSync(linkedEmpty, path.join(root, 'store-link'));
+assert.equal(L.hasUserContent(path.join(root, 'store-link')), true, 'a store symlink is content and is not followed');
+const fifoStore = mk('fifo-store');
+try { execFileSync('mkfifo', [path.join(fifoStore, 'pipe')]); } catch { /* mkfifo unavailable */ }
+if (fs.existsSync(path.join(fifoStore, 'pipe'))) assert.equal(L.hasUserContent(fifoStore), true);
 try { execFileSync('mkfifo', [path.join(scanDir, 'pipe')]); } catch { /* mkfifo unavailable */ }
 if (fs.existsSync(path.join(scanDir, 'pipe'))) {
   const withPipe = A.scanLocalFolder(scanDir);

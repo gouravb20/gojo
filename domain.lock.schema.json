@@ -32,7 +32,8 @@
       "properties": {
         "version": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "description": "Version of the gojo engine that wrote this lock, read from that package's package.json."
         },
         "cliSha256": {
           "$ref": "#/$defs/sha256"

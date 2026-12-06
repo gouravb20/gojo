@@ -10,7 +10,7 @@ cp -R "$SOURCE"/{profiles,mcp,skills,src} "$B/"
 export HOME="$R/home" GOJO_WORKSPACE="$R/workspace" GOJO_STATE_DIR="$R/state" GOJO_CONFIG_HOME="$R/config" GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$R/home/.claude"
 GOJO_MCP_PORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 export GOJO_PROFILE=client-test GOJO_MCP_PORT GOJO_MCP_GATEWAY="http://127.0.0.1:$GOJO_MCP_PORT" XDG_CONFIG_HOME="$HOME/.config"
-unset GOJO_MCP_SYNC_CLIENTS
+unset GOJO_MCP_SYNC_CLIENTS GOJO_MCP_PACKAGES
 P="$GOJO_WORKSPACE/.gojo/profiles/$GOJO_PROFILE"
 mkdir -p "$P" "$HOME/.cursor"
 case $(uname -s) in
@@ -230,4 +230,27 @@ grep -Fq "unexpected argument 'status' for gojo mcp clients; use gojo mcp status
 ! grep -q '==> workspace:' "$R/clients-status.err"
 [[ $(SUM "$K") == "$K_SUM" && $(SUM "$C") == "$C_SUM" && $(SUM "$D") == "$D_SUM" ]]
 echo 'ok 21 - mcp clients status is rejected with a pointer to mcp status and leaves every client config untouched'
-printf '%s\n' 'PASS: 22 MCP client tests'
+
+# Read-only package status depends on selected routes, not the whole catalog.
+SW="$R/status-workspace"; SP="$SW/.gojo/profiles/status-test"
+mkdir -p "$SP"
+printf '%s\n' '{"schemaVersion":1,"name":"status-test","version":"1","features":{},"sync":{"plugins":false,"mcp":false}}' > "$SP/gojo.json"
+printf '%s\n' '{"servers":{"http":{"url":"http://example.invalid/mcp"},"stdio":{"command":["mcp-servers/demo/server.js"]}}}' > "$SP/mcp-catalog.json"
+printf '%s\n' '{"schemaVersion":1,"profile":"status-test","repositories":{"submodules":false},"mcp":{"enabled":false,"servers":[]}}' > "$SW/domain.json"
+K_SUM=$(SUM "$K"); C_SUM=$(SUM "$C"); D_SUM=$(SUM "$D")
+G mcp status --workspace "$SW" > "$R/status-zero.log" 2>&1 || { cat "$R/status-zero.log"; exit 1; }
+grep -Fq 'packages: not needed (0 selected routes)' "$R/status-zero.log"
+! grep -Fq 'packages: MISSING' "$R/status-zero.log"
+echo 'ok 22 - zero selected routes need no stdio package diagnostic'
+printf '%s\n' '{"schemaVersion":1,"profile":"status-test","repositories":{"submodules":false},"mcp":{"enabled":false,"servers":["http"]}}' > "$SW/domain.json"
+G mcp status --workspace "$SW" > "$R/status-http.log" 2>&1 || { cat "$R/status-http.log"; exit 1; }
+grep -Fq 'packages: not needed (no selected route uses mcp-servers)' "$R/status-http.log"
+! grep -Fq 'packages: MISSING' "$R/status-http.log"
+echo 'ok 23 - an HTTP-only selection needs no stdio package diagnostic even beside a stdio catalog route'
+printf '%s\n' '{"schemaVersion":1,"profile":"status-test","repositories":{"submodules":false},"mcp":{"enabled":false,"servers":["stdio"]}}' > "$SW/domain.json"
+G mcp status --workspace "$SW" > "$R/status-stdio.log" 2>&1 || { cat "$R/status-stdio.log"; exit 1; }
+grep -Fq 'packages: MISSING (set GOJO_MCP_PACKAGES) - stdio routes may fail' "$R/status-stdio.log"
+[[ $(SUM "$K") == "$K_SUM" && $(SUM "$C") == "$C_SUM" && $(SUM "$D") == "$D_SUM" ]]
+[[ ! -e "$R/state/mcp/logs/custom-mcps.pid" ]]
+echo 'ok 24 - selected mcp-servers stdio retains MISSING/remedy and status never writes clients or starts a gateway'
+printf '%s\n' 'PASS: 24 MCP client tests'

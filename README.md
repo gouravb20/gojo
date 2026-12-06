@@ -28,29 +28,59 @@ can copy.
 
 ## Install
 
-Homebrew (macOS or Linux):
+Homebrew is the primary install on macOS:
 
     brew install gouravb20/tap/gojo
 
-npm or pnpm (Node 18+; MCP setup and the gateway also need Python 3):
+npm or pnpm (macOS or Linux; Node 18+, and Python 3 for MCP setup and the
+gateway):
 
     npm install -g @gouravb20/gojo
     pnpm add -g @gouravb20/gojo
 
+On **Linux, npm is the recommended install**: the Homebrew tap works there but
+can lag behind the npm release, so `brew install gouravb20/tap/gojo` may give
+an older gojo. If your Node comes from the distribution package (apt), npm's
+global prefix is `/usr/local`, which your account cannot write, and
+`npm install -g` fails with `EACCES: permission denied`. Give npm a per-user
+prefix once and put it on `PATH` — never run npm or gojo with `sudo`:
+
+    npm config set prefix ~/.npm-global
+    echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.bashrc   # or ~/.zshrc
+    npm install -g @gouravb20/gojo
+
+(Installing Node with nvm or another version manager avoids the prefix change:
+npm then installs into the manager's own directory.)
+
 Install it one way only: npm's and Homebrew's global `bin/gojo` can be the
 same path, and a pnpm global bin directory usually precedes Homebrew on PATH.
+`gojo --version` prints the version of the executable that would run. That
+version comes from the `package.json` next to `gojo.mjs`, so npm, Homebrew and
+full-clone layouts all work as packaged; a hand-made copy of only `gojo.mjs`
+needs the adjacent `package.json` and `src/` directory, and otherwise reports
+`cannot read valid package.json ... reinstall gojo`.
 
-or clone the repo and run it in place (Node 18+; Python 3 for MCP setup and the gateway):
+or clone the source and run it in place (Node 18+; Python 3 for MCP setup and
+the gateway). Clone it **outside the workspace home** — `~/gojo` is where
+workspaces live, so use `~/src/gojo`:
 
-    git clone https://github.com/gouravb20/gojo
-    node gojo/gojo.mjs --help
+    git clone https://github.com/gouravb20/gojo.git ~/src/gojo
+    node ~/src/gojo/gojo.mjs --help
 
 ## Requirements and launch
 
-- Node.js 18+
+- Node.js 18+ for the CLI. **Node 20+ is recommended and is what MCP stdio
+  servers expect**; `gojo mcp status` prints
+  `node: <version> (too old for some stdio servers; install Node 20+)` on an
+  older one. Ubuntu 24.04 ships Node 18, so install Node 20 from NodeSource
+  (`curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -` then
+  `sudo apt install -y nodejs`) or with nvm.
 - Git
-- Python 3 for MCP setup and the gateway
+- Python 3 for MCP setup and the gateway (`sudo apt install python3` on
+  Debian/Ubuntu). `gojo mcp clients` does not need it.
 - APM only when profile/domain packages are enabled
+
+<!-- pending: G16 (gojo mcp clients must work without python3) -->
 
 Optional tools, by feature:
 
@@ -100,6 +130,27 @@ first one, when the recorded default's `domain.json` no longer exists, or with
 `default stays <name>; run gojo workspaces use <name> (or pass --default)`.
 Set `GOJO_WORKSPACE_HOME` to use a different parent directory.
 Existing installations whose settings still point at `~/gojo` remain valid.
+
+If a first setup fails after the directory was created (an unreachable
+repository, missing APM, no Git identity), `gojo new` records what it was
+asked to do in `<workspace>/.gojo/incomplete-setup.json` — a local, mode-0600
+file excluded through `.git/info/exclude` — and prints the exact recovery
+command:
+
+    gojo new <name> --resume --path <workspace-dir>
+
+Resume is non-interactive: every choice comes from the marker (`--team`,
+`--user`, `--profile`, `--env-from`, `--wiki`, `--artifacts`, `--default`,
+`--no-plugins`, `--no-mcp`, `--no-agents`). Supplying one of those flags is
+allowed only with the recorded value; a conflicting value fails before
+anything on disk changes. Existing files, including your edits to
+`domain.json`, are never overwritten, and nothing is deleted or rolled back.
+The marker is removed only when setup completes, so a repeated failure keeps
+it for the next attempt. A plain `gojo new` never adopts such a directory (the
+non-empty refusal stays), and `--resume` without a valid marker refuses
+without modifying anything. `--strict` is operational and may differ on the
+retry; use `--path`, not `--workspace`, to name the target.
+<!-- pending: item 2 -->
 
 Multiple workspaces coexist in the same registry. Each has a unique local name,
 an absolute path, and optional team metadata read from its `domain.json`:
@@ -272,13 +323,23 @@ only needed when the folder has its own repository.
   detached and not locked, since artifacts change often, and `gojo publish`
   records its current commit as the gitlink. Without
   `artifacts.repo` the folder is local to this machine, ignored by Git, and may
-  be lost: `gojo sync` and `gojo doctor` warn about that every time.
+  be lost: `gojo sync` and `gojo doctor` warn once it has user content, while
+  an empty folder is a valid state and stays quiet.
 
 `gojo new` asks for both repository URLs (`--wiki URL` and `--artifacts URL`
 skip the questions; a blank answer keeps the local folder). Change them later
 with `gojo wiki set <url> [--ref BRANCH]` and `gojo artifacts set <url>
 [--ref BRANCH]` (`unset` removes the repository, `show` prints the current
 setting), then run `gojo sync --update-lock`.
+
+An empty local store is valid. Without a repository, `gojo sync` still creates
+`artifacts/` or `tasks/`, but sync and doctor warn about local-only content
+only once the folder has any — a regular file (dotfiles included), symlink,
+nested repository, or other filesystem entry. `.DS_Store` alone counts as
+empty. For tasks the check covers only the tasks repository path; `user`,
+`mine` and `workspace` tasks live outside it and never trigger the repo-task
+warning.
+<!-- pending: item 6 -->
 
 **From local to shared.** A folder that already has files when it gains a
 repository is adopted, not refused. `set` probes the remote first — an
@@ -290,7 +351,12 @@ wins; the differing local copy is kept as `<name>.local`), verifies the copy
 byte for byte, and swaps the folder in atomically. Your original folder is kept
 as `.<name>.gojo-prev-*` next to the new clone — check the clone, then remove
 it; `gojo doctor` warns until you do. Adoption never deletes or overwrites
-local files. The same applies to the tasks repository (see Tasks).
+local files. The adopted clone holds your files as uncommitted changes until
+you commit and push them; that is a guided state, not a lock failure —
+`gojo doctor` WARNs that you should commit and push the adopted folder, and
+the lock check leaves that folder out until you do. The same applies to the
+tasks repository (see Tasks).
+<!-- pending: G4 -->
 
 ### Tasks
 
@@ -345,8 +411,9 @@ default branch is the team branch. `gojo task save [-m MSG]` commits your task
 changes, `gojo task land` merges your branch into the team branch locally, and
 `--push` on either command pushes (never forced). Without `tasks.repo` the
 folder is local, ignored by Git, and `gojo sync` and `gojo doctor` warn that
-repo tasks may be lost. The clone is a submodule of the workspace and
-`gojo publish` records the team branch tip. Manage it with
+repo tasks may be lost once it holds user content (an empty store is valid).
+The clone is a submodule of the workspace and `gojo publish` records the team
+branch tip. Manage it with
 `gojo task repo [show|set <url> [--ref BRANCH]|unset]`. A `tasks/` folder that
 already has local files when the repository is declared is adopted like the
 wiki and artifacts folders (see above); the adopted files land on your user
@@ -394,6 +461,59 @@ A second sync with unchanged inputs does not rewrite assets or create backups.
 `--no-plugins` skips APM and profile plugins; `--no-mcp` skips MCP work and
 Git bundle sources (no clone, fetch or SSH probe; retry with
 `gojo mcp bundle sync`).
+
+### Strict mode
+
+`--strict` (on `new`, `configure`/`setup`, `sync` and `doctor`) makes
+actionable warnings exit 1. `GOJO_STRICT=1` does the same without the flag;
+unset, exactly empty, or `0` is off, and any other value fails with
+`invalid GOJO_STRICT value ...; use 1, 0, or empty` before that command
+touches anything (the variable is ignored on unrelated commands). Explicit
+use of `--strict` on any other command is refused the same way.
+
+Strict changes only the exit status, never the work: the safe reconciliation
+still runs, a `new` still removes its marker, and a hard failure keeps its own
+nonzero exit instead of being replaced. Informational notices do not count —
+a local `file://` repository or bundle source stays quiet in strict mode.
+Actionable ones do: missing or unreachable bundle sources, drift and
+unpushed/dirty content, failed or missing environment `checks`, MCP bundle
+sync gaps, SSH problems, lock/version upgrade warnings, and every `doctor`
+WARN. The strict summary goes to **stderr**, one line per warning code and
+message (capped, with an overflow count), so stdout remains parseable. In
+`doctor --json`, `strict: {enabled, warnings}` reports the same decision and
+`ok` is false whenever strict would exit 1. A typical CI gate is
+`GOJO_STRICT=1 gojo sync --frozen && GOJO_STRICT=1 gojo doctor`. A clean
+quickstart (`gojo new demo --team acme --user alice --yes`, then
+`gojo doctor`) exits 0 under strict; a soft warning such as an unreachable
+bundle source makes it exit 1 while the workspace is still complete and usable.
+<!-- pending: item 4 -->
+
+### Doctor: offline and JSON
+
+`gojo doctor --offline` skips every network step it would otherwise take: it
+does not probe SSH hosts, clone or fetch a Git-backed profile, or perform an
+MCP handshake, start, or upstream check. Doctor has no other network Git
+access; local `git status`, submodule, ref, origin and lock checks still run.
+What remains is local: schema and domain
+checks, clone presence/origin/dirty/unpushed/gitlink state, lock and content
+hashes, local stores, generated-file tracking, profile assets, and the local
+gateway process and catalog state (engine `--status`/`--describe` are local).
+Each skipped external check prints one `SKIP ... (offline)` row on stdout;
+SKIP rows never count as failures or strict warnings. Offline success proves
+local declarative consistency only — not remote reachability, credentials,
+VPN, or upstream MCP health. Follow up online with `gojo doctor` and
+`gojo mcp check [name...]` for real initialize handshakes.
+
+One caveat: a required Git-backed profile that is not cached locally cannot be
+resolved offline. Doctor prints `SKIP Git profile <name>@<ref> (offline)` and
+then FAILs the profile check with exit 1, because the profile-dependent local
+checks cannot run without its inputs; the remaining local checks are not
+reported in that run. Run `gojo configure -y` or `gojo sync --update-lock`
+online once, then offline doctor resolves the cached lock commit without
+network. `doctor --json` adds a top-level `skipped` count and
+`strict: {enabled, warnings}`; `checks` keeps its `{level, text}` rows and
+SKIP rows use `level: "skip"`.
+<!-- pending: item 5 -->
 
 ### Ignore invariants and local overrides
 
@@ -454,7 +574,10 @@ Rules:
   `sync --frozen` remains strict on every recorded content hash.
 - APM declarations need an immutable `#version`.
 - An initial `--no-plugins` sync on an environment with mandatory Git plugins
-  may defer locking until they can be resolved. A later full sync completes it.
+  writes the lock with those plugin entries marked pending, so the workspace
+  has a usable lock; a later full sync resolves them. A lock with pending
+  plugin entries is accepted by `doctor` and is completed, not failed.
+  <!-- pending: G15 -->
 - Commit `domain.lock.json` and `domain.lock.schema.json` with the domain.
 
 The lock provides deterministic **source resolution** for covered inputs. It
@@ -602,8 +725,11 @@ DevOps remote such as `git@ssh.dev.azure.com:v3/<org>/<project>/<repo>` (or the
 else `master`, else `main`; only when none exists does it ask (or fail without
 a terminal and ask for `--ref`). `--ref` skips the remote check entirely. It
 validates the URL, path and ref with the same rules sync applies and refuses
-paths that overlap existing repositories or gojo's reserved folders.
+paths that overlap existing repositories or gojo's reserved folders; declaring
+the identical repository again is a no-op that reports `already declared` and
+exits 0.
 `gojo wiki set <url>` looks for a `wiki` branch the same way.
+<!-- pending: G26 -->
 
 `repo add` only **declares** the repository in `domain.json`: it never clones
 and never registers a submodule; the printed `gojo sync --update-lock` line
@@ -752,6 +878,26 @@ gojo run <command>             # inject stored credentials into a child
 See the [MCP client setup guide](docs/mcp-clients.md) for config paths,
 existing entry handling, and managed Desktop restrictions.
 
+`gojo mcp status` reports the MCP runtime package directory only when the
+selected routes need it: with zero selected routes or an HTTP-only selection it
+prints `packages: not needed (0 selected routes)` or
+`packages: not needed (no selected route uses mcp-servers)`, while the
+MISSING/target line and its remedy appear only for a selected stdio route that
+runs from an `mcp-servers/...` directory.
+<!-- pending: item 12 -->
+
+To register a route without any prompt, put its credentials in the environment
+and add `--no-start`:
+
+    CORALOGIX_QA_AUTHORIZATION=... gojo add-mcp coralogix-qa --no-start
+
+The variable name is exactly the route's required credential name — the names
+`gojo env` lists. A missing value still fails with `<NAME> is required; set it
+in the environment or run interactively`. Supplied values go directly into the
+mode-0600 credential store (`~/.gojo.json` by default) and are never echoed,
+logged, or written to `domain.json` or a client config; do not paste real
+tokens into scripts, shell history or documentation.
+
 `gojo mcp up` restarts the gateway when the catalog, hooks, pinned bundles or
 the engine build differ from what is running. `mcp down` only stops a process
 that identifies as the gojo engine; it refuses any other listener on the port.
@@ -899,7 +1045,8 @@ Run `gojo mcp bundle sync`; `gojo new` and `gojo configure` also synchronize
  prompts; each Git call is bounded to two minutes), and a source that cannot
  be reached only prints a `warning:` naming it — the command still finishes,
  the workspace stays usable, and `gojo mcp bundle sync` is the retry (that
- command stays loud and exits 1 on failure). `gojo doctor` warns once about
+ command tries every source, keeps one `fatal:` line per failed source, and
+ exits 1 at the end when any failed). `gojo doctor` warns once about
  declared sources that have never synced, also when `--no-mcp` was used
  deliberately. The repository is cloned/fetched in gojo's state dir, its
 `path` is searched recursively for `.mcpb` files, and each file is materialized
@@ -1093,8 +1240,9 @@ workspace.
 ### Commands for agents
 
 ```bash
-gojo status [--json]            # workspace, here (workspace|main|worktree), lock/repo drift, worktrees, tasks, MCP, agent setup
-gojo doctor --json              # {ok, failures, warnings, checks[{level, text}]}
+gojo status [--json]            # workspace, here (workspace|main|worktree), lock/repo drift, worktrees, tasks, MCP, agent setup;
+                                # JSON adds setup:{complete, resume} — resume is the command for an incomplete workspace
+gojo doctor --json              # {ok, failures, warnings, skipped, strict:{enabled, warnings}, checks[{level, text}]}
 gojo mcps --json                # also: gojo repo list --json, gojo worktree list --json
 gojo task start <id> --repo G/a --repo G/b --worktrees [--branch NAME]
                                 # one worktree per repo, one branch (default: the task id), recorded in the task notes
@@ -1106,6 +1254,7 @@ gojo worktree remove <group> <repo> <task> [--force]
 gojo worktree prune [--merged] [--apply]
 gojo repo update [group/repo] [--ff-only]
 ```
+<!-- pending: items 2, 4, 5 (status setup field; doctor skipped/strict fields) -->
 
 `worktree remove` refuses uncommitted changes, commits that are on no remote,
 worktrees gojo did not create, and being run from inside the worktree; it keeps
@@ -1121,15 +1270,19 @@ commit is detached at the new tip), skips dirty clones, and leaves re-pinning to
 Exit codes: `0` success; `1` an error or a failed check (`doctor` with a FAIL
 row, `status`/`worktree whoami` outside a workspace, `foreach` with a failing
 run, `agents-md --check` with a stale block, `repo update` with a fetch error).
-`--json` output goes to stdout; warnings and the `==> workspace:` line go to
-stderr.
+Strict mode adds exit 1 for actionable warnings on `new`, `configure`/`setup`,
+`sync` and `doctor`. `--json` output goes to stdout; warnings, the strict
+summary and the `==> workspace:` line go to stderr.
 
 ## Optional host tools
 
 `gojo configure` (also `gojo setup`) does not run a general version check or
 prompt to install Orca or herdr. Neither is required. If you want one later,
-use `gojo orca install` or `gojo herdr install`. Gojo still runs checks explicitly
-declared by the active environment, such as checking whether a VPN is connected.
+use `gojo orca install` or `gojo herdr install` on macOS; on Linux gojo prints
+the herdr.dev and Orca release links instead of those macOS-only commands.
+Gojo still runs checks explicitly declared by the active environment, such as
+checking whether a VPN is connected.
+<!-- pending: G17 -->
 
 ### herdr spaces and tabs (optional)
 
@@ -1170,7 +1323,10 @@ Rules:
 
 GitHub Actions runs the full shell suite (`tests/run.sh`) on Ubuntu and macOS
 (Node 20, Python 3.12), plus `node --check` on every module and a Python compile
-check of the gateway engine. The native Windows shim is supported but not
+check of the gateway engine. Three interactive prompt tests need `expect(1)`
+and skip without it; install it before running the suite locally
+(`sudo apt install expect` or `brew install expect`). CI installs it on both
+runners. The native Windows shim is supported but not
 covered by the bash suite, which refuses Git Bash/MSYS. Suites use temporary directories,
 local bare repositories and isolated `HOME`/Git config; no test needs network
 access. [`domains/example`](domains/example) is a minimal public-repository

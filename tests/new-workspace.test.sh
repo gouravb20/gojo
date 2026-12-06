@@ -110,6 +110,7 @@ G new bund --env-from "$R/bundle-env" --no-plugins --team acme-team --user alice
 [[ $(grep -ac '; the workspace is usable, retry with gojo mcp bundle sync' $R/newb.log) == 1 ]] && ok 'P1: new warns once per failed source and points at mcp bundle sync' || { cat $R/newb.log; fail 'P1: bundle soft-failure warning'; }
 grep -aq "missing-bundles.git" $R/newb.log && ok 'P1: the warning names the failing source' || { cat $R/newb.log; fail 'P1: warning names the source'; }
 grep -aq '^==> workspace bund ready: ' $R/newb.log && ok 'P1: new still reports the workspace ready' || { cat $R/newb.log; fail 'P1: ready line'; }
+[[ ! -e $HOME/gojo/bund/.gojo/incomplete-setup.json ]] && ok 'P1: a soft bundle warning removes the incomplete marker' || fail 'P1: soft bundle warning left an incomplete marker'
 [[ -e $HOME/gojo/bund/.git ]] && ok 'P1: the workspace is a Git root despite the broken source' || fail 'P1: no .git after a bundle failure'
 [[ "$(git -C "$HOME/gojo/bund" symbolic-ref --short HEAD)" == "alice/$OS_NAME" ]] && ok 'P1: HEAD is the unborn user branch after a bundle failure' || fail 'P1: user branch after bundle failure'
 G configure -y --workspace "$HOME/gojo/bund" --no-mcp > $R/cfgb.log 2>&1 && ! grep -q 'the workspace is usable' $R/cfgb.log && [[ $(grep -ac 'bundle sources skipped (--no-mcp)' $R/cfgb.log) == 1 ]] && ok 'P1: configure --no-mcp skips bundle sources with one note' || { cat $R/cfgb.log; fail 'P1: configure --no-mcp'; }

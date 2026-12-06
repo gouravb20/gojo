@@ -1,5 +1,110 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- One runtime version: the CLI reads its version from the `package.json` it
+  ships with, and there is no separate `VERSION` constant to bump.
+  `gojo --version`, skill reporting, lock validation and a new lock's
+  `engine.version` all use that value. A hand-made copy of only `gojo.mjs` now
+  also needs the adjacent `package.json`.
+- A release gate: `tests/release-version.test.sh` compares the CLI version,
+  `package.json`, the newest CHANGELOG release heading (enforced when
+  `GOJO_RELEASE_GATE=1`) and the packed npm tree. The publish workflow runs it
+  unconditionally before the npm existence check, so a version, tag, npm or
+  release mismatch can no longer reach publish, tag, GitHub release or the
+  Homebrew tap.
+- `gojo new --resume`: an interrupted first setup leaves a mode-0600
+  `.gojo/incomplete-setup.json` marker and prints
+  `gojo new <name> --resume --path <dir>`. Resume is non-interactive, reuses
+  the recorded creation options, refuses conflicting flags before any change,
+  never overwrites existing files and never rolls back, and removes the marker
+  only on success. `status --json` gains `setup: {complete, resume}`, and
+  doctor and status name the recovery command.
+- `--strict` on `new`, `configure`/`setup`, `sync` and `doctor`, plus
+  `GOJO_STRICT=1`, exit 1 on actionable warnings after the safe work has run;
+  invalid values fail before any change, informational local `file://` notices
+  do not count, and doctor JSON reports `strict: {enabled, warnings}` with
+  `ok` following the strict decision.
+- `gojo doctor --offline` performs no SSH probe, fetch, Git-profile clone or
+  MCP handshake. Skipped external checks print `SKIP ... (offline)` and never
+  fail or count in strict mode; an uncached required Git profile is a local
+  FAIL after its SKIP. `doctor --json` adds `skipped`.
+- `gojo help` as an alias; `gojo run -h` prints help; `gojo add-mcp -h` lists
+  `--no-start`; an unknown command with `-h` exits nonzero.
+- Doctor reports Python 3 and google-adc prerequisites (`gcloud` on PATH and a
+  working ADC token), naming the Linux package route, instead of stopping
+  setup; a missing domain now also suggests `gojo new [name]`.
+
+### Changed
+- `gojo mcp status` prints its package row only when a selected route needs the
+  runtime package directory: zero selected routes and HTTP-only selections say
+  `packages: not needed`, and the MISSING/target row remains for a selected
+  stdio route that runs from `mcp-servers/...`.
+- `gojo publish --json` emits exactly one document plus newline: the dry-run
+  plan (trailer on stderr), a blocked plan with `ok: false`, the apply/push
+  report with `mode` and `ok: true`, or — for any post-plan apply/push
+  failure, including a push that fails after a local commit — one masked
+  `ok: false` result with `mode`, `error`, `pushed: false` and the real
+  `committed`/`commit` state. Only a fatal failure before the plan prints
+  nothing on stdout.
+- `gojo new` creates the Git repository and selects branches before plugin and
+  MCP work. A mandatory-plugin failure is now a soft warning naming
+  `--no-plugins` and the resume command; `sync` creates a missing workspace
+  repository instead of leaving a registered workspace without `.git`.
+- `configure` and `sync` never move an existing clone: only missing submodules
+  are initialized, so the wiki/artifacts checkout keeps its branch and the lock
+  check no longer fails because gojo moved it.
+- An adopted wiki/artifacts/tasks folder whose local content is not yet pushed
+  is a guided state: doctor WARNs to commit and push it, the lock check skips
+  that folder, and adopting another folder is not aborted.
+- Git identity is preflighted before submodule registration, git's own stderr
+  is surfaced, pending registrations retry on the next sync, and doctor flags
+  staged-but-uncommitted gitlinks.
+- Hooks are written as an absolute `<node> <path>/gojo.mjs hook ...` invocation
+  (or `gojo` only when it resolves to the same file), so main-clone and
+  credential protections do not silently fail open when gojo is not on PATH.
+- `mcp bundle sync` tries every declared source and exits 1 with per-source
+  errors at the end; `mcp bundle list` separates "not synced yet" from an
+  integrity failure and prints no `undefined` fields; soft bundle warnings keep
+  one `fatal:` line per source.
+- The ADO host-key check is a WARN unless a needed route depends on it, and the
+  lock is written with plugin entries pending when APM is missing, linking the
+  APM install.
+- Empty local artifacts and tasks stores are valid: sync and doctor warn only
+  once the folder contains user content, and tasks outside the repository store
+  never trigger the repo-task warning.
+- `configure` prints one workspace line; declaring an identical repository
+  again is a no-op (`already declared`); `workspaces add` on a registered path
+  refuses or says it renamed; the `file://` warning prints only on `repo add`
+  and doctor, and `created wiki` only on a real creation.
+- Missing option values (`--team`, `--user`, `--env-from`) are usage errors,
+  `--env-from` is validated before the target directory is created, and
+  `gojo init` with no URL and no `--scaffold` is a usage error.
+- Worktree/agent identity uses the full task name (`feat-x`, `fix-x`) instead
+  of the last path segment.
+- The no-git-identity message prints the exact
+  `git config --global user.name` and `user.email` commands.
+- Linux parity in install and optional-tool guidance: npm with a per-user
+  prefix (never `sudo`), Homebrew documented as macOS-first, Node 20+ for MCP
+  stdio servers with a NodeSource/nvm route, herdr.dev and Orca release links
+  instead of macOS-only commands, and Linuxbrew `node@N` in bundle runtime
+  discovery.
+
+### Fixed
+- Linux install documentation: npm global installs on distribution Node no
+  longer need `sudo` (user prefix plus PATH), the source clone goes to
+  `~/src/gojo` instead of the workspace home `~/gojo`, and the Homebrew tap's
+  version lag on Linux is called out.
+- Docs and `.env.example` document the non-interactive
+  `VAR=... gojo add-mcp <name> --no-start` route (mode-0600 store, no secrets
+  in examples), the `GOJO_STRICT` contract, Node 20+ for MCP stdio servers, and
+  `expect(1)` as a local test dependency.
+
+<!-- pending: items 2 and 4-12, and phase-2 gaps G1-G4 and G9-G31, describe
+the intended final behavior; verify each against the merged code before
+release. -->
+
 ## [0.11.0] - 2026-12-06
 
 ### Added (agent support)

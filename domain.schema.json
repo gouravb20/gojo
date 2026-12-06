@@ -288,7 +288,7 @@
     },
     "artifacts": {
       "type": "object",
-      "description": "HTML and Markdown artifacts shared through their own repository, mounted as a Git submodule of the workspace. Without repo they stay local to the machine and are not tracked.",
+      "description": "HTML and Markdown artifacts shared through their own repository, mounted as a Git submodule of the workspace. Without repo they stay local to the machine and are not tracked; an empty local folder is valid, and sync and doctor warn only once it contains user content.",
       "properties": {
         "path": {
           "type": "string"
@@ -304,7 +304,7 @@
     },
     "tasks": {
       "type": "object",
-      "description": "One repository holding pending tasks for every repo, laid out as <path>/<group>/<repo>/<id>.md and mounted as a Git submodule of the workspace. Its working branch is the user's branch; its default branch is the team branch. Without repo it stays local to the machine and is not tracked.",
+      "description": "One repository holding pending tasks for every repo, laid out as <path>/<group>/<repo>/<id>.md and mounted as a Git submodule of the workspace. Its working branch is the user's branch; its default branch is the team branch. Without repo it stays local to the machine and is not tracked; an empty local folder is valid, and the at-risk warning covers only this repository path (user, mine and workspace tasks live outside it).",
       "properties": {
         "path": {
           "type": "string"

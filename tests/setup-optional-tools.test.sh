@@ -64,3 +64,11 @@ G configure --no-mcp > "$R/checks.log" 2>&1
 grep -Fq 'absent tool: gojo-test-no-such-binary not found - install the absent tool' "$R/checks.log"
 grep -Fq 'broken tool: run broken-tool login' "$R/checks.log"
 echo 'ok 5 - missing (ENOENT) and failing environment checks report their guidance without aborting setup'
+if G configure --no-mcp --strict > "$R/checks-strict.log" 2>&1; then
+  echo 'strict configure accepted failed environment checks' >&2; exit 1
+fi
+grep -Fq 'strict: 2 actionable warnings; exiting 1' "$R/checks-strict.log"
+if GOJO_STRICT=1 G configure --no-mcp > "$R/checks-env-strict.log" 2>&1; then
+  echo 'GOJO_STRICT=1 configure accepted failed environment checks' >&2; exit 1
+fi
+echo 'ok 6 - failed and missing environment checks fail strict configure and GOJO_STRICT=1 after reporting guidance'

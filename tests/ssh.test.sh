@@ -68,6 +68,11 @@ grep -q 'ok   SSH access to GitHub (github.com)' "$R/doctor.log" && grep -q 'ok 
   && ok '5 doctor shows a passing row per SSH host' || { cat "$R/doctor.log"; fail '5 doctor'; }
 GH=ok ADO=deny G doctor > "$R/doctor2.log" 2>&1 || true
 grep -q 'FAIL Azure DevOps (ssh.dev.azure.com)' "$R/doctor2.log" && ok '5 doctor fails the host without access' || { cat "$R/doctor2.log"; fail '5 doctor fail'; }
+: > "$CALLS"
+GH=deny ADO=deny G doctor --offline > "$R/doctor-offline.log" 2>&1 || true
+[[ ! -s $CALLS ]] && grep -q 'SKIP SSH GitHub (github.com) (offline)' "$R/doctor-offline.log" \
+  && grep -q 'SKIP SSH Azure DevOps (ssh.dev.azure.com) (offline)' "$R/doctor-offline.log" \
+  && ok '5 doctor --offline skips each declared SSH host without invoking ssh' || { cat "$CALLS" "$R/doctor-offline.log"; fail '5 doctor offline'; }
 
 GH=net ADO=net G sync --no-plugins --no-mcp > "$R/net.log" 2>&1 || true
 ! grep -q 'SSH access is not set up' "$R/net.log" && grep -q 'could not reach host to verify SSH access' "$R/net.log" \
