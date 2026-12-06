@@ -10,7 +10,7 @@ export HOME="$R/home" GOJO_WORKSPACE="$R/ws" GOJO_CONFIG_HOME="$R/cfg" GOJO_STAT
 unset GOJO_PROFILE SSH_AUTH_SOCK
 export CALLS="$R/calls" PATH="$R/bin:$PATH"
 mkdir -p "$B" "$HOME" "$R/bin" "$GOJO_WORKSPACE"
-cp "$SOURCE"/{gojo.mjs,.env.example} "$B/"
+cp "$SOURCE"/{gojo.mjs,package.json,.env.example} "$B/"
 cp -R "$SOURCE/src" "$SOURCE/profiles" "$SOURCE/mcp" "$SOURCE/skills" "$B/"
 cp "$SOURCE"/domain*.json "$B/"
 # GH / ADO: ok | deny | net - what the fake ssh answers for each host

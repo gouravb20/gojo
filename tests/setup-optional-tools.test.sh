@@ -8,7 +8,7 @@ export HOME="$R/home" GOJO_WORKSPACE="$R/workspace" GOJO_CONFIG_HOME="$R/config"
 export CALLS="$R/calls" PATH="$R/bin:$PATH"
 P="$GOJO_WORKSPACE/.gojo/profiles/test"
 mkdir -p "$B" "$HOME" "$R/bin" "$P"
-cp "$SOURCE"/{gojo.mjs,.env.example} "$B/"
+cp "$SOURCE"/{gojo.mjs,package.json,.env.example} "$B/"
 cp -R "$SOURCE/src" "$B/"
 printf '%s\n' '{}' > "$GOJO_WORKSPACE/domain.json"
 cat > "$P/gojo.json" <<'JSON'

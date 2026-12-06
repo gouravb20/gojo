@@ -5,7 +5,7 @@ started=0
 trap 'if [[ $started == 1 ]]; then G mcp down >/dev/null 2>&1; fi; rm -rf "$R"' EXIT
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 B=$R/bundle; mkdir -p "$B" "$R/home"
-cp "$SOURCE"/{gojo.mjs,domain.example.json,domain.schema.json,domain.lock.schema.json,.env.example} "$B/"
+cp "$SOURCE"/{gojo.mjs,package.json,domain.example.json,domain.schema.json,domain.lock.schema.json,.env.example} "$B/"
 cp -R "$SOURCE"/{profiles,mcp,skills,src} "$B/"
 export HOME="$R/home" GOJO_WORKSPACE="$R/workspace" GOJO_STATE_DIR="$R/state" GOJO_CONFIG_HOME="$R/config" GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$R/home/.claude"
 GOJO_MCP_PORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
