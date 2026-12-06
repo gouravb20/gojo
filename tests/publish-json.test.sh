@@ -12,7 +12,7 @@ export GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$HOME/.claude" GOJ
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_COUNT=0
 export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid
-unset GOJO_WORKSPACE GOJO_PROFILE GOJO_STRICT AGENT_WORKSPACE_GIT_SSH
+unset GOJO_WORKSPACE GOJO_PROFILE GOJO_STRICT GOJO_GIT_SSH AGENT_WORKSPACE_GIT_SSH
 cd "$R"
 G() { node "$SOURCE/gojo.mjs" "$@"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }

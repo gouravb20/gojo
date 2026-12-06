@@ -11,7 +11,7 @@ export HOME="$R/home" GOJO_STATE_DIR="$R/state" GOJO_SECRETS_FILE="$R/secrets.js
 export GOJO_CONFIG_HOME="$R/config" GOJO_WORKSPACE_HOME="$R/workspaces" CLAUDE_CONFIG_DIR="$R/home/.claude"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_COUNT=0
 export npm_config_cache="$R/npm-cache" npm_config_update_notifier=false npm_config_audit=false npm_config_fund=false
-unset GOJO_WORKSPACE GOJO_PROFILE GOJO_STRICT AGENT_WORKSPACE_GIT_SSH
+unset GOJO_WORKSPACE GOJO_PROFILE GOJO_STRICT GOJO_GIT_SSH AGENT_WORKSPACE_GIT_SSH
 cd "$R"
 
 check_version() {

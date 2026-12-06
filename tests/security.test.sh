@@ -16,7 +16,7 @@ cp gojo.mjs package.json domain.example.json domain.schema.json domain.lock.sche
 cp -R profiles mcp skills src "$B/"
 export HOME="$R/home" GOJO_STATE_DIR="$R/state" GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$R/home/.claude" GOJO_CONFIG_HOME="$R/config"
 export PATH="$R/bin:$PATH"
-unset GOJO_WORKSPACE GOJO_PROFILE GOJO_MCP_GATEWAY GOJO_MCP_PORT GOJO_MCP_SYNC_CLIENTS GOJO_TRUST_PROFILE
+unset GOJO_WORKSPACE GOJO_PROFILE GOJO_MCP_GATEWAY GOJO_MCP_PORT GOJO_MCP_SYNC_CLIENTS GOJO_TRUST_PROFILE GOJO_GIT_SSH AGENT_WORKSPACE_GIT_SSH
 
 G() { node "$B/gojo.mjs" "$@"; }
 pass=0; ok() { pass=$((pass+1)); echo "ok $pass - $1"; }; fail() { echo "not ok - $1" >&2; exit 1; }
@@ -664,7 +664,10 @@ G sync --no-plugins --no-mcp --frozen > "$R/init-frozen.log" 2>&1 && ok '24: syn
 unset GOJO_WORKSPACE
 # configure/setup clones with the same rule
 export GOJO_WORKSPACE=$R/setup-inventory
+# The legacy key name is still read; configure records the URL under GOJO_GIT_SSH.
 AGENT_WORKSPACE_GIT_SSH=$BARE G configure -y --no-mcp --no-plugins > "$R/setup-inv.log" 2>&1 || { cat "$R/setup-inv.log"; fail 'configure inventory clone'; }
+[[ -d "$R/setup-inventory/.git" ]] && grep -qx "GOJO_GIT_SSH=$BARE" "$B/.env" && ! grep -qi 'AGENT_WORKSPACE_GIT_SSH' "$R/setup-inv.log" \
+  && ok 'configure reads the legacy AGENT_WORKSPACE_GIT_SSH quietly and records GOJO_GIT_SSH' || { cat "$R/setup-inv.log"; cat "$B/.env"; fail 'git ssh key'; }
 # configure may not reconcile repositories yet; the point is that no gitlink
 # worktree was checked out by the clone itself.
 [[ ! -e "$R/setup-inventory/.git/modules/repos/child" ]] \

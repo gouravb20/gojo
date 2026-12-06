@@ -10,6 +10,13 @@
   Every hook error is appended to `hook-errors.log` in the state directory
   (event, tool and message only, last 200 lines), and `gojo doctor` warns when
   it has entries from the last 7 days.
+- **`GOJO_GIT_SSH`** is the config key for the workspace repository URL
+  `gojo configure` clones (the `--git-ssh` default). The legacy
+  `AGENT_WORKSPACE_GIT_SSH` is still read when it is unset; configure now
+  records the URL under the new name.
+
+### Removed
+- `src/index-journal.mjs`, a module nothing imported.
 
 ## [0.14.0] - 2026-12-07
 

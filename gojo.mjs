@@ -824,7 +824,8 @@ async function cmdSetup(opts) {
   if (inMsys) fail('Git Bash/MSYS is not supported; use WSL2 or PowerShell/cmd.');
   const ws = workspaceDir();
   assertNoClaudeHomeShim(ws);
-  const url = opts.gitSsh || cfg('AGENT_WORKSPACE_GIT_SSH');
+  // GOJO_GIT_SSH is the name; AGENT_WORKSPACE_GIT_SSH is the legacy one, still read.
+  const url = opts.gitSsh || cfg('GOJO_GIT_SSH') || cfg('AGENT_WORKSPACE_GIT_SSH');
   say(`workspace: ${ws}`);
   const existingDomain = rawDomain(ws);
   if (existingDomain) ensureWorkspaceGit(ws, existingDomain, { username: usernameOverride(opts) });
@@ -837,7 +838,7 @@ async function cmdSetup(opts) {
     const r = spawnSync('git', ['-C', ws, 'submodule', 'update', '--init'], { stdio: 'inherit' });
     if (r.status !== 0) warn('submodule update failed; re-run later with git submodule update --init');
   } else if (!url) {
-    warn('AGENT_WORKSPACE_GIT_SSH is not set, so no repository was cloned.');
+    warn('GOJO_GIT_SSH is not set, so no repository was cloned.');
     note('set it in .env or pass --git-ssh git@<host>:<owner>/<repo>.git');
   } else {
     if (fs.existsSync(ws) && fs.readdirSync(ws).length) {
@@ -874,7 +875,7 @@ async function cmdSetup(opts) {
 
   // The workspace is machine state (~/.gojo/settings.json registry) or a
   // per-invocation override; it is never persisted into the install .env.
-  if (url) setEnvKey('AGENT_WORKSPACE_GIT_SSH', url);
+  if (url) setEnvKey('GOJO_GIT_SSH', url);
 
   await configureProfile(ws, opts);
   const preparedPlugins = !opts.noPlugins && pluginConfig(ws).plugins?.length ? preparePlugins({ ws }) : null;
@@ -5721,7 +5722,8 @@ function removeStaleStagedDeps(stage) {
   }
 }
 
-function syncAskPayoAlias(plugin) {
+/** Deploy an APM-installed skill under another name (a profile plugin entry with `aliasOf`). */
+function syncSkillAlias(plugin) {
   const from = skillDir(plugin.aliasOf);
   if (!fs.existsSync(path.join(from, 'SKILL.md'))) {
     fail(`APM installed no '${plugin.aliasOf}' skill; cannot create ${plugin.name}`);
@@ -5809,7 +5811,7 @@ function executePreparedPlugins(prepared, opts = {}) {
     } else if (plugin.kind === 'apm') {
       const r = runApm(['install', plugin.package, '-g', '-t', 'claude'], { stdio: 'inherit' });
       if (r.status !== 0) fail(`APM install failed for ${plugin.package}`);
-      if (plugin.aliasOf) syncAskPayoAlias(plugin);
+      if (plugin.aliasOf) syncSkillAlias(plugin);
     }
   }
   return resolutions;
