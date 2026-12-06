@@ -355,7 +355,7 @@ export function collectTrustSurface(context = {}) {
     seen.add(entryKey(e));
   }
   const resolvable = reasons.length === 0;
-  const executable = entries.filter((e) => isDigestEntry(e) && e.kind !== 'profile-source');
+  const executable = entries.filter((e) => isDigestEntry(e) && e.kind !== 'profile-source' && !e.absent && !e.missing);
   return {
     workspace,
     resolvable,
@@ -440,7 +440,11 @@ function collectAssets(workspace, domain, add) {
     if (!exists) { add({ ...base, absent: true }); return; }
     const stat = fs.statSync(full);
     if (!stat.isDirectory()) throw inputError(`domain.json skills[${i}].path ${item.path} must be a directory`);
-    add({ ...base, files: treeFiles(full, { exclude: ['.DS_Store'] }), contentSha256: treeHash(full, { exclude: ['.DS_Store'] }) });
+    const files = treeFiles(full, { exclude: ['.DS_Store'] });
+    // Sync may create an empty source directory after the first gate. Absent
+    // and empty both copy no code, so they must have the same canonical entry.
+    if (!files.length) { add({ ...base, absent: true }); return; }
+    add({ ...base, files, contentSha256: treeHash(full, { exclude: ['.DS_Store'] }) });
   });
 }
 

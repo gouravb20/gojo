@@ -68,7 +68,11 @@ python3 -I - "$HOME/gojo/work/domain.json" <<'PY'
 import json,sys
 p=sys.argv[1]; d=json.load(open(p)); d['skills']=[{'source':'local','path':'.gojo/claude','target':'claude'}]; json.dump(d,open(p,'w'),indent=2)
 PY
-G sync --update-lock --no-plugins > "$R/claude-assets.log" 2>&1 || { cat "$R/claude-assets.log"; fail 'claude asset sync'; }
+# A newly added shared Claude asset changes the trust surface: a non-TTY sync
+# must fail closed until the user records trust again.
+if G sync --update-lock --no-plugins > "$R/claude-assets-untrusted.log" 2>&1; then fail 'claude asset sync without re-trust was allowed'; fi
+grep -q 'is not trusted' "$R/claude-assets-untrusted.log" && ok 'a new shared claude asset requires re-trust before sync' || { cat "$R/claude-assets-untrusted.log"; fail 'claude asset trust error'; }
+G sync --update-lock --no-plugins --trust > "$R/claude-assets.log" 2>&1 || { cat "$R/claude-assets.log"; fail 'claude asset sync'; }
 [[ -f $HOME/gojo/work/.claude/agents/test-agent.md ]] && ok 'target claude materializes shared agents and configuration' || fail 'claude target'
 # An inventory-only superproject never requires recursive submodule checkout.
 mkdir "$R/child" && git -C "$R/child" init -qb main && printf 'child\n' > "$R/child/README.md"

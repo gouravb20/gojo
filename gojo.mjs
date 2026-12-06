@@ -22,6 +22,14 @@ import { loadWorktreePolicy, resolveContextRoot, taskDirectoryName } from './src
 import * as agent from './src/agent.mjs';
 import { createLifecycleWorktree, ensureActiveContext, markerPath } from './src/worktrees/lifecycle.mjs';
 import { formatUpdateRow, needsAttention, updateMainClone } from './src/repo-update.mjs';
+import {
+  TrustError, assertTrusted, assertStillTrusted, canPrompt, collectTrustSurface,
+  compareTrust, describe, showDocument, recordDocument, revokeDocument,
+  recordedMessage, revokedMessage, notRecordedMessage, unknownMessage,
+  resumeChangedMessage, recordTrust, revokeTrust, readTrust,
+  migrationCandidates, migrateExistingWorkspaces, nextMigrationSettings,
+  migrationSettingsProblems, migrationPendingWarning,
+} from './src/trust.mjs';
 import { bundleSourceProblems, declaredBundleSources, bundleCacheRoot, bundleSourceSynced, syncBundleSources, bundleSearchPath, maskRepository } from './src/mcpb-sources.mjs';
 import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, validateWorkspaceRegistry, workspaceContaining, workspaceEntries } from './src/workspaces.mjs';
 import {
@@ -51,6 +59,8 @@ const note = (m) => process.stdout.write(`  ${m}\n`);
 let quietWarnings = false; // gojo hook: stderr stays empty so a hook never adds noise
 const warn = (m) => { if (!quietWarnings) process.stderr.write(`warning: ${m}\n`); };
 let softErrors = false;
+let invocationOptions = {};
+const preparedPluginSurfaces = new Map();
 const fail = (m, code = 1) => {
   if (softErrors) throw new UserError(m, { exitCode: code });
   process.stderr.write(`error: ${m}\n`);
@@ -182,7 +192,7 @@ function workspaceLabel(dir) {
     return findWorkspace(readGojoSettings(), dir)?.name || path.basename(path.resolve(dir));
   } catch { return path.basename(path.resolve(dir)); }
 }
-const NO_ANNOUNCE = new Set([undefined, 'new', 'init', 'workspaces', 'workspace', 'settings', 'skills', 'identity', 'env', 'run', 'orca', 'shell-init', 'hook']);
+const NO_ANNOUNCE = new Set([undefined, 'new', 'init', 'trust', 'workspaces', 'workspace', 'settings', 'skills', 'identity', 'env', 'run', 'orca', 'shell-init', 'hook']);
 const READ_ONLY_SUBCOMMANDS = {
   worktree: ['list', 'path', 'context-path', 'whoami', 'guard'],
   repo: ['list'],
@@ -199,6 +209,7 @@ const READ_ONLY_SUBCOMMANDS = {
 const ALWAYS_READ_ONLY = new Set(['doctor', 'mcps', 'status']);
 const DEFAULT_SUBCOMMAND = { worktree: 'list', repo: 'list', repos: 'list', wiki: 'show', artifacts: 'show', task: 'list', tasks: 'list', mcp: 'status', profile: 'list', plugins: 'status', hooks: 'status' };
 function isMutatingCommand(cmd, opts) {
+  if (cmd === 'trust') return !opts.show;
   if (!cmd || ALWAYS_READ_ONLY.has(cmd) || NO_ANNOUNCE.has(cmd)) return false;
   const readOnly = READ_ONLY_SUBCOMMANDS[cmd];
   if (!readOnly) return true; // sync, configure, setup, add-mcp, publish, branch, herdr, ...
@@ -649,7 +660,7 @@ async function cmdNew(opts) {
   }
   if (creation.user) rememberUsername(creation.user);
   await promptFirstMcpSelection(ws, { interactive: !resuming && !opts.yes });
-  await syncDomain({ ...opts, ...creation, workspacePath: ws, deferSubmoduleRegistration: true });
+  await syncDomain({ ...opts, ...creation, workspacePath: ws, deferSubmoduleRegistration: true, recordCreationTrust: !resuming });
   syncBundleSourcesForSetup(ws, { ...opts, ...creation });
 
   // A soft bundle/plugin warning is still a completed setup. Only a fully
@@ -699,6 +710,8 @@ const profileFeature = (ws, key) =>
  */
 function runEnvironmentChecks(ws) {
   const checks = readJson(path.join(activeProfileDir(ws), 'gojo.json'), {}).checks || [];
+  if (!checks.length) return;
+  assertWorkspaceStillTrusted(ws);
   for (const c of checks) {
     const st = spawnSync(c.command[0], c.command.slice(1), { encoding: 'utf8', timeout: 20000 });
     if (st.error?.code === 'ENOENT') {
@@ -863,7 +876,9 @@ async function cmdSetup(opts) {
   if (url) setEnvKey('AGENT_WORKSPACE_GIT_SSH', url);
 
   await configureProfile(ws, opts);
-  if (!opts.noMcp && !syncClients(ws)) process.exitCode = 1;
+  const preparedPlugins = !opts.noPlugins && pluginConfig(ws).plugins?.length ? preparePlugins({ ws }) : null;
+  await gateWorkspaceTrust(ws, opts);
+  if (!opts.noMcp && !(await syncClients(ws, { nestedTrust: true }))) process.exitCode = 1;
   syncBundleSourcesForSetup(ws, opts);
 
   runEnvironmentChecks(ws);
@@ -873,10 +888,10 @@ async function cmdSetup(opts) {
   if (opts.herdr) installHerdr();
 
   if (rawDomain(ws)) ensureDomainIgnores(ws);
-  if (!opts.noPlugins && pluginConfig().plugins?.length) {
+  if (preparedPlugins) {
     const previousSoftErrors = softErrors;
     softErrors = true;
-    try { syncPlugins(); } catch (e) { warn(`mandatory plugins not synced: ${e.message}`); } finally { softErrors = previousSoftErrors; }
+    try { syncPlugins({ ws, prepared: preparedPlugins }); } catch (e) { warn(`mandatory plugins not synced: ${e.message}`); } finally { softErrors = previousSoftErrors; }
   }
 
   await offerUserScopeHooks(ws, opts);
@@ -1110,7 +1125,8 @@ function readGojoSettings() {
   try { settings = JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (e) { fail(`${file} is invalid JSON: ${e.message}`); }
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) fail(`${file} must contain a JSON object`);
-  for (const key of Object.keys(settings)) if (!['defaultProfile', 'workspace', 'workspaces', 'username'].includes(key)) fail(`${file}: unsupported setting '${key}'`);
+  for (const key of Object.keys(settings)) if (!['defaultProfile', 'workspace', 'workspaces', 'username', 'trustMigrated', 'trustMigrationPending'].includes(key)) fail(`${file}: unsupported setting '${key}'`);
+  for (const problem of migrationSettingsProblems(settings)) fail(`${file}: ${problem}`);
   try { validateWorkspaceRegistry(settings.workspaces); }
   catch (e) { fail(`${file}: ${e.message}`); }
   if (settings.workspace !== undefined && (typeof settings.workspace !== 'string' || !path.isAbsolute(settings.workspace))) {
@@ -1309,6 +1325,122 @@ function deepMerge(base, override) {
   const out = { ...(base && typeof base === 'object' && !Array.isArray(base) ? base : {}) };
   for (const [k, v] of Object.entries(override)) out[k] = deepMerge(out[k], v);
   return out;
+}
+
+// ── shared-content trust ────────────────────────────────────────────────────
+// The context deliberately uses the same fallbacks as the real sync path. Git
+// plugin resolutions come from the prepare phase; without them collection
+// fails closed instead of trusting a mutable ref.
+function trustProfile(ws, { migration = false } = {}) {
+  const declaration = profileDeclaration(ws) || { name: activeProfileName(ws), source: 'auto' };
+  const gitBacked = !['auto', 'bundled', 'home', 'workspace'].includes(declaration.source);
+  if (migration && gitBacked) {
+    // Upgrade migration is inspection-only: use an already locked/cached Git
+    // profile, never fetch whatever the shared ref points at now.
+    const locked = readDomainLock(ws, false)?.profile;
+    const commit = locked?.name === declaration.name && locked.source === 'git' && locked.ref === (declaration.ref || 'HEAD')
+      ? locked.commit : null;
+    const dir = commit ? path.join(gojoConfigHome(), 'cache', 'profiles', commit) : '';
+    if (!dir || !fs.existsSync(path.join(dir, 'gojo.json'))) {
+      fail(`Git profile ${declaration.name} is not resolved in the local cache`);
+    }
+    return { name: declaration.name, kind: 'git', dir, ref: declaration.ref || 'HEAD', commit, url: declaration.source };
+  }
+  const resolved = resolveProfile(ws);
+  return {
+    name: declaration.name, kind: resolved.info.kind, dir: resolved.dir,
+    ref: resolved.info.ref || undefined, commit: resolved.info.commit || undefined,
+    url: gitBacked ? declaration.source : undefined,
+  };
+}
+
+function trustContext(ws, opts = invocationOptions, extras = {}) {
+  const raw = rawDomain(ws) || {};
+  return {
+    workspace: path.resolve(ws),
+    profile: trustProfile(ws, extras),
+    domain: deepMerge(raw, readDomainLocal(ws)),
+    catalog: { file: environmentCatalogFile(ws) },
+    plugins: pluginConfig(ws),
+    selectedRoutes: manifestMcps(ws),
+    secrets: Object.values(readSecrets()),
+    pluginResolutions: extras.pluginResolutions || preparedPluginSurfaces.get(path.resolve(ws)) || stagedPluginResolutions(ws),
+    options: { noPlugins: Boolean(opts.noPlugins), noMcp: Boolean(opts.noMcp) },
+  };
+}
+
+async function askTrust(lines, question) {
+  for (const line of lines) process.stderr.write(`${line}\n`);
+  const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+  try { return await rl.question(`${question} `); } finally { rl.close(); }
+}
+
+const trustGateOptions = (opts) => ({
+  stateDir: stateDir(), cliVersion: VERSION,
+  trustFlag: Boolean(opts.trust), interactive: canPrompt({ json: Boolean(opts.json) }),
+  json: Boolean(opts.json), ask: askTrust,
+  print: (line) => process.stderr.write(`${line}\n`),
+});
+
+async function gateWorkspaceTrust(ws, opts = invocationOptions, extras = {}) {
+  ensureTrustPluginPreparation(ws, opts);
+  if (opts.recordCreationTrust) {
+    const surface = collectTrustSurface(trustContext(ws, opts, extras));
+    if (!surface.resolvable) throw new TrustError(unknownMessage(surface.workspace, surface.reasons.join('; ')), 'unknown');
+    recordTrust({ stateDir: stateDir(), surface, trustedBy: opts.trust ? 'flag' : 'new', cliVersion: VERSION });
+    return assertStillTrusted(trustContext(ws, opts, extras), { stateDir: stateDir() });
+  }
+  try {
+    return await assertTrusted(trustContext(ws, opts, extras), trustGateOptions(opts));
+  } catch (e) {
+    if (opts.resume && e instanceof TrustError && e.trustCode === 'changed') {
+      throw new TrustError(resumeChangedMessage(e.comparison?.workspace || path.resolve(ws)), 'changed', { comparison: e.comparison });
+    }
+    throw e;
+  }
+}
+
+function assertWorkspaceStillTrusted(ws, opts = invocationOptions, extras = {}) {
+  return assertStillTrusted(trustContext(ws, opts, extras), { stateDir: stateDir() });
+}
+
+function runTrustMigration(cmd) {
+  if (!cmd || cmd === 'hook' || guardedInvocation) return;
+  const settings = readGojoSettings();
+  const entries = workspaceEntries(settings);
+  const candidates = migrationCandidates(settings, entries.map((entry) => entry.path));
+  if (!candidates.firstRun && !candidates.paths.length) return;
+  const byPath = new Map(entries.map((entry) => [path.resolve(entry.path), entry.name]));
+  if (!candidates.firstRun) {
+    // A pending path is not a second chance to bless whatever content appeared
+    // after upgrade. Only the initial snapshot may auto-record; later retries
+    // merely drop gone paths and keep asking for explicit review.
+    const pending = candidates.paths.filter((workspace) => {
+      try { return fs.statSync(workspace).isDirectory(); } catch { return false; }
+    });
+    for (const workspace of pending) {
+      const name = byPath.get(path.resolve(workspace)) || path.basename(workspace);
+      warn(migrationPendingWarning(name, 'explicit review is required after the initial upgrade migration'));
+    }
+    if (pending.length !== candidates.paths.length) {
+      updateGojoSettings((current) => nextMigrationSettings(current, { pending }));
+    }
+    return;
+  }
+  const migrated = migrateExistingWorkspaces({
+    stateDir: stateDir(), cliVersion: VERSION,
+    candidates: candidates.paths.map((workspace) => ({
+      workspace, name: byPath.get(path.resolve(workspace)) || path.basename(workspace),
+      // fail() must throw here: an unavailable profile makes this one
+      // workspace pending instead of aborting the whole migration.
+      context: () => softly(() => trustContext(workspace, {}, { migration: true })),
+    })),
+  });
+  for (const result of migrated.results) {
+    if (result.note) process.stderr.write(`note: ${result.note}\n`);
+    if (result.warning) warn(result.warning);
+  }
+  updateGojoSettings((current) => nextMigrationSettings(current, migrated));
 }
 
 const isWithin = (root, target) => {
@@ -2729,7 +2861,26 @@ function materializeOne(ws, source, dest, label) {
   if (replaceTree(ws, source, dest, label)) note(`materialized ${label}`);
 }
 
+/** Read-only path/symlink validation kept ahead of the trust gate. */
+function preflightDomainAssetTargets(ws, domain) {
+  for (const item of domain.skills || []) {
+    if (item.source !== 'local') continue;
+    const targetKind = item.target || 'skills';
+    if (!['skills', 'hooks', 'claude'].includes(targetKind)) fail(`unsupported local asset target '${targetKind}'`);
+    const source = safeDomainPath(ws, item.path, `skills path ${item.path}`);
+    if (!fs.existsSync(source)) continue;
+    const destRoot = targetKind === 'claude' ? path.join(ws, '.claude') : path.join(ws, '.claude', targetKind);
+    assertNoSymlinkBelow(ws, destRoot, `${targetKind} target`);
+    for (const name of fs.readdirSync(source)) {
+      if (name !== '.DS_Store') assertNoSymlinkBelow(ws, path.join(destRoot, name), `${targetKind}-${name}`);
+    }
+  }
+}
+
 function materializeDomainAssets(ws, domain) {
+  if ((domain.skills || []).some((item) => item.source === 'local' && ['hooks', 'claude'].includes(item.target))) {
+    assertWorkspaceStillTrusted(ws);
+  }
   for (const item of domain.skills || []) {
     if (item.source !== 'local') continue;
     const targetKind = item.target || 'skills';
@@ -3589,9 +3740,10 @@ async function cmdWorktree(opts) {
   return fail(`unknown worktree subcommand: ${sub} (guard|create|remove|prune|path|context-path|list|whoami)`);
 }
 
-function syncDomainApmPackages(domain) {
+function syncDomainApmPackages(domain, ws = workspaceDir()) {
   const packages = (domain.skills || []).filter((item) => item.source === 'apm');
   if (!packages.length) return;
+  assertWorkspaceStillTrusted(ws);
   if (!haveCmd('apm')) fail('apm CLI not found; install APM or rerun with --no-plugins');
   for (const item of packages) {
     say(`APM package ${item.package}`);
@@ -3622,6 +3774,13 @@ async function syncDomain(opts = {}) {
       warn(`lockfile deferred until profile Git plugins are resolved: ${unresolved.map((plugin) => plugin.name).join(', ')}`);
     }
   }
+  // Fetch/stage Git plugins first so trust covers immutable content, then gate
+  // before any repository reconciliation, asset copy, install or registration.
+  const preparedPlugins = profile.sync?.plugins && !opts.noPlugins
+    ? preparePlugins({ ws, lock: updateLock ? null : previous }) : null;
+  preflightDomainAssetTargets(ws, domain);
+  await gateWorkspaceTrust(ws, opts);
+
   if (previous && !updateLock) {
     const problems = lockIdentityProblems(ws, domain, previous);
     if (problems.length) fail(`domain lock is stale:\n  - ${problems.join('\n  - ')}`);
@@ -3664,9 +3823,9 @@ async function syncDomain(opts = {}) {
   }
   materializeDomainAssets(ws, domain);
   if (!opts.noAgents) syncAgentFiles(ws, domain);
-  if (!opts.noPlugins) syncDomainApmPackages(domain);
-  const resolutions = profile.sync?.plugins && !opts.noPlugins ? syncPlugins({ lock: updateLock ? null : previous }) : {};
-  if (domain.mcp.enabled && !opts.noMcp) await mcpUp({ ws });
+  if (!opts.noPlugins) syncDomainApmPackages(domain, ws);
+  const resolutions = preparedPlugins ? syncPlugins({ ws, prepared: preparedPlugins }) : {};
+  if (domain.mcp.enabled && !opts.noMcp) await mcpUp({ ws, nestedTrust: true });
 
   if (updateLock) {
     // The critical section re-reads both inputs and recomputes the lock under
@@ -4543,7 +4702,7 @@ function pidIsGateway(pid) {
 }
 
 // Register only routes selected by this workspace. Configuring clients never launches the gateway.
-function syncClients(ws) {
+async function syncClients(ws, { nestedTrust = false } = {}) {
   if (['0', 'false', 'no'].includes(cfg('GOJO_MCP_SYNC_CLIENTS', '1').toLowerCase())) {
     note('client configs: not synced (GOJO_MCP_SYNC_CLIENTS=0)');
     return true;
@@ -4556,6 +4715,8 @@ function syncClients(ws) {
   if (skipped.length) warn(`not configured (missing or disabled in environment): ${skipped.join(', ')}`);
   if (!names.length) return false;
 
+  if (nestedTrust) assertWorkspaceStillTrusted(ws);
+  else await gateWorkspaceTrust(ws);
   // For Git workspaces, keep new machine-local Claude Code settings out of Git.
   // A tracked .mcp.json is user-managed; still configure the two GUI clients.
   const git = (...args) => spawnSync('git', ['-C', ws, ...args], { encoding: 'utf8' });
@@ -4577,7 +4738,7 @@ function syncClients(ws) {
   return !skipCode && !skipped.length && r.status === 0;
 }
 
-async function mcpUp({ force = false, verify = false, ws = workspaceDir() } = {}) {
+async function mcpUp({ force = false, verify = false, ws = workspaceDir(), nestedTrust = false } = {}) {
   const t = mcpTarget(ws);
   const cat = catalog(ws);
   say(`MCP gateway: ${t.dir}`);
@@ -4590,6 +4751,8 @@ async function mcpUp({ force = false, verify = false, ws = workspaceDir() } = {}
     if (gwRunning(t)) await mcpDown();
     return;
   }
+  if (nestedTrust) assertWorkspaceStillTrusted(ws);
+  else await gateWorkspaceTrust(ws);
   ensureNodeRuntime();
   const sync = prepareGatewayCredentials(t);
   repairPackages(t, cat);
@@ -4622,7 +4785,7 @@ async function mcpUp({ force = false, verify = false, ws = workspaceDir() } = {}
 
   const live = await gwInfo(t);
   if (!sameGateway(live, t)) fail(`gateway is up but serves a different catalog (gateway ${String(live?.fingerprint || 'none').slice(0, 12)}, profile ${t.fingerprint.slice(0, 12)})`);
-  if (!syncClients(ws)) process.exitCode = 1;
+  if (!(await syncClients(ws, { nestedTrust: true }))) process.exitCode = 1;
   const routes = live.servers || [];
   const unavailable = live.unavailable || {};
   const missing = names.filter((n) => !routes.includes(n));
@@ -4794,7 +4957,7 @@ async function cmdMcp(opts) {
   if (sub === 'clients') {
     const ws = opts.workspacePath || workspaceDir();
     if (!rawDomain(ws)) fail(`no domain.json in ${ws}`);
-    if (!syncClients(ws)) process.exitCode = 1;
+    if (!(await syncClients(ws))) process.exitCode = 1;
     return;
   }
   if (sub === 'use') return cmdMcpUse(opts);
@@ -5155,7 +5318,7 @@ async function cmdAddMcp(opts) {
 
   // 3. Register clients even if the user does not want to start the gateway.
   if (opts.noStart) {
-    if (!syncClients(ws)) process.exitCode = 1;
+    if (!(await syncClients(ws))) process.exitCode = 1;
     note('not starting the gateway (--no-start)');
     return;
   }
@@ -5203,8 +5366,8 @@ function cmdRun(opts) {
 // ── mandatory plugins (APM) ─────────────────────────────────────────────────
 // APM deploys to the active Claude config home (CLAUDE_CONFIG_DIR, default
 // ~/.claude). gojo never uses a per-workspace .claude-home.
-const pluginConfig = () => {
-  const file = profileAsset('plugins.json');
+const pluginConfig = (ws = workspaceDir()) => {
+  const file = profileAsset('plugins.json', ws);
   const source = fs.existsSync(file) ? file : path.join(HERE, 'plugins.json');
   const doc = readJsonStrict(source, { plugins: [] });
   const problems = pluginConfigProblems(doc);
@@ -5285,8 +5448,8 @@ function runApm(args, opts = {}) {
   return r;
 }
 
-function ensureMarketplace() {
-  const mp = pluginConfig().marketplace;
+function ensureMarketplace(config = pluginConfig()) {
+  const mp = config.marketplace;
   if (!mp) return;
   const listed = runApm(['marketplace', 'list']);
   if ((listed.stdout || '').includes(mp.name)) { note(`apm marketplace: ${mp.name} (registered)`); return; }
@@ -5407,23 +5570,67 @@ function syncAskPayoAlias(plugin) {
   note(`${plugin.name}: deployed as an APM-backed alias of ${plugin.aliasOf}`);
 }
 
-function syncPlugins(opts = {}) {
-  const resolutions = {};
-  const cfgPlugins = pluginConfig().plugins || [];
-  if (!cfgPlugins.length) { note('no mandatory plugins configured'); return resolutions; }
-  if (!haveCmd('apm')) fail('apm CLI not found; install APM before syncing mandatory plugins');
-  fs.mkdirSync(claudeSkillsDir(), { recursive: true });
-  ensureMarketplace();
+/** Resolutions already staged by an earlier invocation; never fetches or writes. */
+function stagedPluginResolutions(ws) {
+  const out = {};
+  let config;
+  try { config = pluginConfig(ws); } catch { return out; }
+  for (const plugin of config.plugins || []) {
+    if (plugin.kind !== 'git-subdir') continue;
+    const source = pluginSourceDir(plugin);
+    const stage = path.join(pluginStageRoot(), plugin.name);
+    if (!fs.existsSync(path.join(source, '.git')) || !fs.existsSync(stage)) continue;
+    try { out[plugin.name] = { commit: repositoryHead(source), dir: stage }; } catch { /* collection reports it unstaged */ }
+  }
+  return out;
+}
 
-  for (const plugin of cfgPlugins) {
-    say(`plugin ${plugin.name} (mandatory)`);
+function ensureTrustPluginPreparation(ws, opts = invocationOptions) {
+  if (opts.noPlugins || preparedPluginSurfaces.has(path.resolve(ws))) return;
+  const config = pluginConfig(ws);
+  if (!(config.plugins || []).some((plugin) => plugin.kind === 'git-subdir')) return;
+  const lock = fs.existsSync(domainLockFile(ws)) ? readDomainLock(ws, false) : null;
+  preparePlugins({ ws, lock });
+}
+
+/** Fetch/stage executable plugin content, without APM or Claude writes. */
+function preparePlugins(opts = {}) {
+  const ws = opts.ws || opts.workspacePath || workspaceDir();
+  const config = pluginConfig(ws);
+  const prepared = { ws, config, resolutions: {}, trustResolutions: {}, stages: {} };
+  for (const plugin of config.plugins || []) {
     if (plugin.kind === 'git-subdir') {
       const locked = opts.lock?.packages?.find((item) => item.name === `profile:${plugin.name}` && item.source === 'git');
       if (locked && (locked.repository !== plugin.repo || locked.ref !== plugin.ref || locked.path !== (plugin.path || ''))) {
         fail(`locked source for ${plugin.name} does not match the profile declaration`);
       }
       const stage = stageGitPlugin(plugin, locked?.commit || null);
-      resolutions[`profile:${plugin.name}`] = { commit: repositoryHead(pluginSourceDir(plugin)) };
+      const commit = repositoryHead(pluginSourceDir(plugin));
+      prepared.stages[plugin.name] = stage;
+      prepared.resolutions[`profile:${plugin.name}`] = { commit };
+      prepared.trustResolutions[plugin.name] = { commit, dir: stage };
+    } else if (plugin.kind === 'apm') {
+      prepared.resolutions[`profile:${plugin.name}`] = { version: packageVersion(plugin.package) };
+    }
+  }
+  preparedPluginSurfaces.set(path.resolve(ws), prepared.trustResolutions);
+  return prepared;
+}
+
+/** Install an already prepared surface; the trust re-check precedes all APM/Claude writes. */
+function executePreparedPlugins(prepared, opts = {}) {
+  const { ws, config, resolutions, stages } = prepared;
+  const cfgPlugins = config.plugins || [];
+  if (!cfgPlugins.length) { note('no mandatory plugins configured'); return resolutions; }
+  assertWorkspaceStillTrusted(ws, opts);
+  if (!haveCmd('apm')) fail('apm CLI not found; install APM before syncing mandatory plugins');
+  fs.mkdirSync(claudeSkillsDir(), { recursive: true });
+  ensureMarketplace(config);
+
+  for (const plugin of cfgPlugins) {
+    say(`plugin ${plugin.name} (mandatory)`);
+    if (plugin.kind === 'git-subdir') {
+      const stage = stages[plugin.name];
       backupSkill(plugin.name, path.join(stage, '.apm', 'skills', plugin.name, 'SKILL.md'));
       removeStaleStagedDeps(stage);
       const r = runApm(['install', stage, '-g', '-t', 'claude', '--force'], { stdio: 'inherit' });
@@ -5434,12 +5641,14 @@ function syncPlugins(opts = {}) {
     } else if (plugin.kind === 'apm') {
       const r = runApm(['install', plugin.package, '-g', '-t', 'claude'], { stdio: 'inherit' });
       if (r.status !== 0) fail(`APM install failed for ${plugin.package}`);
-      resolutions[`profile:${plugin.name}`] = { version: packageVersion(plugin.package) };
       if (plugin.aliasOf) syncAskPayoAlias(plugin);
     }
   }
-
   return resolutions;
+}
+
+function syncPlugins(opts = {}) {
+  return executePreparedPlugins(opts.prepared || preparePlugins(opts), opts);
 }
 
 function profilePackageProblems(dir) {
@@ -5644,7 +5853,36 @@ function cmdSettings(opts) {
   return fail('usage: gojo settings [show] | gojo settings set defaultProfile <name> | gojo settings set username <name> | gojo settings set workspace <path>');
 }
 
-function cmdPlugins(opts) {
+async function cmdTrust(opts) {
+  if (opts.show && opts.revoke) fail('gojo trust --show and --revoke are mutually exclusive');
+  const ws = opts.workspacePath || workspaceDir();
+  if (opts.revoke) {
+    const result = revokeTrust({ stateDir: stateDir(), workspace: path.resolve(ws) });
+    if (opts.json) process.stdout.write(`${JSON.stringify(revokeDocument(result.workspace, result.revoked), null, 2)}\n`);
+    else process.stdout.write(`${result.revoked ? revokedMessage(result.workspace) : notRecordedMessage(result.workspace)}\n`);
+    return;
+  }
+  if (!rawDomain(ws)) fail(`no domain.json in ${ws}; select a workspace first`);
+  if (!opts.show) ensureTrustPluginPreparation(ws, opts);
+  const surface = collectTrustSurface(trustContext(ws, opts));
+  const store = readTrust({ stateDir: stateDir() });
+  const comparison = compareTrust(surface, store);
+  if (opts.show) {
+    if (opts.json) process.stdout.write(`${JSON.stringify(showDocument(surface, comparison), null, 2)}\n`);
+    else for (const line of describe(surface, comparison)) process.stdout.write(`${line}\n`);
+    return;
+  }
+  if (!surface.resolvable) throw new TrustError(unknownMessage(surface.workspace, surface.reasons.join('; ')), 'unknown');
+  // Bare `gojo trust` is the one operation allowed to replace a corrupt store.
+  // Show the problem first; recordTrust moves the old file aside, never follows it.
+  if (store.corrupt) warn(store.corrupt);
+  if (canPrompt({ json: Boolean(opts.json) })) for (const line of describe(surface, comparison)) process.stderr.write(`${line}\n`);
+  recordTrust({ stateDir: stateDir(), surface, trustedBy: 'command', cliVersion: VERSION, replaceCorrupt: true });
+  if (opts.json) process.stdout.write(`${JSON.stringify(recordDocument(surface.workspace, surface.digest), null, 2)}\n`);
+  else process.stdout.write(`${recordedMessage(surface.workspace, surface.digest)}\n`);
+}
+
+async function cmdPlugins(opts) {
   const sub = opts.positionals[0] || 'status';
   const plugins = pluginConfig().plugins || [];
   if (sub === 'status' || sub === 'list') {
@@ -5658,16 +5896,18 @@ function cmdPlugins(opts) {
   }
   if (sub === 'sync') {
     const ws = workspaceDir();
+    let lock = null;
     if (rawDomain(ws)) {
       const domain = loadDomain(ws);
-      const lock = readDomainLock(ws, false);
+      lock = readDomainLock(ws, false);
       if (lock) {
         const problems = lockIdentityProblems(ws, domain, lock);
         if (problems.length) fail(`domain lock is stale:\n  - ${problems.join('\n  - ')}`);
-        return syncPlugins({ lock });
       }
     }
-    return syncPlugins();
+    const prepared = preparePlugins({ ws, lock });
+    await gateWorkspaceTrust(ws, opts);
+    return syncPlugins({ ws, prepared });
   }
   return fail(`unknown plugins subcommand: ${sub} (status|sync)`);
 }
@@ -6561,15 +6801,18 @@ Usage: gojo <command> [options]   (gojo --version prints the version)
 Domain workspace:
   new [name] [--team NAME] [--user NAME] [--wiki URL] [--artifacts URL]
       [--env-from DIR] [--profile NAME] [--path DIR] [--default] [--no-plugins]
-      [--no-mcp] [--no-agents] [--resume] [--strict]
+      [--no-mcp] [--no-agents] [--resume] [--strict] [--trust]
                      create ~/gojo/<name> (default ~/gojo/gojo), copy an
                      environment in, install gojo's skills, record it (as the
                      default when it is the first one or --default is given)
                      and run the first sync; asks for the wiki and artifacts
                      repositories when interactive. --resume completes the
                      recorded setup in --path without prompting or overwriting
-  init <workspace-repo> [--branch NAME] [--scaffold] [--team NAME]
+  init <workspace-repo> [--branch NAME] [--scaffold] [--team NAME] [--trust]
                      clone the domain and run the first sync
+  trust [--show|--revoke] [--json] [--workspace DIR]
+                     review, explicitly record, or revoke this machine's trust
+                     in the shared commands, plugins, hooks, assets and MCPs
   workspaces [list]    list registered workspaces, teams, and the active one
   workspaces use <name|path>
                      switch the default workspace (alias: workspace use)
@@ -6583,9 +6826,9 @@ Domain workspace:
   branch [--team NAME] [--user NAME]|--common
                      create/switch to <username>/<mac|linux|windows>,
                      or back to the shared <teamName> branch; no push/commit
-  sync [--no-plugins] [--no-mcp] [--no-agents] [--update-lock|--frozen]
+  sync [--no-plugins] [--no-mcp] [--no-agents] [--update-lock|--frozen] [--trust]
                      reconcile the domain; create/update or enforce its lock
-  configure [--profile NAME] [--git-ssh URL] [-y]
+  configure [--profile NAME] [--git-ssh URL] [-y] [--trust]
                      prepare this machine/workspace: select + verify the profile,
                      run declared environment checks and sync mandatory plugins
                      (alias: setup; no optional tool prompts)
@@ -6750,6 +6993,8 @@ Flags:
                        registration, and do not fetch Git bundle sources
                        (retry later with gojo mcp bundle sync)
   --no-plugins         new/sync/configure: skip APM and profile plugins
+  --trust              new/init/sync/configure: explicitly record the reviewed
+                       shared executable surface for this invocation (-y is not trust)
 
 ${environmentHelp()}`;
 }
@@ -6786,7 +7031,7 @@ const TASK_ARITY = {
 const WORKSPACES_ARITY = { list: 0, use: 1, switch: 1, add: 2, register: 2, remove: 1, forget: 1 };
 const REPO_ARITY = { list: 0, add: 1, remove: 1, update: 1 };
 const ARITY = {
-  sync: 0, configure: 0, setup: 0, doctor: 0, publish: 0, branch: 0, identity: 0, env: 0, status: 0, 'agents-md': 0, foreach: 0, hook: 1,
+  sync: 0, configure: 0, setup: 0, trust: 0, doctor: 0, publish: 0, branch: 0, identity: 0, env: 0, status: 0, 'agents-md': 0, foreach: 0, hook: 1,
   new: 1, init: 1, 'add-mcp': 1, 'shell-init': 1, mcps: 1,
   run: Infinity,
   worktree: { list: 0, whoami: 0, path: 3, 'context-path': 3, create: 3, remove: 3, prune: 0 },
@@ -6869,6 +7114,9 @@ async function main(argv) {
     else if (a === '--no-focus') opts.focus = false;
     else if (a === '--recreate') opts.recreate = true;
     else if (a === '--json') opts.json = true;
+    else if (a === '--trust') opts.trust = true;
+    else if (a === '--show') opts.show = true;
+    else if (a === '--revoke') opts.revoke = true;
     else if (a === '--shell') opts.shell = true;
     else if (a === '--group') opts.group = rest[++i] || '';
     else if (a === '-y' || a === '--yes') opts.yes = true;
@@ -6935,14 +7183,20 @@ async function main(argv) {
     else opts.positionals.push(a); // e.g. `gojo orca start`
   }
 
+  invocationOptions = opts;
   checkArity(cmd, opts, rest);
   if (opts.resume && cmd !== 'new') fail('--resume is only valid with gojo new');
+  if (opts.trust && !['new', 'init', 'sync', 'configure', 'setup'].includes(cmd)) {
+    fail('--trust is only valid with gojo new, init, sync or configure');
+  }
+  if (cmd && Object.hasOwn(ARITY, cmd)) runTrustMigration(cmd);
   requireRegisteredWorkspace(cmd, opts);
   announceWorkspace(cmd, opts);
   switch (cmd) {
     case 'configure':
     case 'setup': return cmdSetup(opts);
     case 'sync': return syncDomain(opts);
+    case 'trust': return cmdTrust(opts);
     case 'doctor': return doctorDomain(opts);
     case 'status': return cmdStatus(opts);
     case 'agents-md': return cmdAgentsMd(opts);

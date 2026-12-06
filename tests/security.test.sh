@@ -445,6 +445,9 @@ run_gateway() { # run_gateway VARIANT: 'new' (supports --routes/--no-env-file) o
   if [[ $1 == new ]]; then cp "$FAKE_TEMPLATE" "$B/mcp/engine.py"; else grep -v 'FLAGS-LINE' "$FAKE_TEMPLATE" > "$B/mcp/engine.py"; fi
   rm -f "$GOJO_MCP_TEST_DUMP"; mkdir -p "$GOJO_STATE_DIR/mcp"; printf 'STALE_SECRET="old"\n' > "$GOJO_STATE_DIR/mcp/.env"
   started=$WS
+  # These fixtures are created by this suite, so record trust for them
+  # explicitly; the fail-closed path is covered in tests/trust-cli.test.sh.
+  G trust --workspace "$WS" > "$R/trust.log" 2>&1 || { cat "$R/trust.log"; fail "gojo trust"; }
   CALLER_SECRET=caller-marker AWS_SECRET_ACCESS_KEY=aws-marker G mcp up > "$R/up.log" 2>&1 || { cat "$R/up.log"; fail "mcp up ($1)"; }
 }
 run_gateway new
@@ -710,6 +713,8 @@ import json, sys
 json.dump({'marketplace': {'name': 'acme-market', 'repo': sys.argv[2] + '/mp.git#main', 'ref': 'main'},
            'plugins': [{'name': 'hello', 'kind': 'apm', 'package': 'hello'}]}, open(sys.argv[1], 'w'))
 PY
+# A marketplace install is gated by trust; this fixture is written by the suite.
+G trust --workspace "$WSP" > "$R/mp-trust.log" 2>&1 || { cat "$R/mp-trust.log"; fail 'trust for the marketplace fixture'; }
 PATH="$APMDIR:$PATH" G plugins sync > "$R/mp1.log" 2>&1 || { cat "$R/mp1.log"; fail 'plugins sync with a marketplace'; }
 grep -Eq '^==> registering APM marketplace acme-market at [^#]+ \(main\)$' "$R/mp1.log" && ok 'P2: the say line prints the base and the ref without #' || { cat "$R/mp1.log"; fail 'P2: marketplace say line'; }
 grep -q "^marketplace add $R/mp.git --name acme-market --ref main$" "$R/apm-argv" && ok 'P2: marketplace add passes --ref once and never a repo#ref' || { cat "$R/apm-argv"; fail 'P2: marketplace add argv'; }
@@ -720,6 +725,7 @@ import json, sys
 json.dump({'marketplace': {'name': 'acme-market', 'repo': sys.argv[2] + '/mp.git#v1', 'ref': 'v2'},
            'plugins': [{'name': 'hello', 'kind': 'apm', 'package': 'hello'}]}, open(sys.argv[1], 'w'))
 PY
+G trust --workspace "$WSP" > "$R/mp-trust-728.log" 2>&1 || { cat "$R/mp-trust-728.log"; fail 'trust for the marketplace fixture'; }
 PATH="$APMDIR:$PATH" G plugins sync > "$R/mp2.log" 2>&1 || { cat "$R/mp2.log"; fail 'plugins sync embedded ref'; }
 grep -q "^marketplace add $R/mp.git --name acme-market --ref v2$" "$R/apm-argv" && ok 'P2: an embedded #ref is split out and the declared ref wins' || { cat "$R/apm-argv"; fail 'P2: embedded ref split'; }
 : > "$R/apm-argv"
@@ -728,6 +734,7 @@ import json, sys
 json.dump({'marketplace': {'name': 'acme-market', 'repo': sys.argv[2] + '/mp.git#v1'},
            'plugins': [{'name': 'hello', 'kind': 'apm', 'package': 'hello'}]}, open(sys.argv[1], 'w'))
 PY
+G trust --workspace "$WSP" > "$R/mp-trust-736.log" 2>&1 || { cat "$R/mp-trust-736.log"; fail 'trust for the marketplace fixture'; }
 PATH="$APMDIR:$PATH" G plugins sync > "$R/mp2b.log" 2>&1 || { cat "$R/mp2b.log"; fail 'plugins sync embedded-only ref'; }
 grep -q "^marketplace add $R/mp.git --name acme-market --ref v1$" "$R/apm-argv" && ok 'P2: an embedded #ref alone is split into --ref' || { cat "$R/apm-argv"; fail 'P2: embedded-only ref split'; }
 python3 -I - "$PROFP/plugins.json" "$R" <<'PY'
@@ -735,6 +742,7 @@ import json, sys
 json.dump({'marketplace': {'name': 'acme-market', 'repo': sys.argv[2] + '/mp.git#bad..ref'},
            'plugins': [{'name': 'hello', 'kind': 'apm', 'package': 'hello'}]}, open(sys.argv[1], 'w'))
 PY
+# No trust recorded here: the invalid marketplace ref must remain the reported error.
 if PATH="$APMDIR:$PATH" G plugins sync > "$R/mp2c.log" 2>&1; then cat "$R/mp2c.log"; fail 'P2: an invalid embedded ref was accepted'; fi
 grep -q 'marketplace.repo #ref is not a valid Git ref name' "$R/mp2c.log" && ok 'P2: an invalid embedded #ref is reported' || { cat "$R/mp2c.log"; fail 'P2: invalid embedded ref'; }
 # A marketplace with neither a declared ref nor an embedded one is rejected.
@@ -743,6 +751,7 @@ import json, sys
 json.dump({'marketplace': {'name': 'acme-market', 'repo': sys.argv[2] + '/mp.git'},
            'plugins': [{'name': 'hello', 'kind': 'apm', 'package': 'hello'}]}, open(sys.argv[1], 'w'))
 PY
+# No trust recorded here: the invalid marketplace ref must remain the reported error.
 if PATH="$APMDIR:$PATH" G plugins sync > "$R/mp3.log" 2>&1; then cat "$R/mp3.log"; fail 'P2: a ref-less marketplace was accepted'; fi
 grep -q 'marketplace.ref must be a non-empty string' "$R/mp3.log" && ok 'P2: a ref-less marketplace config is rejected by validation' || { cat "$R/mp3.log"; fail 'P2: ref-less marketplace'; }
 unset GOJO_WORKSPACE
