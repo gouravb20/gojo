@@ -50,3 +50,11 @@ export function ensureDomainLayout(ws, domain) {
     path.join(ws, '.claude'),
   ]) fs.mkdirSync(dir, { recursive: true });
 }
+
+export function removeIgnoreRules(file, rules) {
+  // Exact-line removal only, and never through a symlink.
+  try { if (fs.lstatSync(file).isSymbolicLink()) return; } catch { return; }
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  const kept = lines.filter((line) => !rules.includes(line.replace(/\r$/, '')));
+  if (kept.length !== lines.length) fs.writeFileSync(file, kept.join('\n'));
+}

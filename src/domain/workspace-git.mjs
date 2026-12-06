@@ -5,9 +5,11 @@ import { fail, note, say, warn } from '../cli/output.mjs';
 import { notClonedMessage, repositoryDestinationMissing } from './repositories.mjs';
 import { normalizeRepo } from './load.mjs';
 import { realpathLoose, safeDomainPath } from '../core/paths.mjs';
-import { assertCommit, assertGitSource, gitText, maskGitUrl, maskTextUrls } from '../core/git.mjs';
+import { assertCommit, assertGitSource, gitText, maskGitUrl, maskTextUrls, repositoryDirty } from '../core/git.mjs';
 import { INCOMPLETE_SETUP_IGNORE } from '../new-setup.mjs';
 import { inspectBranches, selectWorkspaceBranch } from '../branches.mjs';
+import { workspaceIdentity } from '../identity.mjs';
+import { settingsUsername } from '../core/settings.mjs';
 /**
  * Initialise workspace submodules that are not cloned yet (a fresh `git clone`
  * of a published workspace). Submodules that already exist are left alone: gojo
@@ -133,4 +135,71 @@ export function registerWorkspaceSubmodules(ws, entries, { message }) {
   }
   for (const r of registered) note(`${r.rel}: registered as a submodule${r.branch ? ` on ${r.branch}` : ''}`);
   return rels;
+}
+
+export const sharedUntrackedText = (key, rel) => (key === 'tasks'
+  ? `repo tasks are not tracked by Git: ${rel}/ is local to this machine and may be lost; ` +
+    'declare tasks.repo in domain.json (gojo task repo set <git-url>) to share them'
+  : `artifacts are not tracked by Git: ${rel}/ is local to this machine and may be lost; ` +
+    'declare artifacts.repo in domain.json (gojo artifacts set <git-url>) to share them');
+
+export const artifactsUntrackedText = (rel) => sharedUntrackedText('artifacts', rel);
+
+export function registerSharedSubmodule(ws, domain, key) {
+  const artifacts = domain[key];
+  if (!artifacts?.repo) return;
+  const rel = artifacts.path.replace(/^\/+|\/+$/g, '');
+  if (!rel) return;
+  if (gitText(ws, ['rev-parse', '--git-dir']) === null) return; // no workspace repository yet; publish initialises it
+  if ((gitText(ws, ['ls-files', '--stage', '--', rel]) || '').startsWith('160000 ')) return;
+  if (gitText(ws, ['ls-files', '--', rel])) {
+    warn(`${rel} is tracked as normal files in the workspace repository; refusing to turn it into a submodule`);
+    return;
+  }
+  const branch = artifacts.ref || artifactsBranch(path.resolve(ws, rel), null);
+  const r = spawnSync('git', ['-C', ws, 'submodule', 'add', '--force', ...(branch ? ['--branch', branch] : []), '--', artifacts.repo, rel], { encoding: 'utf8' });
+  if (r.status !== 0) { warn(`could not register ${rel} as a submodule: ${maskTextUrls((r.stderr || '').trim().slice(-300))}`); return; }
+  if (key === 'tasks' && branch) {
+    // The clone may sit on the user branch; the recorded gitlink is the shared branch tip.
+    const tip = gitText(path.resolve(ws, rel), ['rev-parse', '--verify', `refs/heads/${branch}`]);
+    if (tip) spawnSync('git', ['-C', ws, 'update-index', '--cacheinfo', `160000,${tip},${rel}`], { encoding: 'utf8' });
+  }
+  const message = `gojo: register ${rel} as the ${key} submodule`;
+  const commit = spawnSync('git', ['-C', ws, 'commit', '--no-verify', '-q', '-m', message, '--', '.gitmodules', rel], { encoding: 'utf8' });
+  if (commit.status !== 0) {
+    warn(`${rel} submodule is staged but not committed; commit .gitmodules and ${rel} before publishing`);
+    return;
+  }
+  note(`${rel}: registered as a submodule${branch ? ` on ${branch}` : ''}`);
+}
+
+/** The branch an artifacts clone should be on: the declared ref, else origin's default. */
+export function artifactsBranch(dest, declared) {
+  if (declared) return declared;
+  const head = gitText(dest, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
+  return head ? head.replace(/^origin\//, '') : null;
+}
+
+/**
+ * The tasks clone works on the user's own branch (named after the username);
+ * the repository's default branch is the team branch that gojo task land
+ * merges into. Never switches a dirty clone.
+ */
+export function ensureTasksUserBranch(ws, domain) {
+  switchTasksUserBranch(safeDomainPath(ws, domain.tasks.path, 'tasks.path'), domain);
+}
+
+export function switchTasksUserBranch(dest, domain) {
+  if (!fs.existsSync(path.join(dest, '.git'))) return;
+  let username;
+  try { username = workspaceIdentity(domain, { username: settingsUsername() }).username; }
+  catch (e) { warn(`tasks: cannot derive the user branch (${e.message})`); return; }
+  const current = gitText(dest, ['symbolic-ref', '-q', '--short', 'HEAD']);
+  if (current === username) return;
+  if (repositoryDirty(dest)) { warn(`${domain.tasks.path} has uncommitted changes; staying on ${current || 'a detached HEAD'} instead of ${username}`); return; }
+  const base = artifactsBranch(dest, domain.tasks.ref);
+  let sw = spawnSync('git', ['-C', dest, 'switch', '-q', username], { encoding: 'utf8' });
+  if (sw.status !== 0) sw = spawnSync('git', ['-C', dest, 'switch', '-q', '-c', username, ...(base ? [base] : [])], { encoding: 'utf8' });
+  if (sw.status !== 0) { warn(`${domain.tasks.path}: could not switch to ${username}: ${(sw.stderr || '').trim().slice(-200)}`); return; }
+  note(`${domain.tasks.path}: working on branch ${username}`);
 }

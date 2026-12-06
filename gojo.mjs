@@ -40,7 +40,7 @@ import { backupDestination, heldLocks, pidAlive, readJson, readJsonStrict, setEn
 import { readSecrets, updateSecrets } from './src/core/secrets.mjs';
 import { gojoConfigHome, gojoSettingsFile, readGojoSettings, rememberUsername, settingsUsername, updateGojoSettings, usernameOverride, usernameSource } from './src/core/settings.mjs';
 import { computeWorkspace, currentDirectory, resolveWorkspace, samePlace, sourceLabel, warnWorkspaceOverride, workspaceDir, workspaceLabel } from './src/core/workspace.mjs';
-import { assertNoSymlinkBelow, containedRelative, isWithin, realpathLoose, safeDomainPath, SIMPLE_NAME_RE, simpleName } from './src/core/paths.mjs';
+import { AGENT_NAME_RE, assertNoSymlinkBelow, containedRelative, isWithin, realpathLoose, safeDomainPath, SIMPLE_NAME_RE, simpleName } from './src/core/paths.mjs';
 import { assertCommit, assertGitSource, COMMIT_RE, CREDENTIAL_QUERY_RE, gitOriginUrl, gitOutput, gitRefProblem, gitSourceProblem, gitText, maskDeepUrls, maskGitUrl, maskTextUrls, normalizeOriginUrl, repositoryDirty, repositoryHead, warnedLocalSources } from './src/core/git.mjs';
 import { canonicalValue, DOMAIN_FILE, DOMAIN_IGNORES, DOMAIN_LOCAL_FILE, DOMAIN_LOCK_FILE, DOMAIN_LOCK_SCHEMA_FILE, domainFile, domainLockFile, jsonSha256, LOCK_FORMAT, rawDomain, readDomainLocal, readDomainLock, warnedLockEngine, warnLockEngine } from './src/domain/store.mjs';
 import { activeProfileDir, activeProfileInfo, activeProfileName, bundledProfileDir, copyProfileContents, deepMerge, DEFAULT_PROFILE, gitProfile, homeProfileDir, namedProfile, profileAsset, profileDeclaration, profilePackageProblems, refreshProfilesFromSource, refreshProfileSources, resolvedProfiles, resolveProfile, workspaceProfileDir, workspaceProfilesRoot } from './src/domain/profiles.mjs';
@@ -49,14 +49,17 @@ import { declaredRepositories, loadDomain, normalizeRepo, normalizeWikiAndArtifa
 import { comparePathSegments, existingRepositoryOriginProblems, fileTreeHash, lockTreeHash, notClonedMessage, replaceTree, repositoryDestinationMissing, repositoryOriginProblem } from './src/domain/repositories.mjs';
 import { pluginConfig, pluginConfigProblems } from './src/domain/plugin-config.mjs';
 import { assertLockableRepositories, buildDomainLock, domainAssetLocks, lockedRepositoryProblems, lockIdentityProblems, packageLocks, packageVersion, repositoryLock, validatePackagePins } from './src/domain/lock.mjs';
-import { domainIgnoreRules, ensureDomainLayout, ensureIgnoreRules, localWorktreePath } from './src/domain/layout.mjs';
-import { ensureIncompleteSetupExclude, ensureWorkspaceGit, reconcileRepository, registerWorkspaceSubmodules, syncSubmodules, workspaceIsGitRoot } from './src/domain/workspace-git.mjs';
+import { domainIgnoreRules, ensureDomainLayout, ensureIgnoreRules, localWorktreePath, removeIgnoreRules } from './src/domain/layout.mjs';
+import { artifactsBranch, artifactsUntrackedText, ensureIncompleteSetupExclude, ensureTasksUserBranch, ensureWorkspaceGit, reconcileRepository, registerSharedSubmodule, registerWorkspaceSubmodules, sharedUntrackedText, switchTasksUserBranch, syncSubmodules, workspaceIsGitRoot } from './src/domain/workspace-git.mjs';
 import { rememberWorkspace, setDefaultProfile, setDefaultWorkspace } from './src/domain/workspaces.mjs';
 import { backupSkill, claudeConfigDir, claudeSkillsDir, ensureMarketplace, haveCmd, pluginSourceDir, pluginStageRoot, pluginStateRoot, preparedPluginSurfaces, preparePlugins, removeStaleStagedDeps, runApm, skillDir, stagedPluginResolutions, stageGitPlugin, syncSkillAlias } from './src/plugins/stage.mjs';
 import { engineSource, GATEWAY_SCRIPT, gatewayHome, gatewayLogDir, gatewayPidFile, gatewayRunDir, mcpMode, mcpPort } from './src/mcp/gateway.mjs';
 import { declaredMcpServers, manifestMcps, neededVars, setLocalMcpSelection, updateDomainLocal } from './src/mcp/selection.mjs';
 import { catalog, catalogFiles, catalogServers, environmentBundleDir, environmentCatalog, environmentCatalogFile, legacyWorkspaceCatalog, routeKind } from './src/mcp/catalog.mjs';
 import { askTrust, assertWorkspaceStillTrusted, ensureTrustPluginPreparation, gateWorkspaceTrust, runTrustMigration, trustContext, trustGateOptions, trustProfile } from './src/services/trust-gate.mjs';
+import { askText } from './src/cli/prompt.mjs';
+import { adoptableFolder, adoptFolder, adoptionRecovery, adoptLocalFolders, detectRemoteBranch, excludeLocally, gitFailureReason, probeAdoptionRemote, reconcileSharedFolder, reconcileSharedFolderCore, remoteLocation, resolveRemoteRef, trackedInWorkspace, wikiNonMarkdownFiles } from './src/services/adoption.mjs';
+import { materializeDomainAssets, materializeOne, preflightDomainAssetTargets } from './src/services/assets.mjs';
 import {
   INCOMPLETE_SETUP_IGNORE, INCOMPLETE_SETUP_RELATIVE, assertCopyTreeMissing,
   assertDomainMatchesIncompleteSetup, armPendingRecovery, clearPendingRecovery,
@@ -503,14 +506,6 @@ async function cmdNew(opts) {
   note('next: gojo configure, then gojo doctor');
 }
 
-async function askText(question, fallback = '') {
-  if (!process.stdin.isTTY) return fallback;
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const answer = (await rl.question(`${question}${fallback ? ` [${fallback}]` : ''} `)).trim();
-  rl.close();
-  return answer || fallback;
-}
-
 async function askYes(question, fallback = true) {
   if (!process.stdin.isTTY) return fallback;
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -841,14 +836,6 @@ function ignoredRepositorySubmodules(domain) {
   return repositoryEntries(domain).map(normalizeRepo).some((repo) => repo && typeof repo === 'object' && Object.hasOwn(repo, 'submodules'));
 }
 
-function removeIgnoreRules(file, rules) {
-  // Exact-line removal only, and never through a symlink.
-  try { if (fs.lstatSync(file).isSymbolicLink()) return; } catch { return; }
-  const lines = fs.readFileSync(file, 'utf8').split('\n');
-  const kept = lines.filter((line) => !rules.includes(line.replace(/\r$/, '')));
-  if (kept.length !== lines.length) fs.writeFileSync(file, kept.join('\n'));
-}
-
 function ensureDomainIgnores(ws, domain = null) {
   const rules = domainIgnoreRules(domain, ws);
   const stale = [
@@ -885,13 +872,6 @@ function ensureDomainSchemas(ws) {
   }
 }
 
-const sharedUntrackedText = (key, rel) => (key === 'tasks'
-  ? `repo tasks are not tracked by Git: ${rel}/ is local to this machine and may be lost; ` +
-    'declare tasks.repo in domain.json (gojo task repo set <git-url>) to share them'
-  : `artifacts are not tracked by Git: ${rel}/ is local to this machine and may be lost; ` +
-    'declare artifacts.repo in domain.json (gojo artifacts set <git-url>) to share them');
-const artifactsUntrackedText = (rel) => sharedUntrackedText('artifacts', rel);
-
 const submoduleCommitMessage = (rels) =>
   `gojo: register ${rels.length} ${rels.length === 1 ? 'repository as a submodule' : 'repositories as submodules'}`;
 
@@ -907,52 +887,6 @@ function registerDeclaredRepositories(ws, domain) {
   // Not a Git repository yet (a fresh `gojo new` workspace): nothing to register; a later sync does it.
   if (!workspaceIsGitRoot(ws)) return [];
   return registerWorkspaceSubmodules(ws, pending.map((repo) => ({ path: repo.path, repo: repo.repo, branch: repo.ref || null })), { message: submoduleCommitMessage });
-}
-
-function registerSharedSubmodule(ws, domain, key) {
-  const artifacts = domain[key];
-  if (!artifacts?.repo) return;
-  const rel = artifacts.path.replace(/^\/+|\/+$/g, '');
-  if (!rel) return;
-  if (gitText(ws, ['rev-parse', '--git-dir']) === null) return; // no workspace repository yet; publish initialises it
-  if ((gitText(ws, ['ls-files', '--stage', '--', rel]) || '').startsWith('160000 ')) return;
-  if (gitText(ws, ['ls-files', '--', rel])) {
-    warn(`${rel} is tracked as normal files in the workspace repository; refusing to turn it into a submodule`);
-    return;
-  }
-  const branch = artifacts.ref || artifactsBranch(path.resolve(ws, rel), null);
-  const r = spawnSync('git', ['-C', ws, 'submodule', 'add', '--force', ...(branch ? ['--branch', branch] : []), '--', artifacts.repo, rel], { encoding: 'utf8' });
-  if (r.status !== 0) { warn(`could not register ${rel} as a submodule: ${maskTextUrls((r.stderr || '').trim().slice(-300))}`); return; }
-  if (key === 'tasks' && branch) {
-    // The clone may sit on the user branch; the recorded gitlink is the shared branch tip.
-    const tip = gitText(path.resolve(ws, rel), ['rev-parse', '--verify', `refs/heads/${branch}`]);
-    if (tip) spawnSync('git', ['-C', ws, 'update-index', '--cacheinfo', `160000,${tip},${rel}`], { encoding: 'utf8' });
-  }
-  const message = `gojo: register ${rel} as the ${key} submodule`;
-  const commit = spawnSync('git', ['-C', ws, 'commit', '--no-verify', '-q', '-m', message, '--', '.gitmodules', rel], { encoding: 'utf8' });
-  if (commit.status !== 0) {
-    warn(`${rel} submodule is staged but not committed; commit .gitmodules and ${rel} before publishing`);
-    return;
-  }
-  note(`${rel}: registered as a submodule${branch ? ` on ${branch}` : ''}`);
-}
-
-/** The branch an artifacts clone should be on: the declared ref, else origin's default. */
-function artifactsBranch(dest, declared) {
-  if (declared) return declared;
-  const head = gitText(dest, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
-  return head ? head.replace(/^origin\//, '') : null;
-}
-
-/**
- * Artifacts are HTML and Markdown outputs shared through their own repository,
- * mounted as a submodule of the workspace. They are cloned on a branch (never
- * a detached lock commit) and stay out of domain.lock.json: they change too
- * often to pin, and gojo publish records the current commit as the gitlink.
- */
-function reconcileSharedFolder(ws, domain, key, options = {}) {
-  reconcileSharedFolderCore(ws, domain, key, options);
-  if (key === 'tasks' && domain.tasks.repo) ensureTasksUserBranch(ws, domain);
 }
 
 /** Gitlinks under repositories.root that no declaration claims any more (needs a Git workspace). */
@@ -1041,262 +975,11 @@ function unregisterUndeclaredRepositories(ws, domain, lockedPaths = new Set()) {
   return removed;
 }
 
-/**
- * The tasks clone works on the user's own branch (named after the username);
- * the repository's default branch is the team branch that gojo task land
- * merges into. Never switches a dirty clone.
- */
-function ensureTasksUserBranch(ws, domain) {
-  switchTasksUserBranch(safeDomainPath(ws, domain.tasks.path, 'tasks.path'), domain);
-}
-
-function switchTasksUserBranch(dest, domain) {
-  if (!fs.existsSync(path.join(dest, '.git'))) return;
-  let username;
-  try { username = workspaceIdentity(domain, { username: settingsUsername() }).username; }
-  catch (e) { warn(`tasks: cannot derive the user branch (${e.message})`); return; }
-  const current = gitText(dest, ['symbolic-ref', '-q', '--short', 'HEAD']);
-  if (current === username) return;
-  if (repositoryDirty(dest)) { warn(`${domain.tasks.path} has uncommitted changes; staying on ${current || 'a detached HEAD'} instead of ${username}`); return; }
-  const base = artifactsBranch(dest, domain.tasks.ref);
-  let sw = spawnSync('git', ['-C', dest, 'switch', '-q', username], { encoding: 'utf8' });
-  if (sw.status !== 0) sw = spawnSync('git', ['-C', dest, 'switch', '-q', '-c', username, ...(base ? [base] : [])], { encoding: 'utf8' });
-  if (sw.status !== 0) { warn(`${domain.tasks.path}: could not switch to ${username}: ${(sw.stderr || '').trim().slice(-200)}`); return; }
-  note(`${domain.tasks.path}: working on branch ${username}`);
-}
-
 // ── adopting local folders ──────────────────────────────────────────────────
 // artifacts/, tasks/ and the wiki start life as local folders. When a repository
 // is declared for one that already has files, sync clones the repository beside
 // it, copies the local files in as uncommitted changes and swaps the two. Files
 // already on the remote win; clashes are kept as <name>.local. See src/adopt.mjs.
-
-const adoptionRecovery = (rel, key) =>
-  `Nothing was changed. Fix access, or move ${rel}/ aside and run gojo sync, then copy the files back; ` +
-  `gojo ${key === 'tasks' ? 'task repo' : key} unset reverts the declaration`;
-
-/** The line of Git's stderr that says why it failed (the `fatal:` line, else the first). */
-function gitFailureReason(stderr, fallback = 'git failed') {
-  const lines = String(stderr || '').split('\n').map((l) => l.trim()).filter(Boolean);
-  const line = lines.find((l) => /^(fatal|error):/.test(l)) || lines[0] || fallback;
-  return maskTextUrls(line.replace(/^(fatal|error):\s*/, ''));
-}
-
-function adoptableFolder(ws, domain, key) {
-  const entry = domain[key];
-  if (!entry?.repo) return null;
-  const dest = safeDomainPath(ws, entry.path, `${key}.path`);
-  if (isSymlinkedFolder(dest)) {
-    fail(`cannot adopt ${entry.path}/: it is a symlink to a folder with files, and replacing the link would relocate your data. Point ${key}.path at the real folder, or remove the link`);
-  }
-  return isAdoptableFolder(dest) ? { entry, dest } : null;
-}
-
-/** True when the workspace repository tracks the folder's files as normal files (submodule mode only). */
-function trackedInWorkspace(ws, domain, rel) {
-  if (domain.repositories.submodules === false || !workspaceIsGitRoot(ws)) return false;
-  return Boolean(gitText(ws, ['ls-files', '--', rel.replace(/^\/+|\/+$/g, '')]));
-}
-
-/** Keep an adoption sibling out of `git status` with an exact line in the local-only .git/info/exclude. */
-function excludeLocally(ws, absolute, add = true) {
-  try {
-    const gitDir = path.join(ws, '.git');
-    if (!fs.lstatSync(gitDir).isDirectory()) return;
-    const rel = path.relative(path.resolve(ws), path.resolve(absolute)).split(path.sep).join('/');
-    if (!rel || rel.startsWith('..')) return;
-    const file = path.join(gitDir, 'info', 'exclude');
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    if (add) ensureIgnoreRules(file, [`/${rel}/`]);
-    else removeIgnoreRules(file, [`/${rel}/`]);
-  } catch { /* no workspace repository, or an unwritable exclude file */ }
-}
-
-function adoptLocalFolders(ws, domain, locks = null) {
-  const found = ['wiki', ...SHARED_FOLDERS].map((key) => ({ key, ...adoptableFolder(ws, domain, key) })).filter((item) => item.entry);
-  // Check every folder before the first write: a refusal leaves everything untouched.
-  for (const { key, entry, dest } of found) {
-    assertGitSource(entry.repo, key);
-    preflightLocalFolder(dest, entry.path);
-    if (trackedInWorkspace(ws, domain, entry.path) && gitText(ws, ['status', '--porcelain', '--', entry.path])) {
-      fail(`cannot adopt ${entry.path}/: it has uncommitted changes in the workspace repository. Commit or stash them first, then run gojo sync`);
-    }
-  }
-  for (const item of found) adoptFolder(ws, domain, item, locks);
-  return new Set(found.map((item) => item.entry.path));
-}
-
-function adoptFolder(ws, domain, { key, entry, dest }, locks) {
-  const rel = entry.path;
-  const tracked = trackedInWorkspace(ws, domain, rel);
-  const tmp = siblingPath(dest, 'adopt');
-  // The wiki is locked: when a lock entry exists the clone must be at that commit, like any locked repository.
-  const lockedCommit = key === 'wiki' ? locks?.[rel]?.commit : null;
-  if (lockedCommit) assertCommit(lockedCommit, `domain.lock.json repositories.${rel}`);
-  say(`adopting ${rel}/ into a clone of ${maskGitUrl(entry.repo)}${lockedCommit ? ` at ${lockedCommit.slice(0, 12)}` : ''}`);
-  excludeLocally(ws, tmp);
-  const args = ['clone'];
-  if (lockedCommit) args.push('--no-checkout');
-  if (entry.ref) args.push('--branch', entry.ref);
-  args.push('--', entry.repo, tmp);
-  const abandon = () => { removeQuietly(tmp); excludeLocally(ws, tmp, false); };
-  const clone = spawnSync('git', args, { encoding: 'utf8' });
-  if (clone.status !== 0) {
-    abandon();
-    fail(`could not adopt ${rel}/: cannot clone ${maskGitUrl(entry.repo)} (${gitFailureReason(clone.stderr, 'git clone failed')}). ${adoptionRecovery(rel, key)}`);
-  }
-  if (lockedCommit) {
-    const checkout = spawnSync('git', ['-C', tmp, 'checkout', '--detach', lockedCommit], { encoding: 'utf8' });
-    if (checkout.status !== 0) {
-      abandon();
-      fail(`could not adopt ${rel}/: locked commit ${lockedCommit} is unavailable (${gitFailureReason(checkout.stderr)}). ${adoptionRecovery(rel, key)}`);
-    }
-  }
-  if (gitText(tmp, ['rev-parse', '--verify', 'HEAD']) === null) {
-    abandon();
-    fail(`could not adopt ${rel}/: ${maskGitUrl(entry.repo)} has no commits; push an initial commit first. ${adoptionRecovery(rel, key)}`);
-  }
-  let copied;
-  let ignored = [];
-  let swapped;
-  try {
-    // Tasks live on the user's branch, so the adopted files land there.
-    if (key === 'tasks') switchTasksUserBranch(tmp, domain);
-    copied = copyLocalInto(dest, tmp);
-    const adoptedFiles = copied.mapping.filter((m) => m.kind === 'file' || m.kind === 'symlink')
-      .map((m) => path.relative(tmp, m.to).split(path.sep).join('/'));
-    if (adoptedFiles.length) {
-      const check = spawnSync('git', ['-C', tmp, 'check-ignore', '-z', '--stdin'], { encoding: 'utf8', input: `${adoptedFiles.join('\0')}\0` });
-      if (check.status === 0) ignored = (check.stdout || '').split('\0').filter(Boolean);
-    }
-    swapped = swapIn(dest, tmp);
-  } catch (e) {
-    abandon();
-    throw e;
-  }
-  excludeLocally(ws, tmp, false);
-  excludeLocally(ws, swapped.prev);
-  if (tracked) {
-    const rm = spawnSync('git', ['-C', ws, 'rm', '-r', '--cached', '-q', '--', rel.replace(/^\/+|\/+$/g, '')], { encoding: 'utf8' });
-    if (rm.status !== 0) warn(`${rel}: could not drop the tracked files from the workspace index: ${(rm.stderr || '').trim().slice(-200)}`);
-  }
-  say(`adopted ${rel}/: ${copied.copied - copied.kept} file(s) moved into the clone as uncommitted changes, ${copied.collisions.length} kept as .local`);
-  for (const c of copied.collisions) note(`${rel}/${c.rel} -> ${rel}/${c.to} (the remote already has a different ${c.rel})`);
-  if (ignored.length) note(`${ignored.length} adopted file(s) are ignored by the repository's .gitignore and will not be committed (e.g. ${rel}/${ignored[0]})`);
-  note(`your original folder is kept at ${swapped.prev}; once you have checked the clone, remove it with: rm -rf '${swapped.prev}'`);
-  note(key === 'tasks'
-    ? 'next: gojo task save, then gojo task land'
-    : key === 'wiki'
-      ? `next: commit and push from ${rel}/ (or a worktree), then gojo sync --update-lock`
-      : `next: commit and push from ${rel}/ (or from a worktree: gojo worktree create ${key} <task>)`);
-}
-
-function reconcileSharedFolderCore(ws, domain, key, { deferSubmoduleRegistration = false } = {}) {
-  const artifacts = domain[key];
-  const dest = safeDomainPath(ws, artifacts.path, `${key}.path`);
-  if (!artifacts.repo) {
-    fs.mkdirSync(dest, { recursive: true });
-    warn(sharedUntrackedText(key, artifacts.path));
-    return;
-  }
-  assertGitSource(artifacts.repo, key);
-  if (repositoryDestinationMissing(dest)) {
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    say(`cloning ${key} ${artifacts.path}`);
-    const args = ['clone'];
-    if (artifacts.ref) args.push('--branch', artifacts.ref);
-    args.push('--', artifacts.repo, dest);
-    const r = spawnSync('git', args, { encoding: 'utf8' });
-    if (r.status !== 0) fail(`could not clone ${key} ${maskGitUrl(artifacts.repo)}: ${maskTextUrls((r.stderr || '').trim().slice(-500))}`);
-    if (!deferSubmoduleRegistration) registerSharedSubmodule(ws, domain, key);
-    return;
-  }
-  if (!fs.existsSync(path.join(dest, '.git'))) {
-    fail(notClonedMessage(key, artifacts.path));
-  }
-  const origin = repositoryOriginProblem(ws, artifacts, dest);
-  if (origin && !origin.missing) warn(`${artifacts.path}: ${origin.text}; the remote was not changed`);
-  else if (!origin && !deferSubmoduleRegistration) registerSharedSubmodule(ws, domain, key);
-  if (gitText(dest, ['symbolic-ref', '-q', '--short', 'HEAD'])) return;
-  // A recursive submodule update leaves the checkout detached at the gitlink;
-  // commits made there would be lost, so move a clean checkout onto its branch.
-  const branch = artifactsBranch(dest, artifacts.ref);
-  if (branch && !repositoryDirty(dest)) {
-    const sw = spawnSync('git', ['-C', dest, 'switch', branch], { encoding: 'utf8' });
-    if (sw.status === 0) { note(`${artifacts.path}: switched from a detached HEAD to ${branch}`); return; }
-  }
-  warn(`${artifacts.path} is on a detached HEAD; check out a branch before committing ${key}`);
-}
-
-/** Wiki files that are not Markdown (.order and dotfiles are allowed). */
-function wikiNonMarkdownFiles(ws, domain) {
-  const dir = safeDomainPath(ws, domain.wiki.path, 'wiki.path');
-  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return [];
-  let rels = null;
-  if (gitText(dir, ['rev-parse', '--show-toplevel']) !== null) {
-    const r = spawnSync('git', ['-C', dir, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'], { encoding: 'utf8' });
-    if (r.status === 0) rels = (r.stdout || '').split('\0').filter(Boolean);
-  }
-  if (!rels) {
-    rels = [];
-    const walk = (abs, rel) => {
-      for (const name of fs.readdirSync(abs)) {
-        if (name === '.git') continue;
-        const childAbs = path.join(abs, name);
-        const childRel = rel ? `${rel}/${name}` : name;
-        if (fs.lstatSync(childAbs).isDirectory()) walk(childAbs, childRel);
-        else rels.push(childRel);
-      }
-    };
-    walk(dir, '');
-  }
-  const allowed = (rel) => {
-    const base = rel.split('/').pop();
-    return /\.md$/i.test(base) || base === '.order' || base.startsWith('.');
-  };
-  return rels.filter((rel) => !allowed(rel)).sort();
-}
-
-function materializeOne(ws, source, dest, label) {
-  if (replaceTree(ws, source, dest, label)) note(`materialized ${label}`);
-}
-
-/** Read-only path/symlink validation kept ahead of the trust gate. */
-function preflightDomainAssetTargets(ws, domain) {
-  for (const item of domain.skills || []) {
-    if (item.source !== 'local') continue;
-    const targetKind = item.target || 'skills';
-    if (!['skills', 'hooks', 'claude'].includes(targetKind)) fail(`unsupported local asset target '${targetKind}'`);
-    const source = safeDomainPath(ws, item.path, `skills path ${item.path}`);
-    if (!fs.existsSync(source)) continue;
-    const destRoot = targetKind === 'claude' ? path.join(ws, '.claude') : path.join(ws, '.claude', targetKind);
-    assertNoSymlinkBelow(ws, destRoot, `${targetKind} target`);
-    for (const name of fs.readdirSync(source)) {
-      if (name !== '.DS_Store') assertNoSymlinkBelow(ws, path.join(destRoot, name), `${targetKind}-${name}`);
-    }
-  }
-}
-
-function materializeDomainAssets(ws, domain) {
-  if ((domain.skills || []).some((item) => item.source === 'local' && ['hooks', 'claude'].includes(item.target))) {
-    assertWorkspaceStillTrusted(ws);
-  }
-  for (const item of domain.skills || []) {
-    if (item.source !== 'local') continue;
-    const targetKind = item.target || 'skills';
-    if (!['skills', 'hooks', 'claude'].includes(targetKind)) fail(`unsupported local asset target '${targetKind}'`);
-    const source = safeDomainPath(ws, item.path, `skills path ${item.path}`);
-    if (!fs.existsSync(source)) continue;
-    const destRoot = targetKind === 'claude' ? path.join(ws, '.claude') : path.join(ws, '.claude', targetKind);
-    // `.claude` (and `.claude/<kind>`) must be real directories of this workspace.
-    assertNoSymlinkBelow(ws, destRoot, `${targetKind} target`);
-    fs.mkdirSync(destRoot, { recursive: true });
-    for (const name of fs.readdirSync(source)) {
-      if (name === '.DS_Store') continue;
-      materializeOne(ws, path.join(source, name), path.join(destRoot, name), `${targetKind}-${name}`);
-    }
-  }
-}
 
 /** Where a task's local notes live (the directory exists once the worktree was created). */
 function ensureActiveContextPath(ws, policy, group, repo, taskDir) {
@@ -1634,8 +1317,6 @@ function guardDenial(gitArgs) {
   return null;
 }
 
-const AGENT_NAME_RE = /^[A-Za-z0-9._-]+$/;
-
 /**
  * Who is working here: the agent identity of a directory inside this
  * workspace. Linked worktrees of a declared repository resolve through the
@@ -1777,88 +1458,6 @@ claude() {
   command claude "$@"
 }
 `);
-}
-
-/**
- * Where a Git remote says a repository lives: { group, repo } from the URL
- * alone. Azure DevOps URLs carry organization/project/repo; the organization
- * (the "profile name" prefix) is ignored and the project becomes the group
- * directory. Other hosts use owner/repo. Local paths and unrecognized shapes
- * return null so the caller can fall back.
- */
-function remoteLocation(url) {
-  let s = String(url || '').trim().replace(/\/+$/, '').replace(/\.git$/i, '');
-  let host = '';
-  let segments = null;
-  const scp = /^[A-Za-z0-9._-]+@([A-Za-z0-9.-]+):(?!\/\/)(.+)$/.exec(s);
-  const scheme = /^(?:ssh|https?|git):\/\/(?:[^@/]*@)?([^/:]+)(?::\d+)?\/(.+)$/i.exec(s);
-  if (scp) { host = scp[1]; segments = scp[2]; }
-  else if (scheme) { host = scheme[1]; segments = scheme[2]; }
-  else return null;
-  host = host.toLowerCase();
-  let parts;
-  try { parts = segments.split('/').filter(Boolean).map((p) => decodeURIComponent(p)); } catch { return null; }
-  let group; let repo;
-  const ado = host === 'ssh.dev.azure.com' || host === 'vs-ssh.visualstudio.com' || host === 'dev.azure.com' || host.endsWith('.visualstudio.com');
-  if (host === 'ssh.dev.azure.com' || host === 'vs-ssh.visualstudio.com') {
-    // v3/<organization>/<project>/<repo>
-    if (parts[0] === 'v3' && parts.length === 4) [, , group, repo] = parts;
-  } else if (ado) {
-    // <organization>/<project>/_git/<repo>, or <project>/_git/<repo> on <org>.visualstudio.com
-    const git = parts.indexOf('_git');
-    if (git >= 1 && git === parts.length - 2) { repo = parts[git + 1]; group = parts[git - 1]; }
-  } else if (parts.length === 2) {
-    [group, repo] = parts;
-  }
-  const safe = (v) => typeof v === 'string' && AGENT_NAME_RE.test(v) && v !== '.' && v !== '..';
-  if (safe(group) && safe(repo)) return { group, repo };
-  // A recognized Azure DevOps URL that does not yield safe directory names must
-  // not silently land in the team directory.
-  return ado ? { invalid: true } : null;
-}
-
-/** First of `candidates` that exists as a branch on the remote; null when none. */
-function detectRemoteBranch(url, candidates) {
-  const refs = candidates.map((c) => `refs/heads/${c}`);
-  const r = spawnSync('git', ['ls-remote', '--heads', '--', url, ...refs], {
-    encoding: 'utf8', timeout: 60000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-  });
-  if (r.status !== 0) {
-    fail(`could not reach ${maskGitUrl(url)} to look for ${candidates.join(' or ')}: ${maskTextUrls((r.stderr || r.error?.message || '').trim().slice(-300))}\n  pass --ref BRANCH to skip the check`);
-  }
-  const found = new Set((r.stdout || '').split(/\r?\n/).map((l) => /\trefs\/heads\/(.+)$/.exec(l)?.[1]).filter(Boolean));
-  return candidates.find((c) => found.has(c)) || null;
-}
-
-/**
- * Fail before domain.json changes when the repository a local folder would be adopted into
- * is unusable. Returns the remote's branch names (so the wiki branch check needs no second call).
- */
-function probeAdoptionRemote(url, ref, rel, kind) {
-  const r = spawnSync('git', ['ls-remote', '--heads', '--', url], {
-    encoding: 'utf8', timeout: 60000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-  });
-  const refuse = (reason) => fail(`cannot set the ${kind} repository to ${maskGitUrl(url)}: ${reason}. ${rel}/ has local files that gojo would adopt into it. ${adoptionRecovery(rel, kind)}`);
-  if (r.status !== 0) refuse(`cannot reach it (${gitFailureReason(r.stderr || r.error?.message, 'ls-remote failed')})`);
-  const heads = new Set((r.stdout || '').split(/\r?\n/).map((l) => /\trefs\/heads\/(.+)$/.exec(l)?.[1]).filter(Boolean));
-  if (!heads.size) refuse('it has no commits; push an initial commit first');
-  if (ref && !heads.has(ref)) refuse(`there is no branch ${ref} on it`);
-  return heads;
-}
-
-/** --ref, else the first branch of `candidates` on the remote, else ask (interactive) or fail. */
-async function resolveRemoteRef(url, explicit, candidates, label) {
-  if (explicit) return explicit;
-  const found = detectRemoteBranch(url, candidates);
-  if (found) { note(`${label}: using branch ${found}`); return found; }
-  const wanted = candidates.join(' or ');
-  if (process.stdin.isTTY) {
-    const answer = await askText(`${label}: no ${wanted} branch on ${maskGitUrl(url)}. Branch to use`);
-    const problem = gitRefProblem(answer);
-    if (problem) fail(`branch ${problem}`);
-    return answer;
-  }
-  return fail(`${label}: ${maskGitUrl(url)} has no ${wanted} branch; pass --ref BRANCH`);
 }
 
 // Add or remove a declared repository without hand-editing domain.json. The

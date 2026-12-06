@@ -69,3 +69,5 @@ export function realpathLoose(target) {
     }
   }
 }
+
+export const AGENT_NAME_RE = /^[A-Za-z0-9._-]+$/;
