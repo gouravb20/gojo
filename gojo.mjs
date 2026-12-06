@@ -16,7 +16,7 @@ import { readPackageVersion } from './src/version.mjs';
 import { commandHelp as registryHelp, fullHelp, topLevelHelp, workspaceHelp } from './src/cli-help.mjs';
 import { gitmodulesNamesForPaths, undeclaredGitlinks } from './src/superproject.mjs';
 import { adoptionLeftovers, copyLocalInto, countLocalFiles, isAdoptableFolder, isSymlinkedFolder, preflightLocalFolder, removeQuietly, siblingPath, swapIn } from './src/adopt.mjs';
-import { sshHostsOf, probeSshHost, sshProblemText } from './src/ssh.mjs';
+import { sshHostsOf, probeSshHost, sshProblemText, hasLocalSshKey, sshKeyPolicy, generateSshKey } from './src/ssh.mjs';
 import { workspaceIdentity, currentUsername, normalizeUsername, platformName } from './src/identity.mjs';
 import { inspectBranches, selectWorkspaceBranch } from './src/branches.mjs';
 import { loadWorktreePolicy, resolveContextRoot, taskDirectoryName } from './src/worktrees/policy.mjs';
@@ -790,6 +790,31 @@ function ensureSshAccess(ws, extraUrls = [], options = {}) {
   if (bad.length) fail(`SSH access is not set up:\n  ${bad.map((r) => r.text).join('\n  ')}`);
 }
 
+/**
+ * When the profile declares an SSH key policy and this machine has no key,
+ * create one and print the public key to register. Runs before the SSH probe,
+ * which then reports the host as not accepting the (new) key until it is added.
+ * The policy comes from the profile name alone: on a fresh machine the
+ * workspace, and so the profile's gojo.json, is not cloned yet.
+ */
+function ensureProfileSshKey(ws, opts) {
+  const profile = opts.profile || activeProfileName(ws);
+  const dir = namedProfile(ws, profile)?.dir;
+  let policy;
+  try { policy = sshKeyPolicy(profile, dir ? readJson(path.join(dir, 'gojo.json'), {}).ssh : undefined); }
+  catch (e) { fail(`profile ${profile}: ${e.message}`); }
+  if (!policy || hasLocalSshKey()) return;
+  const comment = `${os.userInfo().username}@${os.hostname()} gojo:${profile}`;
+  const r = generateSshKey({ policy, comment, interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY && !opts.yes) });
+  if (r.status === 'no-keygen') fail('ssh-keygen not found. Install OpenSSH, then re-run.');
+  if (r.status === 'failed') fail(`ssh-keygen failed: ${r.detail}`);
+  if (r.status !== 'created') return;
+  say(`created ${policy.keyType}${policy.bits ? `-${policy.bits}` : ''} SSH key for profile ${profile}: ${r.file}`);
+  if (!r.passphrase) note('no passphrase was set; add one later with: ssh-keygen -p -f ' + r.file);
+  note('public key - register it with each Git host (GitHub, Azure DevOps), then re-run:');
+  process.stdout.write(`\n${r.publicKey}\n\n`);
+}
+
 /** Select (when asked) and verify the one profile this domain or machine uses. */
 async function configureProfile(ws, opts) {
   say('profile');
@@ -829,6 +854,7 @@ async function cmdSetup(opts) {
   say(`workspace: ${ws}`);
   const existingDomain = rawDomain(ws);
   if (existingDomain) ensureWorkspaceGit(ws, existingDomain, { username: usernameOverride(opts) });
+  ensureProfileSshKey(ws, opts);
   ensureSshAccess(ws, url ? [url] : [], { bundles: false });
 
   if (fs.existsSync(path.join(ws, '.git')) && rawDomain(ws)?.repositories?.submodules === false) {
@@ -7076,7 +7102,7 @@ const TASK_ARITY = {
 const WORKSPACES_ARITY = { list: 0, use: 1, switch: 1, add: 2, register: 2, remove: 1, forget: 1 };
 const REPO_ARITY = { list: 0, add: 1, remove: 1, update: 1 };
 const ARITY = {
-  sync: 0, configure: 0, setup: 0, trust: 0, doctor: 0, publish: 0, branch: 0, identity: 0, env: 0, status: 0, 'agents-md': 0, foreach: 0, hook: 1,
+  sync: 0, configure: 0, setup: 0, boot: 0, trust: 0, doctor: 0, publish: 0, branch: 0, identity: 0, env: 0, status: 0, 'agents-md': 0, foreach: 0, hook: 1,
   new: 1, init: 1, clone: 2, help: 2, 'add-mcp': 1, 'shell-init': 1, mcps: 1,
   run: Infinity,
   worktree: { list: 0, whoami: 0, path: 3, 'context-path': 3, create: 3, remove: 3, prune: 0 },
@@ -7244,6 +7270,7 @@ async function main(argv) {
   announceWorkspace(cmd, opts);
   switch (cmd) {
     case 'configure':
+    case 'boot':
     case 'setup': return cmdSetup(opts);
     case 'sync': return syncDomain(opts);
     case 'trust': return cmdTrust(opts);

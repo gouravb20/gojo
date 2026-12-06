@@ -390,7 +390,7 @@ Examples:
   gojo configure -y
   gojo configure --no-mcp
 
-Also runs as: gojo setup
+Also runs as: gojo setup, gojo boot
 ```
 
 ### gojo plugins
