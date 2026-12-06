@@ -125,7 +125,7 @@ U --json > "$R/repo.json" 2>/dev/null; rc1=$?
 G repos update --json --workspace "$W" > "$R/repos.json" 2>/dev/null; rc2=$?
 [[ $rc1 -eq $rc2 ]] && cmp -s "$R/repo.json" "$R/repos.json" && ok 'gojo repos update behaves exactly like gojo repo update' || fail 'alias update'
 [[ "$(G repos list --workspace "$W" 2>/dev/null)" == "$(G repo list --workspace "$W" 2>/dev/null)" && "$(G repos --workspace "$W" 2>/dev/null)" == "$(G repo list --workspace "$W" 2>/dev/null)" ]] && ok 'gojo repos / repos list match gojo repo list' || fail 'alias list'
-G repos --help | grep -q '^  repo update' && ok 'gojo repos --help shows the repo commands' || fail 'alias help'
+G repos --help | grep -q '^  gojo repo update' && ok 'gojo repos --help shows the repo commands' || fail 'alias help'
 G repos update a b --workspace "$W" > "$R/ar.err" 2>&1; grep -q "unexpected argument 'b' for gojo repos update" "$R/ar.err" && ok 'gojo repos update shares the repo arity rules' || { cat "$R/ar.err"; fail 'alias arity'; }
 
 # ── non-interactive fetch environment ───────────────────────────────────────

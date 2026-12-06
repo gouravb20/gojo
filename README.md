@@ -96,9 +96,14 @@ Optional tools, by feature:
 ./gojo --help                 # macOS/Linux/WSL; ./gojo links to gojo.mjs
 node gojo.mjs --help          # equivalent, portable invocation
 gojo.cmd --help               # native Windows shim
-gojo task --help              # per-command usage (task, repo, worktree, wiki,
-                              # artifacts, workspaces, sync, doctor, publish, ...)
+gojo worktree --help          # one command: usage, details and examples
+gojo repo update --help       # narrowed to one subcommand
+gojo help --all               # every command, internals and environment variables
 ```
+
+Bare `gojo` inside a workspace prints where you are and the everyday commands.
+The full reference is [docs/cli.md](docs/cli.md), generated from the same
+registry as the help (`node tools/cli-docs.mjs`).
 
 Unknown or stray positional arguments are rejected with
 `error: unexpected argument ...` before any side effect.

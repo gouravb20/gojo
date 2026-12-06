@@ -1,5 +1,29 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- **Help is rebuilt around a command registry** (`src/cli-help.mjs`). Every
+  command has one entry: group, a one-line summary, usage, details, examples,
+  aliases and whether it is experimental or internal, and every help screen is
+  rendered from it.
+  - `gojo --help` is now a 43-line overview in six groups (Get started, Daily
+    work, MCP servers, Agents, Workspace and machine, Experimental).
+  - `gojo <command> --help` prints usage, details and examples;
+    `gojo <command> <subcommand> --help` narrows them to that subcommand.
+  - New `gojo help [command]` and `gojo help --all`; the latter prints every
+    command, the internal ones and the environment variables.
+  - Bare `gojo` inside a workspace prints three lines (workspace, branch,
+    repositories) and the two everyday groups; outside one, the overview.
+  - `docs/cli.md` is generated from the registry (`node tools/cli-docs.mjs`),
+    and a test fails when it is stale.
+  - Internal commands and aliases (`hook`, `worktree guard`,
+    `worktree context-path`, `mcp import`, `orca`, `init <url>`, `repos`,
+    `workspace`, `setup`, `tasks`) keep working and show only in
+    `gojo help --all`. No command was renamed or removed.
+  - Every help screen fits in 80 columns.
+- `gojo run --help` prints help instead of trying to run `--help`.
+
 ## [0.13.1] - 2026-12-07
 
 ### Changed

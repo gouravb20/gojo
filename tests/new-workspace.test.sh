@@ -140,6 +140,6 @@ rm -f "$R/ssh-argv"
 ( unset GIT_SSH_COMMAND; PATH="$R/bin2:$PATH" G new batchssh --env-from "$R/ssh-env" --no-plugins --team acme-team --user alice > $R/newbatch.log 2>&1 ) && ok 'P1: an ssh bundle source never blocks new without GIT_SSH_COMMAND' || { cat $R/newbatch.log; fail 'P1: new without GIT_SSH_COMMAND'; }
 grep -q -- '-oBatchMode=yes' "$R/ssh-argv" && ok 'P1: the soft clone defaults to BatchMode ssh when GIT_SSH_COMMAND is unset' || { cat "$R/ssh-argv"; fail 'P1: BatchMode default'; }
 grep -aq '; the workspace is usable, retry with gojo mcp bundle sync' $R/newbatch.log && ok 'P1: the failed BatchMode probe is still a soft warning' || { cat $R/newbatch.log; fail 'P1: batchssh soft warning'; }
-G --help > $R/help-global.log 2>&1
-grep -q '^  --no-mcp' $R/help-global.log && grep -qi 'do not fetch Git bundle sources' $R/help-global.log && grep -qi 'mcp bundle sync' $R/help-global.log && ok 'P1: the Flags block documents that --no-mcp skips bundle sources' || { cat $R/help-global.log; fail 'P1: --no-mcp help text'; }
+{ G new --help; G sync --help; } > $R/help-no-mcp.log 2>&1
+[[ $(grep -c -- '--no-mcp' $R/help-no-mcp.log) -ge 2 ]] && grep -qi 'Git bundle sources' $R/help-no-mcp.log && grep -qi 'mcp bundle sync' $R/help-no-mcp.log && ok 'P1: new and sync --help document that --no-mcp skips bundle sources' || { cat $R/help-no-mcp.log; fail 'P1: --no-mcp help text'; }
 echo "PASS: $pass gojo-new tests"

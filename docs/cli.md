@@ -1,0 +1,660 @@
+# gojo command reference
+
+<!-- Generated from src/cli-help.mjs by `node tools/cli-docs.mjs`; do not edit by hand. -->
+
+Run `gojo <command> --help` for one command, `gojo help --all` for everything
+including the environment variables gojo reads.
+
+## Get started
+
+### gojo clone
+
+clone a team workspace and run the first sync
+
+```
+Usage:
+  gojo clone <git-url> [dir] [--home] [--branch NAME] [--default] [--trust]
+
+Clones into ./<repo-name> of the current directory, or into dir, or
+under the gojo directory (~/gojo) with --home. Registers the workspace and
+runs the first sync. It becomes the default only when it is the first
+workspace or with --default. Refused before anything is cloned: a non-empty
+destination, a place inside another workspace, and a folder name already
+registered for another path. Shared commands, hooks and MCPs it would run are
+shown for review first (see gojo trust).
+
+Examples:
+  gojo clone git@host:team/workspace.git
+  gojo clone git@host:team/workspace.git --home
+```
+
+### gojo new
+
+create a new workspace
+
+```
+Usage:
+  gojo new [name] [--team NAME] [--user NAME] [--wiki URL] [--artifacts URL]
+           [--env-from DIR] [--profile NAME] [--path DIR] [--default]
+           [--no-plugins] [--no-mcp] [--no-agents] [--trust]
+
+Creates ~/gojo/<name> (default ~/gojo/gojo, or --path), copies an
+environment in (--env-from) or selects one (--profile), installs gojo's
+skills, registers the workspace and runs the first sync. It becomes the
+default when it is the first one or with --default. Asks for the wiki and
+artifacts repositories when interactive. --no-mcp, --no-plugins and
+--no-agents skip those parts of the first sync, as for gojo sync; --no-mcp
+also skips Git bundle sources (fetch them later with gojo mcp bundle sync).
+
+Examples:
+  gojo new work --team acme --user alice
+  gojo new demo --env-from ~/envs/team
+```
+
+### gojo init
+
+make the current directory a workspace
+
+```
+Usage:
+  gojo init [--profile NAME] [--repos] [--team NAME] [--trust]
+
+Internal:
+  gojo init <url>
+      deprecated: use gojo clone <url>
+
+Writes domain.json for the directory you are in, registers it and runs
+the first sync. The environment comes from --profile, else .gojo/profile,
+else the single .gojo/profiles/<name>, else your default, else base. Git
+checkouts already in the directory are listed; --repos declares them
+(declared clones become read-only, and work moves to task worktrees). A
+directory that has a domain.json is registered as it is. Refuses your home
+directory and any place inside another workspace.
+
+Examples:
+  cd ~/projects/shop && gojo init
+  gojo init --profile team --repos
+```
+
+### gojo doctor
+
+check the workspace and name the fix for each problem
+
+```
+Usage:
+  gojo doctor [--json]
+
+Validates the domain, the lock, repositories, hooks, MCP state and local
+ignore rules. Exits 1 when a check fails. --json prints
+{ok, failures, warnings, checks[{level, text}]}.
+
+Examples:
+  gojo doctor
+  gojo doctor --json
+```
+
+### gojo status
+
+where you are, drift, worktrees, MCP health
+
+```
+Usage:
+  gojo status [--json]
+
+One call for an agent: the workspace, what the current directory is
+(workspace root, read-only main clone, task worktree), lock and repository
+drift, task worktrees, active tasks, MCP health, and whether CLAUDE.md and
+the hooks are in place. Exits 1 outside a workspace.
+
+Examples:
+  gojo status
+  gojo status --json
+```
+
+## Daily work
+
+### gojo worktree
+
+create, list and remove task worktrees
+
+```
+Usage:
+  gojo worktree create <group> <repo> <task> [--base REF] [--locked-base]
+                [--herdr [--no-focus]]
+  gojo worktree create artifacts|wiki <task> [--base REF] [--herdr [--no-focus]]
+  gojo worktree list [--json]
+  gojo worktree remove <group> <repo> <task> [--force]
+  gojo worktree prune [--merged] [--apply] [--json]
+  gojo worktree path <group> <repo> <task>
+  gojo worktree whoami [--json|--shell]
+
+Internal:
+  gojo worktree context-path <group> <repo> <task>
+      local notes directory of a worktree
+  gojo worktree guard <group> <repo> <git-args...>
+      allow or deny a Git command in a main clone (used by hooks)
+
+Main clones in repos/ stay read-only; all edits happen in task worktrees.
+create branches from the policy base (--base to override, --locked-base for
+the commit the lock pins). remove refuses uncommitted or unpushed work
+without --force and keeps the notes. prune forgets vanished worktrees;
+--merged lists, and with --apply removes, clean worktrees whose commits all
+reached their base. list shows each worktree's agent name (<repo>/<task>).
+
+Examples:
+  gojo worktree create shop api 123-add-coupon
+  cd "$(gojo worktree path shop api 123-add-coupon)"
+```
+
+### gojo repo
+
+declare, list and update repositories
+
+```
+Usage:
+  gojo repo list [--json]
+  gojo repo add <url|group/repo> [--ref BRANCH] [--path PATH] [--group G]
+  gojo repo remove <path|group/repo> [--force]
+  gojo repo update [group/repo] [--ff-only] [--json]
+
+add declares a repository in domain.json without cloning it; the path
+comes from the URL and the branch is develop, else master, else main. remove
+drops the declaration and leaves the clone on disk (--force skips the
+dirty-clone check). update fetches and fast-forwards each main clone's
+declared branch only; anything it cannot move is reported and exits 1.
+After add, remove or update, run gojo sync --update-lock.
+
+Examples:
+  gojo repo add git@host:shop/api.git
+  gojo repo update --json
+
+Also runs as: gojo repos
+```
+
+### gojo sync
+
+apply domain.json (--update-lock records new commits)
+
+```
+Usage:
+  gojo sync [--update-lock|--frozen] [--no-plugins] [--no-mcp] [--no-agents]
+            [--trust]
+
+Reconciles the workspace with domain.json: clones, submodules, skills,
+hooks, the managed CLAUDE.md section and MCP clients. --update-lock records
+the current commits; --frozen fails instead of changing the lock. --no-mcp
+skips the gateway, client registration and Git bundle sources (fetch them
+later with gojo mcp bundle sync); --no-plugins skips APM and profile
+plugins; --no-agents skips CLAUDE.md and hooks.
+
+Examples:
+  gojo sync
+  gojo sync --update-lock
+```
+
+### gojo trust
+
+review shared commands, hooks and MCPs before they run
+
+```
+Usage:
+  gojo trust [--show|--revoke] [--json] [--workspace DIR]
+
+A shared workspace can make gojo run checks, plugins, hooks and MCP
+servers on your machine. gojo shows them and asks first; the answer is kept
+per machine and asked again when something new arrives. --show lists what
+would run, bare trust records it, --revoke forgets it. Without a terminal an
+untrusted workspace fails closed. --trust on new, init, clone, sync and
+configure records trust for that run; -y never implies it.
+
+Examples:
+  gojo trust --show
+  gojo trust
+```
+
+## MCP servers
+
+### gojo mcp
+
+run the local gateway and register clients
+
+```
+Usage:
+  gojo mcp up|down|restart|status
+  gojo mcp clients
+  gojo mcp use [name...]|--all|--none|--reset
+  gojo mcp check [name...]
+  gojo mcp logs [-f]
+  gojo mcp bundle add <file.mcpb> [--name ROUTE] [--set key=value]...
+           [--replace]
+  gojo mcp bundle list|inspect <file>|remove <route>|sync
+
+Internal:
+  gojo mcp import --from <file> [--overwrite]
+      import gateway credentials into ~/.gojo.json
+
+up runs the gateway on this machine; it serves only the routes this
+workspace selects, with only their credentials. clients registers the
+declared MCPs in Claude Code, Cursor and Claude Desktop without starting the
+gateway. use chooses which declared MCPs this machine enables (bare on a
+terminal to pick interactively). check runs an initialize handshake.
+bundle manages MCP Bundles (.mcpb) pinned by sha256.
+
+Examples:
+  gojo mcp status
+  gojo mcp use github jira
+```
+
+### gojo mcps
+
+list MCPs available, needed and configured here
+
+```
+Usage:
+  gojo mcps [available|needed|configured|missing] [--json]
+
+Examples:
+  gojo mcps
+  gojo mcps missing
+```
+
+### gojo add-mcp
+
+enable an MCP here and store its credentials
+
+```
+Usage:
+  gojo add-mcp <name> [--no-start]
+
+Marks the route needed by this workspace, asks for its credentials and
+stores them outside the workspace (mode 0600), registers clients and starts
+the gateway (--no-start skips that). Non-interactive: put the credential
+names in the environment, e.g. TOKEN=... gojo add-mcp <name> --no-start.
+The workspace must already be trusted.
+
+Examples:
+  gojo add-mcp github
+  GITHUB_TOKEN=... gojo add-mcp github --no-start
+```
+
+## Agents
+
+### gojo skills
+
+install gojo's Claude Code skills
+
+```
+Usage:
+  gojo skills [list]
+  gojo skills install [--scope user|workspace|directory] [name...]
+
+gojo-setup installs into the Claude config home; the gojo-* workspace
+skills install into the current workspace (--scope workspace) or the gojo
+directory ~/gojo (--scope directory), never the config home.
+
+Examples:
+  gojo skills list
+  gojo skills install
+```
+
+### gojo hooks
+
+install the main-clone and credential guards
+
+```
+Usage:
+  gojo hooks [status]|install|uninstall [--scope workspace|user]
+
+Claude Code hooks: session context at start, a guard that blocks edits,
+writes and git writes in main clones and reads of the credential store, and
+a reminder to update task notes. sync installs them for the workspace;
+--scope user also covers sessions started inside a repository checkout.
+gojo doctor fails when an installed hook cannot run.
+
+Examples:
+  gojo hooks status
+  gojo hooks install --scope user
+```
+
+### gojo agents-md
+
+refresh the gojo section of CLAUDE.md
+
+```
+Usage:
+  gojo agents-md [--check]
+
+Writes the managed gojo section of the workspace CLAUDE.md (and AGENTS.md
+when present) from domain.json. sync does it too unless --no-agents.
+--check only reports a stale section.
+
+Examples:
+  gojo agents-md
+  gojo agents-md --check
+```
+
+### gojo shell-init
+
+add the opt-in claude shell function
+
+```
+Usage:
+  gojo shell-init [zsh|bash]
+
+Prints a claude function that exports GOJO_AGENT and warns in read-only
+main clones; with GOJO_HERDR=1 and herdr installed, a worktree opens in
+herdr. Add eval "$(gojo shell-init zsh)" to your rc file.
+
+Examples:
+  eval "$(gojo shell-init zsh)"
+```
+
+## Workspace and machine
+
+### gojo workspaces
+
+list and switch workspaces
+
+```
+Usage:
+  gojo workspaces [list]
+  gojo workspaces use <name|path>
+  gojo workspaces add <name> <path>
+  gojo workspaces remove <name|path>
+
+use switches the default workspace. add registers an existing workspace
+without switching. remove forgets an inactive workspace and never deletes
+its files. Inside a workspace, commands use that workspace regardless of the
+default.
+
+Examples:
+  gojo workspaces
+  gojo workspaces use team
+
+Also runs as: gojo workspace
+```
+
+### gojo configure
+
+run environment checks and required plugins
+
+```
+Usage:
+  gojo configure [--profile NAME] [--git-ssh URL] [-y] [--no-mcp] [--trust]
+
+Prepares this machine for the workspace: selects and verifies the
+environment, runs its declared checks, syncs mandatory plugins and
+registers MCP clients. Optional tools are never prompted for.
+
+Examples:
+  gojo configure -y
+  gojo configure --no-mcp
+
+Also runs as: gojo setup
+```
+
+### gojo plugins
+
+install the required APM plugins into Claude
+
+```
+Usage:
+  gojo plugins [status|sync]
+
+Examples:
+  gojo plugins status
+  gojo plugins sync
+```
+
+### gojo profile
+
+manage environments
+
+```
+Usage:
+  gojo profile list
+  gojo profile create <name> [--from NAME] [--in-domain] [--path DIR]
+  gojo profile validate <name>
+  gojo profile use <name>
+
+Environments come from the workspace (.gojo/profiles/<name>, several per
+workspace), the ones bundled with gojo, your home (~/.gojo/profiles) or Git.
+use switches the workspace to another one.
+
+Examples:
+  gojo profile list
+  gojo profile create team --from base --in-domain
+```
+
+### gojo settings
+
+show or set machine defaults
+
+```
+Usage:
+  gojo settings [show]
+  gojo settings set defaultProfile|username|workspace <value>
+
+Machine defaults live in ~/.gojo/settings.json. username names your
+<user>/<os> branch and is never shared.
+
+Examples:
+  gojo settings
+  gojo settings set username alice
+```
+
+### gojo branch
+
+switch between team and personal branches
+
+```
+Usage:
+  gojo branch [--team NAME] [--user NAME]
+  gojo branch --common
+
+Creates or switches to <username>/<os>, or back to the shared team branch
+with --common. Never commits or pushes.
+
+Examples:
+  gojo branch
+  gojo branch --common
+```
+
+### gojo identity
+
+show your username and branch names
+
+```
+Usage:
+  gojo identity [--user NAME]
+
+Examples:
+  gojo identity
+```
+
+### gojo env
+
+list credential names; run a command with them
+
+```
+Usage:
+  gojo env [--export]
+
+Lists stored credential names. --export prints export lines with the values.
+
+Examples:
+  gojo env
+  eval "$(gojo env --export)"
+```
+
+### gojo run
+
+run a command with stored credentials in its environment
+
+```
+Usage:
+  gojo run <command...>
+
+Examples:
+  gojo run terraform plan
+```
+
+## Experimental (may change)
+
+### gojo task
+
+track tasks across repositories
+
+```
+
+Usage:
+  gojo task add <title> [--scope user|mine|workspace|repo] [--repo group/repo]
+            [--parent ID] [--body TEXT]
+  gojo task list [--all] [--scope S] [--repo group/repo] [--state S] [--tree]
+            [--json]
+  gojo task show|init|block|unblock|drop <id> [--reason TEXT]
+  gojo task start <id> [--repo group/repo]... [--worktrees] [--branch NAME]
+            [--base REF]
+  gojo task done <id> [--cleanup]
+  gojo task status <id> [--json]
+  gojo task note <id> <text>
+  gojo task move <id> <state>
+  gojo task share <id>
+  gojo task save [-m MSG] [--push]
+  gojo task land [--push]
+  gojo task repo [show|set <url> [--ref BRANCH]|unset]
+
+States: in-discovery -> initialized -> working -> completed, plus blocked
+and dropped. Tiers: user (~/gojo/tasks), mine (your user branch), workspace
+(team branch), repo (the tasks repository, laid out by repo). start creates
+one worktree per repository on one branch; done --cleanup removes the
+task's clean, pushed worktrees.
+
+Examples:
+  gojo task add "Add coupon codes" --scope workspace
+  gojo task start 12 --repo shop/api --worktrees
+
+Also runs as: gojo tasks
+```
+
+### gojo publish
+
+share the workspace as a Git superproject
+
+```
+
+Usage:
+  gojo publish [--origin URL] [--branch NAME] [--apply] [--push] [--json]
+
+Declared repositories become submodule gitlinks. A dry run by default;
+--apply commits locally, --push also pushes. Never forces and never pushes
+the child repositories. Run gojo sync --update-lock first.
+
+Examples:
+  gojo publish
+  gojo publish --origin git@host:team/workspace.git --push
+```
+
+### gojo wiki
+
+shared docs and output repositories
+
+```
+
+Usage:
+  gojo wiki [show|set <url> [--ref BRANCH]|unset]
+
+The Markdown-only, human-first wiki: a folder in the workspace, or its
+own repository (cloned and locked; set looks for a wiki branch).
+
+Examples:
+  gojo wiki show
+  gojo wiki set git@host:team/wiki.git
+```
+
+### gojo artifacts
+
+share HTML and Markdown outputs through a repository
+
+```
+
+Usage:
+  gojo artifacts [show|set <url> [--ref BRANCH]|unset]
+
+Without a repository, artifacts stay local to this machine and may be lost.
+
+Examples:
+  gojo artifacts set git@host:team/artifacts.git
+```
+
+### gojo foreach
+
+run a command in each worktree of a task
+
+```
+
+Usage:
+  gojo foreach [--task T] [--repo group/repo]... [--json] -- <command...>
+
+Without --task it runs in every main clone, where only read-only git is
+allowed. Exits 1 when any run fails.
+
+Examples:
+  gojo foreach --task 12 -- git status --short
+```
+
+### gojo herdr
+
+open repositories and tasks in herdr
+
+```
+
+Usage:
+  gojo herdr [install]
+  gojo herdr sync [--recreate] [--json]
+  gojo herdr open <group> <repo> [task] [--no-focus] [--recreate] [--json]
+
+One herdr space per cloned, declared repository, and a tab per task
+worktree. open never clones or creates worktrees. install uses Homebrew on
+macOS.
+
+Examples:
+  gojo herdr sync
+  gojo herdr open shop api 123-add-coupon
+```
+
+## Internal
+
+### gojo help
+
+show help for gojo or one command
+
+```
+Usage:
+  gojo help [command]
+  gojo help --all
+
+Examples:
+  gojo help worktree
+  gojo help --all
+```
+
+### gojo hook
+
+the handler Claude Code hooks call
+
+```
+Usage (internal):
+  gojo hook session-start|pre-tool-use|stop
+      event JSON on stdin; called by Claude Code, not by you
+```
+
+### gojo orca
+
+manage the optional Orca server
+
+```
+
+Usage:
+  gojo orca install|start|stop|status
+```

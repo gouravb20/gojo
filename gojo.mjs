@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import readline from 'node:readline/promises';
 import { UserError, describeFatal } from './src/errors.mjs';
 import { readPackageVersion } from './src/version.mjs';
+import { commandHelp as registryHelp, fullHelp, topLevelHelp, workspaceHelp } from './src/cli-help.mjs';
 import { gitmodulesNamesForPaths, undeclaredGitlinks } from './src/superproject.mjs';
 import { adoptionLeftovers, copyLocalInto, countLocalFiles, isAdoptableFolder, isSymlinkedFolder, preflightLocalFolder, removeQuietly, siblingPath, swapIn } from './src/adopt.mjs';
 import { sshHostsOf, probeSshHost, sshProblemText } from './src/ssh.mjs';
@@ -192,7 +193,7 @@ function workspaceLabel(dir) {
     return findWorkspace(readGojoSettings(), dir)?.name || path.basename(path.resolve(dir));
   } catch { return path.basename(path.resolve(dir)); }
 }
-const NO_ANNOUNCE = new Set([undefined, 'new', 'init', 'clone', 'trust', 'workspaces', 'workspace', 'settings', 'skills', 'identity', 'env', 'run', 'orca', 'shell-init', 'hook']);
+const NO_ANNOUNCE = new Set([undefined, 'help', 'new', 'init', 'clone', 'trust', 'workspaces', 'workspace', 'settings', 'skills', 'identity', 'env', 'run', 'orca', 'shell-init', 'hook']);
 const READ_ONLY_SUBCOMMANDS = {
   worktree: ['list', 'path', 'context-path', 'whoami', 'guard'],
   repo: ['list'],
@@ -1406,7 +1407,7 @@ function assertWorkspaceStillTrusted(ws, opts = invocationOptions, extras = {}) 
 }
 
 function runTrustMigration(cmd) {
-  if (!cmd || cmd === 'hook' || guardedInvocation) return;
+  if (!cmd || cmd === 'hook' || cmd === 'help' || guardedInvocation) return;
   const settings = readGojoSettings();
   const entries = workspaceEntries(settings);
   const candidates = migrationCandidates(settings, entries.map((entry) => entry.path));
@@ -6953,240 +6954,54 @@ function environmentHelp() {
   const rows = ENVIRONMENT_VARIABLES.map(([name, fallback, value]) => {
     const set = process.env[name] || readEnv()[name] || '';
     const inEffect = set && path.resolve(set) !== path.resolve(value() || '\0') && set !== value();
-    return `  ${name.padEnd(width)}  default: ${fallback}${inEffect ? `\n  ${' '.repeat(width)}  set:     ${set}` : ''}`;
+    const row = `  ${name.padEnd(width)}  default: ${fallback}`;
+    const shown = row.length > 80 ? `  ${name}\n      default: ${fallback}` : row;
+    return `${shown}${inEffect ? `\n  ${' '.repeat(width)}  set:     ${set}` : ''}`;
   });
-  return `Environment (optional overrides, also readable from .env; the defaults need none):\n${rows.join('\n')}\n`;
+  return `Environment (optional overrides, also read from .env; none are needed):\n${rows.join('\n')}\n`;
 }
 
-function helpText() {
-  return `gojo — declarative agent-workspace reconciler
+// Help comes from the command registry in src/cli-help.mjs; see the rules there.
+function help() { process.stdout.write(topLevelHelp()); }
 
-Usage: gojo <command> [options]   (gojo --version prints the version)
+/** `gojo <command> --help` (narrowed to one subcommand when given); '' for an unknown command. */
+function commandHelp(cmd, sub = '') { return registryHelp(cmd, { sub }); }
 
-Domain workspace:
-  new [name] [--team NAME] [--user NAME] [--wiki URL] [--artifacts URL]
-      [--env-from DIR] [--profile NAME] [--path DIR] [--default] [--no-plugins]
-      [--no-mcp] [--no-agents] [--resume] [--strict] [--trust]
-                     create ~/gojo/<name> (default ~/gojo/gojo), copy an
-                     environment in, install gojo's skills, record it (as the
-                     default when it is the first one or --default is given)
-                     and run the first sync; asks for the wiki and artifacts
-                     repositories when interactive. --resume completes the
-                     recorded setup in --path without prompting or overwriting
-  clone <git-url> [dir] [--home] [--branch NAME] [--default] [--trust]
-                     clone a team workspace into ./<repo-name> (or dir; --home
-                     puts it under ~/gojo), register it, run the first sync.
-                     Never inside another workspace
-  init [--profile NAME] [--repos] [--team NAME] [--trust]
-                     make the current directory a workspace: write domain.json
-                     with the environment found here (else your default, else
-                     base), register it and run the first sync. Existing Git
-                     checkouts are listed; --repos declares them as clones.
-                     init <url> is deprecated: use clone
-  trust [--show|--revoke] [--json] [--workspace DIR]
-                     review, explicitly record, or revoke this machine's trust
-                     in the shared commands, plugins, hooks, assets and MCPs
-  workspaces [list]    list registered workspaces, teams, and the active one
-  workspaces use <name|path>
-                     switch the default workspace (alias: workspace use)
-  workspaces add <name> <path>
-                     register an existing workspace without switching
-  workspaces remove <name|path>
-                     forget an inactive workspace; never deletes its files
-  identity [--user NAME]
-                     show the username (settings, --user or OS), the OS,
-                     and the <user>/<os> and team branch names
-  branch [--team NAME] [--user NAME]|--common
-                     create/switch to <username>/<mac|linux|windows>,
-                     or back to the shared <teamName> branch; no push/commit
-  sync [--no-plugins] [--no-mcp] [--no-agents] [--update-lock|--frozen] [--trust]
-                     reconcile the domain; create/update or enforce its lock
-  configure [--profile NAME] [--git-ssh URL] [-y] [--trust]
-                     prepare this machine/workspace: select + verify the profile,
-                     run declared environment checks and sync mandatory plugins
-                     (alias: setup; no optional tool prompts)
-  wiki [show|set <url> [--ref BRANCH]|unset]
-                     the Markdown-only, human-first wiki: a workspace folder or
-                     its own repository (cloned and locked; set looks for a
-                     wiki branch)
-  artifacts [show|set <url> [--ref BRANCH]|unset]
-                     HTML and Markdown artifacts shared through a Git submodule;
-                     without a repository they are local only and may be lost
-  task add <title> [--scope user|mine|workspace|repo] [--repo group/repo] [--parent ID] [--body TEXT]
-  task list [--all] [--scope S] [--repo group/repo] [--state S] [--tree] [--json]
-  task show|init|start|block|unblock|done|drop <id> [--reason TEXT]
-  task start <id> [--repo group/repo]... [--worktrees] [--branch NAME] [--base ref]
-                     start the task and create one worktree per repository on one
-                     branch (default: the task id); notes go in the task body
-  task done <id> [--cleanup]
-                     --cleanup removes the task's clean, pushed worktrees
-  task status <id> [--json]   the task's worktrees: path, branch, dirty, unpushed
-  task note <id> <text>       append a dated line to the task's Notes
-  task move <id> <state>
-  task share <id>      copy a user+workspace task into the workspace tier
-  task save [-m MSG] [--push]   commit tasks-repo changes on your branch
-  task land [--push]   merge your tasks branch into the team branch
-  task repo [show|set <url> [--ref BRANCH]|unset]
-                     tasks: in-discovery -> initialized -> working -> completed,
-                     plus blocked and dropped. Tiers: user (~/gojo/tasks),
-                     mine (workspace user branch only), workspace (team
-                     branch), repo (the tasks repository, laid out by repo)
-  doctor [--json]      validate domain state and local ignore invariants
-                     (--json: {ok, failures, warnings, checks[]}; exit 1 when a check fails)
-  status [--json]      one call for an agent: workspace, what the current directory
-                     is (workspace, read-only main clone, task worktree), setup
-                     completion/resume command, lock and repository drift, task
-                     worktrees, active tasks, MCP health, whether CLAUDE.md and
-                     the hooks are in place (exit 1 outside a workspace)
-  agents-md [--check]  write the managed gojo section of the workspace CLAUDE.md
-                     (and AGENTS.md when present) from domain.json; sync does it
-                     too (--no-agents skips). --check only reports a stale block
-  hooks [status]|install|uninstall [--scope workspace|user]
-                     Claude Code hooks: SessionStart context, a PreToolUse guard
-                     (edits, obvious Bash writes and git writes in main clones,
-                     credential reads) and a Stop reminder to update task notes.
-                     sync installs them in the workspace's .claude/settings.local.json;
-                     --scope user covers sessions started inside a repository
-                     checkout. The command is an absolute <node> <gojo.mjs> pair
-                     unless gojo on PATH is this same file; doctor fails when an
-                     installed hook cannot run. They do nothing outside a gojo
-                     workspace
-  foreach [--task T] [--repo group/repo]... [--json] -- <command...>
-                     run a command in each worktree of task T (an id or branch),
-                     or without --task in every main clone (read-only git only);
-                     exit 1 when any run fails
-  publish [--origin URL] [--branch NAME] [--apply] [--push]
-                     publish the workspace as a Git superproject: declared repos
-                     become submodule gitlinks. Dry run by default; --apply commits
-                     locally, --push also pushes (never forces, never pushes child
-                     repos). Run gojo sync --update-lock first.
-  worktree create <group> <repo> <task> [--base ref] [--locked-base] [--herdr [--no-focus]]
-  worktree create artifacts|wiki <task> [--base ref] [--herdr [--no-focus]]
-                     shorthand for the artifacts or wiki repository's own task worktree
-                     --locked-base: with no policy remote base, start from the
-                     commit domain.lock.json pins for the repository
-  worktree path <group> <repo> <task>
-                     print a task worktree's path
-  worktree remove <group> <repo> <task> [--force]
-                     remove a gojo-made worktree; refuses uncommitted or unpushed
-                     work without --force; keeps the notes and unmerged branch
-  worktree prune [--merged] [--apply] [--json]
-                     forget vanished worktrees; --merged lists (--apply removes)
-                     clean worktrees whose commits all reached their base
-  worktree list [--json]
-                     task worktrees grouped by repository, with agent names
-                     (<repo>/<task>)
-  worktree whoami [--json|--shell]
-                     the agent identity of the current directory
-  repo list [--json]
-  repo update [group/repo] [--ff-only] [--json]
-                     fetch, then fast-forward each main clone's declared branch to
-                     origin/<ref>. Never moves another branch, merges, resets or
-                     touches uncommitted work; a clone on another branch, dirty,
-                     diverged or unreachable is reported and exits 1. --json: one
-                     array of {path,status,reason,from,to}. Then gojo sync
-                     --update-lock. gojo repos is the same command
-  repo add <url|group/repo> [--ref B] [--path P] [--group G]
-                     declare a repository in domain.json (it does not clone).
-                     The path comes from the URL (Azure DevOps:
-                     <root>/<project>/<repo>, organization ignored) and the
-                     branch is develop, else master, else main, else asked.
-                     Run gojo sync --update-lock afterwards to clone, register
-                     and lock it
-  repo remove <path|group/repo> [--force]
-                     drop the declaration; gojo sync --update-lock then drops
-                     its lock entry and unregisters its submodule, while the
-                     clone and its worktrees stay on disk (--force skips the
-                     dirty-clone check)
-  shell-init [zsh|bash]
-                     opt-in shell integration: a claude function that exports
-                     GOJO_AGENT and warns in read-only main clones; with
-                     GOJO_HERDR=1 and herdr installed, a worktree opens in herdr
-  worktree context-path <group> <repo> <task>
-                     local notes directory for one task worktree
-
-Agent capabilities (host processes only):
-  mcps [available|needed|configured|missing] [--json]
-                     MCPs of the environment: available, needed by this
-                     workspace (domain.json mcp.servers), configured here
-  add-mcp <name>       mark it needed by this workspace, store credentials,
-                     configure Claude Code, start the gateway
-  mcp up|down|restart|status
-                     run the gateway on this machine; it serves only the routes
-                     this workspace selects, with only their credentials
-  mcp use [name...]|--all|--none|--reset
-                     choose which declared MCPs this machine enables
-                     (domain.local.json mcp.servers); run bare on a TTY to pick
-                     interactively; --reset falls back to the shared set
-  mcp clients          register declared MCPs in Claude Code, Cursor and Claude
-                       Desktop without starting the gateway
-  mcp check [name...]  MCP initialize handshake for manifest/named routes
-  mcp logs [-f]        gateway log
-  mcp import --from <file> [--overwrite]
-                     import gateway credentials into ~/.gojo.json
-  mcp bundle add <file.mcpb> [--name ROUTE] [--set key=value]... [--replace]
-                     make an MCP Bundle available in the environment: copy it into
-                     <environment>/bundles, pin its sha256, map user_config
-                     (--replace turns an existing stdio route into the bundle)
-  mcp bundle list|inspect <file>|remove <route>
-  mcp bundle sync       fetch Git bundleSources and cache their .mcpb files
-  profile list|create|validate|use
-                     manage environments: workspace (.gojo/profiles/<name>,
-                     several per workspace; create --in-domain), bundled,
-                     home and Git-backed; use <name> switches the workspace
-  settings [show]|set defaultProfile <name>|set username <name>|set workspace <path>
-                     inspect or set machine defaults (~/.gojo/settings.json);
-                     username names the <user>/<os> branch and is never shared
-  skills [list]|install [--scope user|workspace|directory] [name...]
-                     skills bundled with gojo. gojo-setup installs into the Claude
-                     config home; the gojo-* workspace skills install only into
-                     the current workspace (--scope workspace) or the gojo
-                     directory ~/gojo (--scope directory), never the config home
-  plugins [status|sync]
-                     install mandatory APM plugins into Claude
-  env [--export]       list stored credential names (--export prints values)
-  run <command>        run a command with those credentials in its environment
-
-Optional host tools (not required by setup):
-  orca install|start|stop|status
-  herdr [install]      install herdr (Homebrew on macOS)
-  herdr sync [--recreate] [--json]
-                     one herdr space per cloned, declared repository (never focuses)
-  herdr open <group> <repo> [task] [--no-focus] [--recreate] [--json]
-                     open (and focus) the repository space or an existing Gojo
-                     task worktree as a tab; never clones or creates worktrees
-
-Flags:
-  --no-mcp             new/sync/configure: skip the MCP gateway and client
-                       registration, and do not fetch Git bundle sources
-                       (retry later with gojo mcp bundle sync)
-  --no-plugins         new/sync/configure: skip APM and profile plugins
-  --trust              new/init/sync/configure: explicitly record the reviewed
-                       shared executable surface for this invocation (-y is not trust)
-
-${environmentHelp()}`;
-}
-
-function help() { process.stdout.write(helpText()); }
-
-/**
- * Only the entries of one command, cut from the global help text so the two never drift:
- * an entry starts at a line indented by exactly two spaces and runs over its deeper-indented lines.
- */
-function commandHelp(cmd) {
-  // Internal plumbing, not a user command: kept out of the general help, but the
-  // doctor's probe (`gojo hook --help`) reads its usage line to check a hook.
-  if (cmd === 'hook') return 'usage: gojo hook session-start|pre-tool-use|stop (internal; Claude Code passes the event as JSON on stdin)\n';
-  const wanted = { tasks: 'task', repos: 'repo', workspace: 'workspaces', setup: 'configure' }[cmd] || cmd;
-  const blocks = [];
-  let current = null;
-  for (const line of helpText().split('\n')) {
-    if (/^  \S/.test(line)) { current = [line]; blocks.push(current); }
-    else if (current && /^ {3,}\S/.test(line)) current.push(line);
-    else current = null;
+/** Bare `gojo`: a short status summary inside a workspace, the full short help outside one. */
+function bareHelp() {
+  const cwd = currentDirectory();
+  let inside = null;
+  try { inside = cwd ? workspaceContaining(cwd, workspaceEntries(readGojoSettings())) : null; } catch { inside = null; }
+  if (!inside || !fs.existsSync(domainFile(inside.path))) return help();
+  const ws = inside.path;
+  let summary;
+  try {
+    summary = softly(() => {
+      const raw = rawDomain(ws) || {};
+      const team = workspaceIdentity(raw, { username: settingsUsername() }).teamName;
+      const branch = gitText(ws, ['branch', '--show-current']) || '(detached)';
+      const repos = declaredRepositories(loadDomain(ws));
+      const cloned = repos.filter((repo) => fs.existsSync(path.join(safeDomainPath(ws, repo.path, 'repository path'), '.git'))).length;
+      return [
+        `Workspace  ${inside.name || path.basename(ws)}  ${ws}`,
+        `Branch     ${branch}${team ? `  (team ${team})` : ''}`,
+        `Repos      ${repos.length} declared, ${cloned} cloned; gojo status shows drift and worktrees`,
+      ];
+    });
+  } catch {
+    summary = [`Workspace  ${inside.name || path.basename(ws)}  ${ws}`, 'gojo doctor names the fix for what could not be read here'];
   }
-  const selected = blocks.filter((block) => /^  (\S+)/.exec(block[0])?.[1] === wanted);
-  return selected.length ? `${selected.map((block) => block.join('\n')).join('\n')}\n` : '';
+  process.stdout.write(workspaceHelp(summary));
+}
+
+/** `gojo help [command [subcommand]]`, `gojo help --all`. */
+function cmdHelp(opts) {
+  if (opts.all) { process.stdout.write(fullHelp(environmentHelp())); return; }
+  const [word, sub] = opts.positionals;
+  if (!word) return help();
+  const text = commandHelp(word, sub);
+  if (!text) fail(`unknown command: ${word} (see gojo help)`);
+  process.stdout.write(text);
 }
 
 // ── main ────────────────────────────────────────────────────────────────────
@@ -7203,7 +7018,7 @@ const WORKSPACES_ARITY = { list: 0, use: 1, switch: 1, add: 2, register: 2, remo
 const REPO_ARITY = { list: 0, add: 1, remove: 1, update: 1 };
 const ARITY = {
   sync: 0, configure: 0, setup: 0, trust: 0, doctor: 0, publish: 0, branch: 0, identity: 0, env: 0, status: 0, 'agents-md': 0, foreach: 0, hook: 1,
-  new: 1, init: 1, clone: 2, 'add-mcp': 1, 'shell-init': 1, mcps: 1,
+  new: 1, init: 1, clone: 2, help: 2, 'add-mcp': 1, 'shell-init': 1, mcps: 1,
   run: Infinity,
   worktree: { list: 0, whoami: 0, path: 3, 'context-path': 3, create: 3, remove: 3, prune: 0 },
   repo: REPO_ARITY,
@@ -7254,6 +7069,7 @@ function checkArity(cmd, opts, rest) {
 async function main(argv) {
   let cmd = argv[0];
   let rest = argv.slice(1);
+  if (cmd === 'run' && rest.length === 1 && ['-h', '--help'].includes(rest[0])) { process.stdout.write(commandHelp('run')); return; }
   if (cmd === 'run') return cmdRun({ positionals: rest });
   if (cmd && cmd.startsWith('-')) { rest = argv; cmd = undefined; }
 
@@ -7350,7 +7166,7 @@ async function main(argv) {
     else if (a === '--profile') opts.profile = rest[++i] || '';
     else if (a === '--name') opts.name = rest[++i] || '';
     else if (a === '--set') (opts.set ||= []).push(rest[++i] || '');
-    else if (a === '-h' || a === '--help') { const text = cmd ? commandHelp(cmd) : ''; if (text) process.stdout.write(text); else help(); return; }
+    else if (a === '-h' || a === '--help') { const text = cmd ? commandHelp(cmd, opts.positionals[0]) : ''; if (text) process.stdout.write(text); else help(); return; }
     else if (a === '-v' || a === '--version') { console.log(`gojo ${VERSION}`); return; }
     else if (a.startsWith('-')) fail(`unknown option: ${a} (see gojo --help)`);
     else opts.positionals.push(a); // e.g. `gojo orca start`
@@ -7412,7 +7228,8 @@ async function main(argv) {
     case 'wiki': return cmdWikiOrArtifacts('wiki', opts);
     case 'artifacts': return cmdWikiOrArtifacts('artifacts', opts);
     case 'skills': return cmdSkills(opts);
-    case undefined: help(); return;
+    case 'help': return cmdHelp(opts);
+    case undefined: bareHelp(); return;
     default: fail(`unknown command: ${cmd} (see gojo --help)`);
   }
 }
