@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.15.0] - 2026-12-07
 
 ### Added
 - **Deprecation policy** (README): a command, flag or config key is
