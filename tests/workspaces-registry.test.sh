@@ -207,25 +207,23 @@ cd "$HOME/gojo/two/repos/grp/tool"
 G worktree guard grp tool status > "$R/arity-guard.out" 2> "$R/arity-guard.err"; rc=$?
 cd "$HOME" 
 [[ $rc -eq 0 ]] && ok 'worktree guard keeps its raw argument list' || { cat "$R/arity-guard.out" "$R/arity-guard.err"; fail 'guard arity'; }
-# every dispatcher command must have an arity rule
-node - "$B/gojo.mjs" <<'JSEOF'
-const fs = require('fs');
-const src = fs.readFileSync(process.argv[2], 'utf8');
-const sw = src.indexOf('switch (cmd)');
-const end = src.indexOf('\n  default', sw);
-const cases = [...src.slice(sw, end).matchAll(/case '([^']+)':/g)].map((m) => m[1]);
-const ab = src.indexOf('const ARITY = {');
-const table = src.slice(ab, src.indexOf('\n};', ab));
-const keys = [];
-for (const line of table.split('\n')) {
-  if (!/^ {2}\S/.test(line)) continue;
-  const stripped = line.replace(/\{[^}]*\}/g, '');
-  keys.push(...[...stripped.matchAll(/(?:'([^']+)'|([A-Za-z0-9_]+)):/g)].map((m) => m[1] || m[2]));
+# every registry command carries a well-formed arity rule
+node --input-type=module - "$B/src/commands/registry.mjs" <<'JSEOF'
+import { pathToFileURL } from 'node:url';
+const { COMMANDS } = await import(pathToFileURL(process.argv[2]).href);
+const bad = [];
+const valid = (rule, at) => {
+  if (typeof rule === 'number') { if (!(rule >= 0)) bad.push(`${at}: ${rule}`); return; }
+  if (!rule || typeof rule !== 'object' || Array.isArray(rule) || !Object.keys(rule).length) { bad.push(`${at}: not a number or subcommand map`); return; }
+  for (const [sub, inner] of Object.entries(rule)) valid(inner, `${at} ${sub}`);
+};
+for (const c of COMMANDS) {
+  if (c.arity === undefined) bad.push(`${c.name}: no arity`);
+  else valid(c.arity, c.name);
 }
-const missing = cases.filter((c) => !keys.includes(c));
-if (missing.length) { console.error('commands without an arity rule: ' + missing.join(', ')); process.exit(1); }
+if (bad.length) { console.error(`bad arity rules: ${bad.join('; ')}`); process.exit(1); }
 JSEOF
-[[ $? -eq 0 ]] && ok 'every dispatcher command has an arity table entry' || fail 'arity table coverage'
+[[ $? -eq 0 ]] && ok 'every registry command has a well-formed arity rule' || fail 'arity rules'
 
 # ── P1 unit: workspace containment and the quiet workspace check ────────────
 node --input-type=module - "$B/src/workspaces.mjs" <<'JSEOF'

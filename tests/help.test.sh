@@ -1,7 +1,7 @@
 #!/bin/bash
 # The command registry (src/cli-help.mjs) and every help screen it renders:
 # the short top-level help, per-command help, help --all, docs/cli.md and bare
-# gojo inside a workspace. Checks the registry against the dispatcher too.
+# gojo inside a workspace. Checks the registry against the command handlers too.
 set -uo pipefail
 
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -57,19 +57,26 @@ ok 'help --all lists the plumbing, the aliases and the environment'
 grep -Ev '^ +set: ' "$R/all.txt" > "$R/all-fixed.txt" # set: rows echo the user's own paths
 [[ $(widest "$R/all-fixed.txt") -le 80 ]] && ok 'help --all fits 80 columns (apart from the paths you set)' || { awk 'length($0) > 80' "$R/all-fixed.txt"; fail 'help --all is wider than 80 columns'; }
 
-# 3. the registry against the dispatcher, and the rules every entry follows
+# 3. the registry against the handlers, and the rules every entry follows
 node --input-type=module - "$B/gojo.mjs" "$B/src/cli-help.mjs" "$R/top.txt" <<'JSEOF' || fail 'registry rules'
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 const [src, mod, topFile] = process.argv.slice(2);
 const { COMMANDS, GROUPS, findCommand, commandWords, wrapUsage } = await import(pathToFileURL(mod).href);
 const text = fs.readFileSync(src, 'utf8');
-const sw = text.indexOf('switch (cmd)');
-const cases = [...text.slice(sw, text.indexOf('\n  default', sw)).matchAll(/case '([^']+)':/g)].map((m) => m[1]);
+// The code each command runs: the keys of gojo.mjs's HANDLERS object, keyed by
+// canonical name. (Commands that move into src/commands/ get a registry load()
+// instead; then their coverage holds by construction.)
+const hb = text.indexOf('const HANDLERS = {');
+if (hb < 0) { console.error('gojo.mjs has no HANDLERS table'); process.exit(1); }
+const table = text.slice(hb, text.indexOf('\n};', hb));
+const handled = [...table.matchAll(/(?:^|[\s,{])(?:'([^']+)'|([a-z][\w-]*)):\s/gm)].map((m) => m[1] || m[2]);
 const problems = [];
 const say = (msg) => problems.push(msg);
-for (const c of cases) if (!findCommand(c)) say(`dispatcher command '${c}' has no registry entry`);
-for (const w of commandWords()) if (!cases.includes(w)) say(`registry word '${w}' is not a dispatcher command`);
+for (const h of handled) if (findCommand(h)?.name !== h) say(`HANDLERS row '${h}' is not a registry command name`);
+for (const c of COMMANDS) if (!handled.includes(c.name) && typeof c.load !== 'function') say(`registry command '${c.name}' has no handler`);
+const words = commandWords();
+if (new Set(words).size !== words.length) say('an alias repeats a command name or another alias');
 const names = COMMANDS.map((c) => c.name);
 if (new Set(names).size !== names.length) say('duplicate registry names');
 const EXPERIMENTAL = 'Experimental (may change)';
@@ -106,7 +113,7 @@ for (const line of wrapUsage('gojo worktree create <group> <repo> <task> [--base
 }
 if (problems.length) { console.error(problems.join('\n')); process.exit(1); }
 JSEOF
-ok 'every dispatcher command has a registry entry and every entry is a dispatcher command'
+ok 'every registry command has a handler and every handler is a registry command'
 ok 'every entry has a short summary; every visible entry has usage and an example that runs gojo'
 ok 'experimental commands appear only in the Experimental group'
 

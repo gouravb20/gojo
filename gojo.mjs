@@ -15,6 +15,7 @@ import { UserError, describeFatal } from './src/errors.mjs';
 import { fail, invocation, note, say, sleep, softly, warn } from './src/cli/output.mjs';
 import { readPackageVersion } from './src/version.mjs';
 import { commandHelp as registryHelp, fullHelp, topLevelHelp, workspaceHelp } from './src/cli-help.mjs';
+import { findCommand } from './src/commands/registry.mjs';
 import { gitmodulesNamesForPaths, undeclaredGitlinks } from './src/superproject.mjs';
 import { adoptionLeftovers, copyLocalInto, countLocalFiles, isAdoptableFolder, isSymlinkedFolder, preflightLocalFolder, removeQuietly, siblingPath, swapIn } from './src/adopt.mjs';
 import { sshHostsOf, probeSshHost, sshProblemText } from './src/ssh.mjs';
@@ -6501,49 +6502,17 @@ function cmdHelp(opts) {
 }
 
 // ── positional arity ────────────────────────────────────────────────────────
-// Positionals after the command word (after the subcommand for nested entries).
-// Infinity = variable. An unknown subcommand is not checked here: the command's
-// own `unknown ... subcommand` error stays the single source of truth. Every
-// dispatcher case needs a row (a test diffs the two), so new commands cannot forget it.
-const TASK_ARITY = {
-  status: 1, note: Infinity, list: 0, show: 1, add: Infinity, init: 1, start: 1, block: 1, unblock: 1, done: 1, drop: 1, move: 2, share: 1, save: 0, land: 0,
-  repo: { show: 0, set: 1, unset: 0 },
-};
-const WORKSPACES_ARITY = { list: 0, use: 1, switch: 1, add: 2, register: 2, remove: 1, forget: 1 };
-const REPO_ARITY = { list: 0, add: 1, remove: 1, update: 1 };
-const ARITY = {
-  sync: 0, configure: 0, setup: 0, trust: 0, doctor: 0, publish: 0, branch: 0, identity: 0, env: 0, status: 0, 'agents-md': 0, foreach: 0, hook: 1,
-  new: 1, init: 1, clone: 2, help: 2, 'add-mcp': 1, 'shell-init': 1, mcps: 1,
-  run: Infinity,
-  worktree: { list: 0, whoami: 0, path: 3, 'context-path': 3, create: 3, remove: 3, prune: 0 },
-  repo: REPO_ARITY,
-  repos: REPO_ARITY,
-  hooks: { status: 0, install: 0, uninstall: 0 },
-  profile: { list: 0, validate: 1, use: 1, create: 1 },
-  workspaces: WORKSPACES_ARITY,
-  workspace: WORKSPACES_ARITY,
-  settings: { show: 0, set: 2 },
-  plugins: { status: 0, list: 0, sync: 0 },
-  wiki: { show: 0, set: 1, unset: 0 },
-  artifacts: { show: 0, set: 1, unset: 0 },
-  task: TASK_ARITY,
-  tasks: TASK_ARITY,
-  skills: { list: 0, install: Infinity },
-  mcp: {
-    up: 0, restart: 0, down: 0, status: 0, clients: 0, use: Infinity, import: 0, logs: 0, check: Infinity,
-    bundle: { list: 0, sync: 0, inspect: 1, add: 1, remove: 1 },
-  },
-  herdr: { install: 0, sync: 0, open: 3 },
-  orca: { install: 0, start: 0, stop: 0, status: 0 },
-};
+// Each registry entry's `arity` (src/commands/registry.mjs) says how many
+// positionals follow the command word.
 // A specific stray argument that deserves a pointer instead of the generic text.
 const STRAY_HINTS = {
   'mcp clients status': "use gojo mcp status (read-only) to check the gateway",
 };
 
 function checkArity(cmd, opts, rest) {
-  if (!cmd || !Object.hasOwn(ARITY, cmd) || (cmd === 'worktree' && rest[0] === 'guard')) return;
-  let rule = ARITY[cmd];
+  const entry = cmd ? findCommand(cmd) : null;
+  if (!entry || (cmd === 'worktree' && rest[0] === 'guard')) return;
+  let rule = entry.arity;
   let used = 0; // positionals consumed by subcommand words
   let label = cmd;
   while (rule && typeof rule === 'object') {
@@ -6560,6 +6529,32 @@ function checkArity(cmd, opts, rest) {
   const help = commandHelp(cmd) ? `gojo ${cmd} --help` : 'gojo --help';
   fail(`unexpected argument '${strays[0]}'${more} for gojo ${label}${hint ? `; ${hint}` : ` (see ${help})`}`);
 }
+
+function cmdOrca(opts) {
+  const sub = opts.positionals[0];
+  if (sub === 'install') return installOrca();
+  if (sub === 'start') return cmdOrcaStart();
+  if (sub === 'stop') return cmdOrcaStop();
+  if (sub === 'status' || !sub) return cmdOrcaStatus();
+  return fail(`unknown orca subcommand: ${sub} (install|start|stop|status)`);
+}
+
+// ── dispatch ────────────────────────────────────────────────────────────────
+// The code each registry command runs, keyed by its canonical name (aliases
+// resolve through the registry first). A test checks this matches the
+// registry exactly. As commands move into src/commands/<name>.mjs, their
+// registry entry gains a load() and the row here goes away.
+const HANDLERS = {
+  clone: cmdClone, new: cmdNew, init: cmdInit, doctor: doctorDomain, status: cmdStatus, help: cmdHelp,
+  worktree: cmdWorktree, repo: cmdRepo, sync: syncDomain, trust: cmdTrust,
+  mcp: cmdMcp, mcps: cmdMcps, 'add-mcp': cmdAddMcp,
+  skills: cmdSkills, hooks: cmdHooks, 'agents-md': cmdAgentsMd, 'shell-init': cmdShellInit, hook: cmdHook,
+  workspaces: cmdWorkspaces, configure: cmdSetup, plugins: cmdPlugins, profile: cmdProfile, settings: cmdSettings,
+  branch: cmdBranch, identity: cmdIdentity, env: cmdEnv, run: cmdRun,
+  task: cmdTask, publish: cmdPublish, foreach: cmdForeach, herdr: cmdHerdr, orca: cmdOrca,
+  wiki: (opts) => cmdWikiOrArtifacts('wiki', opts),
+  artifacts: (opts) => cmdWikiOrArtifacts('artifacts', opts),
+};
 
 async function main(argv) {
   let cmd = argv[0];
@@ -6675,58 +6670,14 @@ async function main(argv) {
   if (opts.trust && !['new', 'init', 'clone', 'sync', 'configure', 'setup'].includes(cmd)) {
     fail('--trust is only valid with gojo new, init, clone, sync or configure');
   }
-  if (cmd && Object.hasOwn(ARITY, cmd)) runTrustMigration(cmd);
+  if (cmd && findCommand(cmd)) runTrustMigration(cmd);
   requireRegisteredWorkspace(cmd, opts);
   announceWorkspace(cmd, opts);
-  switch (cmd) {
-    case 'configure':
-    case 'setup': return cmdSetup(opts);
-    case 'sync': return syncDomain(opts);
-    case 'trust': return cmdTrust(opts);
-    case 'doctor': return doctorDomain(opts);
-    case 'status': return cmdStatus(opts);
-    case 'agents-md': return cmdAgentsMd(opts);
-    case 'hooks': return cmdHooks(opts);
-    case 'hook': return cmdHook(opts);
-    case 'foreach': return cmdForeach(opts);
-    case 'worktree': return cmdWorktree(opts);
-    case 'shell-init': return cmdShellInit(opts);
-    case 'repo':
-    case 'repos': return cmdRepo(opts);
-    case 'publish': return cmdPublish(opts);
-    case 'mcps': return cmdMcps(opts);
-    case 'mcp': return cmdMcp(opts);
-    case 'profile': return cmdProfile(opts);
-    case 'settings': return cmdSettings(opts);
-    case 'workspace':
-    case 'workspaces': return cmdWorkspaces(opts);
-    case 'plugins': return cmdPlugins(opts);
-    case 'env': return cmdEnv(opts);
-    case 'run': return cmdRun(opts);
-    case 'add-mcp': return cmdAddMcp(opts);
-    case 'orca': {
-      const sub = opts.positionals[0];
-      if (sub === 'install') return installOrca();
-      if (sub === 'start') return cmdOrcaStart();
-      if (sub === 'stop') return cmdOrcaStop();
-      if (sub === 'status' || !sub) return cmdOrcaStatus();
-      return fail(`unknown orca subcommand: ${sub} (install|start|stop|status)`);
-    }
-    case 'herdr': return cmdHerdr(opts);
-    case 'init': return cmdInit(opts);
-    case 'clone': return cmdClone(opts);
-    case 'new': return cmdNew(opts);
-    case 'identity': return cmdIdentity(opts);
-    case 'branch': return cmdBranch(opts);
-    case 'task':
-    case 'tasks': return cmdTask(opts);
-    case 'wiki': return cmdWikiOrArtifacts('wiki', opts);
-    case 'artifacts': return cmdWikiOrArtifacts('artifacts', opts);
-    case 'skills': return cmdSkills(opts);
-    case 'help': return cmdHelp(opts);
-    case undefined: bareHelp(); return;
-    default: fail(`unknown command: ${cmd} (see gojo --help)`);
-  }
+  if (cmd === undefined) return bareHelp();
+  const entry = findCommand(cmd); // aliases resolve to their command
+  const handler = entry && HANDLERS[entry.name];
+  if (!handler) fail(`unknown command: ${cmd} (see gojo --help)`);
+  return handler(opts);
 }
 
 // A closed pipe (e.g. `gojo task list | head -1`) is a normal way to stop reading.
