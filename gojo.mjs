@@ -7051,9 +7051,6 @@ Domain workspace:
                      unless gojo on PATH is this same file; doctor fails when an
                      installed hook cannot run. They do nothing outside a gojo
                      workspace
-  hook session-start|pre-tool-use|stop
-                     the handlers Claude Code calls (event JSON on stdin); a hook
-                     that fails for any reason allows the action
   foreach [--task T] [--repo group/repo]... [--json] -- <command...>
                      run a command in each worktree of task T (an id or branch),
                      or without --task in every main clone (read-only git only);
@@ -7179,6 +7176,9 @@ function help() { process.stdout.write(helpText()); }
  * an entry starts at a line indented by exactly two spaces and runs over its deeper-indented lines.
  */
 function commandHelp(cmd) {
+  // Internal plumbing, not a user command: kept out of the general help, but the
+  // doctor's probe (`gojo hook --help`) reads its usage line to check a hook.
+  if (cmd === 'hook') return 'usage: gojo hook session-start|pre-tool-use|stop (internal; Claude Code passes the event as JSON on stdin)\n';
   const wanted = { tasks: 'task', repos: 'repo', workspace: 'workspaces', setup: 'configure' }[cmd] || cmd;
   const blocks = [];
   let current = null;
