@@ -49,6 +49,9 @@ import { declaredRepositories, loadDomain, normalizeRepo, normalizeWikiAndArtifa
 import { comparePathSegments, existingRepositoryOriginProblems, fileTreeHash, lockTreeHash, notClonedMessage, repositoryDestinationMissing, repositoryOriginProblem } from './src/domain/repositories.mjs';
 import { pluginConfig, pluginConfigProblems } from './src/domain/plugin-config.mjs';
 import { assertLockableRepositories, buildDomainLock, domainAssetLocks, lockedRepositoryProblems, lockIdentityProblems, packageLocks, packageVersion, repositoryLock, validatePackagePins } from './src/domain/lock.mjs';
+import { domainIgnoreRules, ensureDomainLayout, ensureIgnoreRules, localWorktreePath } from './src/domain/layout.mjs';
+import { ensureIncompleteSetupExclude, ensureWorkspaceGit, reconcileRepository, registerWorkspaceSubmodules, syncSubmodules, workspaceIsGitRoot } from './src/domain/workspace-git.mjs';
+import { rememberWorkspace, setDefaultProfile, setDefaultWorkspace } from './src/domain/workspaces.mjs';
 import {
   INCOMPLETE_SETUP_IGNORE, INCOMPLETE_SETUP_RELATIVE, assertCopyTreeMissing,
   assertDomainMatchesIncompleteSetup, armPendingRecovery, clearPendingRecovery,
@@ -192,26 +195,6 @@ function selectDomainProfile(ws, name) {
     return domain;
   });
   return !same;
-}
-
-function setDefaultProfile(name) {
-  if (!namedProfile(workspaceDir(), name)) fail(`unknown bundled/home profile '${name}'`);
-  updateGojoSettings((settings) => ({ ...settings, defaultProfile: name }));
-}
-
-function rememberWorkspace(dir, { name, teamName, activate = true } = {}) {
-  try {
-    const domain = rawDomain(dir);
-    return updateGojoSettings((current) => registerWorkspace(current, {
-      name, directory: posixPath(dir), teamName: teamName || domain?.teamName,
-    }, { activate }));
-  } catch (e) { fail(e.message); }
-}
-
-function setDefaultWorkspace(dir, options = {}) {
-  const settings = rememberWorkspace(dir, options);
-  note(`workspace=${settings.workspace} (${gojoSettingsFile()})`);
-  warnWorkspaceOverride(dir);
 }
 
 // gojo never uses a per-workspace Claude config home: Claude Code keeps its
@@ -969,42 +952,6 @@ function ignoredRepositorySubmodules(domain) {
   return repositoryEntries(domain).map(normalizeRepo).some((repo) => repo && typeof repo === 'object' && Object.hasOwn(repo, 'submodules'));
 }
 
-function ensureIgnoreRules(file, rules) {
-  // A tracked symlink (e.g. .gitignore -> ~/.bashrc) must not be appended through.
-  try { if (fs.lstatSync(file).isSymbolicLink()) { warn(`${file} is a symbolic link; not editing it`); return; } } catch { /* absent */ }
-  let text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  const lines = text.split(/\r?\n/);
-  const missing = rules.filter((r) => !lines.includes(r));
-  if (!missing.length) return;
-  if (text && !text.endsWith('\n')) text += '\n';
-  if (!text.includes('# gojo: generated local state')) text += '# gojo: generated local state\n';
-  text += `${missing.join('\n')}\n`;
-  fs.writeFileSync(file, text);
-}
-
-function localWorktreePath(ws, domain) {
-  if (!domain?.worktrees?.root) return null;
-  const root = safeDomainPath(ws, domain.worktrees.root, 'worktrees.root', true);
-  const rel = path.relative(path.resolve(ws), root);
-  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
-  return rel.split(path.sep).join('/');
-}
-
-function domainIgnoreRules(domain, ws = workspaceDir()) {
-  if (!domain) return DOMAIN_IGNORES;
-  // Inventory-only workspaces ignore their clones; in submodule mode the clones
-  // are submodules of the workspace and must stay visible to Git, like artifacts.
-  const extra = domain.repositories?.submodules === false
-    ? repositoryEntries(domain).map(normalizeRepo).filter((r) => r.repo).map((r) => slashPath(r.path))
-    : [];
-  // Unconfigured artifacts stay machine-local; a configured artifacts
-  // submodule must stay visible to Git so its gitlink can be tracked.
-  for (const key of SHARED_FOLDERS) if (domain[key] && !domain[key].repo) extra.push(slashPath(domain[key].path));
-  const worktree = localWorktreePath(ws, domain);
-  if (worktree) extra.push(`/${worktree.replace(/^\/+|\/+$/g, '')}/`);
-  return [...new Set([...DOMAIN_IGNORES, ...extra])];
-}
-
 function removeIgnoreRules(file, rules) {
   // Exact-line removal only, and never through a symlink.
   try { if (fs.lstatSync(file).isSymbolicLink()) return; } catch { return; }
@@ -1040,16 +987,6 @@ function trackedIgnoredPaths(ws, domain = null) {
   return r.status === 0 ? (r.stdout || '').split('\0').filter(Boolean) : [];
 }
 
-function ensureDomainLayout(ws, domain) {
-  for (const dir of [
-    safeDomainPath(ws, domain.repositories.root, 'repositories.root'),
-    safeDomainPath(ws, domain.context.source, 'context.source'),
-    safeDomainPath(ws, domain.worktrees.root, 'worktrees.root', true),
-    path.join(ws, '.gojo', 'skills'), path.join(ws, '.gojo', 'hooks'), path.join(ws, '.gojo', 'mcp'),
-    path.join(ws, '.claude'),
-  ]) fs.mkdirSync(dir, { recursive: true });
-}
-
 // ── reproducibility contract and domain.lock.json ───────────────────────────
 
 function ensureDomainSchemas(ws) {
@@ -1059,139 +996,12 @@ function ensureDomainSchemas(ws) {
   }
 }
 
-/**
- * Initialise workspace submodules that are not cloned yet (a fresh `git clone`
- * of a published workspace). Submodules that already exist are left alone: gojo
- * never moves a clone to its gitlink commit and never rewrites its remote.
- * One level only; nested submodules are never initialised.
- */
-function syncSubmodules(ws, label = 'workspace') {
-  if (!fs.existsSync(path.join(ws, '.gitmodules'))) return;
-  const status = spawnSync('git', ['-C', ws, 'submodule', 'status'], { encoding: 'utf8' });
-  if (status.status !== 0) fail(`git submodule status failed in ${ws}: ${(status.stderr || '').trim()}`);
-  const missing = (status.stdout || '').split('\n').filter((line) => line.startsWith('-')).map((line) => line.slice(1).trim().split(/\s+/)[1]).filter(Boolean);
-  if (!missing.length) return;
-  // A gitlink that is "missing" because its folder holds local files is an
-  // adoption, not something to clone over: cloning fails and the user gets a
-  // raw git error. Explain the way forward instead and leave the folder alone.
-  const pendingAdoption = missing.filter((rel) => {
-    const dir = path.join(ws, rel);
-    try { return fs.existsSync(dir) && fs.readdirSync(dir).length > 0; } catch { return false; }
-  });
-  for (const rel of pendingAdoption) warn(notClonedMessage(path.basename(rel), rel));
-  const toInit = missing.filter((rel) => !pendingAdoption.includes(rel));
-  if (!toInit.length) return;
-  say(`initialising ${toInit.length} submodule${toInit.length === 1 ? '' : 's'}: ${label}`);
-  const update = spawnSync('git', ['-C', ws, 'submodule', 'update', '--init', '--', ...toInit], { encoding: 'utf8' });
-  if (update.status !== 0) fail(`git submodule update failed in ${ws}: ${(update.stderr || '').trim().slice(-500)}`);
-}
-
-function reconcileRepository(ws, item, locked = null, key = null) {
-  const repo = normalizeRepo(item);
-  const dest = safeDomainPath(ws, repo.path, 'repository path');
-  if (repositoryDestinationMissing(dest)) {
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    if (!repo.repo) { fs.mkdirSync(dest, { recursive: true }); note(`created ${repo.path}`); return; }
-    assertGitSource(repo.repo, `repository ${repo.path}`);
-    if (locked?.commit) assertCommit(locked.commit, `domain.lock.json repositories.${repo.path}`);
-    say(`cloning ${repo.path}${locked?.commit ? ` at ${locked.commit.slice(0, 12)}` : ''}`);
-    const args = ['clone'];
-    if (locked?.commit) args.push('--no-checkout');
-    if (repo.ref) args.push('--branch', repo.ref);
-    args.push('--', repo.repo, dest);
-    const r = spawnSync('git', args, { encoding: 'utf8' });
-    if (r.status !== 0) fail(`could not clone ${key ? `${key} ` : ''}${maskGitUrl(repo.repo)}: ${maskTextUrls((r.stderr || '').trim().slice(-500))}`);
-    if (locked?.commit) {
-      const checkout = spawnSync('git', ['-C', dest, 'checkout', '--detach', locked.commit], { encoding: 'utf8' });
-      if (checkout.status !== 0) fail(`locked commit ${locked.commit} is unavailable in ${repo.path}: ${(checkout.stderr || '').trim().slice(-400)}`);
-    }
-    return;
-  }
-  if (repo.repo && !fs.existsSync(path.join(dest, '.git'))) fail(key ? notClonedMessage(key, repo.path) : `${dest} exists but is not a Git repository`);
-}
-
 const sharedUntrackedText = (key, rel) => (key === 'tasks'
   ? `repo tasks are not tracked by Git: ${rel}/ is local to this machine and may be lost; ` +
     'declare tasks.repo in domain.json (gojo task repo set <git-url>) to share them'
   : `artifacts are not tracked by Git: ${rel}/ is local to this machine and may be lost; ` +
     'declare artifacts.repo in domain.json (gojo artifacts set <git-url>) to share them');
 const artifactsUntrackedText = (rel) => sharedUntrackedText('artifacts', rel);
-
-/** True when `ws` is itself the top level of a Git repository (not merely inside one). */
-function workspaceIsGitRoot(ws) {
-  const top = gitText(ws, ['rev-parse', '--show-toplevel']);
-  return top !== null && realpathLoose(top) === realpathLoose(ws);
-}
-
-/** Keep the gojo-owned recovery marker out of Git without editing .gitignore. */
-function ensureIncompleteSetupExclude(ws) {
-  const gitDir = path.join(ws, '.git');
-  try {
-    if (!fs.lstatSync(gitDir).isDirectory()) return;
-    const info = path.join(gitDir, 'info');
-    fs.mkdirSync(info, { recursive: true });
-    const file = path.join(info, 'exclude');
-    const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-    if (current.split(/\r?\n/).includes(INCOMPLETE_SETUP_IGNORE)) return;
-    fs.appendFileSync(file, `${current && !current.endsWith('\n') ? '\n' : ''}${INCOMPLETE_SETUP_IGNORE}\n`);
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
-}
-
-/** Create a missing workspace repository; new/resume also selects its branches. */
-function ensureWorkspaceGit(ws, domain, { username = null, selectBranch = false } = {}) {
-  const missing = !workspaceIsGitRoot(ws);
-  if (missing) {
-    fs.mkdirSync(ws, { recursive: true });
-    const result = spawnSync('git', ['-C', ws, 'init'], { encoding: 'utf8' });
-    if (result.status !== 0) fail(`could not initialize workspace Git repository: ${(result.stderr || result.stdout || '').trim()}`);
-    note('initialized workspace Git repository');
-  }
-  ensureIncompleteSetupExclude(ws);
-  if (domain?.teamName && (missing || selectBranch)) {
-    return selectWorkspaceBranch(ws, domain, { username: username || undefined });
-  }
-  return { ...inspectBranches(ws, domain, username ? { username } : {}), target: null, changed: false };
-}
-
-/**
- * Register clones as Git submodules of the workspace repository: `.gitmodules`
- * plus a gitlink per path, committed locally in ONE commit that contains only
- * those paths (anything else the user staged stays staged). Without it a plain
- * `git add` offers to record the directory as an embedded repository.
- *
- * `entries` are { path, repo, branch? }. A path that already has a gitlink is
- * skipped (so this is idempotent); a path tracked as normal files is refused.
- * Returns the registered paths. It never pushes, never rewrites .gitmodules
- * sections it does not own, and does nothing outside a Git repository.
- */
-function registerWorkspaceSubmodules(ws, entries, { message }) {
-  if (!entries.length || !workspaceIsGitRoot(ws)) return [];
-  const registered = [];
-  for (const entry of entries) {
-    const rel = String(entry.path).replace(/^\/+|\/+$/g, ''); // relative to the workspace root
-    if (!rel) continue;
-    if ((gitText(ws, ['ls-files', '--stage', '--', rel]) || '').startsWith('160000 ')) continue;
-    if (gitText(ws, ['ls-files', '--', rel])) {
-      warn(`${rel} is tracked as normal files in the workspace repository; refusing to turn it into a submodule`);
-      continue;
-    }
-    const args = ['submodule', 'add', '--force', ...(entry.branch ? ['--branch', entry.branch] : []), '--', entry.repo, rel];
-    const r = spawnSync('git', ['-C', ws, ...args], { encoding: 'utf8' });
-    if (r.status !== 0) { warn(`could not register ${rel} as a submodule: ${maskTextUrls((r.stderr || '').trim().slice(-300))}`); continue; }
-    registered.push({ rel, branch: entry.branch || null });
-  }
-  if (!registered.length) return [];
-  const rels = registered.map((r) => r.rel);
-  const commit = spawnSync('git', ['-C', ws, 'commit', '--no-verify', '-q', '-m', message(rels), '--', '.gitmodules', ...rels], { encoding: 'utf8' });
-  if (commit.status !== 0) {
-    warn(`${rels.join(', ')} ${rels.length === 1 ? 'is' : 'are'} staged as submodules but not committed; commit .gitmodules and ${rels.length === 1 ? 'it' : 'them'} before publishing`);
-    return rels;
-  }
-  for (const r of registered) note(`${r.rel}: registered as a submodule${r.branch ? ` on ${r.branch}` : ''}`);
-  return rels;
-}
 
 const submoduleCommitMessage = (rels) =>
   `gojo: register ${rels.length} ${rels.length === 1 ? 'repository as a submodule' : 'repositories as submodules'}`;
