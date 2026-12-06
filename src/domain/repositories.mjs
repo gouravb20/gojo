@@ -3,8 +3,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { gitOriginUrl, maskGitUrl, normalizeOriginUrl } from '../core/git.mjs';
 import { declaredRepositories } from './load.mjs';
-import { safeDomainPath } from '../core/paths.mjs';
+import { assertNoSymlinkBelow, safeDomainPath } from '../core/paths.mjs';
 import { spawnSync } from 'node:child_process';
+import { backupDestination } from '../core/files.mjs';
+import { note } from '../cli/output.mjs';
 /**
  * The origin of an existing clone that disagrees with domain.json. `missing`
  * marks a clone with no origin remote (informational: cp'd fixtures and
@@ -113,4 +115,26 @@ export function lockTreeHash(target) {
   }
   walk(target);
   return h.digest('hex');
+}
+
+/**
+ * Replace `dest` (strictly inside `root`) with a copy of `source`, backing up a
+ * differing existing copy first. Refuses symlinked components between `root`
+ * and `dest`, so a tracked `.claude -> ~/.claude` cannot redirect the removal
+ * or the copy. Returns true when something changed.
+ */
+export function replaceTree(root, source, dest, label) {
+  assertNoSymlinkBelow(root, dest, label);
+  const exists = fs.existsSync(dest);
+  if (exists && fileTreeHash(source) === fileTreeHash(dest)) return false;
+  if (exists) {
+    const backup = backupDestination(label);
+    fs.cpSync(dest, backup, { recursive: true, verbatimSymlinks: true });
+    note(`backup: ${backup}`);
+    fs.rmSync(dest, { recursive: true, force: true });
+  }
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  assertNoSymlinkBelow(root, dest, label); // re-check after creating parents
+  fs.cpSync(source, dest, { recursive: true, verbatimSymlinks: true });
+  return true;
 }

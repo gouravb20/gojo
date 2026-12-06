@@ -36,7 +36,7 @@ import {
 import { bundleSourceProblems, declaredBundleSources, bundleCacheRoot, bundleSourceSynced, syncBundleSources, bundleSearchPath, maskRepository } from './src/mcpb-sources.mjs';
 import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, validateWorkspaceRegistry, workspaceContaining, workspaceEntries } from './src/workspaces.mjs';
 import { cfg, DEFAULT_WORKSPACE_NAME, VERSION, defaultWorkspaceDir, ENV_FILE, ENV_NAME_RE, EXAMPLE_FILE, gatewayBase, hasCmd, inMsys, posixPath, readEnv, secretsFile, stateDir, winNative, workspaceHome, HERE } from './src/core/env.mjs';
-import { heldLocks, pidAlive, readJson, readJsonStrict, setEnvKey, tryChmod, withFileLock, writeFileAtomic, writeJson } from './src/core/files.mjs';
+import { backupDestination, heldLocks, pidAlive, readJson, readJsonStrict, setEnvKey, tryChmod, withFileLock, writeFileAtomic, writeJson } from './src/core/files.mjs';
 import { readSecrets, updateSecrets } from './src/core/secrets.mjs';
 import { gojoConfigHome, gojoSettingsFile, readGojoSettings, rememberUsername, settingsUsername, updateGojoSettings, usernameOverride, usernameSource } from './src/core/settings.mjs';
 import { computeWorkspace, currentDirectory, resolveWorkspace, samePlace, sourceLabel, warnWorkspaceOverride, workspaceDir, workspaceLabel } from './src/core/workspace.mjs';
@@ -46,12 +46,17 @@ import { canonicalValue, DOMAIN_FILE, DOMAIN_IGNORES, DOMAIN_LOCAL_FILE, DOMAIN_
 import { activeProfileDir, activeProfileInfo, activeProfileName, bundledProfileDir, copyProfileContents, deepMerge, DEFAULT_PROFILE, gitProfile, homeProfileDir, namedProfile, profileAsset, profileDeclaration, profilePackageProblems, refreshProfilesFromSource, refreshProfileSources, resolvedProfiles, resolveProfile, workspaceProfileDir, workspaceProfilesRoot } from './src/domain/profiles.mjs';
 import { domainSchemaCache, domainSchemaProblems, jsonType, SCHEMA_ANNOTATIONS, SCHEMA_KEYWORDS, schemaErrors } from './src/domain/schema.mjs';
 import { declaredRepositories, loadDomain, normalizeRepo, normalizeWikiAndArtifacts, repositoryEntries, RESERVED_TOP_LEVEL, reservedDestinationProblem, SHARED_FOLDERS, slashPath, slashTrim, validateDomainLocal, validateDomainSemantics, warnedExperimentalBlock } from './src/domain/load.mjs';
-import { comparePathSegments, existingRepositoryOriginProblems, fileTreeHash, lockTreeHash, notClonedMessage, repositoryDestinationMissing, repositoryOriginProblem } from './src/domain/repositories.mjs';
+import { comparePathSegments, existingRepositoryOriginProblems, fileTreeHash, lockTreeHash, notClonedMessage, replaceTree, repositoryDestinationMissing, repositoryOriginProblem } from './src/domain/repositories.mjs';
 import { pluginConfig, pluginConfigProblems } from './src/domain/plugin-config.mjs';
 import { assertLockableRepositories, buildDomainLock, domainAssetLocks, lockedRepositoryProblems, lockIdentityProblems, packageLocks, packageVersion, repositoryLock, validatePackagePins } from './src/domain/lock.mjs';
 import { domainIgnoreRules, ensureDomainLayout, ensureIgnoreRules, localWorktreePath } from './src/domain/layout.mjs';
 import { ensureIncompleteSetupExclude, ensureWorkspaceGit, reconcileRepository, registerWorkspaceSubmodules, syncSubmodules, workspaceIsGitRoot } from './src/domain/workspace-git.mjs';
 import { rememberWorkspace, setDefaultProfile, setDefaultWorkspace } from './src/domain/workspaces.mjs';
+import { backupSkill, claudeConfigDir, claudeSkillsDir, ensureMarketplace, haveCmd, pluginSourceDir, pluginStageRoot, pluginStateRoot, preparedPluginSurfaces, preparePlugins, removeStaleStagedDeps, runApm, skillDir, stagedPluginResolutions, stageGitPlugin, syncSkillAlias } from './src/plugins/stage.mjs';
+import { engineSource, GATEWAY_SCRIPT, gatewayHome, gatewayLogDir, gatewayPidFile, gatewayRunDir, mcpMode, mcpPort } from './src/mcp/gateway.mjs';
+import { declaredMcpServers, manifestMcps, neededVars, setLocalMcpSelection, updateDomainLocal } from './src/mcp/selection.mjs';
+import { catalog, catalogFiles, catalogServers, environmentBundleDir, environmentCatalog, environmentCatalogFile, legacyWorkspaceCatalog, routeKind } from './src/mcp/catalog.mjs';
+import { askTrust, assertWorkspaceStillTrusted, ensureTrustPluginPreparation, gateWorkspaceTrust, runTrustMigration, trustContext, trustGateOptions, trustProfile } from './src/services/trust-gate.mjs';
 import {
   INCOMPLETE_SETUP_IGNORE, INCOMPLETE_SETUP_RELATIVE, assertCopyTreeMissing,
   assertDomainMatchesIncompleteSetup, armPendingRecovery, clearPendingRecovery,
@@ -61,8 +66,6 @@ import {
 } from './src/new-setup.mjs';
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
-
-const preparedPluginSurfaces = new Map();
 
 // ── host mode: workspace, tools, Orca and herdr on this machine ─────────────
 const NO_ANNOUNCE = new Set([undefined, 'help', 'new', 'init', 'clone', 'trust', 'workspaces', 'workspace', 'settings', 'skills', 'identity', 'env', 'run', 'orca', 'shell-init', 'hook']);
@@ -826,120 +829,6 @@ function cmdOrcaStatus() {
 // ── domain and profiles ─────────────────────────────────────────────────────
 
 // ── shared-content trust ────────────────────────────────────────────────────
-// The context deliberately uses the same fallbacks as the real sync path. Git
-// plugin resolutions come from the prepare phase; without them collection
-// fails closed instead of trusting a mutable ref.
-function trustProfile(ws, { migration = false } = {}) {
-  const declaration = profileDeclaration(ws) || { name: activeProfileName(ws), source: 'auto' };
-  const gitBacked = !['auto', 'bundled', 'home', 'workspace'].includes(declaration.source);
-  if (migration && gitBacked) {
-    // Upgrade migration is inspection-only: use an already locked/cached Git
-    // profile, never fetch whatever the shared ref points at now.
-    const locked = readDomainLock(ws, false)?.profile;
-    const commit = locked?.name === declaration.name && locked.source === 'git' && locked.ref === (declaration.ref || 'HEAD')
-      ? locked.commit : null;
-    const dir = commit ? path.join(gojoConfigHome(), 'cache', 'profiles', commit) : '';
-    if (!dir || !fs.existsSync(path.join(dir, 'gojo.json'))) {
-      fail(`Git profile ${declaration.name} is not resolved in the local cache`);
-    }
-    return { name: declaration.name, kind: 'git', dir, ref: declaration.ref || 'HEAD', commit, url: declaration.source };
-  }
-  const resolved = resolveProfile(ws);
-  return {
-    name: declaration.name, kind: resolved.info.kind, dir: resolved.dir,
-    ref: resolved.info.ref || undefined, commit: resolved.info.commit || undefined,
-    url: gitBacked ? declaration.source : undefined,
-  };
-}
-
-function trustContext(ws, opts = invocation.options, extras = {}) {
-  const raw = rawDomain(ws) || {};
-  return {
-    workspace: path.resolve(ws),
-    profile: trustProfile(ws, extras),
-    domain: deepMerge(raw, readDomainLocal(ws)),
-    catalog: { file: environmentCatalogFile(ws) },
-    plugins: pluginConfig(ws),
-    selectedRoutes: manifestMcps(ws),
-    secrets: Object.values(readSecrets()),
-    pluginResolutions: extras.pluginResolutions || preparedPluginSurfaces.get(path.resolve(ws)) || stagedPluginResolutions(ws),
-    options: { noPlugins: Boolean(opts.noPlugins), noMcp: Boolean(opts.noMcp) },
-  };
-}
-
-async function askTrust(lines, question) {
-  for (const line of lines) process.stderr.write(`${line}\n`);
-  const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
-  try { return await rl.question(`${question} `); } finally { rl.close(); }
-}
-
-const trustGateOptions = (opts) => ({
-  stateDir: stateDir(), cliVersion: VERSION,
-  trustFlag: Boolean(opts.trust), interactive: canPrompt({ json: Boolean(opts.json) }),
-  json: Boolean(opts.json), ask: askTrust,
-  print: (line) => process.stderr.write(`${line}\n`),
-});
-
-async function gateWorkspaceTrust(ws, opts = invocation.options, extras = {}) {
-  ensureTrustPluginPreparation(ws, opts);
-  if (opts.recordCreationTrust) {
-    const surface = collectTrustSurface(trustContext(ws, opts, extras));
-    if (!surface.resolvable) throw new TrustError(unknownMessage(surface.workspace, surface.reasons.join('; ')), 'unknown');
-    recordTrust({ stateDir: stateDir(), surface, trustedBy: opts.trust ? 'flag' : 'new', cliVersion: VERSION });
-    return assertStillTrusted(trustContext(ws, opts, extras), { stateDir: stateDir() });
-  }
-  try {
-    return await assertTrusted(trustContext(ws, opts, extras), trustGateOptions(opts));
-  } catch (e) {
-    if (opts.resume && e instanceof TrustError && e.trustCode === 'changed') {
-      throw new TrustError(resumeChangedMessage(e.comparison?.workspace || path.resolve(ws)), 'changed', { comparison: e.comparison });
-    }
-    throw e;
-  }
-}
-
-function assertWorkspaceStillTrusted(ws, opts = invocation.options, extras = {}) {
-  return assertStillTrusted(trustContext(ws, opts, extras), { stateDir: stateDir() });
-}
-
-function runTrustMigration(cmd) {
-  if (!cmd || cmd === 'hook' || cmd === 'help' || invocation.guarded) return;
-  const settings = readGojoSettings();
-  const entries = workspaceEntries(settings);
-  const candidates = migrationCandidates(settings, entries.map((entry) => entry.path));
-  if (!candidates.firstRun && !candidates.paths.length) return;
-  const byPath = new Map(entries.map((entry) => [path.resolve(entry.path), entry.name]));
-  if (!candidates.firstRun) {
-    // A pending path is not a second chance to bless whatever content appeared
-    // after upgrade. Only the initial snapshot may auto-record; later retries
-    // merely drop gone paths and keep asking for explicit review.
-    const pending = candidates.paths.filter((workspace) => {
-      try { return fs.statSync(workspace).isDirectory(); } catch { return false; }
-    });
-    for (const workspace of pending) {
-      const name = byPath.get(path.resolve(workspace)) || path.basename(workspace);
-      warn(migrationPendingWarning(name, 'explicit review is required after the initial upgrade migration'));
-    }
-    if (pending.length !== candidates.paths.length) {
-      updateGojoSettings((current) => nextMigrationSettings(current, { pending }));
-    }
-    return;
-  }
-  const migrated = migrateExistingWorkspaces({
-    stateDir: stateDir(), cliVersion: VERSION,
-    candidates: candidates.paths.map((workspace) => ({
-      workspace, name: byPath.get(path.resolve(workspace)) || path.basename(workspace),
-      // fail() must throw here: an unavailable profile makes this one
-      // workspace pending instead of aborting the whole migration.
-      context: () => softly(() => trustContext(workspace, {}, { migration: true })),
-    })),
-  });
-  for (const result of migrated.results) {
-    if (result.note) process.stderr.write(`note: ${result.note}\n`);
-    if (result.warning) warn(result.warning);
-  }
-  updateGojoSettings((current) => nextMigrationSettings(current, migrated));
-}
 
 // ── Git sources ─────────────────────────────────────────────────────────────
 
@@ -1366,36 +1255,6 @@ function wikiNonMarkdownFiles(ws, domain) {
     return /\.md$/i.test(base) || base === '.order' || base.startsWith('.');
   };
   return rels.filter((rel) => !allowed(rel)).sort();
-}
-
-/** A fresh, unique directory name under the state backups dir. */
-function backupDestination(label) {
-  const safe = String(label).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+/, '') || 'backup';
-  const dir = path.join(stateDir(), 'backups');
-  fs.mkdirSync(dir, { recursive: true });
-  return path.join(dir, `${safe}-${new Date().toISOString().replace(/[:.]/g, '-')}-${crypto.randomBytes(3).toString('hex')}`);
-}
-
-/**
- * Replace `dest` (strictly inside `root`) with a copy of `source`, backing up a
- * differing existing copy first. Refuses symlinked components between `root`
- * and `dest`, so a tracked `.claude -> ~/.claude` cannot redirect the removal
- * or the copy. Returns true when something changed.
- */
-function replaceTree(root, source, dest, label) {
-  assertNoSymlinkBelow(root, dest, label);
-  const exists = fs.existsSync(dest);
-  if (exists && fileTreeHash(source) === fileTreeHash(dest)) return false;
-  if (exists) {
-    const backup = backupDestination(label);
-    fs.cpSync(dest, backup, { recursive: true, verbatimSymlinks: true });
-    note(`backup: ${backup}`);
-    fs.rmSync(dest, { recursive: true, force: true });
-  }
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  assertNoSymlinkBelow(root, dest, label); // re-check after creating parents
-  fs.cpSync(source, dest, { recursive: true, verbatimSymlinks: true });
-  return true;
 }
 
 function materializeOne(ws, source, dest, label) {
@@ -2775,29 +2634,6 @@ function doctorDomain(opts = {}) {
   if (opts.json) process.stdout.write(`${JSON.stringify({ ok: failures === 0, failures, warnings: rows.filter((r) => r.level === 'warn').length, workspace: ws, checks: rows }, null, 2)}\n`);
 }
 
-// Every MCP comes from the environment: its mcp-catalog.json lists the
-// available routes and its bundles/ directory holds their .mcpb files, so they
-// ship with the environment package (gojo's bundled profiles, or the
-// environment's git repository). A workspace only says which of them it needs
-// (domain.json mcp.servers); credentials stay in ~/.gojo.json.
-const environmentBundleDir = (ws = workspaceDir()) => path.join(activeProfileDir(ws), 'bundles');
-const legacyWorkspaceCatalog = (ws = workspaceDir()) => path.join(ws, '.gojo', 'mcp', 'catalog.json');
-const catalogServers = (doc) => {
-  if (!doc || typeof doc !== 'object') return {};
-  // New-format catalogs carry {"servers": {...}, "hooks": {...}}; older ones are flat.
-  if (typeof doc.servers === 'object' && !Array.isArray(doc.servers)) return doc.servers;
-  const { hooks, ...flat } = doc;
-  return flat;
-};
-const environmentCatalogFile = (ws = workspaceDir()) => {
-  const file = profileAsset('mcp-catalog.json', ws);
-  return fs.existsSync(file) ? file : path.join(HERE, 'mcp-catalog.json');
-};
-const catalogFiles = (ws = workspaceDir()) => [environmentCatalogFile(ws)].filter((f) => fs.existsSync(f));
-const environmentCatalog = (ws = workspaceDir()) => catalogServers(readJson(environmentCatalogFile(ws), {}));
-const catalog = environmentCatalog;
-const routeKind = (def) => (def.mcpb ? 'mcpb' : def.url ? 'http' : 'stdio');
-
 function resolveMcp(arg) {
   const cat = catalog();
   if (cat[arg]) return arg;
@@ -2878,65 +2714,8 @@ function cmdMcps(opts = { positionals: [] }) {
 }
 
 // ── MCP gateway supervision ─────────────────────────────────────────────────
-// The organization-neutral engine ships with gojo (HERE/mcp/engine.py); the
-// routes, policy and credentials contract come from the active profile's
-// mcp-catalog.json. One host gateway serves every workspace:
-//   engine      ~/.local/share/gojo/gateway/engine.py   (installed copy)
-//   runtime     ~/.local/share/gojo/mcp/logs/           (never a workspace)
-// Credentials reach the gateway only through its launch environment, and only
-// those of the routes the workspace selects (domain.json mcp.servers).
-// Keeping runtime state out of the workspace means deleting a workspace can
-// never orphan the gateway, and `mcp down` can always find what it started.
-const GATEWAY_SCRIPT = 'engine.py';
-const mcpMode = () => 'host';
-const mcpPort = () => Number(cfg('GOJO_MCP_PORT', '3100'));
-const engineSource = () => path.join(HERE, 'mcp', GATEWAY_SCRIPT);
-const gatewayHome = () => path.join(stateDir(), 'gateway');
-const gatewayRunDir = () => path.join(stateDir(), 'mcp');
-const gatewayLogDir = () => path.join(gatewayRunDir(), 'logs');
-const gatewayPidFile = () => path.join(gatewayLogDir(), 'custom-mcps.pid');
-
-const manifestMcps = (ws = workspaceDir()) => {
-  const raw = rawDomain(ws);
-  if (raw) {
-    const domain = deepMerge(raw, readDomainLocal(ws));
-    if (domain.mcp?.servers) return domain.mcp.servers;
-  }
-  return [];
-};
-const neededVars = (names, cat) => [...new Set(names.flatMap((n) => (cat[n] || {}).requiredEnv || []))].sort();
 
 // ── per-machine MCP selection ───────────────────────────────────────────────
-// domain.json mcp.servers is the shared set the workspace needs; a machine may
-// narrow it in domain.local.json. deepMerge replaces arrays wholesale, so the
-// local subset is the effective selection for client registration, gateway
-// routes, doctor and credentials with no further plumbing.
-function declaredMcpServers(ws = workspaceDir()) {
-  return [...new Set(rawDomain(ws)?.mcp?.servers || [])].sort();
-}
-
-/**
- * Locked read-modify-write of domain.local.json. `mutate` receives the parsed
- * document and returns the next one (or null to leave it untouched); other
- * machine overrides are preserved, the result is validated before writing, and
- * a symlinked file or parent directory is refused.
- */
-function updateDomainLocal(ws, mutate) {
-  const file = path.join(ws, DOMAIN_LOCAL_FILE);
-  return withFileLock(file, () => {
-    assertNoSymlinkBelow(ws, file, DOMAIN_LOCAL_FILE);
-    const doc = fs.existsSync(file) ? readJsonStrict(file, {}) : {};
-    const next = mutate(doc);
-    if (!next) return doc;
-    validateDomainLocal(next);
-    writeJson(file, next, false);
-    return next;
-  });
-}
-
-function setLocalMcpSelection(ws, names) {
-  updateDomainLocal(ws, (doc) => ({ ...doc, mcp: { ...(doc.mcp || {}), servers: [...new Set(names)].sort() } }));
-}
 
 function clearLocalMcpSelection(ws) {
   return updateDomainLocal(ws, (doc) => {
@@ -4062,194 +3841,6 @@ function cmdRun(opts) {
 }
 
 // ── mandatory plugins (APM) ─────────────────────────────────────────────────
-
-/** A skill directory gojo may replace: a simple name directly inside the Claude skills dir. */
-function skillDir(name) {
-  if (!simpleName(name)) fail(`skill name ${JSON.stringify(name)} must be a simple name`);
-  return assertNoSymlinkBelow(claudeSkillsDir(), path.join(claudeSkillsDir(), name), `skill ${name}`);
-}
-const claudeConfigDir = () => cfg('CLAUDE_CONFIG_DIR', path.join(os.homedir(), '.claude'));
-const claudeSkillsDir = () => path.join(claudeConfigDir(), 'skills');
-const pluginStateRoot = () => path.join(stateDir(), 'plugins');
-const pluginStageRoot = () => path.join(pluginStateRoot(), 'staged');
-
-function haveCmd(cmd) { return !spawnSync(cmd, ['--version'], { stdio: 'ignore' }).error; }
-
-function runApm(args, opts = {}) {
-  const r = spawnSync('apm', args, { encoding: 'utf8', ...opts });
-  if (r.error) fail('apm CLI not found; install APM first (see README)');
-  return r;
-}
-
-function ensureMarketplace(config = pluginConfig()) {
-  const mp = config.marketplace;
-  if (!mp) return;
-  const listed = runApm(['marketplace', 'list']);
-  if ((listed.stdout || '').includes(mp.name)) { note(`apm marketplace: ${mp.name} (registered)`); return; }
-  // `apm marketplace add` refuses a repo#ref value combined with --ref, so the
-  // ref is split out of the repo spec and passed only through --ref.
-  const hash = mp.repo.lastIndexOf('#');
-  const base = hash > 0 ? mp.repo.slice(0, hash) : mp.repo;
-  const embedded = hash > 0 ? mp.repo.slice(hash + 1) : '';
-  const ref = mp.ref || embedded;
-  say(`registering APM marketplace ${mp.name} at ${base}${ref ? ` (${ref})` : ''}`);
-  const r = runApm(['marketplace', 'add', base, '--name', mp.name, ...(ref ? ['--ref', ref] : [])]);
-  if (r.status !== 0) fail(`could not register APM marketplace ${mp.name}: ${(r.stderr || r.stdout || '').trim().slice(-400)}`);
-  note(`apm marketplace: ${mp.name} (registered)`);
-}
-
-function pluginSourceDir(plugin) {
-  const slug = path.basename(plugin.repo || 'plugin').replace(/\.git$/, '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+/, '') || 'plugin';
-  const key = crypto.createHash('sha256').update(`${plugin.repo}#${plugin.ref}`).digest('hex').slice(0, 8);
-  return path.join(pluginStateRoot(), 'sources', `${slug}-${plugin.ref.replace(/[^A-Za-z0-9._-]+/g, '-')}-${key}`);
-}
-
-function stageGitPlugin(plugin, lockedCommit = null) {
-  const src = pluginSourceDir(plugin);
-  assertGitSource(plugin.repo, `plugin ${plugin.name}`);
-  if (lockedCommit) {
-    assertCommit(lockedCommit, `domain.lock.json profile:${plugin.name}`);
-    if (!fs.existsSync(path.join(src, '.git'))) {
-      fs.mkdirSync(path.dirname(src), { recursive: true });
-      say(`fetching ${plugin.name} from ${plugin.repo} for locked commit`);
-      const clone = spawnSync('git', ['clone', '--no-checkout', '--', plugin.repo, src], { encoding: 'utf8' });
-      if (clone.status !== 0) fail(`could not fetch ${plugin.name}: ${(clone.stderr || '').trim().slice(-400)}`);
-    }
-    const present = spawnSync('git', ['-C', src, 'cat-file', '-e', `${lockedCommit}^{commit}`], { encoding: 'utf8' });
-    if (present.status !== 0) {
-      const fetch = spawnSync('git', ['-C', src, 'fetch', '--depth', '1', '--', 'origin', lockedCommit], { encoding: 'utf8' });
-      if (fetch.status !== 0) fail(`locked commit ${lockedCommit} is unavailable for ${plugin.name}: ${(fetch.stderr || '').trim().slice(-400)}`);
-    }
-    const checkout = spawnSync('git', ['-C', src, 'checkout', '--detach', lockedCommit], { encoding: 'utf8' });
-    if (checkout.status !== 0) fail(`could not check out locked ${plugin.name}: ${(checkout.stderr || '').trim().slice(-400)}`);
-  } else if (fs.existsSync(path.join(src, '.git'))) {
-    say(`refreshing ${plugin.name} source (${plugin.ref})`);
-    const f = spawnSync('git', ['-C', src, 'fetch', '--depth', '1', '--', 'origin', plugin.ref], { encoding: 'utf8' });
-    if (f.status !== 0) fail(`could not fetch ${plugin.name}: ${(f.stderr || '').trim().slice(-400)}`);
-    const reset = spawnSync('git', ['-C', src, 'reset', '--hard', 'FETCH_HEAD'], { encoding: 'utf8' });
-    if (reset.status !== 0) fail(`could not update ${plugin.name}: ${(reset.stderr || '').trim().slice(-400)}`);
-  } else {
-    fs.mkdirSync(path.dirname(src), { recursive: true });
-    say(`fetching ${plugin.name} from ${plugin.repo} (${plugin.ref})`);
-    const clone = spawnSync('git', ['clone', '--depth', '1', '--branch', plugin.ref, '--', plugin.repo, src],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    if (clone.status !== 0) fail(`could not fetch ${plugin.name}: ${(clone.stderr || '').trim().slice(-400)}`);
-  }
-
-  const from = path.join(src, plugin.path || '');
-  if (!fs.existsSync(from)) fail(`plugin path missing in ${plugin.name}: ${plugin.path || '.'}`);
-  // A symlink inside the cloned repository must not make the plugin path (and
-  // with it the copy and the sanitize removals below) point outside the clone.
-  if (!isWithin(fs.realpathSync(src), fs.realpathSync(from)) || !fs.statSync(from).isDirectory()) {
-    fail(`plugin ${plugin.name}: path ${plugin.path || '.'} resolves outside its repository or is not a directory`);
-  }
-  if (!simpleName(plugin.name)) fail(`plugin name ${JSON.stringify(plugin.name)} must be a simple name`);
-  const stage = assertNoSymlinkBelow(pluginStageRoot(), path.join(pluginStageRoot(), plugin.name), `plugin ${plugin.name} stage`);
-  fs.rmSync(stage, { recursive: true, force: true });
-  fs.mkdirSync(path.dirname(stage), { recursive: true });
-  fs.cpSync(fs.realpathSync(from), stage, { recursive: true, verbatimSymlinks: true });
-  // APM treats a root hooks.json as a hook primitive and rejects plugin-native
-  // event names. The package's mod assets stay under .apm/skills/.../assets.
-  for (const rel of plugin.sanitize || []) {
-    if (!containedRelative(rel)) fail(`plugin ${plugin.name}: sanitize entry ${JSON.stringify(rel)} must be a relative path`);
-    fs.rmSync(assertNoSymlinkBelow(stage, path.join(stage, rel), `plugin ${plugin.name} sanitize`), { recursive: true, force: true });
-  }
-  return stage;
-}
-
-function backupSkill(name, nextSkillFile, expectedText = null) {
-  const dir = skillDir(name);
-  if (!fs.existsSync(dir)) return;
-  let differs = true;
-  const expected = expectedText ?? (nextSkillFile && fs.existsSync(nextSkillFile) ? fs.readFileSync(nextSkillFile, 'utf8') : null);
-  if (expected !== null) {
-    const a = path.join(dir, 'SKILL.md');
-    differs = !fs.existsSync(a) || fs.readFileSync(a, 'utf8') !== expected;
-  }
-  if (!differs) return;
-  const dest = backupDestination(`${name}-before-apm`);
-  fs.cpSync(dir, dest, { recursive: true, verbatimSymlinks: true });
-  note(`backup: ${dest}`);
-}
-
-function removeStaleStagedDeps(stage) {
-  const file = path.join(os.homedir(), '.apm', 'apm.yml');
-  if (!fs.existsSync(file)) return;
-  const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
-  for (const line of lines) {
-    const m = /^    - (.+)$/.exec(line);
-    if (!m || !path.isAbsolute(m[1]) || m[1] === stage) continue;
-    if (!m[1].startsWith(pluginStageRoot()) && !m[1].startsWith(os.tmpdir()) &&
-        !m[1].startsWith('/private/tmp/') && !m[1].startsWith('/tmp/')) continue;
-    note(`removing stale local APM entry: ${path.basename(m[1])}`);
-    runApm(['uninstall', m[1], '-g', '--trust-lockfile']);
-  }
-}
-
-/** Deploy an APM-installed skill under another name (a profile plugin entry with `aliasOf`). */
-function syncSkillAlias(plugin) {
-  const from = skillDir(plugin.aliasOf);
-  if (!fs.existsSync(path.join(from, 'SKILL.md'))) {
-    fail(`APM installed no '${plugin.aliasOf}' skill; cannot create ${plugin.name}`);
-  }
-  const escapeRe = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  let text = fs.readFileSync(path.join(from, 'SKILL.md'), 'utf8')
-    .replace(new RegExp(`^name:[ \\t]*${escapeRe(plugin.aliasOf)}[ \\t]*$`, 'm'), `name: ${plugin.name}`)
-    .replace(new RegExp(`^# ${escapeRe(plugin.aliasOf)}[ \\t]*$`, 'm'), `# ${plugin.name}`);
-  const dest = skillDir(plugin.name);
-  backupSkill(plugin.name, null, text);
-  fs.rmSync(dest, { recursive: true, force: true });
-  fs.cpSync(fs.realpathSync(from), dest, { recursive: true, verbatimSymlinks: true });
-  writeFileAtomic(path.join(dest, 'SKILL.md'), text);
-  note(`${plugin.name}: deployed as an APM-backed alias of ${plugin.aliasOf}`);
-}
-
-/** Resolutions already staged by an earlier invocation; never fetches or writes. */
-function stagedPluginResolutions(ws) {
-  const out = {};
-  let config;
-  try { config = pluginConfig(ws); } catch { return out; }
-  for (const plugin of config.plugins || []) {
-    if (plugin.kind !== 'git-subdir') continue;
-    const source = pluginSourceDir(plugin);
-    const stage = path.join(pluginStageRoot(), plugin.name);
-    if (!fs.existsSync(path.join(source, '.git')) || !fs.existsSync(stage)) continue;
-    try { out[plugin.name] = { commit: repositoryHead(source), dir: stage }; } catch { /* collection reports it unstaged */ }
-  }
-  return out;
-}
-
-function ensureTrustPluginPreparation(ws, opts = invocation.options) {
-  if (opts.noPlugins || preparedPluginSurfaces.has(path.resolve(ws))) return;
-  const config = pluginConfig(ws);
-  if (!(config.plugins || []).some((plugin) => plugin.kind === 'git-subdir')) return;
-  const lock = fs.existsSync(domainLockFile(ws)) ? readDomainLock(ws, false) : null;
-  preparePlugins({ ws, lock });
-}
-
-/** Fetch/stage executable plugin content, without APM or Claude writes. */
-function preparePlugins(opts = {}) {
-  const ws = opts.ws || opts.workspacePath || workspaceDir();
-  const config = pluginConfig(ws);
-  const prepared = { ws, config, resolutions: {}, trustResolutions: {}, stages: {} };
-  for (const plugin of config.plugins || []) {
-    if (plugin.kind === 'git-subdir') {
-      const locked = opts.lock?.packages?.find((item) => item.name === `profile:${plugin.name}` && item.source === 'git');
-      if (locked && (locked.repository !== plugin.repo || locked.ref !== plugin.ref || locked.path !== (plugin.path || ''))) {
-        fail(`locked source for ${plugin.name} does not match the profile declaration`);
-      }
-      const stage = stageGitPlugin(plugin, locked?.commit || null);
-      const commit = repositoryHead(pluginSourceDir(plugin));
-      prepared.stages[plugin.name] = stage;
-      prepared.resolutions[`profile:${plugin.name}`] = { commit };
-      prepared.trustResolutions[plugin.name] = { commit, dir: stage };
-    } else if (plugin.kind === 'apm') {
-      prepared.resolutions[`profile:${plugin.name}`] = { version: packageVersion(plugin.package) };
-    }
-  }
-  preparedPluginSurfaces.set(path.resolve(ws), prepared.trustResolutions);
-  return prepared;
-}
 
 /** Install an already prepared surface; the trust re-check precedes all APM/Claude writes. */
 function executePreparedPlugins(prepared, opts = {}) {

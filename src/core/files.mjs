@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fail, sleep, warn } from '../cli/output.mjs';
-import { cfg, ENV_FILE, ENV_NAME_RE, EXAMPLE_FILE } from './env.mjs';
+import { cfg, ENV_FILE, ENV_NAME_RE, EXAMPLE_FILE, stateDir } from './env.mjs';
 
 /** Set KEY in .env (creates it from .env.example). LF endings, no BOM. */
 export function setEnvKey(key, value) {
@@ -132,4 +132,12 @@ process.on('exit', () => { for (const lock of heldLocks) { try { fs.rmSync(lock,
 
 export function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+/** A fresh, unique directory name under the state backups dir. */
+export function backupDestination(label) {
+  const safe = String(label).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+/, '') || 'backup';
+  const dir = path.join(stateDir(), 'backups');
+  fs.mkdirSync(dir, { recursive: true });
+  return path.join(dir, `${safe}-${new Date().toISOString().replace(/[:.]/g, '-')}-${crypto.randomBytes(3).toString('hex')}`);
 }
