@@ -1761,8 +1761,14 @@ function reservedDestinationProblem(ws, resolved, worktreeRoot) {
   return null;
 }
 
+let warnedExperimentalBlock = false;
+
 /** Semantic checks schema validation cannot express. */
 function validateDomainSemantics(ws, raw, local, domain) {
+  if (raw.experimental !== undefined && !warnedExperimentalBlock) {
+    warnedExperimentalBlock = true;
+    warn(`${domainFile(ws)}: the "experimental" block is deprecated and ignored (gojo has no feature switches; gojo --help lists experimental commands under Experimental); remove it`);
+  }
   if (raw.worktrees?.root !== undefined && path.isAbsolute(String(raw.worktrees.root))) {
     fail(`${domainFile(ws)}: worktrees.root must be relative to the workspace; put a machine path in ${DOMAIN_LOCAL_FILE}`);
   }

@@ -82,7 +82,7 @@
     },
     "experimental": {
       "type": "object",
-      "description": "Reserved for switches on features outside the stable core (tasks, adoption, publish, herdr, artifacts, orca, foreach). Accepted and validated, but not enforced yet: every feature stays enabled in this release. Booleans only.",
+      "description": "Deprecated and ignored: gojo has no feature switches, and every command stays available. The Experimental group of gojo --help lists what may change. Still accepted (with a warning) so existing domain files validate; it will be removed in a later minor release.",
       "properties": {
         "tasks": {
           "type": "boolean",

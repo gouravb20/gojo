@@ -15,8 +15,18 @@
   `AGENT_WORKSPACE_GIT_SSH` is still read when it is unset; configure now
   records the URL under the new name.
 
+### Deprecated
+- The `experimental` block in `domain.json`. It never switched anything off
+  and gojo will not grow feature switches: the `experimental: true` flag in the
+  help registry, shown as the Experimental group of `gojo --help`, is the one
+  record of what may change. The block is still accepted, prints one warning,
+  and is otherwise ignored.
+
 ### Removed
 - `src/index-journal.mjs`, a module nothing imported.
+- `src/experimental.mjs` (the unused feature-switch resolver) and its
+  `experimental` test suite. The suite's CI workflow checks (no retried or
+  masked test runs, release gate first) moved to a new `ci-workflows` suite.
 
 ## [0.14.0] - 2026-12-07
 

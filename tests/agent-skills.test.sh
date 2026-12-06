@@ -214,4 +214,11 @@ ok 'every bundled skill has front matter with a matching name and a description'
 for d in "$SOURCE"/skills/gojo-*/; do n=$(basename "$d"); [[ $n == gojo-setup ]] && continue; grep -q '^  gojo-scope: workspace$' "$d/SKILL.md" && grep -q 'gojo status --json' "$d/SKILL.md" && grep -q '0.11.0' "$d/SKILL.md" || fail "workspace guard in $n"; done
 ok 'every workspace skill checks it is inside a workspace and states the minimum gojo version'
 
+# The deprecated domain.json "experimental" block is still accepted, with one warning.
+cp "$W/domain.json" "$R/domain.saved"
+node -e 'const f=process.argv[1],fs=require("fs");const d=JSON.parse(fs.readFileSync(f));d.experimental={tasks:false};fs.writeFileSync(f,JSON.stringify(d,null,2))' "$W/domain.json"
+G status --workspace "$W" > /dev/null 2> "$R/exp.err"; rc=$?
+[[ $rc -eq 0 && $(grep -c '"experimental" block is deprecated and ignored' "$R/exp.err") -eq 1 ]] && ok 'a domain.json experimental block warns once and is otherwise ignored' || { cat "$R/exp.err"; fail 'experimental block'; }
+cp "$R/domain.saved" "$W/domain.json"
+
 echo "all $pass agent skills tests passed"
