@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Changed
+- **`gojo init` now turns the current directory into a workspace.** It writes
+  `domain.json` with the environment it finds (`--profile NAME`, else
+  `.gojo/profile`, else the single `.gojo/profiles/<name>`, else your default,
+  else `base`), registers the directory and runs the first sync. A directory
+  with a `domain.json` is registered as it is. Existing Git checkouts are
+  listed, and declared only with `--repos`. It refuses your home directory and
+  any place inside another workspace. `gojo init --scaffold` is now the same as
+  `gojo init`.
+- **`gojo init <url>` is deprecated.** It still clones, with a warning; use
+  `gojo clone <url>`. Planned for removal in a later release.
+
 ### Added
 - `gojo clone <git-url> [dir] [--home] [--branch NAME] [--default] [--trust]`
   clones a team workspace into `./<repo-name>` of the current directory (or

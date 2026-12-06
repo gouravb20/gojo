@@ -29,13 +29,14 @@ shows which executable you run.
 Join your team's workspace, or start an empty one:
 
 ```bash
-gojo init <workspace-repo-url>     # clones the team workspace and runs the first sync
+gojo clone <workspace-repo-url>    # clones the team workspace into ./<name> and runs the first sync
 gojo new my-work                   # or: a fresh ~/gojo/my-work
+gojo init                          # or: make the current directory a workspace
 cd ~/gojo/<name>
 gojo doctor                        # must end with no failures
 ```
 
-`gojo init` shows what the team workspace would run on your machine (checks,
+`gojo clone` shows what the team workspace would run on your machine (checks,
 plugins, hooks, MCP servers) and asks `Trust this workspace and run these?`
 before running any of it. Without a terminal it stops instead: review with
 `gojo trust --show`, then run `gojo trust`. Trust is recorded per machine and

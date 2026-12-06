@@ -140,7 +140,9 @@ gojo clone git@host:team/workspace.git --home   # ~/gojo/workspace, wherever you
 
 `gojo clone <git-url> [dir]` clones a shared workspace repository, registers it
 and runs the first sync, so it is `git clone` plus `gojo init` plus
-`gojo workspaces add` in one step. The destination is `dir`, else
+`gojo workspaces add` in one step. (`gojo new` makes an empty workspace,
+`gojo init` turns the directory you are in into one, `gojo clone` fetches a
+team's.) The destination is `dir`, else
 `./<repository-name>` in the directory you run it from, else (`--home`)
 `<gojo directory>/<repository-name>`. `--branch NAME`, `--default` and
 `--trust` work as for `new` and `init`: the clone becomes the default only when
@@ -154,7 +156,7 @@ requirement. Two rules keep this safe: a workspace never goes inside another
 workspace (commands there would resolve to the outer one), and its folder name
 is its registry name, so a name already registered for another path is refused
 before anything is cloned (pass a different `dir`). A non-empty destination is
-refused; to use an existing clone, run `gojo init <url> --workspace <dir>`.
+refused; to use an existing clone, `cd` into it and run `gojo init`.
 
 Multiple workspaces coexist in the same registry. Each has a unique local name,
 an absolute path, and optional team metadata read from its `domain.json`:
@@ -225,8 +227,8 @@ Trust is never shared through Git.
 - Without a terminal, or with `--json`, an untrusted workspace fails closed:
   `<workspace> is not trusted: review with gojo trust --show, then run gojo trust
   (or pass --trust)`. Nothing from it has run at that point.
-- `gojo new` trusts the environment you chose for it. `gojo init <url>`, which
-  clones someone else's content, always asks.
+- `gojo new` trusts the environment you chose for it. `gojo clone <url>`, which
+  fetches someone else's content, always asks.
 - `gojo add-mcp <name>` requires the workspace to be trusted already, then
   records the route you named, so `VAR=... gojo add-mcp <name> --no-start` works
   without a prompt.
@@ -236,17 +238,26 @@ Trust is never shared through Git.
 ## Domain quick start
 
 ```bash
-export GOJO_WORKSPACE="$HOME/my-domain"
-gojo init <workspace-repository>   # clone and run the first reconciliation
-gojo sync                          # converge after domain changes
+gojo clone <workspace-repository>   # clone a team workspace, register it, first sync
+cd <workspace> && gojo sync        # converge after domain changes
 gojo doctor                        # diagnose drift and unsafe tracked state
 ```
 
-Or scaffold a new domain:
+Or turn a directory you already have into a workspace:
 
 ```bash
-gojo init --scaffold --workspace "$HOME/my-domain"
+cd ~/my-domain && gojo init        # writes domain.json, registers, first sync
 ```
+
+`gojo init` picks the environment from what the directory carries
+(`--profile NAME`; else `.gojo/profile`, else the single
+`.gojo/profiles/<name>`; else your default; else the bundled `base`) and says
+which it chose. It lists Git checkouts already in the directory but does not
+declare them: a declared clone is a read-only main clone with work moved to
+task worktrees, so pass `--repos` to opt in. A directory that already has a
+`domain.json` is registered as it is. It refuses your home directory and any
+place inside another workspace. `gojo init <url>` still clones but is
+deprecated; use `gojo clone`.
 
 Scaffolding copies `domain.json`, `domain.schema.json`, and
 `domain.lock.schema.json`. `GOJO_PROFILE` selects the profile. When it is unset,
@@ -580,10 +591,10 @@ anything; automation should pass `--team` and `--user` (or `--yes` to skip all
 prompts).
 
 A new repository starts on `<teamName>`; the first commit materializes the
-currently selected branch. When `gojo init <workspace-git-url>` clones a
+currently selected branch. When `gojo clone <workspace-git-url>` clones a
 published workspace whose default branch is not the team branch, it adopts
 `origin/<teamName>` as the common branch when the local one is missing, so the
-shared base comes from the git link alone. `gojo init <url> --branch <branch>`
+shared base comes from the git link alone. `gojo clone <url> --branch <branch>`
 selects the branch explicitly. In an existing repository gojo creates a missing
 team branch at the current HEAD without renaming or rewriting the original
 branch. It never commits, pushes, resets or force-updates refs, and refuses a
@@ -877,7 +888,7 @@ and replaces the shared list for this machine only: client registration,
 gateway routes, doctor and credential checks all follow it. Missing
 credentials are reported with `gojo add-mcp <name>` suggestions. Narrowing the
 selection does **not** remove previously registered client entries. Interactive
-`gojo init` on a workspace that declares MCP routes asks which connectors to
+`gojo clone` (or `gojo init` on a workspace that declares MCP routes) asks which connectors to
 enable on this machine (default: all) before the first sync; non-interactive
 flows keep the shared selection. `gojo new` never prompts: its scaffold
 declares no routes.
@@ -1109,7 +1120,7 @@ gojo publish --origin git@host:team/workspace.git --push     # commit and push t
   URLs in the JSON are masked.
 
 Teammates consume a published workspace with `git clone -b <branch> <url>`
-(submodules are initialized one level deep unless inventory-only) or `gojo init <url> --branch
+(submodules are initialized one level deep unless inventory-only) or `gojo clone <url> --branch
 <branch>`, then `gojo sync --frozen` and `gojo doctor`. The remote's default
 branch may differ from the team branch, so name the branch explicitly; init
 also adopts `origin/<teamName>` when the local common branch is missing. A

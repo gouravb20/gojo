@@ -168,8 +168,8 @@ first one, when the recorded default's `domain.json` no longer exists, or with
 `--default`; otherwise it registers the workspace and prints
 `default stays <name>`. `gojo workspaces use <name>` switches the default and
 notes when the current directory is inside another workspace. On an existing
-installation, `gojo init --workspace <path>` registers the cloned workspace
-but does not switch the default; follow it with `gojo workspaces use <name>`.
+installation, `gojo clone` (or `gojo init` inside an existing directory) registers the
+workspace but does not switch the default unless it is the first; follow it with `gojo workspaces use <name>`.
 
 If `gojo workspaces use` reports an override, unset it for the current shell;
 a value persisted in the local `.env` (reported as such) applies only outside
@@ -188,24 +188,26 @@ default. They differ when an override is present.
 Use a fresh destination and avoid unrelated local Git histories:
 
 ```bash
-export GOJO_WORKSPACE="$HOME/gojo/team1"
-gojo init <workspace-git-url>
+gojo clone <workspace-git-url> "$HOME/gojo/team1"
+cd "$HOME/gojo/team1"
 gojo configure -y
 gojo doctor
 ```
 
-`init` adopts the published common branch from `origin/<teamName>` when the
+`clone` adopts the published common branch from `origin/<teamName>` when the
 local branch is missing, so the git link alone is enough even if the
 repository's default branch is something else. With declared MCP routes, an
-interactive init asks which connectors to enable on this machine (default:
+interactive clone asks which connectors to enable on this machine (default:
 all) before the first sync; non-interactive flows keep the shared selection.
 Adjust later with `gojo mcp use` (interactive, `--all`, `--none`, `--reset`);
 enter any missing credentials with `gojo add-mcp <name>`, then rerun
 `gojo doctor`.
 
-For a new empty domain repository, use `gojo init --scaffold` and review the
-resulting `domain.json` before syncing. Do not run `init` against a populated,
-unrelated directory; it refuses a non-Git, non-empty target.
+To make a directory you already have into a workspace, `cd` into it and run
+`gojo init`, then review the resulting `domain.json`. It picks the environment
+the directory carries (else your default, else `base`), lists existing Git
+checkouts without declaring them (`--repos` declares them), and refuses your
+home directory or a place inside another workspace.
 
 ### SSH remotes on a fresh machine
 
@@ -565,7 +567,7 @@ stderr.
 gojo's state cache before planning, and `--resolve-remote` queries the remote.
 
 Consumers use `git clone -b <branch> <url>` (one-level submodules unless the
-domain is inventory-only) or `gojo init <url> --branch <branch>`, then run
+domain is inventory-only) or `gojo clone <url> --branch <branch>`, then run
 `gojo sync --frozen` and `gojo doctor`. The remote's default branch may differ
 from the team branch, so name it explicitly; init also adopts
 `origin/<teamName>` when the local common branch is missing. A published

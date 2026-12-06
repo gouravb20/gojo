@@ -866,7 +866,7 @@ async function cmdSetup(opts) {
       const cur = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
       if (!cur.split(/\r?\n/).includes('.claude/')) fs.appendFileSync(exclude, '\n.claude/\n');
     }
-    if (!rawDomain(ws)) note('no domain.json yet; run gojo init --scaffold to create the workspace contract');
+    if (!rawDomain(ws)) note('no domain.json yet; run gojo init in the workspace directory to create it');
     const name = spawnSync('git', ['-C', ws, 'config', 'user.name'], { encoding: 'utf8' }).stdout?.trim();
     if (!name) note("git identity not set in this workspace; set user.name/user.email before committing");
   }
@@ -1833,7 +1833,7 @@ function validateDomainLocal(local) {
 function loadDomain(ws = workspaceDir(), required = true) {
   const raw = rawDomain(ws);
   if (!raw) {
-    if (required) fail(`no domain.json in ${ws}; run 'gojo init <workspace-repository>' or add one from domain.example.json`);
+    if (required) fail(`no domain.json in ${ws}; run 'gojo init' in that directory, 'gojo clone <workspace-repository>', or add one from domain.example.json`);
     return null;
   }
   if (raw.schemaVersion !== 1) fail(`${domainFile(ws)}: schemaVersion must be 1`);
@@ -3869,6 +3869,24 @@ async function syncDomain(opts = {}) {
   note('domain sync complete');
 }
 
+/** Refuse a destination inside another workspace or a name another path already owns. */
+function assertWorkspaceDestination(dest, before = readGojoSettings()) {
+  const outer = workspaceContaining(path.dirname(dest), workspaceEntries(before));
+  if (outer && !samePlace(outer.path, dest)) {
+    fail(`${dest} would be inside the workspace ${outer.path}; run this from outside it, or pass a directory elsewhere`);
+  }
+  const clash = workspaceEntries(before).find((entry) => entry.name === path.basename(dest) && !samePlace(entry.path, dest));
+  if (clash) fail(`a workspace named '${path.basename(dest)}' is already registered at ${clash.path}; use a directory with a different name`);
+}
+
+/** After creating a workspace: it becomes the default only when none works yet, or with --default. */
+function finishRegistration(dest, before, opts) {
+  const activate = opts.makeDefault || !before.workspace || !fs.existsSync(domainFile(before.workspace));
+  if (activate) { setDefaultWorkspace(dest, { teamName: rawDomain(dest)?.teamName }); return; }
+  const kept = workspaceEntries(before).find((entry) => path.resolve(entry.path) === path.resolve(before.workspace));
+  note(`default stays ${kept?.name || path.basename(before.workspace)}; run gojo workspaces use ${path.basename(dest)} (or pass --default)`);
+}
+
 /** Repository name from a Git URL or scp-style path: the last segment without `.git`. */
 function repoNameFromGitUrl(url) {
   const tail = String(url).replace(/[?#].*$/, '').replace(/\/+$/, '').split(/[/:\\]/).pop() || '';
@@ -3896,27 +3914,100 @@ async function cmdClone(opts) {
   }
   dest = posixPath(dest);
   if (fs.existsSync(dest) && (!fs.statSync(dest).isDirectory() || fs.readdirSync(dest).length)) {
-    fail(`${dest} already exists and is not empty; pick another directory, or run gojo init <url> --workspace ${dest} to use an existing workspace clone there`);
-  }
-  const parent = path.dirname(dest);
-  const outer = workspaceContaining(parent, workspaceEntries(readGojoSettings()));
-  if (outer) {
-    fail(`${dest} would be inside the workspace ${outer.path}; run gojo clone from outside it, pass a directory elsewhere, or use --home (${workspaceHome()})`);
+    fail(`${dest} already exists and is not empty; pick another directory, or cd there and run gojo init to use it as a workspace`);
   }
   const before = readGojoSettings();
-  // Refuse a registry name clash now, not after the clone and first sync ran.
-  const clash = workspaceEntries(before).find((entry) => entry.name === path.basename(dest) && !samePlace(entry.path, dest));
-  if (clash) fail(`a workspace named '${path.basename(dest)}' is already registered at ${clash.path}; pass a different directory name: gojo clone <git-url> <dir>`);
+  assertWorkspaceDestination(dest, before);
   opts.workspacePath = dest;
   workspaceOverride = dest;
   await initDomain({ ...opts, positionals: [url], scaffold: false });
-  const activate = opts.makeDefault || !before.workspace || !fs.existsSync(domainFile(before.workspace));
-  if (activate) setDefaultWorkspace(dest, { teamName: rawDomain(dest)?.teamName });
-  else {
-    const kept = workspaceEntries(before).find((entry) => path.resolve(entry.path) === path.resolve(before.workspace));
-    note(`default stays ${kept?.name || path.basename(before.workspace)}; run gojo workspaces use ${path.basename(dest)} (or pass --default)`);
-  }
+  finishRegistration(dest, before, opts);
   note(`cloned into ${dest}; next: cd ${dest} && gojo doctor`);
+}
+
+const INIT_SKIP_DIRS = new Set(['node_modules', 'wiki', 'artifacts', 'tasks', 'docs', 'repos', '.worktrees']);
+
+/** Git checkouts already in the directory (one or two levels deep), for `gojo init`. */
+function detectLocalRepos(ws) {
+  const found = [];
+  const isCheckout = (dir) => { try { return fs.statSync(path.join(dir, '.git')).isDirectory(); } catch { return false; } };
+  const consider = (rel) => {
+    const dir = path.join(ws, rel);
+    const origin = gitText(dir, ['remote', 'get-url', 'origin']) || '';
+    const branch = gitText(dir, ['symbolic-ref', '-q', '--short', 'HEAD']) || '';
+    found.push({ path: rel, ...(origin ? { repo: origin } : {}), ...(branch ? { ref: branch } : {}) });
+  };
+  const visible = (dir) => { try { return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.') && !INIT_SKIP_DIRS.has(e.name)); } catch { return []; } };
+  for (const top of visible(ws)) {
+    if (isCheckout(path.join(ws, top.name))) { consider(top.name); continue; }
+    for (const inner of visible(path.join(ws, top.name))) if (isCheckout(path.join(ws, top.name, inner.name))) consider(`${top.name}/${inner.name}`);
+  }
+  // `repos/<group>/<repo>` is gojo's own layout: those are declared normally.
+  return found;
+}
+
+/** The environment (profile) for a directory: explicit, then what the directory carries, then the machine default. */
+function detectInitProfile(ws, opts) {
+  if (opts.profile) {
+    if (!/^[A-Za-z0-9._-]+$/.test(opts.profile) || !namedProfile(ws, opts.profile)) fail(`environment '${opts.profile}' is not available (gojo profile list)`);
+    return { value: opts.profile, why: 'from --profile' };
+  }
+  const single = path.join(ws, '.gojo', 'profile');
+  if (fs.existsSync(path.join(single, 'gojo.json'))) {
+    const name = readJson(path.join(single, 'gojo.json'), {})?.name;
+    if (!name || !/^[A-Za-z0-9._-]+$/.test(name)) fail(`${single}/gojo.json has no usable name`);
+    return { value: { name, source: 'workspace', path: '.gojo/profile' }, why: 'found .gojo/profile in this directory' };
+  }
+  const own = [];
+  try {
+    for (const e of fs.readdirSync(path.join(ws, '.gojo', 'profiles'), { withFileTypes: true })) {
+      if (e.isDirectory() && fs.existsSync(path.join(ws, '.gojo', 'profiles', e.name, 'gojo.json'))) own.push(e.name);
+    }
+  } catch { /* none */ }
+  if (own.length === 1) return { value: own[0], why: `found .gojo/profiles/${own[0]} in this directory` };
+  if (own.length > 1) fail(`this directory carries several environments (${own.sort().join(', ')}); choose one: gojo init --profile NAME`);
+  const fallback = cfg('GOJO_PROFILE', '') || readGojoSettings().defaultProfile || '';
+  if (fallback) {
+    if (!namedProfile(ws, fallback)) fail(`environment '${fallback}' (your default) is not available (gojo profile list)`);
+    return { value: fallback, why: 'your default environment' };
+  }
+  return { value: DEFAULT_PROFILE, why: 'no environment in this directory; using the bundled base' };
+}
+
+/**
+ * gojo init: treat the current directory (or --workspace DIR) as a workspace.
+ * Writes domain.json with the environment it finds, registers the directory and
+ * runs the first sync. Existing checkouts are listed; --repos declares them
+ * (which makes them read-only main clones, so it is never implicit).
+ * `gojo init <url>` still works for now but is deprecated: use gojo clone.
+ */
+async function cmdInit(opts) {
+  if (opts.positionals[0]) {
+    warn('gojo init <url> is deprecated and will be removed; use gojo clone <url> (init now turns the current directory into a workspace)');
+    return initDomain(opts);
+  }
+  const ws = posixPath(path.resolve(opts.workspacePath || currentDirectory() || '.'));
+  if (samePlace(ws, os.homedir()) || path.dirname(ws) === ws) fail(`${ws} is too broad to be a workspace; cd into a project folder, or use gojo new`);
+  const before = readGojoSettings();
+  assertWorkspaceDestination(ws, before);
+  opts.workspacePath = ws;
+  workspaceOverride = ws;
+  const repos = detectLocalRepos(ws);
+  if (rawDomain(ws)) {
+    note(`${ws} already has a domain.json; registering it and syncing`);
+  } else {
+    const env = detectInitProfile(ws, opts);
+    note(`environment: ${typeof env.value === 'string' ? env.value : env.value.name} (${env.why})`);
+    opts.initProfile = env.value;
+    if (repos.length && opts.repos) opts.initRepos = repos;
+    else if (repos.length) {
+      note(`found ${repos.length} existing checkout${repos.length === 1 ? '' : 's'}: ${repos.map((r) => r.path).join(', ')}`);
+      note('not declared: gojo treats declared clones as read-only and moves work to worktrees; pass --repos to declare them');
+    }
+  }
+  await initDomain({ ...opts, positionals: [], scaffold: true });
+  finishRegistration(ws, before, opts);
+  note(`${ws} is a workspace; next: gojo doctor`);
 }
 
 async function initDomain(opts) {
@@ -3951,7 +4042,8 @@ async function initDomain(opts) {
     fs.mkdirSync(ws, { recursive: true });
     const scaffold = readJson(path.join(HERE, 'domain.example.json'), null);
     if (!scaffold) fail('packaged domain.example.json is invalid');
-    scaffold.profile = cfg('GOJO_PROFILE', '') || readGojoSettings().defaultProfile || DEFAULT_PROFILE;
+    scaffold.profile = opts.initProfile || cfg('GOJO_PROFILE', '') || readGojoSettings().defaultProfile || DEFAULT_PROFILE;
+    if (opts.initRepos?.length) scaffold.repositories.items = opts.initRepos;
     writeJson(domainFile(ws), scaffold, false);
     const schemaDest = path.join(ws, 'domain.schema.json');
     if (!fs.existsSync(schemaDest)) fs.copyFileSync(path.join(HERE, 'domain.schema.json'), schemaDest);
@@ -5138,8 +5230,8 @@ function pruneBundleFiles(envDir, doc) {
 /** The active environment, writable: bundled with gojo, in ~/.gojo, or in the workspace. */
 function bundleEnvironment() {
   const ws = workspaceDir();
-  if (!fs.existsSync(ws)) fail(`workspace ${ws} does not exist; run 'gojo init <workspace-repository>' first`);
-  if (!rawDomain(ws)) fail(`no domain.json in ${ws}; run 'gojo init --scaffold' first`);
+  if (!fs.existsSync(ws)) fail(`workspace ${ws} does not exist; run 'gojo clone <workspace-repository>' or 'gojo new' first`);
+  if (!rawDomain(ws)) fail(`no domain.json in ${ws}; run 'gojo init' in that directory first`);
   const dir = activeProfileDir(ws);
   const info = activeProfileInfo(ws);
   if (info.kind === 'git') {
@@ -5352,8 +5444,8 @@ async function cmdAddMcp(opts) {
   const name = resolveMcp(arg);
   const def = catalog()[name];
   const ws = workspaceDir();
-  if (!fs.existsSync(ws)) fail(`workspace ${ws} does not exist; run 'gojo init <workspace-repository>' first`);
-  if (!rawDomain(ws)) fail(`no domain.json in ${ws}; run 'gojo init --scaffold' first`);
+  if (!fs.existsSync(ws)) fail(`workspace ${ws} does not exist; run 'gojo clone <workspace-repository>' or 'gojo new' first`);
+  if (!rawDomain(ws)) fail(`no domain.json in ${ws}; run 'gojo init' in that directory first`);
   say(`configuring MCP ${name}`);
   // What the workspace already runs must be trusted before we add to it, so a
   // pulled shared edit is never blessed by this command.
@@ -6885,8 +6977,12 @@ Domain workspace:
                      clone a team workspace into ./<repo-name> (or dir; --home
                      puts it under ~/gojo), register it, run the first sync.
                      Never inside another workspace
-  init <workspace-repo> [--branch NAME] [--scaffold] [--team NAME] [--trust]
-                     clone the domain into the current workspace and sync
+  init [--profile NAME] [--repos] [--team NAME] [--trust]
+                     make the current directory a workspace: write domain.json
+                     with the environment found here (else your default, else
+                     base), register it and run the first sync. Existing Git
+                     checkouts are listed; --repos declares them as clones.
+                     init <url> is deprecated: use clone
   trust [--show|--revoke] [--json] [--workspace DIR]
                      review, explicitly record, or revoke this machine's trust
                      in the shared commands, plugins, hooks, assets and MCPs
@@ -7179,6 +7275,7 @@ async function main(argv) {
     }
     else if (a === '--default') opts.makeDefault = true;
     else if (a === '--home') opts.home = true;
+    else if (a === '--repos') opts.repos = true;
     else if (a === '--orca') opts.orca = true;
     else if (a === '--herdr') opts.herdr = true;
     else if (a === '--origin') opts.origin = rest[++i] || '';
@@ -7265,6 +7362,7 @@ async function main(argv) {
   checkArity(cmd, opts, rest);
   if (opts.resume && cmd !== 'new') fail('--resume is only valid with gojo new');
   if (opts.home && cmd !== 'clone') fail('--home is only valid with gojo clone');
+  if (opts.repos && cmd !== 'init') fail('--repos is only valid with gojo init');
   if (opts.trust && !['new', 'init', 'clone', 'sync', 'configure', 'setup'].includes(cmd)) {
     fail('--trust is only valid with gojo new, init, clone, sync or configure');
   }
@@ -7306,7 +7404,7 @@ async function main(argv) {
       return fail(`unknown orca subcommand: ${sub} (install|start|stop|status)`);
     }
     case 'herdr': return cmdHerdr(opts);
-    case 'init': return initDomain(opts);
+    case 'init': return cmdInit(opts);
     case 'clone': return cmdClone(opts);
     case 'new': return cmdNew(opts);
     case 'identity': return cmdIdentity(opts);

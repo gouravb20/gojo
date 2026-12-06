@@ -7,7 +7,7 @@
 # Compatible with macOS /bin/bash 3.2 (no wait -n, no associative arrays).
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
-SUITES=(release-version new-workspace clone trust trust-cli experimental workspace-branches worktree-lifecycle mcpb-sources repo-update workspaces-registry mcp-clients setup-optional-tools herdr git-state superproject publish-json security ssh wiki-artifacts agent-identity artifacts-worktrees repo-declaration submodule-default tasks agent-skills engine)
+SUITES=(release-version new-workspace clone init trust trust-cli experimental workspace-branches worktree-lifecycle mcpb-sources repo-update workspaces-registry mcp-clients setup-optional-tools herdr git-state superproject publish-json security ssh wiki-artifacts agent-identity artifacts-worktrees repo-declaration submodule-default tasks agent-skills engine)
 [[ $# -gt 0 ]] && SUITES=("$@")
 cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
 jobs_max=${GOJO_TEST_JOBS:-$cpus}
