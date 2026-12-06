@@ -1204,7 +1204,12 @@ command and FAILs when it cannot run. Outside a gojo workspace the hooks do
 nothing. The Bash check reads the command line itself: besides git writes it
 denies obvious writes into a main clone (`>`, `>>`, `tee`, `sed -i`, `cp`, `mv`,
 `rm`, `touch`, `mkdir`). It is a guard, not a sandbox: a script that writes
-files on its own is not inspected. Claude reads the settings of the checkout it
+files on its own is not inspected. If a hook itself errors, the error (event,
+tool and message, never the input) goes to `hook-errors.log` in gojo's state
+directory (last 200 lines), and `gojo doctor` warns about entries from the last
+7 days. `PreToolUse` then fails closed for Edit, Write, MultiEdit, NotebookEdit
+and Bash (the action is denied with a pointer to the log) and allows other
+tools; unreadable hook input, `SessionStart` and `Stop` never block. Claude reads the settings of the checkout it
 starts in: a session started
 inside a main clone or task worktree does not load the workspace's
 `settings.local.json`. Use `gojo hooks install --scope user` (it writes

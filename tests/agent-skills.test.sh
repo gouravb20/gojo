@@ -106,7 +106,21 @@ H pre-tool-use "{\"tool_name\":\"Bash\",\"cwd\":\"$WT\",\"tool_input\":{\"comman
 H pre-tool-use "{\"tool_name\":\"Bash\",\"cwd\":\"$W\",\"tool_input\":{\"command\":\"cat ~/.gojo.json\"}}" | deny_of && ok 'Bash: reading ~/.gojo.json is denied' || fail 'bash secrets'
 H pre-tool-use "{\"tool_name\":\"Bash\",\"cwd\":\"$W\",\"tool_input\":{\"command\":\"gojo env --export\"}}" | deny_of && ok 'Bash: gojo env --export is denied' || fail 'env export'
 H pre-tool-use "{\"tool_name\":\"Bash\",\"cwd\":\"$W\",\"tool_input\":{\"command\":\"gojo env\"}}" | deny_of && fail 'gojo env denied' || ok 'Bash: plain gojo env (names only) is allowed'
-printf 'not json' | G hook pre-tool-use > "$R/bad.out" 2>&1; [[ $? -eq 0 && ! -s "$R/bad.out" ]] && ok 'a hook given garbage input allows silently (fail open)' || fail 'fail open'
+HOOKLOG="$GOJO_STATE_DIR/hook-errors.log"
+G doctor --workspace "$W" 2>&1 | grep -q 'hooks logged' && fail 'doctor warned with no hook errors' || ok 'doctor does not warn about hook errors before there are any'
+printf 'not json secret-token-x' | G hook pre-tool-use > "$R/bad.out" 2>&1; [[ $? -eq 0 && ! -s "$R/bad.out" ]] && ok 'a hook given garbage input allows (no tool name to guard)' || fail 'fail open'
+grep -q 'pre-tool-use tool=- unparseable hook input' "$HOOKLOG" && ! grep -q 'secret-token-x' "$HOOKLOG" && ok 'unparseable hook input is logged without its contents' || { cat "$HOOKLOG"; fail 'bad input log'; }
+# A file_path whose String() conversion throws forces an exception inside the guard.
+H pre-tool-use "{\"tool_name\":\"Write\",\"cwd\":\"$W\",\"tool_input\":{\"file_path\":{\"toString\":1,\"valueOf\":1}}}" > "$R/err.out" 2>&1
+deny_of < "$R/err.out" && grep -q "hook-errors.log" "$R/err.out" && grep -q 'gojo doctor' "$R/err.out" && ok 'a guard error on Write fails closed, naming the log and gojo doctor' || { cat "$R/err.out"; fail 'fail closed'; }
+grep -q 'pre-tool-use tool=Write TypeError' "$HOOKLOG" && ok 'the guard error is logged with the event and tool' || { cat "$HOOKLOG"; fail 'error log'; }
+H pre-tool-use "{\"tool_name\":\"Read\",\"cwd\":\"$W\",\"tool_input\":{\"file_path\":{\"toString\":1,\"valueOf\":1}}}" > "$R/err2.out" 2>&1
+[[ ! -s "$R/err2.out" ]] && grep -q 'tool=Read' "$HOOKLOG" && ok 'a guard error on a read-only tool allows but is logged' || { cat "$R/err2.out"; fail 'read error'; }
+for i in $(seq 1 205); do echo "2020-01-01T00:00:00.000Z pre-tool-use tool=- old $i"; done > "$R/old.log"; cat "$HOOKLOG" >> "$R/old.log"; cp "$R/old.log" "$HOOKLOG"
+printf 'x' | G hook pre-tool-use > /dev/null 2>&1
+[[ $(wc -l < "$HOOKLOG") -eq 200 ]] && ok 'the hook error log keeps only the last 200 lines' || { wc -l "$HOOKLOG"; fail 'log bound'; }
+G doctor --workspace "$W" > "$R/doc-hook.log" 2>&1; grep -q "WARN gojo hooks logged .* error(s) in the last 7 days ($HOOKLOG); latest: .*unparseable hook input" "$R/doc-hook.log" && ok 'doctor warns about recent hook errors, naming the log and the latest' || { cat "$R/doc-hook.log"; fail 'doctor hook errors'; }
+rm -f "$HOOKLOG"
 G hook bogus < /dev/null > /dev/null 2>&1 && fail 'unknown hook event accepted' || ok 'an unknown hook event is a usage error'
 H session-start "{\"cwd\":\"$MAIN\"}" | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8")).hookSpecificOutput;if(j.hookEventName!=="SessionStart"||!/READ-ONLY main clone/.test(j.additionalContext)||!/gojo worktree create Team code <task>/.test(j.additionalContext)||!/lock: ok/.test(j.additionalContext))process.exit(1)' && ok 'SessionStart injects identity, the create command and lock state' || fail 'session-start'
 [[ -z $(H session-start "{\"cwd\":\"$R\"}") ]] && ok 'SessionStart is silent outside a workspace' || fail 'session-start outside'

@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- **The PreToolUse hook fails closed on its own errors.** An exception in the
+  guard now denies Edit, Write, MultiEdit, NotebookEdit and Bash (the reason
+  names the log and `gojo doctor`) instead of silently allowing them; other
+  tools, unreadable hook input, `SessionStart` and `Stop` still never block.
+  Every hook error is appended to `hook-errors.log` in the state directory
+  (event, tool and message only, last 200 lines), and `gojo doctor` warns when
+  it has entries from the last 7 days.
+
 ## [0.14.0] - 2026-12-07
 
 ### Changed

@@ -2,6 +2,7 @@
 // decisions (`gojo hook`), and the settings entries that register them. Pure
 // logic plus plain file reads; workspace state and the CLI live in gojo.mjs.
 // Every decision here is fail-open: anything it cannot classify is allowed.
+// (An exception is different: `gojo hook` denies guarded tools when one is thrown.)
 // The Bash write check is a heuristic for obvious commands, not a shell sandbox.
 import fs from 'node:fs';
 import path from 'node:path';

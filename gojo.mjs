@@ -4148,6 +4148,8 @@ function doctorAgents(ws, domain, warnRow, report) {
     else if (h.stale.length) warnRow(`${scope} gojo hooks use a different gojo than this one (${h.stale[0]}); run ${scope === 'workspace' ? 'gojo sync or ' : ''}${install}`);
     else report(true, `${scope} gojo hooks run (${h.file})`);
   }
+  const hookErrors = recentHookErrors();
+  if (hookErrors.length) warnRow(`gojo hooks logged ${hookErrors.length} error(s) in the last ${HOOK_ERROR_WINDOW_DAYS} days (${hookErrorLog()}); latest: ${hookErrors.at(-1)}`);
   if (!health.user.present && mainCloneDirs(ws, domain).length) {
     warnRow('user-scope gojo hooks are not installed: Claude sessions started inside a main clone or task worktree read only user settings, so nothing guards them; run gojo hooks install --scope user');
   }
@@ -6796,18 +6798,66 @@ async function readAllStdin() {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+const hookErrorLog = () => path.join(stateDir(), 'hook-errors.log');
+const HOOK_ERROR_LOG_LINES = 200;
+const HOOK_ERROR_WINDOW_DAYS = 7;
+// Tools whose action a broken guard must not let through: file writes and Bash.
+const HOOK_GUARDED_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
+
+/**
+ * Append one line to the bounded hook error log. Only the event, the tool name
+ * and the error message are written - never the hook input, which can hold
+ * commands, file contents or credentials. Returns the log path, or null when
+ * even the log cannot be written (the hook must still answer).
+ */
+function logHookError(event, tool, message) {
+  try {
+    const file = hookErrorLog();
+    const text = String(message || 'unknown error').replace(/\s+/g, ' ').trim().slice(0, 300);
+    const line = `${new Date().toISOString()} ${event} tool=${tool || '-'} ${text}`;
+    let lines = [];
+    try { lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean); } catch { /* first entry */ }
+    lines.push(line);
+    fs.writeFileSync(file, `${lines.slice(-HOOK_ERROR_LOG_LINES).join('\n')}\n`, { mode: 0o600 });
+    return file;
+  } catch { return null; }
+}
+
+/** Hook error log entries newer than the doctor's window, oldest first. */
+function recentHookErrors(now = Date.now()) {
+  let lines;
+  try { lines = fs.readFileSync(hookErrorLog(), 'utf8').split('\n').filter(Boolean); } catch { return []; }
+  const since = now - HOOK_ERROR_WINDOW_DAYS * 86400000;
+  return lines.filter((l) => { const t = Date.parse(l.split(' ', 1)[0]); return Number.isFinite(t) && t >= since; });
+}
+
 async function cmdHook(opts) {
   const event = opts.positionals[0];
   if (!['session-start', 'pre-tool-use', 'stop'].includes(event)) fail('usage: gojo hook session-start|pre-tool-use|stop (Claude Code passes the event as JSON on stdin)');
   quietWarnings = true;
-  softErrors = true; // a hook never takes the session down: anything unexpected allows the action
+  softErrors = true; // a hook never takes the session down
   let input = {};
-  try { if (!process.stdin.isTTY) input = JSON.parse((await readAllStdin()) || '{}'); } catch { input = {}; }
+  try {
+    if (!process.stdin.isTTY) input = JSON.parse((await readAllStdin()) || '{}');
+  } catch (e) {
+    // The parser's message quotes the input, so it is not logged. Without a
+    // tool name there is nothing to guard: allow.
+    logHookError(event, null, `unparseable hook input (${e.name})`);
+    return;
+  }
+  const tool = typeof input?.tool_name === 'string' ? input.tool_name : null;
   try {
     const out = await agentHook(event, input);
     if (out) process.stdout.write(`${JSON.stringify(out)}\n`);
   } catch (e) {
+    const file = logHookError(event, tool, `${e.name || 'Error'}: ${e.message}`);
     if (process.env.GOJO_DEBUG === '1') process.stderr.write(`gojo hook ${event}: ${e.message}\n`);
+    // Fail closed for the actions the guard exists to stop; session-start,
+    // stop and read-only tools never block.
+    if (event === 'pre-tool-use' && HOOK_GUARDED_TOOLS.has(tool)) {
+      const where = file ? `see ${file}` : `the error log ${hookErrorLog()} could not be written`;
+      process.stdout.write(`${JSON.stringify(agent.preToolUseDecision({ reason: `gojo's ${tool} guard failed (${e.message}), so the action is denied to be safe; ${where} and run gojo doctor` }))}\n`);
+    }
   }
 }
 
