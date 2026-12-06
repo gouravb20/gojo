@@ -107,7 +107,8 @@ ok 'trust --show --json is one parseable document with provenance and entries'
 
 G trust --workspace "$W" > "$R/trust.log" 2> "$R/trust.err" || { cat "$R/trust.log" "$R/trust.err"; fail 'explicit gojo trust'; }
 grep -Fq 'recorded trust for ' "$R/trust.log" && ok 'bare gojo trust records without a TTY' || { cat "$R/trust.log"; fail 'record output'; }
-[ "$(stat -f '%Lp' "$GOJO_STATE_DIR/trust.json" 2>/dev/null || stat -c '%a' "$GOJO_STATE_DIR/trust.json")" = 600 ] \
+# GNU first: GNU `stat -f` means filesystem status and exits 0, so it cannot be the probe.
+[ "$(stat -c '%a' "$GOJO_STATE_DIR/trust.json" 2>/dev/null || stat -f '%Lp' "$GOJO_STATE_DIR/trust.json")" = 600 ] \
   && ok 'trust store is mode 0600' || fail 'trust store permissions'
 ! grep -Fq "$SECRET" "$GOJO_STATE_DIR/trust.json" && ok 'trust store contains no secret values' || fail 'secret in trust store'
 
