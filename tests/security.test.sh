@@ -219,7 +219,8 @@ guard_no fetch origin --prune --upload-pack=touch
 unset GOJO_WORKSPACE
 
 # ── 14: Docker/container mode is gone; host-mode Orca remains ──────────────
-! grep -Eq 'ensureContainerGojo|dockerfileArg|requireDocker|docker-compose|ensureDeb' "$B/gojo.mjs" && ok '14: no Docker/container code remains' || fail 'docker code left'
+# all shipped JavaScript, not only gojo.mjs: code moves into src/ over time
+! grep -rEq --include='*.mjs' 'ensureContainerGojo|dockerfileArg|requireDocker|docker-compose|ensureDeb' "$B/gojo.mjs" "$B/src" && ok '14: no Docker/container code remains' || fail 'docker code left'
 expect_fail '14: container commands are unknown' 'unknown command' G build
 G orca status 2>&1 | grep -q 'orca cli:' && ok '14: host-mode orca status still works' || fail 'orca status'
 

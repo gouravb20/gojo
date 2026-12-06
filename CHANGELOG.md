@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- `gojo doctor` no longer crashes with a ReferenceError when the lock has a
+  package still pending plugin resolution; it warns as intended.
+
+### Internal
+- The CLI is being split out of the single `gojo.mjs` file. No command,
+  option, message or exit code changed. The first pass covers:
+  - per-invocation state and output (`src/cli/output.mjs`);
+  - configuration, files, the credential store, settings, workspace
+    resolution, paths and Git (`src/core/`);
+  - the command registry (`src/commands/registry.mjs`), which now also holds
+    each command's argument rules and drives dispatch.
+- `tools/check-names.sh` (uses `tsc`, read-only) reports names that are used
+  but never defined or imported. `tools/move-decls.mjs` moves declarations
+  between modules.
+
 ## [0.15.0] - 2026-12-07
 
 ### Added
