@@ -498,6 +498,16 @@ allowlist. Secrets, credential URLs, symlinks and files over 10 MiB block
 with masked output. Pushes never force, never include tags and never push
 child repos.
 
+`--json` prints exactly one JSON result on stdout — the dry-run plan, the
+blocked plan with `ok: false`, or the apply/push report with `mode`,
+`commit`, `sha`, `pushed` — while warnings and the dry-run trailer go to
+stderr. One exception: when `--push` created the local commit but the push
+itself failed, the result is still printed with `ok: false`, `committed:
+true`, `pushed: false` and the push `error`, and the exit code is 1, so the
+caller sees the commit that now exists. A failure before the plan, or during
+`--apply`/`--push` before a new commit exists, prints nothing on stdout and
+reports on stderr.
+
 *Dry-run exceptions: resolving a Git-backed profile may clone/fetch it into
 gojo's state cache before planning, and `--resolve-remote` queries the remote.
 

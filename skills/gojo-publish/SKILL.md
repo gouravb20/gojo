@@ -32,6 +32,10 @@ confirmations, no shortcuts.
 
 - Never add `--apply` or `--push` on your own, and never reuse an earlier yes
   for a different origin or branch.
+- A `--push --json` result of `ok: false` with `committed: true`,
+  `pushed: false` means the local commit exists but the push failed: report
+  the commit and the `error` to the user; never retry the push without asking
+  again.
 - `.gojo/tasks/mine/` (your personal tasks) must not reach the team branch:
   `gojo doctor` warns about it; fix before publishing from the team branch.
 - Do not edit `domain.lock.json` by hand.

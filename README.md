@@ -994,6 +994,18 @@ gojo publish --origin git@host:team/workspace.git --push     # commit and push t
   `--force-origin`.
 - **Pushes are minimal.** gojo never force-pushes, never pushes tags and never
   pushes the child repositories.
+- **Machine output.** `--json` prints exactly one JSON result on stdout; the
+  dry-run trailer and all warnings go to stderr. A dry run prints the plan; a
+  blocked plan prints it with `ok: false` while the blocking reasons go to
+  stderr as `error:` lines (exit 1); a successful `--apply`/`--push` prints
+  the report with `mode`, `commit`, `sha`, `pushed`, `ok: true`. One exception
+  to "a failed run prints no JSON": when `--push` created the local commit
+  but the push itself failed, that result is still printed — `ok: false` with
+  `committed: true`, `pushed: false`, the commit and the push `error` — and
+  the exit code is 1, so the commit that now exists is visible to the caller.
+  A failure before the plan, or during `--apply`/`--push` before a new commit
+  exists, prints nothing on stdout; the error goes to stderr. URLs in the
+  JSON are masked.
 
 Teammates consume a published workspace with `git clone -b <branch> <url>`
 (submodules are initialized one level deep unless inventory-only) or `gojo init <url> --branch
