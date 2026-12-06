@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.11.0] - 2026-12-06
 
 ### Added (agent support)
 - Scoped skills: `gojo-workspace`, `gojo-task-start`, `gojo-cross-repo-change`,
@@ -31,6 +31,8 @@
   a symlink, such as `/var` on macOS.
 
 ## [0.10.0] - 2026-12-06
+
+_Never published on its own: these changes shipped as part of 0.11.0._
 
 ### Added
 - Local-to-shared adoption: `gojo wiki set`, `gojo artifacts set` and
