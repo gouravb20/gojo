@@ -12,6 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline/promises';
 import { UserError, describeFatal } from './src/errors.mjs';
+import { fail, invocation, note, say, sleep, softly, warn } from './src/cli/output.mjs';
 import { readPackageVersion } from './src/version.mjs';
 import { commandHelp as registryHelp, fullHelp, topLevelHelp, workspaceHelp } from './src/cli-help.mjs';
 import { gitmodulesNamesForPaths, undeclaredGitlinks } from './src/superproject.mjs';
@@ -55,19 +56,7 @@ const VERSION = (() => {
 const ENV_FILE = path.join(HERE, '.env');
 const EXAMPLE_FILE = path.join(HERE, '.env.example');
 
-const say = (m) => process.stdout.write(`==> ${m}\n`);
-const note = (m) => process.stdout.write(`  ${m}\n`);
-let quietWarnings = false; // gojo hook: stderr stays empty so a hook never adds noise
-const warn = (m) => { if (!quietWarnings) process.stderr.write(`warning: ${m}\n`); };
-let softErrors = false;
-let invocationOptions = {};
 const preparedPluginSurfaces = new Map();
-const fail = (m, code = 1) => {
-  if (softErrors) throw new UserError(m, { exitCode: code });
-  process.stderr.write(`error: ${m}\n`);
-  process.exit(code);
-};
-const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 // ── platform ────────────────────────────────────────────────────────────────
 const winNative = process.platform === 'win32';
@@ -141,7 +130,6 @@ const defaultWorkspaceDir = () => {
   return nested;
 };
 let workspaceOverride = ''; // --workspace: per-invocation, never persisted
-let guardedInvocation = false; // worktree guard runs per tool call: keep stderr quiet
 let warnedEnvShadow = false;
 let resolvedWorkspace = null;
 const currentDirectory = () => { try { return process.cwd(); } catch { return ''; } };
@@ -163,7 +151,7 @@ function computeWorkspace() {
   // Older gojo versions wrote GOJO_WORKSPACE into the install .env. It is a
   // machine-wide pin: it applies outside any workspace, but a workspace you
   // stand in wins (only the process environment variable beats the cwd).
-  if (persisted && inside && !guardedInvocation && !samePlace(persisted, inside.path) && !warnedEnvShadow) {
+  if (persisted && inside && !invocation.guarded && !samePlace(persisted, inside.path) && !warnedEnvShadow) {
     warnedEnvShadow = true;
     warn(`GOJO_WORKSPACE in ${ENV_FILE} is ignored here (the current directory is in ${inside.name || path.basename(inside.path)}); it applies only outside any workspace`);
   }
@@ -891,9 +879,9 @@ async function cmdSetup(opts) {
 
   if (rawDomain(ws)) ensureDomainIgnores(ws);
   if (preparedPlugins) {
-    const previousSoftErrors = softErrors;
-    softErrors = true;
-    try { syncPlugins({ ws, prepared: preparedPlugins }); } catch (e) { warn(`mandatory plugins not synced: ${e.message}`); } finally { softErrors = previousSoftErrors; }
+    const previousSoftErrors = invocation.softErrors;
+    invocation.softErrors = true;
+    try { syncPlugins({ ws, prepared: preparedPlugins }); } catch (e) { warn(`mandatory plugins not synced: ${e.message}`); } finally { invocation.softErrors = previousSoftErrors; }
   }
 
   await offerUserScopeHooks(ws, opts);
@@ -1357,7 +1345,7 @@ function trustProfile(ws, { migration = false } = {}) {
   };
 }
 
-function trustContext(ws, opts = invocationOptions, extras = {}) {
+function trustContext(ws, opts = invocation.options, extras = {}) {
   const raw = rawDomain(ws) || {};
   return {
     workspace: path.resolve(ws),
@@ -1385,7 +1373,7 @@ const trustGateOptions = (opts) => ({
   print: (line) => process.stderr.write(`${line}\n`),
 });
 
-async function gateWorkspaceTrust(ws, opts = invocationOptions, extras = {}) {
+async function gateWorkspaceTrust(ws, opts = invocation.options, extras = {}) {
   ensureTrustPluginPreparation(ws, opts);
   if (opts.recordCreationTrust) {
     const surface = collectTrustSurface(trustContext(ws, opts, extras));
@@ -1403,12 +1391,12 @@ async function gateWorkspaceTrust(ws, opts = invocationOptions, extras = {}) {
   }
 }
 
-function assertWorkspaceStillTrusted(ws, opts = invocationOptions, extras = {}) {
+function assertWorkspaceStillTrusted(ws, opts = invocation.options, extras = {}) {
   return assertStillTrusted(trustContext(ws, opts, extras), { stateDir: stateDir() });
 }
 
 function runTrustMigration(cmd) {
-  if (!cmd || cmd === 'hook' || cmd === 'help' || guardedInvocation) return;
+  if (!cmd || cmd === 'hook' || cmd === 'help' || invocation.guarded) return;
   const settings = readGojoSettings();
   const entries = workspaceEntries(settings);
   const candidates = migrationCandidates(settings, entries.map((entry) => entry.path));
@@ -5199,7 +5187,7 @@ function syncDeclaredBundleSources(ws) {
 /**
  * `new`/`configure`: bundle sources never block the workspace. --no-mcp skips
  * them entirely; otherwise one failing source warns and the rest still sync.
- * fail() must throw (softErrors) because inspectBundle and the gateway calls
+ * fail() must throw (invocation.softErrors) because inspectBundle and the gateway calls
  * inside sync exit the process otherwise.
  */
 function syncBundleSourcesForSetup(ws, opts) {
@@ -5211,8 +5199,8 @@ function syncBundleSourcesForSetup(ws, opts) {
   }
   if (!sources.length) return [];
   if (opts.noMcp) { note('bundle sources skipped (--no-mcp)'); return []; }
-  const previousSoftErrors = softErrors;
-  softErrors = true;
+  const previousSoftErrors = invocation.softErrors;
+  invocation.softErrors = true;
   try {
     return syncBundleSources({
       sources, stateDir: stateDir(), cacheRoot: bundleCacheRoot(stateDir(), ws, activeProfileDir(ws)),
@@ -5222,7 +5210,7 @@ function syncBundleSourcesForSetup(ws, opts) {
         warn(`${maskRepository(error.message)}; the workspace is usable, retry with gojo mcp bundle sync`);
       },
     });
-  } finally { softErrors = previousSoftErrors; }
+  } finally { invocation.softErrors = previousSoftErrors; }
 }
 
 /** Delete bundle files no route references any more (only *.mcpb directly inside bundles/). */
@@ -5762,7 +5750,7 @@ function stagedPluginResolutions(ws) {
   return out;
 }
 
-function ensureTrustPluginPreparation(ws, opts = invocationOptions) {
+function ensureTrustPluginPreparation(ws, opts = invocation.options) {
   if (opts.noPlugins || preparedPluginSurfaces.has(path.resolve(ws))) return;
   const config = pluginConfig(ws);
   if (!(config.plugins || []).some((plugin) => plugin.kind === 'git-subdir')) return;
@@ -6421,7 +6409,7 @@ async function cmdTask(opts) {
       tasksGit(dir, ['switch', '-q', team], `could not switch to ${team}`);
       // fail() exits without running finally; soft errors let the restore below always run.
       let problem = null;
-      softErrors = true;
+      invocation.softErrors = true;
       try {
         if (hasOrigin && gitText(dir, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${team}`])) {
           tasksGit(dir, ['merge', '--ff-only', '-q', `origin/${team}`], `${team} has diverged from origin/${team}; resolve it in ${dir}`);
@@ -6436,7 +6424,7 @@ async function cmdTask(opts) {
       } catch (e) {
         problem = e.message;
       } finally {
-        softErrors = false;
+        invocation.softErrors = false;
         spawnSync('git', ['-C', dir, 'switch', '-q', branch], { encoding: 'utf8' });
         spawnSync('git', ['-C', dir, 'merge', '--ff-only', '-q', team], { encoding: 'utf8' });
       }
@@ -6843,8 +6831,8 @@ function recentHookErrors(now = Date.now()) {
 async function cmdHook(opts) {
   const event = opts.positionals[0];
   if (!['session-start', 'pre-tool-use', 'stop'].includes(event)) fail('usage: gojo hook session-start|pre-tool-use|stop (Claude Code passes the event as JSON on stdin)');
-  quietWarnings = true;
-  softErrors = true; // a hook never takes the session down
+  invocation.quietWarnings = true;
+  invocation.softErrors = true; // a hook never takes the session down
   let input = {};
   try {
     if (!process.stdin.isTTY) input = JSON.parse((await readAllStdin()) || '{}');
@@ -6938,12 +6926,6 @@ async function cmdForeach(opts) {
 }
 
 /** Run `fn` with fail() throwing instead of exiting, so a caller can report one failure and go on. */
-function softly(fn) {
-  const previous = softErrors;
-  softErrors = true;
-  try { return fn(); } finally { softErrors = previous; }
-}
-
 function agentRepoRef(ref) {
   if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(String(ref))) fail(`'${ref}' is not a repository reference (use group/repo)`);
   return ref;
@@ -7135,7 +7117,7 @@ async function main(argv) {
   const opts = { hostCreds: false, up: false, noLink: false, workdir: '', follow: false, print: false, positionals: [] };
   if (cmd === 'foreach') { const at = rest.indexOf('--'); if (at >= 0) { opts.foreachArgs = rest.slice(at + 1); rest = rest.slice(0, at); } }
   const rawGuardArgs = cmd === 'worktree' && rest[0] === 'guard';
-  guardedInvocation = rawGuardArgs;
+  invocation.guarded = rawGuardArgs;
   for (let i = 0; i < rest.length; i++) {
     if (rawGuardArgs) { opts.positionals = rest; break; } // Git flags belong to the guarded command
     const a = rest[i];
@@ -7231,7 +7213,7 @@ async function main(argv) {
     else opts.positionals.push(a); // e.g. `gojo orca start`
   }
 
-  invocationOptions = opts;
+  invocation.options = opts;
   checkArity(cmd, opts, rest);
   if (opts.resume && cmd !== 'new') fail('--resume is only valid with gojo new');
   if (opts.home && cmd !== 'clone') fail('--home is only valid with gojo clone');
