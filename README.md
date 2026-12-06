@@ -1312,6 +1312,20 @@ local bare repositories and isolated `HOME`/Git config; no test needs network
 access. [`domains/example`](domains/example) is a minimal public-repository
 domain you can copy into a fresh workspace.
 
+## Deprecation policy
+
+- A command, flag or config key is deprecated for at least one minor release
+  before it is removed.
+- While deprecated it keeps working and prints one warning to stderr naming
+  its replacement.
+- The [CHANGELOG](CHANGELOG.md) lists it under **Deprecated** in the release
+  that deprecates it, and under **Removed** in the release that drops it.
+- Experimental commands (the Experimental group of `gojo --help`) may change
+  or go without this notice.
+
+Deprecated now: `gojo init <url>` (since 0.13.0; use `gojo clone <url>`) and
+the `experimental` block in `domain.json` (ignored; remove it).
+
 ## Current limits
 
 - `gojo sync` never fetches, pulls, resets or cleans existing repositories;

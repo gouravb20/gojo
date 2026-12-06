@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+- **Deprecation policy** (README): a command, flag or config key is
+  deprecated for at least one minor release before removal, keeps working
+  meanwhile with one stderr warning naming its replacement, and is listed
+  under Deprecated and later Removed here. Experimental commands are exempt.
+  The `gojo init <url>` warning now says when it was deprecated and that
+  removal comes in a later minor release.
+
 ### Changed
 - **The PreToolUse hook fails closed on its own errors.** An exception in the
   guard now denies Edit, Write, MultiEdit, NotebookEdit and Bash (the reason
@@ -71,7 +79,9 @@
   listed, and declared only with `--repos`. It refuses your home directory and
   any place inside another workspace. `gojo init --scaffold` is now the same as
   `gojo init`.
-- **`gojo init <url>` is deprecated.** It still clones, with a warning; use
+
+### Deprecated
+- **`gojo init <url>`.** It still clones, with a warning; use
   `gojo clone <url>`. Planned for removal in a later release.
 
 ### Added

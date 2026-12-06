@@ -1,7 +1,8 @@
 # Getting started with gojo
 
-This page covers the stable core only: enough to join a workspace, change code
-in several repositories and ship it. Everything else is in the
+This page covers the stable core only (commands that change only under the
+[deprecation policy](../README.md#deprecation-policy)): enough to join a
+workspace, change code in several repositories and ship it. Everything else is in the
 [README](../README.md) and the [runbook](runbook.md).
 
 ## 1. Install

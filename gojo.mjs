@@ -3991,7 +3991,8 @@ function detectInitProfile(ws, opts) {
  */
 async function cmdInit(opts) {
   if (opts.positionals[0]) {
-    warn('gojo init <url> is deprecated and will be removed; use gojo clone <url> (init now turns the current directory into a workspace)');
+    // Deprecation policy (README): keeps working, one stderr warning naming the replacement.
+    warn('gojo init <url> is deprecated since 0.13.0 and will be removed in a later minor release; use gojo clone <url> instead (gojo init now turns the current directory into a workspace)');
     return initDomain(opts);
   }
   const ws = posixPath(path.resolve(opts.workspacePath || currentDirectory() || '.'));

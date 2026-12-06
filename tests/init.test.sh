@@ -94,6 +94,7 @@ expect_fail '--repos belongs to init only' '--repos is only valid with gojo init
 git init -qb main "$R/team-src" && mkdir -p "$R/team-src/.gojo/profile" && mkprofile "$R/team-src/.gojo/profile" team
 printf '%s\n' '{"schemaVersion":1,"profile":{"name":"team","source":"workspace","path":".gojo/profile"},"repositories":{"root":"repos","items":[],"submodules":false},"mcp":{"enabled":false,"servers":[]}}' > "$R/team-src/domain.json"
 git -C "$R/team-src" add -A && git -C "$R/team-src" commit -qm s
-cd "$R"; G init "file://$R/team-src" --workspace "$R/urlws" --no-plugins --trust > "$R/i10.log" 2>&1 < /dev/null || { cat "$R/i10.log"; fail 'init <url>'; }
-[[ -f "$R/urlws/domain.json" ]] && grep -Fq 'deprecated' "$R/i10.log" && grep -Fq 'gojo clone' "$R/i10.log" && ok 'init <url> still clones, with a deprecation pointing at gojo clone' || { cat "$R/i10.log"; fail 'deprecated path'; }
+cd "$R"; G init "file://$R/team-src" --workspace "$R/urlws" --no-plugins --trust > "$R/i10.log" 2> "$R/i10.err" < /dev/null || { cat "$R/i10.log" "$R/i10.err"; fail 'init <url>'; }
+[[ -f "$R/urlws/domain.json" && $(grep -c 'deprecated' "$R/i10.err") -eq 1 ]] && grep -q '^warning: gojo init <url> is deprecated since 0.13.0 .*use gojo clone <url> instead' "$R/i10.err" && ! grep -q deprecated "$R/i10.log" \
+  && ok 'init <url> still clones, with one stderr deprecation warning naming gojo clone' || { cat "$R/i10.log" "$R/i10.err"; fail 'deprecated path'; }
 printf 'PASS: %s init tests\n' "$pass"
