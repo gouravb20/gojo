@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline/promises';
-import { sshHostsOf, probeSshHost, sshProblemText } from './src/ssh.mjs';
+import { sshHostsOf, probeSshHost, sshProblemText, hasLocalSshKey, sshKeyPolicy, generateSshKey } from './src/ssh.mjs';
 import { workspaceIdentity, currentUsername, normalizeUsername, platformName } from './src/identity.mjs';
 import { inspectBranches, selectWorkspaceBranch } from './src/branches.mjs';
 import { loadWorktreePolicy, taskDirectoryName } from './src/worktrees/policy.mjs';
@@ -517,6 +517,31 @@ function ensureSshAccess(ws, extraUrls = []) {
   if (bad.length) fail(`SSH access is not set up:\n  ${bad.map((r) => r.text).join('\n  ')}`);
 }
 
+/**
+ * When the profile declares an SSH key policy and this machine has no key,
+ * create one and print the public key to register. Runs before the SSH probe,
+ * which then reports the host as not accepting the (new) key until it is added.
+ * The policy comes from the profile name alone: on a fresh machine the
+ * workspace, and so the profile's gojo.json, is not cloned yet.
+ */
+function ensureProfileSshKey(ws, opts) {
+  const profile = opts.profile || activeProfileName(ws);
+  const dir = namedProfile(ws, profile)?.dir;
+  let policy;
+  try { policy = sshKeyPolicy(profile, dir ? readJson(path.join(dir, 'gojo.json'), {}).ssh : undefined); }
+  catch (e) { fail(`profile ${profile}: ${e.message}`); }
+  if (!policy || hasLocalSshKey()) return;
+  const comment = `${os.userInfo().username}@${os.hostname()} gojo:${profile}`;
+  const r = generateSshKey({ policy, comment, interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY && !opts.yes) });
+  if (r.status === 'no-keygen') fail('ssh-keygen not found. Install OpenSSH, then re-run.');
+  if (r.status === 'failed') fail(`ssh-keygen failed: ${r.detail}`);
+  if (r.status !== 'created') return;
+  say(`created ${policy.keyType}${policy.bits ? `-${policy.bits}` : ''} SSH key for profile ${profile}: ${r.file}`);
+  if (!r.passphrase) note('no passphrase was set; add one later with: ssh-keygen -p -f ' + r.file);
+  note('public key - register it with each Git host (GitHub, Azure DevOps), then re-run:');
+  process.stdout.write(`\n${r.publicKey}\n\n`);
+}
+
 /** Select (when asked) and verify the one profile this domain or machine uses. */
 async function configureProfile(ws, opts) {
   say('profile');
@@ -553,6 +578,7 @@ async function cmdSetup(opts) {
   assertNoClaudeHomeShim(ws);
   const url = opts.gitSsh || cfg('AGENT_WORKSPACE_GIT_SSH');
   say(`workspace: ${ws}`);
+  ensureProfileSshKey(ws, opts);
   ensureSshAccess(ws, url ? [url] : []);
 
   if (fs.existsSync(path.join(ws, '.git')) && rawDomain(ws)?.repositories?.submodules === false) {
@@ -4944,6 +4970,7 @@ async function main(argv) {
 
   switch (cmd) {
     case 'configure':
+    case 'boot':
     case 'setup': return cmdSetup(opts);
     case 'sync': return syncDomain(opts);
     case 'doctor': return doctorDomain(opts);

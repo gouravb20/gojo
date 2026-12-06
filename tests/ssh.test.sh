@@ -1,0 +1,107 @@
+#!/bin/bash
+# SSH preflight: sync/configure/doctor check a key for every SSH host the
+# workspace declares (GitHub and Azure DevOps separately) and say how to fix it.
+set -euo pipefail
+R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-test.XXXXXX")
+trap 'rm -rf "$R"' EXIT
+SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+B=$R/bundle
+export HOME="$R/home" GOJO_WORKSPACE="$R/ws" GOJO_CONFIG_HOME="$R/cfg" GOJO_STATE_DIR="$R/state" GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$R/home/.claude"
+unset GOJO_PROFILE SSH_AUTH_SOCK
+export CALLS="$R/calls" PATH="$R/bin:$PATH"
+mkdir -p "$B" "$HOME" "$R/bin" "$GOJO_WORKSPACE"
+cp "$SOURCE"/{gojo.mjs,.env.example} "$B/"
+cp -R "$SOURCE/src" "$SOURCE/profiles" "$SOURCE/mcp" "$SOURCE/skills" "$B/"
+cp "$SOURCE"/domain*.json "$B/"
+# GH / ADO: ok | deny | net - what the fake ssh answers for each host
+cat > "$R/bin/ssh" <<'SCRIPT'
+#!/bin/sh
+echo "ssh $*" >> "$CALLS"
+case "$*" in *github.com*) mode=$GH;; *azure.com*) mode=$ADO;; *) mode=net;; esac
+case "$mode" in
+  ok) echo "authenticated, no shell access" >&2; exit 1;;
+  deny) echo "git@host: Permission denied (publickey)." >&2; exit 255;;
+  *) echo "ssh: connect to host: Connection timed out" >&2; exit 255;;
+esac
+SCRIPT
+chmod +x "$R/bin/ssh"
+G() { node "$B/gojo.mjs" "$@"; }
+ok() { echo "ok - $1"; }
+fail() { echo "not ok - $1"; exit 1; }
+git -C "$GOJO_WORKSPACE" init -q .
+write_domain() { printf '%s\n' "$1" > "$GOJO_WORKSPACE/domain.json"; }
+BOTH='{"schemaVersion":1,"profile":"base","repositories":{"root":"repos","items":[{"path":"repos/a/gh","repo":"git@github.com:acme/gh.git"},{"path":"repos/a/ado","repo":"git@ssh.dev.azure.com:v3/acme/proj/ado"}]}}'
+
+node --input-type=module -e "
+import assert from 'node:assert/strict';
+import { sshRemote, sshHostsOf } from '$B/src/ssh.mjs';
+assert.deepEqual(sshRemote('git@github.com:a/b.git'), { user: 'git', host: 'github.com', port: '' });
+assert.deepEqual(sshRemote('ssh://git@ssh.dev.azure.com:22/v3/o/p/r'), { user: 'git', host: 'ssh.dev.azure.com', port: '22' });
+assert.equal(sshRemote('https://github.com/a/b.git'), null);
+assert.equal(sshRemote('file:///tmp/x'), null);
+assert.equal(sshRemote('C:\\\\repo'), null);
+assert.equal(sshRemote('/local/path'), null);
+const hosts = sshHostsOf(['git@github.com:a/b', 'git@github.com:c/d', 'org@vs-ssh.visualstudio.com:v3/o/p/r']);
+assert.deepEqual(hosts.map((h) => h.provider.id), ['github', 'azure-devops']);
+"
+ok '1 SSH remotes are parsed; GitHub and Azure DevOps are recognised once per host'
+
+write_domain "$BOTH"
+: > "$CALLS"
+GH=deny ADO=deny G sync --no-plugins --no-mcp > "$R/both.log" 2>&1 && fail '2 sync passed without any SSH key' || true
+grep -q 'GitHub (github.com): no SSH key is set up' "$R/both.log" && grep -q 'Azure DevOps (ssh.dev.azure.com): no SSH key is set up' "$R/both.log" \
+  && grep -q 'ssh-keygen -t ed25519' "$R/both.log" && grep -q 'github.com/settings/ssh/new' "$R/both.log" && grep -q '_usersSettings/keys' "$R/both.log" \
+  && ok '2 a profile using GitHub and Azure DevOps needs both keys: both are reported with install steps' || { cat "$R/both.log"; fail '2 report'; }
+[[ ! -e "$GOJO_WORKSPACE/repos/a/gh" ]] && ok '2 nothing was cloned before the failure' || fail '2 cloned'
+
+GH=ok ADO=deny G sync --no-plugins --no-mcp > "$R/one.log" 2>&1 && fail '3 sync passed with a missing Azure DevOps key' || true
+grep -q 'Azure DevOps (ssh.dev.azure.com)' "$R/one.log" && ! grep -q 'GitHub (github.com)' "$R/one.log" \
+  && ok '3 only the host that lacks a key is reported' || { cat "$R/one.log"; fail '3 report'; }
+
+mkdir -p "$HOME/.ssh" && : > "$HOME/.ssh/id_ed25519"
+GH=ok ADO=deny G sync --no-plugins --no-mcp > "$R/denied.log" 2>&1 && fail '4 sync passed with an unregistered key' || true
+grep -q 'Azure DevOps (ssh.dev.azure.com): SSH key is not accepted' "$R/denied.log" && ! grep -q 'no SSH key is set up' "$R/denied.log" \
+  && ok '4 an existing key the host rejects says to register it, not to create one' || { cat "$R/denied.log"; fail '4 report'; }
+
+GH=ok ADO=ok G doctor > "$R/doctor.log" 2>&1 || true
+grep -q 'ok   SSH access to GitHub (github.com)' "$R/doctor.log" && grep -q 'ok   SSH access to Azure DevOps (ssh.dev.azure.com)' "$R/doctor.log" \
+  && ok '5 doctor shows a passing row per SSH host' || { cat "$R/doctor.log"; fail '5 doctor'; }
+GH=ok ADO=deny G doctor > "$R/doctor2.log" 2>&1 || true
+grep -q 'FAIL Azure DevOps (ssh.dev.azure.com)' "$R/doctor2.log" && ok '5 doctor fails the host without access' || { cat "$R/doctor2.log"; fail '5 doctor fail'; }
+
+GH=net ADO=net G sync --no-plugins --no-mcp > "$R/net.log" 2>&1 || true
+! grep -q 'SSH access is not set up' "$R/net.log" && grep -q 'could not reach host to verify SSH access' "$R/net.log" \
+  && ok '6 an unreachable host warns instead of claiming the key is missing' || { cat "$R/net.log"; fail '6 network'; }
+
+write_domain '{"schemaVersion":1,"profile":"base","repositories":{"root":"repos","items":[{"path":"repos/a/gh","repo":"https://github.com/acme/gh.git"}]}}'
+: > "$CALLS"
+GH=deny ADO=deny G sync --no-plugins --no-mcp > "$R/https.log" 2>&1 || true
+[[ ! -s "$CALLS" ]] && ok '7 https remotes never invoke ssh' || { cat "$CALLS"; fail '7 https'; }
+
+# --- key generation for a profile that declares a key policy ---------------
+node --input-type=module -e "
+import assert from 'node:assert/strict';
+import { sshKeyPolicy } from '$B/src/ssh.mjs';
+assert.deepEqual(sshKeyPolicy('payoneer'), { keyType: 'rsa', bits: 4096 });
+assert.equal(sshKeyPolicy('base'), null);
+assert.deepEqual(sshKeyPolicy('acme', { keyType: 'ed25519' }), { keyType: 'ed25519' });
+assert.throws(() => sshKeyPolicy('acme', { keyType: 'dsa' }));
+assert.throws(() => sshKeyPolicy('acme', { keyType: 'rsa', bits: 1024 }));
+"
+ok '8 key policy: payoneer is rsa-4096, base declares none, bad values are rejected'
+
+rm -rf "$HOME/.ssh" "$GOJO_WORKSPACE" && mkdir -p "$GOJO_WORKSPACE" && git -C "$GOJO_WORKSPACE" init -q .
+G configure -y --profile payoneer --no-plugins --no-mcp > "$R/gen.log" 2>&1 || true
+[[ -f "$HOME/.ssh/id_rsa" && -f "$HOME/.ssh/id_rsa.pub" ]] && grep -q 'created rsa-4096 SSH key for profile payoneer' "$R/gen.log" \
+  && grep -qF "$(cut -d' ' -f1,2 "$HOME/.ssh/id_rsa.pub")" "$R/gen.log" \
+  && ok '9 payoneer with no key: an RSA key is created and its public key is printed' || { cat "$R/gen.log"; fail '9 generate'; }
+[[ "$(stat -f %Lp "$HOME/.ssh/id_rsa" 2>/dev/null || stat -c %a "$HOME/.ssh/id_rsa")" == 600 ]] && ok '9 private key is mode 600' || fail '9 mode'
+
+before=$(cksum < "$HOME/.ssh/id_rsa")
+G configure -y --profile payoneer --no-plugins --no-mcp > "$R/gen2.log" 2>&1 || true
+[[ "$before" == "$(cksum < "$HOME/.ssh/id_rsa")" ]] && ! grep -q 'created rsa' "$R/gen2.log" \
+  && ok '10 an existing key is never regenerated or overwritten' || { cat "$R/gen2.log"; fail '10 overwrite'; }
+
+rm -rf "$HOME/.ssh"
+G configure -y --profile base --no-plugins --no-mcp > "$R/base.log" 2>&1 || true
+[[ ! -e "$HOME/.ssh/id_rsa" && ! -e "$HOME/.ssh/id_ed25519" ]] && ok '11 a profile with no key policy never generates a key' || fail '11 base generated'
