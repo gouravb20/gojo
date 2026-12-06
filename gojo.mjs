@@ -21,6 +21,7 @@ import { inspectBranches, selectWorkspaceBranch } from './src/branches.mjs';
 import { loadWorktreePolicy, resolveContextRoot, taskDirectoryName } from './src/worktrees/policy.mjs';
 import * as agent from './src/agent.mjs';
 import { createLifecycleWorktree, ensureActiveContext, markerPath } from './src/worktrees/lifecycle.mjs';
+import { formatUpdateRow, needsAttention, updateMainClone } from './src/repo-update.mjs';
 import { bundleSourceProblems, declaredBundleSources, bundleCacheRoot, bundleSourceSynced, syncBundleSources, bundleSearchPath, maskRepository } from './src/mcpb-sources.mjs';
 import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, validateWorkspaceRegistry, workspaceContaining, workspaceEntries } from './src/workspaces.mjs';
 import {
@@ -185,6 +186,7 @@ const NO_ANNOUNCE = new Set([undefined, 'new', 'init', 'workspaces', 'workspace'
 const READ_ONLY_SUBCOMMANDS = {
   worktree: ['list', 'path', 'context-path', 'whoami', 'guard'],
   repo: ['list'],
+  repos: ['list'],
   wiki: ['show'],
   artifacts: ['show'],
   task: ['list', 'show', 'tree', 'status'],
@@ -195,7 +197,7 @@ const READ_ONLY_SUBCOMMANDS = {
   plugins: ['status', 'list', 'show'],
 };
 const ALWAYS_READ_ONLY = new Set(['doctor', 'mcps', 'status']);
-const DEFAULT_SUBCOMMAND = { worktree: 'list', repo: 'list', wiki: 'show', artifacts: 'show', task: 'list', tasks: 'list', mcp: 'status', profile: 'list', plugins: 'status', hooks: 'status' };
+const DEFAULT_SUBCOMMAND = { worktree: 'list', repo: 'list', repos: 'list', wiki: 'show', artifacts: 'show', task: 'list', tasks: 'list', mcp: 'status', profile: 'list', plugins: 'status', hooks: 'status' };
 function isMutatingCommand(cmd, opts) {
   if (!cmd || ALWAYS_READ_ONLY.has(cmd) || NO_ANNOUNCE.has(cmd)) return false;
   const readOnly = READ_ONLY_SUBCOMMANDS[cmd];
@@ -666,6 +668,15 @@ async function askText(question, fallback = '') {
   return answer || fallback;
 }
 
+async function askYes(question, fallback = true) {
+  if (!process.stdin.isTTY) return fallback;
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const answer = (await rl.question(`${question} ${fallback ? '[Y/n]' : '[y/N]'} `)).trim().toLowerCase();
+  rl.close();
+  if (!answer) return fallback;
+  return answer === 'y' || answer === 'yes';
+}
+
 async function askChoice(question, options, fallback) {
   if (!process.stdin.isTTY) return fallback;
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -868,10 +879,30 @@ async function cmdSetup(opts) {
     try { syncPlugins(); } catch (e) { warn(`mandatory plugins not synced: ${e.message}`); } finally { softErrors = previousSoftErrors; }
   }
 
+  await offerUserScopeHooks(ws, opts);
+
   process.stdout.write(`
 Done. Workspace: ${ws}
   Optional tools (not required): Orca (gojo orca install), herdr (gojo herdr)
 `);
+}
+
+/**
+ * Sessions started inside a main clone or task worktree read only the user
+ * Claude settings. Interactive configure offers user-scope hooks; -y and non-TTY
+ * runs only print the command (user settings are never written silently).
+ */
+async function offerUserScopeHooks(ws, opts) {
+  let clones = 0;
+  try { if (rawDomain(ws)) clones = mainCloneDirs(ws, loadDomain(ws)).length; } catch { return; }
+  if (!clones || hooksState('user', ws)) return;
+  const hint = 'user-scope gojo hooks guard Claude sessions started inside a main clone or task worktree: gojo hooks install --scope user';
+  if (opts.yes || !process.stdin.isTTY) { note(hint); return; }
+  if (!(await askYes('install user-scope gojo hooks (Claude settings in your home directory)?', true))) { note(hint); return; }
+  try {
+    manageHooks('user', ws);
+    note(`installed gojo hooks in ${hooksFile('user', ws)}`);
+  } catch (e) { warn(`user-scope gojo hooks were not installed: ${e.message}`); }
 }
 
 function cmdOrcaStart() {
@@ -3281,27 +3312,6 @@ async function resolveRemoteRef(url, explicit, candidates, label) {
 
 // Add or remove a declared repository without hand-editing domain.json. The
 // command only rewrites the manifest; `gojo sync` clones and locks it.
-/** Fast-forward a main clone to origin/<ref>; never merges, resets or touches uncommitted work. */
-function updateMainClone(dest, declaredRef) {
-  if (!fs.existsSync(path.join(dest, '.git'))) return { status: 'skipped', reason: 'not cloned; run gojo sync' };
-  if (gitText(dest, ['status', '--porcelain'])) return { status: 'skipped', reason: 'uncommitted changes' };
-  const fetched = spawnSync('git', ['-C', dest, 'fetch', 'origin', '--prune'], { encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
-  if (fetched.status !== 0) return { status: 'error', reason: `fetch failed: ${maskTextUrls((fetched.stderr || '').trim().slice(-200))}` };
-  const onBranch = gitText(dest, ['branch', '--show-current']);
-  const ref = declaredRef || onBranch;
-  if (!ref) return { status: 'skipped', reason: 'no declared ref and a detached HEAD' };
-  const target = gitText(dest, ['rev-parse', '--verify', '-q', `origin/${ref}^{commit}`]);
-  if (!target) return { status: 'skipped', reason: `origin/${ref} does not exist` };
-  const head = gitText(dest, ['rev-parse', 'HEAD']);
-  if (head === target) return { status: 'up-to-date' };
-  if (spawnSync('git', ['-C', dest, 'merge-base', '--is-ancestor', 'HEAD', target]).status !== 0) return { status: 'skipped', reason: `HEAD is not an ancestor of origin/${ref} (not a fast-forward)` };
-  const moved = onBranch
-    ? spawnSync('git', ['-C', dest, 'merge', '--ff-only', target], { encoding: 'utf8' })
-    : spawnSync('git', ['-C', dest, 'checkout', '--detach', target], { encoding: 'utf8' });
-  if (moved.status !== 0) return { status: 'error', reason: (moved.stderr || '').trim().slice(-200) };
-  return { status: 'updated', from: head, to: target };
-}
-
 async function cmdRepo(opts) {
   const ws = opts.workspacePath || workspaceDir();
   const sub = opts.positionals[0] || 'list';
@@ -3325,11 +3335,14 @@ async function cmdRepo(opts) {
     const only = opts.positionals[1] ? slashTrim(opts.positionals[1]) : null;
     const chosen = items.filter((item) => !only || slashTrim(item.path) === only || slashTrim(item.path) === `${rootRel}/${only}`);
     if (!chosen.length) fail(only ? `${only} is not a declared repository (gojo repo list)` : 'no repositories declared');
-    const results = chosen.map((item) => ({ path: item.path, ...updateMainClone(safeDomainPath(ws, item.path, 'repository path'), item.ref) }));
-    if (opts.json) process.stdout.write(`${JSON.stringify(results, null, 2)}\n`);
-    else for (const r of results) note(`${r.path}: ${r.status}${r.reason ? ` (${r.reason})` : ''}${r.from ? ` ${r.from.slice(0, 9)}..${r.to.slice(0, 9)}` : ''}`);
-    if (results.some((r) => r.status === 'error')) process.exitCode = 1;
-    if (!opts.json && results.some((r) => r.status === 'updated')) note('main clones moved: run gojo sync --update-lock to pin the new commits (ask first if the lock is shared)');
+    // One row per repository, in declaration order: { path, status, reason, from, to }.
+    const results = chosen.map((item) => ({ path: item.path, ...updateMainClone(safeDomainPath(ws, item.path, 'repository path'), item.ref, { mask: maskTextUrls }) }));
+    const attention = results.filter(needsAttention).length;
+    if (attention) process.exitCode = 1; // main clones are read-only: any skip is an anomaly
+    if (opts.json) { process.stdout.write(`${JSON.stringify(results, null, 2)}\n`); return; }
+    for (const r of results) note(formatUpdateRow(r));
+    if (results.some((r) => r.status === 'updated')) note('next: gojo sync --update-lock (pins the new commits; ask before committing a shared lock)');
+    if (attention) note(`${attention} ${attention === 1 ? 'repository needs' : 'repositories need'} attention (gojo repo update --json for details)`);
     return;
   }
   if (sub === 'list') {
@@ -3436,7 +3449,7 @@ async function cmdRepo(opts) {
     note('next: gojo sync --update-lock   (drops its domain.lock.json entry and unregisters the gitlink)');
     return;
   }
-  return fail(`unknown repo subcommand: ${sub} (list|add|remove)`);
+  return fail(`unknown repo subcommand: ${sub} (list|add|remove|update)`);
 }
 
 /** Create one task worktree (`gojo worktree create` and `gojo task start --worktrees`). */
@@ -3800,12 +3813,29 @@ function doctorSharedFolder(ws, domain, key, report, warnRow) {
   }
 }
 
-/** Advisory checks for the agent guidance gojo sync maintains. */
-function doctorAgents(ws, domain, warnRow) {
+/**
+ * Checks for the agent guidance gojo sync maintains. An installed gojo hook that
+ * cannot run is a FAIL: Claude Code treats a failing hook as non-blocking, so
+ * the main-clone and credential guards would silently be off.
+ */
+function doctorAgents(ws, domain, warnRow, report) {
   const md = agentsMdState(ws, domain);
   if (md !== 'current') warnRow(`CLAUDE.md gojo block is ${md}; run gojo agents-md (gojo sync does it too)`);
-  if (!hooksState('workspace', ws) && !hooksState('user', ws)) warnRow('gojo hooks are not installed, so nothing stops an agent editing a main clone; run gojo sync (or gojo hooks install)');
-  else if (!haveCmd('gojo')) warnRow('gojo hooks are installed but gojo is not on PATH; they do nothing until it is');
+  const health = { workspace: hooksHealth('workspace', ws), user: hooksHealth('user', ws) };
+  if (!health.workspace.present && !health.user.present) warnRow('gojo hooks are not installed, so nothing stops an agent editing a main clone; run gojo sync (or gojo hooks install)');
+  for (const [scope, h] of Object.entries(health)) {
+    if (h.error) report(false, h.error);
+    if (!h.present) continue;
+    const install = `gojo hooks install${scope === 'user' ? ' --scope user' : ''}`;
+    for (const b of h.broken) report(false, `${scope} hook \`${b.command}\` cannot run (${b.reason}): main-clone and credential protections are OFF; run ${scope === 'workspace' ? 'gojo sync or ' : ''}${install}`);
+    if (h.broken.length) continue;
+    if (!h.complete) warnRow(`${scope} gojo hooks are incomplete (not every event is registered); run ${install}`);
+    else if (h.stale.length) warnRow(`${scope} gojo hooks use a different gojo than this one (${h.stale[0]}); run ${scope === 'workspace' ? 'gojo sync or ' : ''}${install}`);
+    else report(true, `${scope} gojo hooks run (${h.file})`);
+  }
+  if (!health.user.present && mainCloneDirs(ws, domain).length) {
+    warnRow('user-scope gojo hooks are not installed: Claude sessions started inside a main clone or task worktree read only user settings, so nothing guards them; run gojo hooks install --scope user');
+  }
 }
 
 function doctorDomain(opts = {}) {
@@ -3833,7 +3863,7 @@ function doctorDomain(opts = {}) {
   if (ignoredRepositorySubmodules(domain)) warnRow(IGNORED_SUBMODULES_TEXT);
   doctorWikiAndArtifacts(ws, domain, report, warnRow);
   doctorTaskTiers(ws, domain, warnRow);
-  doctorAgents(ws, domain, warnRow);
+  doctorAgents(ws, domain, warnRow, report);
   if (domain.repositories.submodules && fs.existsSync(path.join(ws, '.gitmodules'))) {
     const r = spawnSync('git', ['-C', ws, 'submodule', 'status'], { encoding: 'utf8' });
     const bad = (r.stdout || '').split(/\r?\n/).filter((l) => /^[-U]/.test(l));
@@ -6186,14 +6216,99 @@ function readSettingsFile(file) {
   fail(`${file} is not a JSON object; fix or remove it before gojo can manage its hooks`);
 }
 
-const hooksState = (scope, ws) => { try { return agent.hooksInstalled(readSettingsFile(hooksFile(scope, ws))); } catch { return false; } };
+/** Whether gojo's hooks are registered (in any generated form) for every event of one scope. */
+const hooksState = (scope, ws) => { const r = tryReadSettingsFile(hooksFile(scope, ws)); return !r.error && agent.hooksInstalled(r.value); };
+
+/** readSettingsFile without exiting: { value } or { error }. */
+function tryReadSettingsFile(file) {
+  if (!fs.existsSync(file)) return { value: {} };
+  try {
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (value && typeof value === 'object' && !Array.isArray(value)) return { value };
+  } catch { /* fall through */ }
+  return { error: `${file} is not a JSON object; gojo cannot check or manage its hooks until it is fixed` };
+}
+
+/**
+ * The hook invocation this installation writes: `gojo hook ` when `gojo` on
+ * PATH is this very gojo.mjs, else `<node> <absolute gojo.mjs> hook `, so the
+ * hooks run without PATH and a stale gojo elsewhere on PATH cannot shadow them.
+ */
+function hookCommandPrefix() {
+  const script = realpathLoose(path.join(HERE, 'gojo.mjs'));
+  try { return agent.hookCommandPrefix({ nodePath: process.execPath, scriptPath: script, pathValue: process.env.PATH || '' }); }
+  catch (e) { throw new UserError(e.message); }
+}
+
+const hookProbeCache = new Map();
+/**
+ * Can this configured gojo hook command run here, and does what it runs
+ * support `hook`? Probes `<command> hook --help` by direct argv (never through
+ * a shell): legacy `gojo` through its PATH resolution, absolute forms as given.
+ */
+function probeHookCommand(parsed) {
+  let argv;
+  if (parsed.form === 'legacy') {
+    const exe = agent.whichOnPath('gojo', process.env.PATH || '');
+    if (!exe) return { ok: false, reason: '`gojo` is not on PATH' };
+    argv = [exe, 'hook', '--help'];
+  } else {
+    for (const [label, file] of [['node', parsed.node], ['gojo.mjs', parsed.script]]) {
+      if (!path.isAbsolute(file) || !fs.existsSync(file)) return { ok: false, reason: `${label} ${file} does not exist (moved or upgraded?)` };
+    }
+    argv = [parsed.node, parsed.script, 'hook', '--help'];
+  }
+  const key = JSON.stringify(argv);
+  if (!hookProbeCache.has(key)) {
+    const r = spawnSync(argv[0], argv.slice(1), {
+      encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'],
+      shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(argv[0]),
+    });
+    let result = { ok: true };
+    if (r.error) result = { ok: false, reason: `cannot run ${argv[0]}: ${r.error.code || r.error.message}` };
+    else if (r.status !== 0 || !/\bhook session-start\|pre-tool-use\|stop\b/.test(r.stdout || '')) {
+      const said = gitFailureReason(r.stderr || r.stdout, `exit ${r.status}`).slice(0, 160);
+      result = { ok: false, reason: `${parsed.form === 'legacy' ? argv[0] : 'it'} does not support gojo hook (${said})` };
+    }
+    hookProbeCache.set(key, result);
+  }
+  return hookProbeCache.get(key);
+}
+
+/**
+ * Health of one scope's gojo hooks: { file, present, complete, current,
+ * broken:[{ command, reason }], stale:[command] }. `current` compares with the
+ * invocation this installation would write (null when it cannot build one).
+ */
+function hooksHealth(scope, ws) {
+  const file = hooksFile(scope, ws);
+  const read = tryReadSettingsFile(file);
+  if (read.error) return { file, present: false, complete: false, current: false, broken: [], stale: [], error: read.error };
+  const settings = read.value;
+  const commands = agent.gojoHookCommands(settings);
+  let prefix = null;
+  try { prefix = hookCommandPrefix(); } catch { /* reported by doctor through the probe */ }
+  const broken = [];
+  const stale = [];
+  for (const command of [...new Set(commands.map((c) => c.command))]) {
+    const parsed = agent.parseGojoHookCommand(command);
+    const probe = probeHookCommand(parsed);
+    if (!probe.ok) broken.push({ command, reason: probe.reason });
+    else if (prefix && command !== `${prefix}${parsed.event}`) stale.push(command);
+  }
+  return {
+    file, present: commands.length > 0, complete: agent.hooksInstalled(settings),
+    current: Boolean(prefix) && agent.hooksInstalled(settings, { commandPrefix: prefix }), broken, stale,
+  };
+}
 
 /** Install or remove gojo's hook entries; returns true when the file changed. */
 function manageHooks(scope, ws, { remove = false } = {}) {
   const file = hooksFile(scope, ws);
   assertNoSymlinkBelow(scope === 'user' ? claudeConfigDir() : ws, file, 'Claude settings');
   const current = readSettingsFile(file);
-  const next = remove ? agent.removeHookSettings(current) : agent.mergeHookSettings(current);
+  // Removal needs no PATH or node resolution: it drops every generated form.
+  const next = remove ? agent.removeHookSettings(current) : agent.mergeHookSettings(current, { commandPrefix: hookCommandPrefix() });
   const ours = (s) => JSON.stringify(Object.keys(agent.HOOK_EVENTS).map((e) => (s.hooks?.[e] || []).filter(agent.isGojoHookEntry)));
   if (ours(current) === ours(next)) return false;
   writeJson(file, next, scope === 'user');
@@ -6206,8 +6321,13 @@ function cmdHooks(opts) {
   if (!['workspace', 'user'].includes(scope)) fail(`unknown hooks scope '${scope}' (workspace|user)`);
   const ws = scope === 'workspace' || sub === 'status' ? requireWorkspace(opts) : null;
   if (sub === 'status') {
-    for (const s of ['workspace', 'user']) note(`${s.padEnd(9)} ${hooksState(s, ws) ? 'installed' : 'not installed'}  ${hooksFile(s, ws)}`);
-    if (!haveCmd('gojo')) warn('gojo is not on PATH: the hooks call `gojo hook ...` and do nothing without it');
+    for (const s of ['workspace', 'user']) {
+      const h = hooksHealth(s, ws);
+      const state = h.error ? 'unreadable' : !h.present ? 'not installed' : h.broken.length ? 'installed, CANNOT RUN' : !h.complete ? 'incomplete' : h.stale.length ? 'installed (stale command)' : 'installed';
+      note(`${s.padEnd(9)} ${state}  ${h.file}`);
+      for (const b of h.broken) warn(`${s} hook \`${b.command}\` cannot run: ${b.reason}; main-clone and credential protections are OFF. Run gojo hooks install${s === 'user' ? ' --scope user' : ''}`);
+      if (!h.broken.length && (h.stale.length || (h.present && !h.complete))) warn(`${s} hooks do not use this gojo's command; run gojo hooks install${s === 'user' ? ' --scope user' : ''} (gojo sync rewrites the workspace hooks)`);
+    }
     return;
   }
   if (sub !== 'install' && sub !== 'uninstall') return fail('usage: gojo hooks [status]|install|uninstall [--scope workspace|user]');
@@ -6219,7 +6339,8 @@ function cmdHooks(opts) {
 /** Sync's share of the agent setup: the CLAUDE.md block and the workspace hooks. */
 function syncAgentFiles(ws, domain) {
   for (const f of syncAgentsMd(ws, domain)) note(`updated ${path.relative(ws, f)} (managed gojo block)`);
-  try { if (manageHooks('workspace', ws)) note('installed gojo hooks in .claude/settings.local.json'); } catch (e) { warn(e.message); }
+  try { if (manageHooks('workspace', ws)) note('installed gojo hooks in .claude/settings.local.json'); }
+  catch (e) { warn(`gojo hooks were not installed (${e.message}): main-clone and credential protections are OFF; fix it and run gojo hooks install`); }
 }
 
 async function agentHook(event, input) {
@@ -6260,13 +6381,22 @@ async function agentHook(event, input) {
   return null;
 }
 
+// Stream the whole of stdin. fs.readFileSync(0) can throw EAGAIN on a
+// non-blocking pipe under load, which would silently turn a hook decision into
+// "allow"; the async iterator waits for the data instead.
+async function readAllStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 async function cmdHook(opts) {
   const event = opts.positionals[0];
   if (!['session-start', 'pre-tool-use', 'stop'].includes(event)) fail('usage: gojo hook session-start|pre-tool-use|stop (Claude Code passes the event as JSON on stdin)');
   quietWarnings = true;
   softErrors = true; // a hook never takes the session down: anything unexpected allows the action
   let input = {};
-  try { if (!process.stdin.isTTY) input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { input = {}; }
+  try { if (!process.stdin.isTTY) input = JSON.parse((await readAllStdin()) || '{}'); } catch { input = {}; }
   try {
     const out = await agentHook(event, input);
     if (out) process.stdout.write(`${JSON.stringify(out)}\n`);
@@ -6497,11 +6627,14 @@ Domain workspace:
                      too (--no-agents skips). --check only reports a stale block
   hooks [status]|install|uninstall [--scope workspace|user]
                      Claude Code hooks: SessionStart context, a PreToolUse guard
-                     (edits and git writes in main clones, credential reads) and a
-                     Stop reminder to update task notes. sync installs them in
-                     the workspace's .claude/settings.local.json; --scope user
-                     covers sessions started inside a repository checkout. They do
-                     nothing outside a gojo workspace
+                     (edits, obvious Bash writes and git writes in main clones,
+                     credential reads) and a Stop reminder to update task notes.
+                     sync installs them in the workspace's .claude/settings.local.json;
+                     --scope user covers sessions started inside a repository
+                     checkout. The command is an absolute <node> <gojo.mjs> pair
+                     unless gojo on PATH is this same file; doctor fails when an
+                     installed hook cannot run. They do nothing outside a gojo
+                     workspace
   hook session-start|pre-tool-use|stop
                      the handlers Claude Code calls (event JSON on stdin); a hook
                      that fails for any reason allows the action
@@ -6534,8 +6667,12 @@ Domain workspace:
                      the agent identity of the current directory
   repo list [--json]
   repo update [group/repo] [--ff-only] [--json]
-                     fast-forward main clones to origin/<ref> (never merges, resets
-                     or touches uncommitted work); then gojo sync --update-lock
+                     fetch, then fast-forward each main clone's declared branch to
+                     origin/<ref>. Never moves another branch, merges, resets or
+                     touches uncommitted work; a clone on another branch, dirty,
+                     diverged or unreachable is reported and exits 1. --json: one
+                     array of {path,status,reason,from,to}. Then gojo sync
+                     --update-lock. gojo repos is the same command
   repo add <url|group/repo> [--ref B] [--path P] [--group G]
                      declare a repository in domain.json (it does not clone).
                      The path comes from the URL (Azure DevOps:
@@ -6624,7 +6761,7 @@ function help() { process.stdout.write(helpText()); }
  * an entry starts at a line indented by exactly two spaces and runs over its deeper-indented lines.
  */
 function commandHelp(cmd) {
-  const wanted = { tasks: 'task', workspace: 'workspaces', setup: 'configure' }[cmd] || cmd;
+  const wanted = { tasks: 'task', repos: 'repo', workspace: 'workspaces', setup: 'configure' }[cmd] || cmd;
   const blocks = [];
   let current = null;
   for (const line of helpText().split('\n')) {
@@ -6647,12 +6784,14 @@ const TASK_ARITY = {
   repo: { show: 0, set: 1, unset: 0 },
 };
 const WORKSPACES_ARITY = { list: 0, use: 1, switch: 1, add: 2, register: 2, remove: 1, forget: 1 };
+const REPO_ARITY = { list: 0, add: 1, remove: 1, update: 1 };
 const ARITY = {
   sync: 0, configure: 0, setup: 0, doctor: 0, publish: 0, branch: 0, identity: 0, env: 0, status: 0, 'agents-md': 0, foreach: 0, hook: 1,
   new: 1, init: 1, 'add-mcp': 1, 'shell-init': 1, mcps: 1,
   run: Infinity,
   worktree: { list: 0, whoami: 0, path: 3, 'context-path': 3, create: 3, remove: 3, prune: 0 },
-  repo: { list: 0, add: 1, remove: 1, update: 1 },
+  repo: REPO_ARITY,
+  repos: REPO_ARITY,
   hooks: { status: 0, install: 0, uninstall: 0 },
   profile: { list: 0, validate: 1, use: 1, create: 1 },
   workspaces: WORKSPACES_ARITY,
@@ -6812,7 +6951,8 @@ async function main(argv) {
     case 'foreach': return cmdForeach(opts);
     case 'worktree': return cmdWorktree(opts);
     case 'shell-init': return cmdShellInit(opts);
-    case 'repo': return cmdRepo(opts);
+    case 'repo':
+    case 'repos': return cmdRepo(opts);
     case 'publish': return cmdPublish(opts);
     case 'mcps': return cmdMcps(opts);
     case 'mcp': return cmdMcp(opts);

@@ -2,6 +2,7 @@
 // decisions (`gojo hook`), and the settings entries that register them. Pure
 // logic plus plain file reads; workspace state and the CLI live in gojo.mjs.
 // Every decision here is fail-open: anything it cannot classify is allowed.
+// The Bash write check is a heuristic for obvious commands, not a shell sandbox.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -54,14 +55,130 @@ export function applyManagedBlock(text, block) {
 
 // ── hook registration ───────────────────────────────────────────────────────
 
+// The legacy (0.11.0) spelling, resolved on PATH by Claude Code. Still written
+// when `gojo` on PATH is the running gojo.mjs itself (a same-file symlink such
+// as an npm bin link); otherwise the command is an absolute node + script pair.
 export const HOOK_PREFIX = 'gojo hook ';
-export const HOOK_EVENTS = {
-  SessionStart: { matcher: 'startup|resume|clear|compact', command: `${HOOK_PREFIX}session-start`, timeout: 20 },
-  PreToolUse: { matcher: 'Edit|Write|MultiEdit|NotebookEdit|Read|Bash', command: `${HOOK_PREFIX}pre-tool-use`, timeout: 10 },
-  Stop: { matcher: null, command: `${HOOK_PREFIX}stop`, timeout: 10 },
+export const HOOK_EVENT_NAMES = { SessionStart: 'session-start', PreToolUse: 'pre-tool-use', Stop: 'stop' };
+const HOOK_SHAPE = {
+  SessionStart: { matcher: 'startup|resume|clear|compact', timeout: 20 },
+  PreToolUse: { matcher: 'Edit|Write|MultiEdit|NotebookEdit|Read|Bash', timeout: 10 },
+  Stop: { matcher: null, timeout: 10 },
 };
 
-export const isGojoHookEntry = (entry) => Array.isArray(entry?.hooks) && entry.hooks.some((h) => typeof h?.command === 'string' && h.command.startsWith(HOOK_PREFIX));
+/** The three hook definitions for one invocation prefix (e.g. `gojo hook ` or `'<node>' '<gojo.mjs>' hook `). */
+export function hookEvents(prefix = HOOK_PREFIX) {
+  return Object.fromEntries(Object.entries(HOOK_SHAPE).map(([event, shape]) => [event, { ...shape, command: `${prefix}${HOOK_EVENT_NAMES[event]}` }]));
+}
+/** Legacy definitions, kept for API compatibility. */
+export const HOOK_EVENTS = hookEvents(HOOK_PREFIX);
+
+/** Quote one word for the shell Claude Code runs hook commands in. */
+export function shellQuote(word, platform = process.platform) {
+  const s = String(word);
+  if (platform === 'win32') {
+    if (s.includes('"')) throw new Error(`cannot quote ${s} for a Windows hook command`);
+    return `"${s}"`;
+  }
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+const isExecutableFile = (file) => {
+  try {
+    if (!fs.statSync(file).isFile()) return false;
+    if (process.platform !== 'win32') fs.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch { return false; }
+};
+const realOrNull = (file) => { try { return fs.realpathSync.native(file); } catch { return null; } };
+
+/** The first executable `name` on `pathValue`, without running anything (a `command -v` equivalent). */
+export function whichOnPath(name, pathValue = process.env.PATH || '', platform = process.platform) {
+  const exts = platform === 'win32' ? ['', ...(process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').map((e) => e.toLowerCase())] : [''];
+  for (const dir of String(pathValue).split(path.delimiter)) {
+    if (!dir || !path.isAbsolute(dir)) continue; // a relative PATH entry depends on the session's cwd
+    for (const ext of exts) {
+      const candidate = path.join(dir, `${name}${ext}`);
+      if (isExecutableFile(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+/**
+ * The hook command prefix for this installation. `gojo hook ` only when `gojo`
+ * on `pathValue` is the running script itself (same real file); otherwise an
+ * absolute `<node> <gojo.mjs> hook ` pair, so the hooks run (and protect) even
+ * when gojo is not on PATH or a different, older gojo is. Throws with the reason
+ * when neither can be produced. `node` prefers a same-file `node` on PATH (a
+ * stable symlink such as /opt/homebrew/bin/node) over the versioned real path.
+ */
+export function hookCommandPrefix({ nodePath, scriptPath, pathValue = process.env.PATH || '', platform = process.platform } = {}) {
+  if (!scriptPath || !path.isAbsolute(scriptPath) || !isRegularFile(scriptPath)) {
+    throw new Error(`cannot build the hook command: gojo.mjs ${scriptPath ? `at ${scriptPath} is missing or not absolute` : 'path is unknown'}`);
+  }
+  const script = realOrNull(scriptPath) || scriptPath;
+  const onPath = whichOnPath('gojo', pathValue, platform);
+  if (onPath && realOrNull(onPath) === script) return HOOK_PREFIX;
+  if (!nodePath || !path.isAbsolute(nodePath) || !isExecutableFile(nodePath)) {
+    throw new Error(`cannot build the hook command: node ${nodePath ? `at ${nodePath} is not an absolute executable` : 'path is unknown'}`);
+  }
+  const realNode = realOrNull(nodePath) || nodePath;
+  const pathNode = whichOnPath('node', pathValue, platform);
+  const node = pathNode && realOrNull(pathNode) === realNode ? pathNode : nodePath;
+  return `${shellQuote(node, platform)} ${shellQuote(script, platform)} hook `;
+}
+function isRegularFile(file) { try { return fs.statSync(file).isFile(); } catch { return false; } }
+
+// Split a generated command into words: plain words, '...' (with '\'' escapes)
+// and "..." without escapes. Anything else is not a form gojo writes.
+function generatedWords(command) {
+  const words = [];
+  const re = /\s*(?:'((?:[^']|'\\'')*)'|"([^"]*)"|([^\s'"\\]+))(?=\s|$)/y;
+  let m;
+  let at = 0;
+  const text = String(command).trim();
+  while (at < text.length && (m = re.exec(text))) {
+    words.push(m[1] !== undefined ? m[1].replace(/'\\''/g, "'") : m[2] !== undefined ? m[2] : m[3]);
+    at = re.lastIndex;
+  }
+  return at >= text.length ? words : null;
+}
+
+/**
+ * Recognize only the hook commands gojo generates: `gojo hook <event>` (legacy)
+ * and `<node> <.../gojo.mjs> hook <event>` (absolute, quoted or not). Returns
+ * { form:'legacy'|'absolute', event, node?, script? } or null.
+ */
+export function parseGojoHookCommand(command) {
+  if (typeof command !== 'string') return null;
+  const words = generatedWords(command);
+  if (!words) return null;
+  const events = Object.values(HOOK_EVENT_NAMES);
+  if (words.length === 3 && words[0] === 'gojo' && words[1] === 'hook' && events.includes(words[2])) return { form: 'legacy', event: words[2] };
+  if (words.length === 4 && words[2] === 'hook' && events.includes(words[3]) && words[1].split(/[\\/]/).pop() === 'gojo.mjs'
+    && /(^|[\\/])node(\.exe)?$/i.test(words[0])) {
+    return { form: 'absolute', event: words[3], node: words[0], script: words[1] };
+  }
+  return null;
+}
+
+export const isGojoHookEntry = (entry) => Array.isArray(entry?.hooks) && entry.hooks.some((h) => parseGojoHookCommand(h?.command));
+
+/** Every gojo hook command in the settings, per event: [{ event, command, parsed }]. */
+export function gojoHookCommands(settings) {
+  const found = [];
+  for (const [event, entries] of Object.entries(settings?.hooks || {})) {
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      for (const h of Array.isArray(entry?.hooks) ? entry.hooks : []) {
+        const parsed = parseGojoHookCommand(h?.command);
+        if (parsed) found.push({ event, command: h.command, parsed });
+      }
+    }
+  }
+  return found;
+}
 
 function withoutGojo(settings) {
   const next = { ...settings };
@@ -75,11 +192,15 @@ function withoutGojo(settings) {
   return next;
 }
 
-/** Settings with gojo's hook entries present exactly once; other entries are untouched. */
-export function mergeHookSettings(settings) {
+/**
+ * Settings with gojo's hook entries present exactly once, in the given
+ * invocation form. Legacy and older absolute gojo entries are replaced; other
+ * entries and settings are untouched.
+ */
+export function mergeHookSettings(settings, { commandPrefix = HOOK_PREFIX } = {}) {
   const base = withoutGojo(settings && typeof settings === 'object' ? settings : {});
   const hooks = { ...(base.hooks || {}) };
-  for (const [event, def] of Object.entries(HOOK_EVENTS)) {
+  for (const [event, def] of Object.entries(hookEvents(commandPrefix))) {
     const entry = { hooks: [{ type: 'command', command: def.command, timeout: def.timeout }] };
     if (def.matcher) entry.matcher = def.matcher;
     hooks[event] = [...(Array.isArray(hooks[event]) ? hooks[event] : []), entry];
@@ -89,8 +210,14 @@ export function mergeHookSettings(settings) {
 
 export function removeHookSettings(settings) { return withoutGojo(settings && typeof settings === 'object' ? settings : {}); }
 
-export function hooksInstalled(settings) {
-  return Object.keys(HOOK_EVENTS).every((event) => (settings?.hooks?.[event] || []).some((e) => isGojoHookEntry(e) && e.hooks.some((h) => h.command === HOOK_EVENTS[event].command)));
+/**
+ * With `commandPrefix`: every event carries exactly that invocation. Without:
+ * every event carries some gojo hook command (any generated form).
+ */
+export function hooksInstalled(settings, { commandPrefix } = {}) {
+  const defs = hookEvents(commandPrefix || HOOK_PREFIX);
+  return Object.keys(defs).every((event) => (settings?.hooks?.[event] || []).some((e) => Array.isArray(e?.hooks)
+    && e.hooks.some((h) => (commandPrefix ? h?.command === defs[event].command : parseGojoHookCommand(h?.command)?.event === HOOK_EVENT_NAMES[event]))));
 }
 
 // ── workspace and path classification ───────────────────────────────────────
@@ -161,10 +288,225 @@ export function decideFileTool({ tool, input, cwd, secrets }) {
 
 const SEPARATORS = /&&|\|\||;|\||\n/;
 const unquote = (s) => s.replace(/^['"]|['"]$/g, '');
+// The 0.11.0 tokenizer, kept as the fallback for the git check when the lexer
+// below cannot classify a command (so that check never gets weaker).
+const naiveSegments = (text) => text.split(SEPARATORS).map((segment) => segment.trim().split(/\s+/).filter(Boolean).map(unquote));
+
+/**
+ * A small POSIX-shell lexer for the obvious cases: words (with '...', "..." and
+ * backslash quoting), command separators (; & && || | |& newline, parentheses),
+ * redirections and here-documents. A $(...) or `...` substitution stays inside
+ * its word (whose `$` then marks it as not a literal path); the commands inside
+ * it are not inspected. Returns [{ words, redirects:[{ op, target }] }] or null
+ * for an unterminated quote or substitution - the caller then stays fail-open.
+ */
+export function lexShell(text) {
+  const s = String(text ?? '');
+  const segments = [];
+  const heredocs = []; // [{ delimiter, strip }] waiting for the next newline
+  let words = [];
+  let redirects = [];
+  let word = null;
+  let pending = null; // a redirection operator waiting for its target word
+  const pushWord = () => {
+    if (word === null) return;
+    if (pending === '<<' || pending === '<<-') heredocs.push({ delimiter: word, strip: pending === '<<-' });
+    else if (pending) redirects.push({ op: pending, target: word });
+    else words.push(word);
+    pending = null;
+    word = null;
+  };
+  const endSegment = () => {
+    pushWord();
+    if (pending) return false;
+    if (words.length || redirects.length) segments.push({ words, redirects });
+    words = [];
+    redirects = [];
+    return true;
+  };
+  // Index of the character closing a substitution that starts at i ($( or `).
+  const substitutionEnd = (i) => {
+    if (s[i] === '`') {
+      for (let j = i + 1; j < s.length; j++) { if (s[j] === '\\') j++; else if (s[j] === '`') return j; }
+      return -1;
+    }
+    let depth = 0;
+    let quote = null;
+    for (let j = i + 1; j < s.length; j++) {
+      const ch = s[j];
+      if (quote) { if (ch === quote) quote = null; else if (ch === '\\' && quote === '"') j++; continue; }
+      if (ch === '\\') j++;
+      else if (ch === "'" || ch === '"') quote = ch;
+      else if (ch === '(') depth++;
+      else if (ch === ')' && --depth === 0) return j;
+    }
+    return -1;
+  };
+  const isSubstitution = (i) => s[i] === '`' || (s[i] === '$' && s[i + 1] === '(');
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "'") {
+      const j = s.indexOf("'", i + 1);
+      if (j < 0) return null;
+      word = (word ?? '') + s.slice(i + 1, j);
+      i = j;
+    } else if (c === '"') {
+      let buf = '';
+      let j = i + 1;
+      for (; j < s.length && s[j] !== '"'; j++) {
+        if (isSubstitution(j)) {
+          const close = substitutionEnd(j);
+          if (close < 0) return null;
+          buf += s.slice(j, close + 1);
+          j = close;
+        } else if (s[j] === '\\' && j + 1 < s.length && '"\\$`\n'.includes(s[j + 1])) buf += s[++j];
+        else buf += s[j];
+      }
+      if (j >= s.length) return null;
+      word = (word ?? '') + buf;
+      i = j;
+    } else if (c === '\\') {
+      if (i + 1 < s.length) { if (s[i + 1] !== '\n') word = (word ?? '') + s[i + 1]; i++; }
+    } else if (isSubstitution(i)) {
+      const close = substitutionEnd(i);
+      if (close < 0) return null;
+      word = (word ?? '') + s.slice(i, close + 1);
+      i = close;
+    } else if (c === ' ' || c === '\t' || c === '\r') {
+      pushWord();
+    } else if (c === '#' && word === null) {
+      while (i + 1 < s.length && s[i + 1] !== '\n') i++;
+    } else if (c === '\n') {
+      if (!endSegment()) return null;
+      while (heredocs.length) { // skip each here-document body, up to its delimiter line
+        const { delimiter, strip } = heredocs.shift();
+        let at = i + 1;
+        for (;;) {
+          if (at >= s.length) { i = s.length; break; }
+          const eol = s.indexOf('\n', at);
+          const line = s.slice(at, eol < 0 ? s.length : eol);
+          i = eol < 0 ? s.length : eol;
+          if ((strip ? line.replace(/^\t+/, '') : line) === delimiter) break;
+          at = i + 1;
+        }
+      }
+    } else if (c === ';' || c === '(' || c === ')' || (c === '{' && word === null && /\s/.test(s[i + 1] || ' '))) {
+      if (!endSegment()) return null;
+    } else if (c === '&' || c === '|') {
+      if (c === '&' && s[i + 1] === '>') { // &> and &>> write both streams
+        pushWord();
+        if (pending) return null;
+        i++;
+        if (s[i + 1] === '>') { i++; pending = '&>>'; } else pending = '&>';
+        continue;
+      }
+      if (s[i + 1] === c || (c === '|' && s[i + 1] === '&')) i++;
+      if (!endSegment()) return null;
+    } else if (c === '>' || c === '<') {
+      let fd = '';
+      if (word !== null && /^\d+$/.test(word) && /\d/.test(s[i - 1] || '')) { fd = word; word = null; } else pushWord();
+      if (pending) return null;
+      let op = c;
+      if (c === '<' && s[i + 1] === '<' && s[i + 2] === '<') { op = '<<<'; i += 2; }
+      else if (c === '<' && s[i + 1] === '<' && s[i + 2] === '-') { op = '<<-'; i += 2; }
+      else if (s[i + 1] === c) { op += c; i++; }
+      else if (c === '>' && s[i + 1] === '|') i++;
+      else if (c === '<' && s[i + 1] === '>') { op = '<>'; i++; }
+      if (op.length === 1 || op === '>>') { if (s[i + 1] === '&') { op += '&'; i++; } }
+      pending = op.startsWith('<<') ? op : `${fd}${op}`;
+    } else {
+      word = (word ?? '') + c;
+    }
+  }
+  if (!endSegment()) return null;
+  return segments;
+}
+
+const OUTPUT_REDIRECT = /^\d*(>|>>|<>)$|^&>>?$/;
+const WRAPPERS = new Set(['sudo', 'command', 'builtin', 'nohup', 'time', 'exec', 'env', 'doas']);
+const expandHome = (p) => p.replace(/^~(?=\/|$)/, process.env.HOME || '~');
+
+// Operands (non-option words) of a simple command, honouring `--`. Options in
+// `withValue` consume the next word; their values are returned separately.
+function operands(args, withValue = []) {
+  const plain = [];
+  const values = {};
+  let options = true;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (options && a === '--') { options = false; continue; }
+    if (options && a.length > 1 && a.startsWith('-')) {
+      const flag = withValue.find((f) => a === f);
+      if (flag && i + 1 < args.length) (values[flag] ||= []).push(args[++i]);
+      else { const long = withValue.find((f) => f.startsWith('--') && a.startsWith(`${f}=`)); if (long) (values[long] ||= []).push(a.slice(long.length + 1)); }
+      continue;
+    }
+    plain.push(a);
+  }
+  return { plain, values };
+}
+
+/**
+ * The paths a simple command obviously writes: [{ target, removes }], where
+ * `removes` marks rm/mv operands (removing a directory that holds main clones
+ * is a write into them). Empty when the command is not one it knows.
+ */
+export function writeTargets(words, redirects) {
+  const targets = redirects.filter((r) => OUTPUT_REDIRECT.test(r.op)).map((r) => r.target);
+  const removed = [];
+  let args = [...words];
+  while (args.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(args[0]) || WRAPPERS.has(args[0]))) {
+    const head = args.shift();
+    if (head === 'env' || head === 'sudo' || head === 'doas') while (args.length && args[0].startsWith('-')) args.shift();
+  }
+  const result = () => [...targets.map((target) => ({ target, removes: false })), ...removed.map((target) => ({ target, removes: true }))]
+    .filter(({ target }) => target && target !== '-' && !/^\d+$/.test(target) && !target.includes('$'));
+  if (!args.length) return result();
+  const name = path.basename(args[0]);
+  const rest = args.slice(1);
+  if (name === 'tee') targets.push(...operands(rest).plain);
+  else if (name === 'rm' || name === 'mv') {
+    const { plain, values } = operands(rest, ['-t', '--target-directory', '-S', '--suffix']);
+    removed.push(...plain);
+    targets.push(...(values['-t'] || []), ...(values['--target-directory'] || []));
+  } else if (name === 'touch' || name === 'mkdir') {
+    targets.push(...operands(rest, ['-m', '--mode', '-r', '-d', '-t']).plain);
+  } else if (name === 'cp') {
+    const { plain, values } = operands(rest, ['-t', '--target-directory', '-S', '--suffix']);
+    const dirs = [...(values['-t'] || []), ...(values['--target-directory'] || [])];
+    if (dirs.length) targets.push(...dirs); else if (plain.length > 1) targets.push(plain[plain.length - 1]);
+  } else if (name === 'sed' || name === 'gsed') {
+    const inPlace = rest.some((a) => /^--in-place(=|$)/.test(a) || /^-[A-Za-z]*i/.test(a));
+    if (inPlace) {
+      const { plain, values } = operands(rest, ['-e', '--expression', '-f', '--file', '-l', '--line-length']);
+      const files = plain.filter((a) => a !== '');
+      const scripted = values['-e'] || values['--expression'] || values['-f'] || values['--file'];
+      targets.push(...(scripted ? files : files.slice(1)));
+    }
+  } else if (name === 'perl') {
+    const inPlace = rest.some((a) => /^-[A-Za-z]*i/.test(a));
+    if (inPlace) {
+      const { plain, values } = operands(rest, ['-e', '-E', '-M', '-m', '-I']);
+      const files = plain.filter((a) => a !== '');
+      targets.push(...(values['-e'] || values['-E'] ? files : files.slice(1)));
+    }
+  }
+  return result();
+}
+
+/** True when removing `abs` would remove the repositories root or part of it. */
+function removesMainClones(info, abs) {
+  const rootDir = real(path.join(info.ws, info.root));
+  const target = real(abs);
+  return within(rootDir, target) || (within(target, rootDir) && target !== rootDir && path.relative(rootDir, target).split(path.sep).length < 2);
+}
 
 /**
  * PreToolUse for Bash: block git writes in a main clone (through `guardDenial`,
- * the same allowlist as `gojo worktree guard`) and any route to the credentials.
+ * the same allowlist as `gojo worktree guard`), obvious file writes into a main
+ * clone (redirections, tee, sed -i, perl -i, mv, rm, cp, touch, mkdir), and any
+ * route to the credentials. A heuristic, not a shell sandbox: constructs the
+ * lexer does not model are allowed.
  */
 export function decideBash({ command, cwd, secrets, guardDenial }) {
   const text = String(command || '');
@@ -175,13 +517,22 @@ export function decideBash({ command, cwd, secrets, guardDenial }) {
     return deny('gojo credentials file: do not read it. Credentials are entered by the user through gojo add-mcp / gojo mcp import.');
   }
   if (/\bgojo\s+env\b[^;&|\n]*--export\b/.test(text)) return deny('gojo env --export prints credential values; do not run it.');
+  const lexed = lexShell(text);
+  const segments = lexed || naiveSegments(text).map((words) => ({ words, redirects: [] }));
   let dir = path.resolve(cwd || '.');
-  for (const segment of text.split(SEPARATORS)) {
-    let tokens = segment.trim().split(/\s+/).filter(Boolean).map(unquote);
+  for (const { words, redirects } of segments) {
+    let tokens = [...words];
     while (tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens.shift();
-    if (!tokens.length) continue;
-    if (tokens[0] === 'cd' && tokens[1]) { dir = path.resolve(dir, tokens[1].replace(/^~(?=\/|$)/, process.env.HOME || '~')); continue; }
-    if (path.basename(tokens[0]) !== 'git') continue;
+    if (tokens[0] === 'cd' && tokens[1]) { dir = path.resolve(dir, expandHome(tokens[1])); }
+    if (lexed) {
+      for (const { target, removes } of writeTargets(words, redirects)) {
+        const abs = path.resolve(dir, expandHome(target));
+        const clone = mainCloneOf(info, abs);
+        if (clone) return deny(`${clone.group}/${clone.repo} is a read-only main clone: this command writes ${target} there. ${createHint(clone)}`);
+        if (removes && removesMainClones(info, abs)) return deny(`${target} holds read-only main clones under ${info.root}/; gojo does not let an agent remove or move them`);
+      }
+    }
+    if (!tokens.length || tokens[0] === 'cd' || path.basename(tokens[0]) !== 'git') continue;
     tokens = tokens.slice(1);
     let where = dir;
     while (tokens[0] === '-C' && tokens[1]) { where = path.resolve(where, tokens[1]); tokens = tokens.slice(2); }

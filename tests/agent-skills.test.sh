@@ -54,14 +54,15 @@ cp "$R/good.md" "$W/CLAUDE.md"
 
 # ── hooks registration ──────────────────────────────────────────────────────
 SETTINGS="$W/.claude/settings.local.json"
-node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));for(const e of ["SessionStart","PreToolUse","Stop"])if(!JSON.stringify(j.hooks[e]).includes("gojo hook "))process.exit(1)' "$SETTINGS" && ok 'sync installs the SessionStart, PreToolUse and Stop hooks in .claude/settings.local.json' || fail 'hooks not installed'
+# The PATH gojo here is a wrapper script, so the hooks use the absolute <node> <gojo.mjs> form.
+node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const ev={SessionStart:"session-start",PreToolUse:"pre-tool-use",Stop:"stop"};for(const [e,n] of Object.entries(ev)){const c=j.hooks[e].flatMap(x=>x.hooks).map(h=>h.command).find(c=>c.endsWith(" hook "+n));if(!c||!c.includes(process.argv[2]+"/gojo.mjs"))process.exit(1)}' "$SETTINGS" "$(cd "$SOURCE" && pwd -P)" && ok 'sync installs the SessionStart, PreToolUse and Stop hooks in .claude/settings.local.json' || fail 'hooks not installed'
 node -e 'const fs=require("fs");const f=process.argv[1];const j=JSON.parse(fs.readFileSync(f));j.permissions={allow:["Bash(ls:*)"]};j.hooks.PreToolUse.push({matcher:"Bash",hooks:[{type:"command",command:"my-own-hook"}]});fs.writeFileSync(f,JSON.stringify(j))' "$SETTINGS"
 G hooks install --workspace "$W" > /dev/null 2>&1
-node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1]));const own=JSON.stringify(j.hooks.PreToolUse).split("gojo hook pre-tool-use").length-1;if(own!==1||!JSON.stringify(j).includes("my-own-hook")||j.permissions.allow[0]!=="Bash(ls:*)")process.exit(1)' "$SETTINGS" && ok 'hooks install is idempotent and keeps other settings and hooks' || { cat "$SETTINGS"; fail 'hooks merge'; }
+node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1]));const own=JSON.stringify(j.hooks.PreToolUse).split("hook pre-tool-use").length-1;if(own!==1||!JSON.stringify(j).includes("my-own-hook")||j.permissions.allow[0]!=="Bash(ls:*)")process.exit(1)' "$SETTINGS" && ok 'hooks install is idempotent and keeps other settings and hooks' || { cat "$SETTINGS"; fail 'hooks merge'; }
 G hooks uninstall --workspace "$W" > /dev/null 2>&1
-node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1]));if(JSON.stringify(j).includes("gojo hook ")||!JSON.stringify(j).includes("my-own-hook"))process.exit(1)' "$SETTINGS" && ok 'hooks uninstall removes only gojo entries' || fail 'hooks uninstall'
+node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1]));if(/hook (session-start|pre-tool-use|stop)/.test(JSON.stringify(j))||!JSON.stringify(j).includes("my-own-hook"))process.exit(1)' "$SETTINGS" && ok 'hooks uninstall removes only gojo entries' || fail 'hooks uninstall'
 G hooks install --workspace "$W" > /dev/null 2>&1
-G hooks install --scope user --workspace "$W" > /dev/null 2>&1 && grep -q 'gojo hook session-start' "$CLAUDE_CONFIG_DIR/settings.json" && ok 'hooks install --scope user writes the Claude config home' || fail 'user hooks'
+G hooks install --scope user --workspace "$W" > /dev/null 2>&1 && grep -q 'gojo.mjs'"'"' hook session-start' "$CLAUDE_CONFIG_DIR/settings.json" && ok 'hooks install --scope user writes the Claude config home' || fail 'user hooks'
 G hooks uninstall --scope user --workspace "$W" > /dev/null 2>&1
 echo '{ nope' > "$W/.claude/broken.json"; cp "$SETTINGS" "$R/settings.keep"; echo '{ nope' > "$SETTINGS"
 G hooks install --workspace "$W" > "$R/hb.log" 2>&1 && fail 'hooks install overwrote invalid settings' || { grep -q 'is not a JSON object' "$R/hb.log" && [[ $(cat "$SETTINGS") == '{ nope' ]] && ok 'invalid settings are never overwritten'; } || fail 'invalid settings'
@@ -146,7 +147,8 @@ G worktree remove Team code feature/fresh --workspace "$W" --force > /dev/null 2
 G repo update Team/code --workspace "$W" > "$R/ru.log" 2>&1; grep -q 'updated' "$R/ru.log" && [[ $(git -C "$MAIN" rev-parse HEAD) == $(git -C "$BARE" rev-parse main) ]] && ok 'repo update fast-forwards a main clone to origin/<ref>' || { cat "$R/ru.log"; fail 'repo update'; }
 G repo update --json --workspace "$W" | jq_ 'j.length===2 && j.find(r=>r.path==="repos/Team/code").status==="up-to-date"' && ok 'repo update --json reports up-to-date clones' || fail 'repo update json'
 echo dirty >> "$W/repos/Team/lib/README.md"
-G repo update Team/lib --workspace "$W" 2>&1 | grep -q 'skipped (uncommitted changes)' && ok 'repo update skips a dirty clone' || fail 'repo update dirty'
+G repo update Team/lib --workspace "$W" > "$R/rud.log" 2>&1; rc=$?
+[[ $rc -eq 1 ]] && grep -q 'skipped (uncommitted changes)' "$R/rud.log" && ok 'repo update skips a dirty clone and exits 1' || { cat "$R/rud.log"; fail 'repo update dirty'; }
 git -C "$W/repos/Team/lib" checkout -q -- README.md
 G repo update nope/nope --workspace "$W" > /dev/null 2>&1 && fail 'unknown repo accepted' || ok 'repo update rejects an undeclared repository'
 
