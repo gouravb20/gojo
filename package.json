@@ -1,6 +1,6 @@
 {
   "name": "@gouravb20/gojo",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Declarative agent-workspace CLI with a local MCP gateway",
   "type": "module",
   "bin": {

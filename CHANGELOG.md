@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.10.0] - 2026-12-06
 
 ### Added
 - Local-to-shared adoption: `gojo wiki set`, `gojo artifacts set` and
