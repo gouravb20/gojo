@@ -9,8 +9,15 @@ import { UserError } from '../errors.mjs';
  *   softErrors     fail() throws a UserError instead of exiting (see softly)
  *   guarded        a worktree guard call: runs per tool call, stays quiet
  *   options        the parsed options of this invocation
+ *   workspaceOverride  --workspace (or the workspace being created): this
+ *                  invocation only, never persisted
+ *   resolvedWorkspace  cache of core/workspace.mjs resolveWorkspace(); cleared
+ *                  whenever the settings registry is written
  */
-export const invocation = { quietWarnings: false, softErrors: false, guarded: false, options: {} };
+export const invocation = {
+  quietWarnings: false, softErrors: false, guarded: false, options: {},
+  workspaceOverride: '', resolvedWorkspace: null,
+};
 
 export const say = (m) => process.stdout.write(`==> ${m}\n`);
 export const note = (m) => process.stdout.write(`  ${m}\n`);

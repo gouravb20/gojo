@@ -37,6 +37,8 @@ import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, v
 import { cfg, DEFAULT_WORKSPACE_NAME, defaultWorkspaceDir, ENV_FILE, ENV_NAME_RE, EXAMPLE_FILE, gatewayBase, hasCmd, inMsys, posixPath, readEnv, secretsFile, stateDir, winNative, workspaceHome, HERE } from './src/core/env.mjs';
 import { heldLocks, pidAlive, readJson, readJsonStrict, setEnvKey, tryChmod, withFileLock, writeFileAtomic, writeJson } from './src/core/files.mjs';
 import { readSecrets, updateSecrets } from './src/core/secrets.mjs';
+import { gojoConfigHome, gojoSettingsFile, readGojoSettings, rememberUsername, settingsUsername, updateGojoSettings, usernameOverride, usernameSource } from './src/core/settings.mjs';
+import { computeWorkspace, currentDirectory, resolveWorkspace, samePlace, sourceLabel, warnWorkspaceOverride, workspaceDir, workspaceLabel } from './src/core/workspace.mjs';
 import {
   INCOMPLETE_SETUP_IGNORE, INCOMPLETE_SETUP_RELATIVE, assertCopyTreeMissing,
   assertDomainMatchesIncompleteSetup, armPendingRecovery, clearPendingRecovery,
@@ -58,63 +60,7 @@ const VERSION = (() => {
 
 const preparedPluginSurfaces = new Map();
 
-// ── platform ────────────────────────────────────────────────────────────────
-
-// ── .env ────────────────────────────────────────────────────────────────────
-
 // ── host mode: workspace, tools, Orca and herdr on this machine ─────────────
-let workspaceOverride = ''; // --workspace: per-invocation, never persisted
-let warnedEnvShadow = false;
-let resolvedWorkspace = null;
-const currentDirectory = () => { try { return process.cwd(); } catch { return ''; } };
-// Precedence: --workspace, GOJO_WORKSPACE (process environment), the workspace
-// containing the current directory, GOJO_WORKSPACE persisted in .env, the
-// registry default, ~/gojo/gojo.
-function resolveWorkspace() {
-  if (workspaceOverride) return { dir: workspaceOverride, source: 'flag' };
-  if (resolvedWorkspace) return resolvedWorkspace;
-  return (resolvedWorkspace = computeWorkspace());
-}
-function computeWorkspace() {
-  if (process.env.GOJO_WORKSPACE) return { dir: posixPath(process.env.GOJO_WORKSPACE), source: 'env', origin: 'process' };
-  const settings = readGojoSettings();
-  const entries = workspaceEntries(settings);
-  const cwd = currentDirectory();
-  const inside = cwd ? workspaceContaining(cwd, entries) : null;
-  const persisted = readEnv().GOJO_WORKSPACE;
-  // Older gojo versions wrote GOJO_WORKSPACE into the install .env. It is a
-  // machine-wide pin: it applies outside any workspace, but a workspace you
-  // stand in wins (only the process environment variable beats the cwd).
-  if (persisted && inside && !invocation.guarded && !samePlace(persisted, inside.path) && !warnedEnvShadow) {
-    warnedEnvShadow = true;
-    warn(`GOJO_WORKSPACE in ${ENV_FILE} is ignored here (the current directory is in ${inside.name || path.basename(inside.path)}); it applies only outside any workspace`);
-  }
-  if (persisted && !inside) {
-    if (!warnedEnvShadow && settings.workspace && !samePlace(persisted, settings.workspace)) {
-      warnedEnvShadow = true;
-      warn(`GOJO_WORKSPACE=${persisted} in ${ENV_FILE} shadows the registry's workspace ${settings.workspace}; remove that line to use the registry`);
-    }
-    return { dir: posixPath(persisted), source: 'env', origin: 'file' };
-  }
-  if (inside) return { dir: posixPath(inside.path), source: 'cwd', name: inside.name, registered: inside.registered };
-  if (settings.workspace) return { dir: posixPath(settings.workspace), source: 'default' };
-  return { dir: posixPath(defaultWorkspaceDir()), source: 'fallback' };
-}
-function workspaceDir() { return resolveWorkspace().dir; }
-function sourceLabel(effective) {
-  if (effective.source === 'fallback') return 'default';
-  if (effective.source === 'env' && effective.origin === 'file') return 'GOJO_WORKSPACE in .env';
-  return effective.source;
-}
-function samePlace(a, b) {
-  const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
-  return real(a) === real(b);
-}
-function workspaceLabel(dir) {
-  try {
-    return findWorkspace(readGojoSettings(), dir)?.name || path.basename(path.resolve(dir));
-  } catch { return path.basename(path.resolve(dir)); }
-}
 const NO_ANNOUNCE = new Set([undefined, 'help', 'new', 'init', 'clone', 'trust', 'workspaces', 'workspace', 'settings', 'skills', 'identity', 'env', 'run', 'orca', 'shell-init', 'hook']);
 const READ_ONLY_SUBCOMMANDS = {
   worktree: ['list', 'path', 'context-path', 'whoami', 'guard'],
@@ -250,30 +196,6 @@ function selectDomainProfile(ws, name) {
 function setDefaultProfile(name) {
   if (!namedProfile(workspaceDir(), name)) fail(`unknown bundled/home profile '${name}'`);
   updateGojoSettings((settings) => ({ ...settings, defaultProfile: name }));
-}
-
-/**
- * Locked read-modify-write of ~/.gojo/settings.json: `mutate` receives the
- * current (validated) settings and returns the next object, written atomically.
- */
-function updateGojoSettings(mutate) {
-  fs.mkdirSync(gojoConfigHome(), { recursive: true });
-  return withFileLock(gojoSettingsFile(), () => {
-    const next = mutate(readGojoSettings());
-    writeJson(gojoSettingsFile(), next, false);
-    resolvedWorkspace = null; // the registry changed; resolve again on next use
-    return next;
-  });
-}
-
-function warnWorkspaceOverride(dir) {
-  const fromEnv = process.env.GOJO_WORKSPACE;
-  const fromFile = readEnv().GOJO_WORKSPACE;
-  if (fromEnv) {
-    if (path.resolve(fromEnv) !== path.resolve(dir)) warn(`GOJO_WORKSPACE=${fromEnv} (environment) still takes precedence; unset it to use this workspace`);
-  } else if (fromFile && path.resolve(fromFile) !== path.resolve(dir)) {
-    warn(`GOJO_WORKSPACE in ${ENV_FILE} still applies outside any workspace and shadows the registry default; remove that line to use ${dir} there`);
-  }
 }
 
 function rememberWorkspace(dir, { name, teamName, activate = true } = {}) {
@@ -545,7 +467,7 @@ async function cmdNew(opts) {
     armPendingRecovery(recovery);
   }
   // Everything below targets the new workspace whether or not it becomes default.
-  workspaceOverride = ws;
+  invocation.workspaceOverride = ws;
   opts.workspacePath = ws;
 
   for (const item of copies) copyTreeMissing(item.source, item.destination, { filter: item.filter, destinationRoot: ws });
@@ -891,9 +813,6 @@ function cmdOrcaStatus() {
   note(`port ${port}, log ${orcaLogFile()}`);
 }
 
-// ── MCP management ──────────────────────────────────────────────────────────
-
-
 // ── domain and profiles ─────────────────────────────────────────────────────
 // domain.json is desired state for ONE workspace. A profile supplies reusable
 // organization behavior/defaults; gojo performs the reconciliation. Local
@@ -908,55 +827,6 @@ const LOCK_FORMAT = 2;
 const DOMAIN_IGNORES = ['/.claude/', '/.worktrees/', '/domain.local.json', '/.gojo/context/active/'];
 
 const domainFile = (ws) => path.join(ws, DOMAIN_FILE);
-const gojoConfigHome = () => cfg('GOJO_CONFIG_HOME', path.join(os.homedir(), '.gojo'));
-const gojoSettingsFile = () => path.join(gojoConfigHome(), 'settings.json');
-
-function readGojoSettings() {
-  const file = gojoSettingsFile();
-  if (!fs.existsSync(file)) return {};
-  let settings;
-  try { settings = JSON.parse(fs.readFileSync(file, 'utf8')); }
-  catch (e) { fail(`${file} is invalid JSON: ${e.message}`); }
-  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) fail(`${file} must contain a JSON object`);
-  for (const key of Object.keys(settings)) if (!['defaultProfile', 'workspace', 'workspaces', 'username', 'trustMigrated', 'trustMigrationPending'].includes(key)) fail(`${file}: unsupported setting '${key}'`);
-  for (const problem of migrationSettingsProblems(settings)) fail(`${file}: ${problem}`);
-  try { validateWorkspaceRegistry(settings.workspaces); }
-  catch (e) { fail(`${file}: ${e.message}`); }
-  if (settings.workspace !== undefined && (typeof settings.workspace !== 'string' || !path.isAbsolute(settings.workspace))) {
-    fail(`${file}: workspace must be an absolute path`);
-  }
-  if (settings.defaultProfile !== undefined && !/^[A-Za-z0-9._-]+$/.test(settings.defaultProfile)) {
-    fail(`${file}: defaultProfile must be a simple profile name`);
-  }
-  if (settings.username !== undefined) {
-    if (typeof settings.username !== 'string') fail(`${file}: username must be a string`);
-    try { normalizeUsername(settings.username); } catch (e) { fail(`${file}: ${e.message}`); }
-  }
-  return settings;
-}
-
-// Identity is machine-local. The username names the `<user>/<os>` branch inside
-// every workspace, so it lives in ~/.gojo/settings.json and never in a shared
-// domain.json. An empty value means "use the OS account".
-function settingsUsername() {
-  return readGojoSettings().username || '';
-}
-
-function usernameOverride(opts = {}) {
-  return opts.user ? normalizeUsername(opts.user) : settingsUsername();
-}
-
-function rememberUsername(value) {
-  const username = normalizeUsername(value);
-  if (readGojoSettings().username !== username) updateGojoSettings((settings) => ({ ...settings, username }));
-  return username;
-}
-
-function usernameSource(opts = {}) {
-  if (opts.user) return 'command line (--user)';
-  if (settingsUsername()) return `${gojoSettingsFile()} (username)`;
-  return 'detected from the operating system (gojo settings set username to change it)';
-}
 
 function rawDomain(ws) {
   const file = domainFile(ws);
@@ -3715,7 +3585,7 @@ async function cmdClone(opts) {
   const before = readGojoSettings();
   assertWorkspaceDestination(dest, before);
   opts.workspacePath = dest;
-  workspaceOverride = dest;
+  invocation.workspaceOverride = dest;
   await initDomain({ ...opts, positionals: [url], scaffold: false });
   finishRegistration(dest, before, opts);
   note(`cloned into ${dest}; next: cd ${dest} && gojo doctor`);
@@ -3788,7 +3658,7 @@ async function cmdInit(opts) {
   const before = readGojoSettings();
   assertWorkspaceDestination(ws, before);
   opts.workspacePath = ws;
-  workspaceOverride = ws;
+  invocation.workspaceOverride = ws;
   const repos = detectLocalRepos(ws);
   if (rawDomain(ws)) {
     note(`${ws} already has a domain.json; registering it and syncing`);
@@ -6845,7 +6715,6 @@ function cmdHelp(opts) {
   process.stdout.write(text);
 }
 
-// ── main ────────────────────────────────────────────────────────────────────
 // ── positional arity ────────────────────────────────────────────────────────
 // Positionals after the command word (after the subcommand for nested entries).
 // Infinity = variable. An unknown subcommand is not checked here: the command's
@@ -6926,7 +6795,7 @@ async function main(argv) {
     else if (a === '--workspace') {
       const dir = rest[++i] || fail('--workspace needs a path');
       opts.workspacePath = posixPath(path.resolve(dir));
-      workspaceOverride = opts.workspacePath; // this invocation only; never persisted
+      invocation.workspaceOverride = opts.workspacePath; // this invocation only; never persisted
     }
     else if (a === '--default') opts.makeDefault = true;
     else if (a === '--home') opts.home = true;
