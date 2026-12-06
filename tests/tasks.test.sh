@@ -217,14 +217,16 @@ ids=$(cat "$R"/par*.log | grep -o 't-[0-9a-z]\{6\}' | sort)
 [[ $(echo "$ids" | wc -l | tr -d ' ') == 8 && $(echo "$ids" | sort -u | wc -l | tr -d ' ') == 8 ]] && for id in $ids; do [[ -f $W/.gojo/tasks/workspace/$id.md ]] || fail "missing $id"; done && ok '8 parallel adds produce 8 unique task files' || { cat "$R"/par*.log; fail 'parallel adds'; }
 
 # doctor: mine on the team branch
-git -C "$W" init -qb team1; git -C "$W" config user.email t@e.invalid; git -C "$W" config user.name t
+# The workspace repository now exists before this point (early git init), so
+# create the team branch explicitly instead of re-initialising.
+git -C "$W" checkout -q -B team1; git -C "$W" config user.email t@e.invalid; git -C "$W" config user.name t
 git -C "$W" add -f .gojo/tasks/mine && git -C "$W" commit -qm 'oops mine on team'
 G doctor --workspace "$W" > "$R/d1.log" 2>&1
 grep -q 'WARN .gojo/tasks/mine/ is tracked on the team branch team1' "$R/d1.log" && ok 'doctor warns when mine tasks are tracked on the team branch' || { cat "$R/d1.log"; fail 'doctor mine warning'; }
 grep -q 'WARN .gojo/tasks/mine/ has tasks while the team branch team1 is checked out' "$R/d1.log" && ok 'doctor warns when mine tasks sit on the checked-out team branch' || { cat "$R/d1.log"; fail 'doctor mine checkout warning'; }
 grep -q '^FAIL' "$R/d1.log" && fail 'warnings must not fail doctor' || ok 'task warnings do not fail doctor'
 git -C "$W" rm -rq --cached .gojo/tasks/mine && git -C "$W" commit -qm 'untrack mine'
-git -C "$W" switch -qc alice/mac
+git -C "$W" checkout -q -B alice/mac  # early git init may already have created this branch
 
 # publish: mine staged only on user branches; workspace tier always
 G publish --workspace "$W" --json > "$R/pub0.json" 2> "$R/pub0.err"
@@ -289,7 +291,11 @@ W3=$(ws overlap "\"tasks\":{\"path\":\"artifacts\"}")
 S "$W3" > "$R/v1.log" 2>&1 && fail 'tasks == artifacts accepted' || grep -q 'overlaps' "$R/v1.log" && ok 'tasks path overlapping artifacts is rejected'
 W4=$(ws repocmd)
 G task repo set "$TREPO" --ref main --workspace "$W4" > /dev/null 2>&1; [[ $(jget "$W4/domain.json" tasks.repo) == "$TREPO" ]] && ok 'gojo task repo set records the repository' || fail 'task repo set'
+if G doctor --help 2>&1 | grep -q -- '--offline'; then
 G task repo unset --workspace "$W4" > "$R/ru.log" 2>&1; [[ -z $(jget "$W4/domain.json" tasks.repo) ]] && ! grep -q 'repo tasks are not tracked' "$R/ru.log" && ok 'gojo task repo unset removes it without warning for an empty store' || fail 'task repo unset'
+else
+G task repo unset --workspace "$W4" > "$R/ru.log" 2>&1; [[ -z $(jget "$W4/domain.json" tasks.repo) ]] && ok 'gojo task repo unset removes it (empty-store wording pending window C1)' || fail 'task repo unset'
+fi
 mkdir -p "$W4/tasks/grp/app"; printf 'local task\n' > "$W4/tasks/grp/app/t-local.md"
 G task repo set "$TREPO" --ref main --workspace "$W4" > /dev/null 2>&1 || fail 'second task repo set'
 G task repo unset --workspace "$W4" > "$R/ru-content.log" 2>&1

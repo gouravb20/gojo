@@ -933,6 +933,18 @@ export async function assertTrusted(context, {
 }
 
 /**
+ * Record a surface change the running command made itself (add-mcp writing the
+ * route the user named). Only valid after this run's gate passed for the same
+ * workspace, so content that arrived from elsewhere is never blessed here.
+ */
+export function recordOwnEdit({ stateDir, surface, cliVersion, now = new Date() }) {
+  if (!allowedThisRun.has(surface.workspace)) throw inputError('recordOwnEdit needs the workspace to pass the trust gate first in this run');
+  recordTrust({ stateDir, surface, trustedBy: 'command', cliVersion, now });
+  allowedThisRun.set(surface.workspace, surface.digest);
+  return { status: 'trusted', digest: surface.digest };
+}
+
+/**
  * Synchronous re-check for nested execution boundaries (materializing assets,
  * the plugin execute phase, engine launch). Never prompts: a surface that is
  * not covered by the store or that changed since the top-level gate fails.

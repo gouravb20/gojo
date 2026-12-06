@@ -26,7 +26,7 @@ import {
   TrustError, assertTrusted, assertStillTrusted, canPrompt, collectTrustSurface,
   compareTrust, describe, showDocument, recordDocument, revokeDocument,
   recordedMessage, revokedMessage, notRecordedMessage, unknownMessage,
-  resumeChangedMessage, recordTrust, revokeTrust, readTrust,
+  resumeChangedMessage, recordTrust, recordOwnEdit, revokeTrust, readTrust,
   migrationCandidates, migrateExistingWorkspaces, nextMigrationSettings,
   migrationSettingsProblems, migrationPendingWarning,
 } from './src/trust.mjs';
@@ -909,7 +909,8 @@ Done. Workspace: ${ws}
  */
 async function offerUserScopeHooks(ws, opts) {
   let clones = 0;
-  try { if (rawDomain(ws)) clones = mainCloneDirs(ws, loadDomain(ws)).length; } catch { return; }
+  // An advisory hint must never abort configure: fail() exits unless run softly.
+  try { if (rawDomain(ws)) clones = softly(() => mainCloneDirs(ws, loadDomain(ws)).length); } catch { return; }
   if (!clones || hooksState('user', ws)) return;
   const hint = 'user-scope gojo hooks guard Claude sessions started inside a main clone or task worktree: gojo hooks install --scope user';
   if (opts.yes || !process.stdin.isTTY) { note(hint); return; }
@@ -2256,8 +2257,18 @@ function syncSubmodules(ws, label = 'workspace') {
   if (status.status !== 0) fail(`git submodule status failed in ${ws}: ${(status.stderr || '').trim()}`);
   const missing = (status.stdout || '').split('\n').filter((line) => line.startsWith('-')).map((line) => line.slice(1).trim().split(/\s+/)[1]).filter(Boolean);
   if (!missing.length) return;
-  say(`initialising ${missing.length} submodule${missing.length === 1 ? '' : 's'}: ${label}`);
-  const update = spawnSync('git', ['-C', ws, 'submodule', 'update', '--init', '--', ...missing], { encoding: 'utf8' });
+  // A gitlink that is "missing" because its folder holds local files is an
+  // adoption, not something to clone over: cloning fails and the user gets a
+  // raw git error. Explain the way forward instead and leave the folder alone.
+  const pendingAdoption = missing.filter((rel) => {
+    const dir = path.join(ws, rel);
+    try { return fs.existsSync(dir) && fs.readdirSync(dir).length > 0; } catch { return false; }
+  });
+  for (const rel of pendingAdoption) warn(notClonedMessage(path.basename(rel), rel));
+  const toInit = missing.filter((rel) => !pendingAdoption.includes(rel));
+  if (!toInit.length) return;
+  say(`initialising ${toInit.length} submodule${toInit.length === 1 ? '' : 's'}: ${label}`);
+  const update = spawnSync('git', ['-C', ws, 'submodule', 'update', '--init', '--', ...toInit], { encoding: 'utf8' });
   if (update.status !== 0) fail(`git submodule update failed in ${ws}: ${(update.stderr || '').trim().slice(-500)}`);
 }
 
@@ -3967,8 +3978,10 @@ function doctorSharedFolder(ws, domain, key, report, warnRow) {
   const unpushed = Number(gitText(dest, ['rev-list', '--count', 'HEAD', '--not', '--remotes']) || 0);
   if (unpushed) warnRow(`${artifacts.path} has ${unpushed} unpushed commit(s); push them so others can fetch them`);
   if (gitText(ws, ['rev-parse', '--git-dir']) !== null) {
-    const staged = gitText(ws, ['ls-files', '--stage', '--', artifacts.path]) || '';
-    if (!staged.startsWith('160000 ')) warnRow(`${artifacts.path} is not recorded in the workspace repository yet; run gojo publish to record it`);
+    // Recorded means committed in HEAD: a gitlink that is only staged (or not
+    // tracked at all) still disappears for anyone who clones the workspace.
+    const recorded = gitText(ws, ['ls-tree', 'HEAD', '--', artifacts.path]) || '';
+    if (!recorded.startsWith('160000 ')) warnRow(`${artifacts.path} is not recorded in the workspace repository yet; run gojo publish to record it`);
   }
 }
 
@@ -5292,6 +5305,9 @@ async function cmdAddMcp(opts) {
   if (!fs.existsSync(ws)) fail(`workspace ${ws} does not exist; run 'gojo init <workspace-repository>' first`);
   if (!rawDomain(ws)) fail(`no domain.json in ${ws}; run 'gojo init --scaffold' first`);
   say(`configuring MCP ${name}`);
+  // What the workspace already runs must be trusted before we add to it, so a
+  // pulled shared edit is never blessed by this command.
+  await gateWorkspaceTrust(ws, opts);
 
   // 1. credentials -> local store outside the workspace (0600, no .bak copies)
   const secPath = secretsFile();
@@ -5315,6 +5331,13 @@ async function cmdAddMcp(opts) {
     return manifest;
   });
   note(`domain: ${manifestPath} (run gojo sync --update-lock after this shared change)`);
+  // The only change since the gate is the route the user named here: record it,
+  // or the client sync below would refuse the user's own edit.
+  const surface = collectTrustSurface(trustContext(ws, opts));
+  if (surface.resolvable) {
+    recordOwnEdit({ stateDir: stateDir(), surface, cliVersion: VERSION });
+    note(`trusted the added route ${name} for this workspace (gojo trust --show lists it)`);
+  }
 
   // 3. Register clients even if the user does not want to start the gateway.
   if (opts.noStart) {

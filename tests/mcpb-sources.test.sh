@@ -190,6 +190,7 @@ G mcp bundle list > "$R/list2.log" 2>&1
 [[ "$(grep -c ' ok$' "$R/list2.log")" == 2 ]] && ok 'catalog pins remain valid after the source ref advances' || fail 'pins after update'
 # configure performs the same installation and restores a deleted cache file.
 rm "$CACHE/beta-1.0.0-${B1:0:8}.mcpb"
+G trust --workspace "$WS" > "$R/trust.log" 2>&1 || { cat "$R/trust.log"; fail 'gojo trust (configure fixture)'; }
 G configure -y > "$R/configure.log" 2>&1 || { tail -20 "$R/configure.log"; fail 'configure failed'; }
 [[ -f "$CACHE/beta-1.0.0-${B1:0:8}.mcpb" ]] && ok 'gojo configure materializes declared bundle sources' || fail 'configure bundle sync'
 # Corrupting a cached bundle is detected by the catalog's SHA pin.
@@ -260,6 +261,7 @@ PY
 G doctor > "$R/doc1.log" 2>&1; true
 [[ $(grep -ac 'bundle source(s) never synced: ' "$R/doc1.log") == 1 ]] && grep "bundle source(s) never synced" "$R/doc1.log" | grep -q "$R3" && grep "bundle source(s) never synced" "$R/doc1.log" | grep -q "$BAD" && grep -q 'run gojo mcp bundle sync' "$R/doc1.log" \
   && ok 'P1: doctor lists every never-synced source on one WARN line' || { cat "$R/doc1.log"; fail 'P1: doctor never-synced WARN'; }
+G trust --workspace "$WS" > "$R/trust.log" 2>&1 || { cat "$R/trust.log"; fail 'gojo trust (configure fixture)'; }
 G configure -y > "$R/cfg-soft.log" 2>&1 && ok 'P1: configure exits 0 with a failing source' || { cat "$R/cfg-soft.log"; fail 'P1: configure soft exit'; }
 # TEMPORARY gate (removed by window C1): strict mode is not wired yet.
 if G doctor --help 2>&1 | grep -q -- '--offline'; then

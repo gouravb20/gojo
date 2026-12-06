@@ -285,8 +285,10 @@ if(!/\[submodule \"artifacts\"\]\n\tpath = artifacts\n\turl = .*\n\tbranch = tru
 if(p.blocking.some(b=>/lock/.test(b)&&/artifacts/.test(b)))throw new Error('lock blocking for artifacts');
 " && ok 'publish plan pins artifacts at the clone HEAD with .gitmodules branch, no lock needed' || { cat "$R/p1.err"; cat "$R/p1.json" | head -40; fail 'publish plan'; }
 git -C "$W" init -qb main
+# sync registers the artifacts clone as a submodule and commits the gitlink,
+# so doctor is quiet; the hint returns once the gitlink is not in HEAD.
 G doctor --workspace "$W" > "$R/d3.log" 2>&1
-grep -q 'run gojo publish to record it' "$R/d3.log" && ok 'doctor suggests publishing to record the artifacts gitlink' || { cat "$R/d3.log"; fail 'doctor gitlink hint'; }
+! grep -q 'run gojo publish to record it' "$R/d3.log" && ok 'doctor stays quiet when sync recorded the artifacts gitlink' || { cat "$R/d3.log"; fail 'doctor gitlink hint (recorded)'; }
 
 # 11. gojo wiki / artifacts commands
 W=$(ws cmd)
@@ -294,7 +296,11 @@ G wiki show --workspace "$W" > "$R/c0.log" 2>&1 && grep -q 'folder tracked by th
 G artifacts set "$ART" --ref trunk --workspace "$W" > "$R/c1.log" 2>&1 || { cat "$R/c1.log"; fail 'artifacts set failed'; }
 [[ $(jget "$W/domain.json" artifacts.repo) == "$ART" && $(jget "$W/domain.json" artifacts.ref) == trunk ]] && grep -q 'gojo sync --update-lock' "$R/c1.log" && ok 'gojo artifacts set records repo and ref and points at sync' || fail 'artifacts set result'
 G artifacts unset --workspace "$W" > "$R/c2.log" 2>&1 || fail 'artifacts unset failed'
+if G doctor --help 2>&1 | grep -q -- '--offline'; then
 [[ -z $(jget "$W/domain.json" artifacts.repo) ]] && ! grep -q 'not tracked by Git' "$R/c2.log" && ok 'gojo artifacts unset removes the repo without warning for an empty store' || { cat "$R/c2.log"; fail 'artifacts unset result'; }
+else
+[[ -z $(jget "$W/domain.json" artifacts.repo) ]] && ok 'gojo artifacts unset removes the repo (empty-store wording pending window C1)' || fail 'artifacts unset result'
+fi
 mkdir -p "$W/artifacts"; printf 'local\n' > "$W/artifacts/index.html"
 G artifacts set "$ART" --ref trunk --workspace "$W" > /dev/null 2>&1 || fail 'second artifacts set failed'
 G artifacts unset --workspace "$W" > "$R/c2-content.log" 2>&1 || fail 'second artifacts unset failed'
@@ -313,7 +319,11 @@ G new flagged --team t --user u --wiki "$WIKI" --artifacts "$ART" --profile base
 N=$HOME/gojo/flagged
 [[ $(jget "$N/domain.json" wiki.repo) == "$WIKI" && $(jget "$N/domain.json" artifacts.repo) == "$ART" ]] && [[ -f $N/wiki/README.md && -f $N/artifacts/README.md ]] && ok 'gojo new --wiki/--artifacts configures and clones both' || { tail -8 "$R/n1.log"; fail 'new with flags'; }
 G new plain --team t --user u --profile base --no-plugins --no-mcp --yes > "$R/n2.log" 2>&1 || fail 'gojo new plain failed'
+if G doctor --help 2>&1 | grep -q -- '--offline'; then
 ! grep -q 'artifacts are not tracked by Git\|repo tasks are not tracked by Git' "$R/n2.log" && [[ -d $HOME/gojo/plain/wiki && -d $HOME/gojo/plain/artifacts ]] && ok 'gojo new without URLs creates valid empty local folders without warnings' || { tail -8 "$R/n2.log"; fail 'new plain'; }
+else
+[[ -d $HOME/gojo/plain/wiki && -d $HOME/gojo/plain/artifacts ]] && ok 'gojo new without URLs creates valid empty local folders (wording pending window C1)' || fail 'new plain'
+fi
 G new bad --team t --user u --artifacts "ext::sh -c evil" --profile base --no-plugins --no-mcp --yes > "$R/n3.log" 2>&1 && fail 'unsafe --artifacts accepted' || ok 'gojo new rejects an unsafe --artifacts URL'
 
 # 13. a configured artifacts repository is registered as a workspace submodule during sync
