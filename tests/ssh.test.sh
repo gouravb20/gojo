@@ -87,3 +87,31 @@ write_domain '{"schemaVersion":1,"profile":"base","repositories":{"root":"repos"
 : > "$CALLS"
 GH=deny ADO=deny G sync --no-plugins --no-mcp > "$R/https.log" 2>&1 || true
 [[ ! -s "$CALLS" ]] && ok '7 https remotes never invoke ssh' || { cat "$CALLS"; fail '7 https'; }
+
+# --- key generation for a profile that declares a key policy ---------------
+node --input-type=module -e "
+import assert from 'node:assert/strict';
+import { sshKeyPolicy } from '$B/src/ssh.mjs';
+assert.deepEqual(sshKeyPolicy('payoneer'), { keyType: 'rsa', bits: 4096 });
+assert.equal(sshKeyPolicy('base'), null);
+assert.deepEqual(sshKeyPolicy('acme', { keyType: 'ed25519' }), { keyType: 'ed25519' });
+assert.throws(() => sshKeyPolicy('acme', { keyType: 'dsa' }));
+assert.throws(() => sshKeyPolicy('acme', { keyType: 'rsa', bits: 1024 }));
+"
+ok '8 key policy: payoneer is rsa-4096, base declares none, bad values are rejected'
+
+rm -rf "$HOME/.ssh" "$GOJO_WORKSPACE" && mkdir -p "$GOJO_WORKSPACE" && git -C "$GOJO_WORKSPACE" init -q .
+G configure -y --profile payoneer --no-plugins --no-mcp > "$R/gen.log" 2>&1 || true
+[[ -f "$HOME/.ssh/id_rsa" && -f "$HOME/.ssh/id_rsa.pub" ]] && grep -q 'created rsa-4096 SSH key for profile payoneer' "$R/gen.log" \
+  && grep -qF "$(cut -d' ' -f1,2 "$HOME/.ssh/id_rsa.pub")" "$R/gen.log" \
+  && ok '9 payoneer with no key: an RSA key is created and its public key is printed' || { cat "$R/gen.log"; fail '9 generate'; }
+[[ "$(stat -f %Lp "$HOME/.ssh/id_rsa" 2>/dev/null || stat -c %a "$HOME/.ssh/id_rsa")" == 600 ]] && ok '9 private key is mode 600' || fail '9 mode'
+
+before=$(cksum < "$HOME/.ssh/id_rsa")
+G configure -y --profile payoneer --no-plugins --no-mcp > "$R/gen2.log" 2>&1 || true
+[[ "$before" == "$(cksum < "$HOME/.ssh/id_rsa")" ]] && ! grep -q 'created rsa' "$R/gen2.log" \
+  && ok '10 an existing key is never regenerated or overwritten' || { cat "$R/gen2.log"; fail '10 overwrite'; }
+
+rm -rf "$HOME/.ssh"
+G configure -y --profile base --no-plugins --no-mcp > "$R/base.log" 2>&1 || true
+[[ ! -e "$HOME/.ssh/id_rsa" && ! -e "$HOME/.ssh/id_ed25519" ]] && ok '11 a profile with no key policy never generates a key' || fail '11 base generated'

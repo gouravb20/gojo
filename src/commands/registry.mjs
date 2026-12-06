@@ -293,7 +293,7 @@ default.`,
     examples: ['gojo workspaces', 'gojo workspaces use team'],
   },
   {
-    name: 'configure', group: 'Workspace and machine', aliases: ['setup'],
+    name: 'configure', group: 'Workspace and machine', aliases: ['setup', 'boot'],
     arity: 0,
     summary: 'run environment checks and required plugins',
     usage: ['configure [--profile NAME] [--git-ssh URL] [-y] [--no-mcp] [--trust]'],

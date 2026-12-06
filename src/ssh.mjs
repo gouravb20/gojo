@@ -119,3 +119,54 @@ export function sshProblemText(remote, result) {
     `    verify:      ${verify}`,
   ].join('\n');
 }
+
+/**
+ * Key policy per profile. A fresh machine has not cloned the workspace yet, so
+ * the profile's own gojo.json is unreadable at the moment a key is needed; the
+ * engine therefore carries a small name -> policy table and lets a resolvable
+ * profile manifest override it with an `ssh` block:
+ *   { "ssh": { "keyType": "rsa", "bits": 4096 } }
+ * RSA is the broadest choice: every Git host accepts it, while some Azure
+ * DevOps organizations were slower to accept ed25519.
+ */
+export const PROFILE_SSH_DEFAULTS = {
+  payoneer: { keyType: 'rsa', bits: 4096 },
+};
+
+const KEY_FILES = { ed25519: 'id_ed25519', rsa: 'id_rsa' };
+
+/**
+ * Validate and normalise a policy: `{ keyType, bits? }`, or null when neither
+ * the engine table nor the manifest names one (gojo then only explains how to
+ * create a key; it never generates one unasked). Throws on a bad value.
+ */
+export function sshKeyPolicy(profile, manifestSsh) {
+  if (!Object.hasOwn(PROFILE_SSH_DEFAULTS, profile) && !manifestSsh) return null;
+  const raw = { keyType: 'ed25519', ...(PROFILE_SSH_DEFAULTS[profile] || {}), ...(manifestSsh || {}) };
+  if (!Object.hasOwn(KEY_FILES, raw.keyType)) {
+    throw new Error(`ssh.keyType must be one of ${Object.keys(KEY_FILES).join(', ')} (got ${JSON.stringify(raw.keyType)})`);
+  }
+  if (raw.keyType === 'ed25519') return { keyType: 'ed25519' };
+  const bits = raw.bits ?? 4096;
+  if (!Number.isInteger(bits) || bits < 3072 || bits > 16384) throw new Error('ssh.bits for rsa must be an integer from 3072 to 16384');
+  return { keyType: 'rsa', bits };
+}
+
+/**
+ * Create ~/.ssh/id_<type> and return its public key. Never overwrites: if the
+ * private or public file already exists it returns { status: 'exists' }.
+ * interactive=true lets ssh-keygen ask for a passphrase on the terminal;
+ * otherwise the key has none and the caller should say so.
+ */
+export function generateSshKey({ policy, comment, interactive = false, home = os.homedir(), run = spawnSync }) {
+  const dir = path.join(home, '.ssh');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, KEY_FILES[policy.keyType]);
+  if (fs.existsSync(file) || fs.existsSync(`${file}.pub`)) return { status: 'exists', file };
+  const args = ['-q', '-t', policy.keyType, ...(policy.bits ? ['-b', String(policy.bits)] : []), '-C', comment, '-f', file];
+  if (!interactive) args.push('-N', '');
+  const r = run('ssh-keygen', args, interactive ? { stdio: 'inherit' } : { encoding: 'utf8' });
+  if (r.error?.code === 'ENOENT') return { status: 'no-keygen', file };
+  if (r.status !== 0) return { status: 'failed', file, detail: String(r.stderr || r.error?.message || '').trim() };
+  return { status: 'created', file, publicKey: fs.readFileSync(`${file}.pub`, 'utf8').trim(), passphrase: interactive };
+}
