@@ -39,6 +39,8 @@ import { heldLocks, pidAlive, readJson, readJsonStrict, setEnvKey, tryChmod, wit
 import { readSecrets, updateSecrets } from './src/core/secrets.mjs';
 import { gojoConfigHome, gojoSettingsFile, readGojoSettings, rememberUsername, settingsUsername, updateGojoSettings, usernameOverride, usernameSource } from './src/core/settings.mjs';
 import { computeWorkspace, currentDirectory, resolveWorkspace, samePlace, sourceLabel, warnWorkspaceOverride, workspaceDir, workspaceLabel } from './src/core/workspace.mjs';
+import { assertNoSymlinkBelow, containedRelative, isWithin, realpathLoose, safeDomainPath, SIMPLE_NAME_RE, simpleName } from './src/core/paths.mjs';
+import { assertCommit, assertGitSource, COMMIT_RE, CREDENTIAL_QUERY_RE, gitOriginUrl, gitOutput, gitRefProblem, gitSourceProblem, gitText, maskDeepUrls, maskGitUrl, maskTextUrls, normalizeOriginUrl, repositoryDirty, repositoryHead, warnedLocalSources } from './src/core/git.mjs';
 import {
   INCOMPLETE_SETUP_IGNORE, INCOMPLETE_SETUP_RELATIVE, assertCopyTreeMissing,
   assertDomainMatchesIncompleteSetup, armPendingRecovery, clearPendingRecovery,
@@ -1106,176 +1108,7 @@ function runTrustMigration(cmd) {
   updateGojoSettings((current) => nextMigrationSettings(current, migrated));
 }
 
-const isWithin = (root, target) => {
-  const rel = path.relative(root, target);
-  return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel));
-};
-
-/** realpath of `target`, or of its deepest existing ancestor joined with the rest. */
-function realpathLoose(target) {
-  let cur = path.resolve(target);
-  const rest = [];
-  for (;;) {
-    try { return path.join(fs.realpathSync(cur), ...rest.reverse()); }
-    catch (e) {
-      if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
-      const parent = path.dirname(cur);
-      if (parent === cur) return path.join(cur, ...rest.reverse());
-      rest.push(path.basename(cur));
-      cur = parent;
-    }
-  }
-}
-
-function safeDomainPath(ws, value, label, allowAbsolute = false) {
-  if (typeof value !== 'string' || !value.trim()) fail(`${label} must be a non-empty path`);
-  if (allowAbsolute && path.isAbsolute(value)) return path.normalize(value);
-  if (path.isAbsolute(value)) fail(`${label} must be relative to the workspace (use domain.local.json for machine paths)`);
-  const root = path.resolve(ws);
-  const resolved = path.resolve(root, value);
-  if (!isWithin(root, resolved)) fail(`${label} escapes the workspace`);
-  // Lexical containment is not enough: a tracked symlink inside the workspace
-  // (e.g. repos -> ../..) must not redirect writes outside it.
-  if (!isWithin(realpathLoose(root), realpathLoose(resolved))) fail(`${label} escapes the workspace through a symbolic link`);
-  return resolved;
-}
-
-/**
- * Refuse to write at `target` when any existing path component strictly below
- * `root` (including `target` itself) is a symbolic link, and verify that the
- * realpath stays inside `root`. `root` itself may be reached through links.
- */
-function assertNoSymlinkBelow(root, target, label) {
-  const base = path.resolve(root);
-  const full = path.resolve(target);
-  if (!isWithin(base, full)) fail(`${label}: ${full} is outside ${base}`);
-  let cur = base;
-  for (const part of path.relative(base, full).split(path.sep).filter(Boolean)) {
-    cur = path.join(cur, part);
-    let st;
-    try { st = fs.lstatSync(cur); }
-    catch (e) { if (e.code === 'ENOENT') break; throw e; }
-    if (st.isSymbolicLink()) fail(`${label}: ${cur} is a symbolic link; refusing to write through it`);
-  }
-  if (!isWithin(realpathLoose(base), realpathLoose(full))) fail(`${label}: ${full} resolves outside ${base}`);
-  return full;
-}
-
-/** A relative path that stays inside its base: no absolute, no '..', no empty segments. */
-function containedRelative(value) {
-  if (typeof value !== 'string' || !value || value.includes('\0') || value.includes('\\')) return false;
-  if (path.isAbsolute(value) || /^[A-Za-z]:/.test(value)) return false;
-  return value.split('/').every((part) => part !== '..' && part !== '') || value === '.';
-}
-
-const SIMPLE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const simpleName = (value) => typeof value === 'string' && SIMPLE_NAME_RE.test(value) && value !== '.' && value !== '..';
-
 // ── Git sources ─────────────────────────────────────────────────────────────
-// Every repository URL gojo hands to Git comes from shared, possibly untrusted
-// files (domain.json, profile plugins.json). Only plain transports are allowed:
-// https, ssh, scp-like user@host:path, and local paths/file:// (with a warning).
-const warnedLocalSources = new Set();
-
-/**
- * Mask the secret-bearing parts of a URL before it reaches any output: the
- * userinfo becomes '***' and every query-string value becomes '***'. Error and
- * warning paths must always pass URLs through this.
- */
-function maskGitUrl(url) {
-  const s = String(url ?? '');
-  if (!/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(s)) return s; // scp-like and plain paths carry no password
-  let u;
-  try { u = new URL(s); } catch { return '<unparseable URL>'; }
-  if (u.username || u.password) { u.username = '***'; u.password = u.password ? '***' : ''; }
-  for (const key of [...new Set(u.searchParams.keys())]) u.searchParams.set(key, '***');
-  return u.toString();
-}
-
-/** maskGitUrl for every URL-looking token inside free text (e.g. Git stderr). */
-function maskTextUrls(text) {
-  return String(text ?? '').replace(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s'"`<>]+/g, (m) => maskGitUrl(m));
-}
-
-/** maskTextUrls applied to every string in a JSON-like value (plan/report output). */
-function maskDeepUrls(value) {
-  if (typeof value === 'string') return maskTextUrls(value);
-  if (Array.isArray(value)) return value.map(maskDeepUrls);
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, maskDeepUrls(v)]));
-  }
-  return value;
-}
-
-// Query parameters that conventionally smuggle credentials (?access_token=…).
-const CREDENTIAL_QUERY_RE = /token|secret|key|password|sig|credential/i;
-
-function gitSourceProblem(url) {
-  if (typeof url !== 'string' || !url.trim()) return 'must be a non-empty string';
-  if (url.startsWith('-')) return "must not start with '-'";
-  if (/^[A-Za-z][A-Za-z0-9+.-]*::/.test(url)) return 'must not use a Git remote helper (<transport>::)';
-  if (/[\s\0-\x1f\x7f]/.test(url)) return 'must not contain whitespace or control characters';
-  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(url)?.[1]?.toLowerCase();
-  if (scheme) {
-    if (!['https', 'ssh', 'file'].includes(scheme)) return `transport ${scheme}:// is not allowed (use https, ssh or file)`;
-    let parsed;
-    try { parsed = new URL(url); } catch { return 'is not a valid URL'; }
-    if (scheme === 'file') {
-      if (parsed.username || parsed.password) return 'file:// URLs must not embed credentials';
-      if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') return 'file:// URLs must reference a local absolute path, not a remote host';
-      if (!parsed.pathname.startsWith('/')) return 'file:// URLs must reference an absolute local path';
-      if (parsed.search || parsed.hash) return 'file:// URLs must not carry a query string or fragment';
-      return 'file';
-    }
-    if (parsed.password || (scheme === 'https' && parsed.username)) return 'must not embed credentials';
-    for (const key of parsed.searchParams.keys()) {
-      if (CREDENTIAL_QUERY_RE.test(key)) return `must not carry credentials in the query string (remove '${key}'; the value is not shown)`;
-    }
-    if (!parsed.hostname) return 'needs a host';
-    return null;
-  }
-  const scp = /^(?:([A-Za-z0-9._~-]+)@)?([A-Za-z0-9][A-Za-z0-9.-]*):(.+)$/.exec(url);
-  if (scp && !/^[A-Za-z]$/.test(scp[2])) { // C:\path is a Windows drive, not a host
-    if (scp[3].startsWith('-')) return "path must not start with '-'";
-    return null;
-  }
-  return 'file'; // a local path
-}
-
-/**
- * Compare an existing clone's `remote.origin.url` with the URL domain.json
- * declares: trailing '/' and '.git' are ignored, local paths compare by real
- * path (relative declarations resolve against the workspace) and equivalent
- * https/ssh/scp-like forms compare by host and path. A mismatch is reported,
- * never repaired - gojo does not rewrite a remote.
- */
-function gitOriginUrl(dest) {
-  const r = spawnSync('git', ['-C', dest, 'config', '--local', '--get', 'remote.origin.url'], { encoding: 'utf8' });
-  if (r.status !== 0) return null;
-  return (r.stdout || '').trim() || null;
-}
-
-function normalizeOriginUrl(url, base) {
-  let s = String(url || '').trim();
-  if (!s) return '';
-  let local = null;
-  if (/^file:\/\//i.test(s)) { try { local = fileURLToPath(s); } catch { return `raw:${s}`; } }
-  else if (gitSourceProblem(s) === 'file') local = s;
-  if (local !== null) {
-    const p = path.isAbsolute(local) ? local : path.join(base || process.cwd(), local);
-    return `local:${realpathLoose(p)}`;
-  }
-  s = s.replace(/\/+$/, '').replace(/\.git$/i, '').replace(/\/+$/, '');
-  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/]*)(\/.*)?$/.exec(s);
-  if (scheme) {
-    let host = scheme[2].replace(/^[^@]*@/, '').toLowerCase(); // drop userinfo
-    if (scheme[1].toLowerCase() === 'ssh') host = host.replace(/:22$/, '');
-    return `remote:${host}${(scheme[3] || '').replace(/\/+$/, '')}`;
-  }
-  const scp = /^(?:[A-Za-z0-9._~-]+@)?([A-Za-z0-9][A-Za-z0-9.-]*):(.+)$/.exec(s);
-  if (scp && !/^[A-Za-z]$/.test(scp[1])) return `remote:${scp[1].toLowerCase()}/${scp[2].replace(/^\/+/, '').replace(/\/+$/, '')}`;
-  return `raw:${s}`;
-}
 
 /**
  * The origin of an existing clone that disagrees with domain.json. `missing`
@@ -1301,35 +1134,6 @@ function existingRepositoryOriginProblems(ws, domain) {
     if (problem) problems.push(problem);
   }
   return problems;
-}
-
-function assertGitSource(url, label) {
-  const problem = gitSourceProblem(url);
-  if (problem === 'file') {
-    if (!warnedLocalSources.has(url)) {
-      warnedLocalSources.add(url);
-      warn(`${label} uses a local/file repository (${maskGitUrl(url)}); fine for tests and mirrors, not for shared workspaces`);
-    }
-    return url;
-  }
-  if (problem) fail(`${label}: repository URL ${problem}`);
-  return url;
-}
-
-/** A branch/tag name gojo passes to Git: no option-looking or path-escaping values. */
-function gitRefProblem(ref) {
-  if (typeof ref !== 'string' || !ref) return 'must be a non-empty string';
-  if (ref.startsWith('-')) return "must not start with '-'";
-  if (!/^[A-Za-z0-9._\/@+-]+$/.test(ref) || ref.includes('..') || ref.includes('@{') || ref.endsWith('/') || ref.endsWith('.lock')) {
-    return 'is not a valid Git ref name';
-  }
-  return null;
-}
-
-const COMMIT_RE = /^[0-9a-f]{40,64}$/;
-function assertCommit(commit, label) {
-  if (typeof commit !== 'string' || !COMMIT_RE.test(commit)) fail(`${label}: '${commit}' is not a full commit id`);
-  return commit;
 }
 
 // ── domain.json structural validation (stdlib subset of JSON Schema) ───────
@@ -1821,20 +1625,6 @@ function declaredRepositories(domain) {
     .sort((a, b) => a.path.localeCompare(b.path));
 }
 
-function gitOutput(repo, args, label) {
-  const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
-  if (r.status !== 0) fail(`${label}: ${(r.stderr || r.stdout || '').trim().slice(-400)}`);
-  return (r.stdout || '').trimEnd();
-}
-
-function repositoryHead(repo) {
-  return gitOutput(repo, ['rev-parse', '--verify', 'HEAD'], `could not resolve repository HEAD in ${repo}`);
-}
-
-function repositoryDirty(repo) {
-  return gitOutput(repo, ['status', '--porcelain'], `could not inspect repository state in ${repo}`).length > 0;
-}
-
 function repositoryLock(ws, repo) {
   const dest = safeDomainPath(ws, repo.path, 'repository path');
   return { commit: repositoryHead(dest), requestedRef: repo.ref || null };
@@ -1982,11 +1772,6 @@ const sharedUntrackedText = (key, rel) => (key === 'tasks'
   : `artifacts are not tracked by Git: ${rel}/ is local to this machine and may be lost; ` +
     'declare artifacts.repo in domain.json (gojo artifacts set <git-url>) to share them');
 const artifactsUntrackedText = (rel) => sharedUntrackedText('artifacts', rel);
-
-function gitText(cwd, args) {
-  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
-  return r.status === 0 ? (r.stdout || '').trim() : null;
-}
 
 /** True when `ws` is itself the top level of a Git repository (not merely inside one). */
 function workspaceIsGitRoot(ws) {
