@@ -5,15 +5,21 @@
 //   node tools/move-decls.mjs src/core/env.mjs readEnv cfg setEnvKey
 //   node tools/move-decls.mjs --from src/a.mjs src/b.mjs name ...
 // A declaration runs from its line (with the doc comment directly above it)
-// to the line before the next top-level statement. `let` bindings are refused:
-// importers cannot assign to them. Run tools/check-names.sh afterwards; it
+// to the line before the next top-level statement. `let` bindings are refused
+// (importers cannot assign to them) unless --let is given and nothing left in
+// the source assigns them. Run tools/check-names.sh afterwards; it
 // lists what the moved code still needs to import.
 import fs from 'node:fs';
 import path from 'node:path';
 
 const args = process.argv.slice(2);
 let from = 'gojo.mjs';
-if (args[0] === '--from') { from = args[1]; args.splice(0, 2); }
+let allowLet = false; // --let: move let bindings too, when nothing left behind assigns them
+for (;;) {
+  if (args[0] === '--from') { from = args[1]; args.splice(0, 2); continue; }
+  if (args[0] === '--let') { allowLet = true; args.shift(); continue; }
+  break;
+}
 const [target, ...names] = args;
 if (!target || !names.length) { console.error('usage: move-decls.mjs [--from FILE] TARGET NAME...'); process.exit(2); }
 
@@ -26,7 +32,7 @@ const isBanner = (line) => /^\/\/ ─/.test(line);
 function blockOf(name) {
   const at = lines.findIndex((line) => DECL.exec(line)?.[3] === name);
   if (at < 0) throw new Error(`${name}: no top-level declaration in ${from}`);
-  if (DECL.exec(lines[at])[2] === 'let') throw new Error(`${name}: a let binding; importers cannot assign it, move it by hand`);
+  if (DECL.exec(lines[at])[2] === 'let' && !allowLet) throw new Error(`${name}: a let binding; importers cannot assign it (pass --let if only moved code assigns it)`);
   let start = at;
   while (start > 0 && isComment(lines[start - 1]) && !isBanner(lines[start - 1])) start -= 1;
   let end = at + 1;
@@ -44,6 +50,12 @@ const moved = blocks.map((b) => lines.slice(b.start, b.end).map((line, i) => (b.
 
 // remove from the source, collapsing the blank lines left behind
 const keep = lines.filter((_, i) => !blocks.some((b) => i >= b.start && i < b.end));
+for (const b of blocks) {
+  if (DECL.exec(lines[b.at])[2] !== 'let') continue;
+  const assigns = new RegExp(`(?<![.\\w$])${b.name}\\s*(=(?!=)|\\+\\+|--|[-+*/|&]=)`);
+  const where = keep.findIndex((line) => assigns.test(line));
+  if (where >= 0) throw new Error(`${b.name}: still assigned in ${from} (${keep[where].trim()}); it cannot move as an import`);
+}
 let source = keep.join('\n').replace(/\n{3,}/g, '\n\n');
 
 // import back into the source

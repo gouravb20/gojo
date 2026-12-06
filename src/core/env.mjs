@@ -6,9 +6,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { UserError } from '../errors.mjs';
+import { readPackageVersion } from '../version.mjs';
 
 /** The install root: the directory holding gojo.mjs, package.json and .env. */
 export const HERE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+/** gojo's version, from package.json at the install root; a broken package exits here. */
+export const VERSION = (() => {
+  try { return readPackageVersion(HERE); }
+  catch (err) {
+    if (!(err instanceof UserError)) throw err;
+    process.stderr.write(`error: ${err.message}\n`);
+    process.exit(err.exitCode);
+  }
+})();
 
 export const ENV_FILE = path.join(HERE, '.env');
 

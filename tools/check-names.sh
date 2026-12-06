@@ -8,7 +8,7 @@ set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
 command -v tsc > /dev/null || { echo 'tsc not found (npm i -g typescript)' >&2; exit 2; }
 # Globals that Node provides at run time but tsc cannot see without @types/node.
-NODE_GLOBALS='process|Buffer|URL|URLSearchParams|TextDecoder|TextEncoder|fetch|AbortSignal|AbortController|setTimeout|clearTimeout|setInterval|clearInterval|setImmediate|queueMicrotask|structuredClone|require|__dirname|__filename|global|globalThis|console|performance|crypto|Response|Request|Headers|FormData|Blob|atob|btoa'
+NODE_GLOBALS='process|Buffer|URL|URLSearchParams|TextDecoder|TextEncoder|fetch|AbortSignal|AbortController|setTimeout|clearTimeout|setInterval|clearInterval|setImmediate|queueMicrotask|structuredClone|require|__dirname|__filename|global|globalThis|console|performance|Response|Request|Headers|FormData|Blob|atob|btoa'
 out=$(tsc --allowJs --checkJs --noEmit --skipLibCheck --strict false --target es2022 \
   --module nodenext --moduleResolution nodenext --lib es2023 --types '' \
   gojo.mjs src/*.mjs src/*/*.mjs tools/*.mjs 2>&1)

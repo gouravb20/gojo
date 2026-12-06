@@ -35,13 +35,17 @@ import {
 } from './src/trust.mjs';
 import { bundleSourceProblems, declaredBundleSources, bundleCacheRoot, bundleSourceSynced, syncBundleSources, bundleSearchPath, maskRepository } from './src/mcpb-sources.mjs';
 import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, validateWorkspaceRegistry, workspaceContaining, workspaceEntries } from './src/workspaces.mjs';
-import { cfg, DEFAULT_WORKSPACE_NAME, defaultWorkspaceDir, ENV_FILE, ENV_NAME_RE, EXAMPLE_FILE, gatewayBase, hasCmd, inMsys, posixPath, readEnv, secretsFile, stateDir, winNative, workspaceHome, HERE } from './src/core/env.mjs';
+import { cfg, DEFAULT_WORKSPACE_NAME, VERSION, defaultWorkspaceDir, ENV_FILE, ENV_NAME_RE, EXAMPLE_FILE, gatewayBase, hasCmd, inMsys, posixPath, readEnv, secretsFile, stateDir, winNative, workspaceHome, HERE } from './src/core/env.mjs';
 import { heldLocks, pidAlive, readJson, readJsonStrict, setEnvKey, tryChmod, withFileLock, writeFileAtomic, writeJson } from './src/core/files.mjs';
 import { readSecrets, updateSecrets } from './src/core/secrets.mjs';
 import { gojoConfigHome, gojoSettingsFile, readGojoSettings, rememberUsername, settingsUsername, updateGojoSettings, usernameOverride, usernameSource } from './src/core/settings.mjs';
 import { computeWorkspace, currentDirectory, resolveWorkspace, samePlace, sourceLabel, warnWorkspaceOverride, workspaceDir, workspaceLabel } from './src/core/workspace.mjs';
 import { assertNoSymlinkBelow, containedRelative, isWithin, realpathLoose, safeDomainPath, SIMPLE_NAME_RE, simpleName } from './src/core/paths.mjs';
 import { assertCommit, assertGitSource, COMMIT_RE, CREDENTIAL_QUERY_RE, gitOriginUrl, gitOutput, gitRefProblem, gitSourceProblem, gitText, maskDeepUrls, maskGitUrl, maskTextUrls, normalizeOriginUrl, repositoryDirty, repositoryHead, warnedLocalSources } from './src/core/git.mjs';
+import { canonicalValue, DOMAIN_FILE, DOMAIN_IGNORES, DOMAIN_LOCAL_FILE, DOMAIN_LOCK_FILE, DOMAIN_LOCK_SCHEMA_FILE, domainFile, domainLockFile, jsonSha256, LOCK_FORMAT, rawDomain, readDomainLocal, readDomainLock, warnedLockEngine, warnLockEngine } from './src/domain/store.mjs';
+import { activeProfileDir, activeProfileInfo, activeProfileName, bundledProfileDir, copyProfileContents, deepMerge, DEFAULT_PROFILE, gitProfile, homeProfileDir, namedProfile, profileAsset, profileDeclaration, profilePackageProblems, refreshProfilesFromSource, refreshProfileSources, resolvedProfiles, resolveProfile, workspaceProfileDir, workspaceProfilesRoot } from './src/domain/profiles.mjs';
+import { domainSchemaCache, domainSchemaProblems, jsonType, SCHEMA_ANNOTATIONS, SCHEMA_KEYWORDS, schemaErrors } from './src/domain/schema.mjs';
+import { declaredRepositories, loadDomain, normalizeRepo, normalizeWikiAndArtifacts, repositoryEntries, RESERVED_TOP_LEVEL, reservedDestinationProblem, SHARED_FOLDERS, slashPath, slashTrim, validateDomainLocal, validateDomainSemantics, warnedExperimentalBlock } from './src/domain/load.mjs';
 import {
   INCOMPLETE_SETUP_IGNORE, INCOMPLETE_SETUP_RELATIVE, assertCopyTreeMissing,
   assertDomainMatchesIncompleteSetup, armPendingRecovery, clearPendingRecovery,
@@ -51,15 +55,6 @@ import {
 } from './src/new-setup.mjs';
 
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
-
-const VERSION = (() => {
-  try { return readPackageVersion(HERE); }
-  catch (err) {
-    if (!(err instanceof UserError)) throw err;
-    process.stderr.write(`error: ${err.message}\n`);
-    process.exit(err.exitCode);
-  }
-})();
 
 const preparedPluginSurfaces = new Map();
 
@@ -843,181 +838,6 @@ function cmdOrcaStatus() {
 }
 
 // ── domain and profiles ─────────────────────────────────────────────────────
-// domain.json is desired state for ONE workspace. A profile supplies reusable
-// organization behavior/defaults; gojo performs the reconciliation. Local
-// runtime state remains outside the shared domain.
-const DOMAIN_FILE = 'domain.json';
-const DOMAIN_LOCAL_FILE = 'domain.local.json';
-const DOMAIN_LOCK_FILE = 'domain.lock.json';
-const DOMAIN_LOCK_SCHEMA_FILE = 'domain.lock.schema.json';
-// Layout version of domain.lock.json. 1: engine.cliSha256 (pre-0.7);
-// 2: lockFormat + engine.version, engine content no longer pinned.
-const LOCK_FORMAT = 2;
-const DOMAIN_IGNORES = ['/.claude/', '/.worktrees/', '/domain.local.json', '/.gojo/context/active/'];
-
-const domainFile = (ws) => path.join(ws, DOMAIN_FILE);
-
-function rawDomain(ws) {
-  const file = domainFile(ws);
-  if (!fs.existsSync(file)) return null;
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
-  catch (e) { fail(`${file} is invalid JSON: ${e.message}`); }
-}
-
-function readDomainLocal(ws) {
-  const file = path.join(ws, DOMAIN_LOCAL_FILE);
-  if (!fs.existsSync(file)) return {};
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
-  catch (e) { fail(`${file} is invalid JSON: ${e.message}`); }
-}
-function profileDeclaration(ws) {
-  const declaration = rawDomain(ws)?.profile;
-  if (typeof declaration === 'string') return { name: declaration, source: 'auto' };
-  return declaration || null;
-}
-
-const DEFAULT_PROFILE = 'base';
-const activeProfileName = (ws = workspaceDir()) =>
-  profileDeclaration(ws)?.name || cfg('GOJO_PROFILE', '') || readGojoSettings().defaultProfile || DEFAULT_PROFILE;
-const bundledProfileDir = (name) => path.join(HERE, 'profiles', name);
-const workspaceProfilesRoot = (ws) => path.join(ws, '.gojo', 'profiles');
-const workspaceProfileDir = (ws, name) => path.join(workspaceProfilesRoot(ws), name);
-const homeProfileDir = (name) => path.join(gojoConfigHome(), 'profiles', name);
-const resolvedProfiles = new Map();
-let refreshProfileSources = false;
-
-function copyProfileContents(source, dest) {
-  fs.mkdirSync(dest, { recursive: true });
-  const sourceReal = fs.realpathSync(source);
-  fs.cpSync(source, dest, {
-    recursive: true,
-    dereference: true,
-    filter: (item) => {
-      const rel = path.relative(source, item);
-      if (!rel) return true;
-      const parts = rel.split(path.sep);
-      if (parts.some((part) => ['.git', '.env', 'logs', 'mcp-servers', '__pycache__'].includes(part))) return false;
-      // Links are dereferenced, so one pointing outside the profile (e.g. at
-      // ~/.ssh) would copy foreign files into the profile cache: skip it.
-      let real;
-      try { real = fs.realpathSync(item); } catch { warn(`profile ${source}: skipped dangling link ${rel}`); return false; }
-      if (!isWithin(sourceReal, real)) { warn(`profile ${source}: skipped ${rel} (links outside the profile)`); return false; }
-      return true;
-    },
-  });
-}
-
-function namedProfile(ws, name) {
-  // The workspace's own environments win: a workspace can carry several and switch.
-  if (ws) {
-    const own = workspaceProfileDir(ws, name);
-    if (fs.existsSync(path.join(own, 'gojo.json'))) return { dir: own, info: { kind: 'workspace', commit: null } };
-  }
-  const bundled = bundledProfileDir(name);
-  if (fs.existsSync(path.join(bundled, 'gojo.json'))) return { dir: bundled, info: { kind: 'bundled', commit: null } };
-  const home = homeProfileDir(name);
-  if (fs.existsSync(path.join(home, 'gojo.json'))) return { dir: home, info: { kind: 'home', commit: null } };
-  return null;
-}
-
-function gitProfile(ws, declaration) {
-  const name = declaration.name;
-  const repository = assertGitSource(declaration.source, `profile ${name}`);
-  const ref = declaration.ref || 'HEAD';
-  const refProblem = gitRefProblem(ref);
-  if (refProblem) fail(`profile ${name}: ref ${refProblem}`);
-  const lock = readDomainLock(ws, false);
-  const locked = !refreshProfileSources && lock?.profile?.name === name &&
-    lock.profile.source === 'git' && lock.profile.ref === ref ? assertCommit(lock.profile.commit, 'domain.lock.json profile.commit') : null;
-  const sourceKey = `${repository}#${ref}`;
-  const slug = `${name}-${crypto.createHash('sha256').update(sourceKey).digest('hex').slice(0, 12)}`;
-  const stage = path.join(stateDir(), 'profile-sources', slug);
-
-  if (locked) {
-    const cache = path.join(gojoConfigHome(), 'cache', 'profiles', locked);
-    if (fs.existsSync(path.join(cache, 'gojo.json'))) {
-      return { dir: cache, info: { kind: 'git', commit: locked, ref } };
-    }
-    if (!fs.existsSync(path.join(stage, '.git'))) {
-      fs.rmSync(stage, { recursive: true, force: true });
-      fs.mkdirSync(path.dirname(stage), { recursive: true });
-      const clone = spawnSync('git', ['clone', '--no-checkout', '--', repository, stage], { encoding: 'utf8' });
-      if (clone.status !== 0) fail(`could not clone profile ${name}: ${maskTextUrls((clone.stderr || '').trim().slice(-400))}`);
-    }
-    if (spawnSync('git', ['-C', stage, 'cat-file', '-e', `${locked}^{commit}`], { encoding: 'utf8' }).status !== 0) {
-      const fetch = spawnSync('git', ['-C', stage, 'fetch', '--depth', '1', '--', 'origin', locked], { encoding: 'utf8' });
-      if (fetch.status !== 0) fail(`locked profile commit ${locked} is unavailable: ${(fetch.stderr || '').trim().slice(-400)}`);
-    }
-    const checkout = spawnSync('git', ['-C', stage, 'checkout', '--detach', locked], { encoding: 'utf8' });
-    if (checkout.status !== 0) fail(`could not check out locked profile ${name}: ${(checkout.stderr || '').trim().slice(-400)}`);
-  } else if (fs.existsSync(path.join(stage, '.git'))) {
-    const fetch = spawnSync('git', ['-C', stage, 'fetch', '--depth', '1', '--', 'origin', ref], { encoding: 'utf8' });
-    if (fetch.status !== 0) fail(`could not fetch profile ${name}: ${(fetch.stderr || '').trim().slice(-400)}`);
-    const reset = spawnSync('git', ['-C', stage, 'reset', '--hard', 'FETCH_HEAD'], { encoding: 'utf8' });
-    if (reset.status !== 0) fail(`could not update profile ${name}: ${(reset.stderr || '').trim().slice(-400)}`);
-  } else {
-    fs.mkdirSync(path.dirname(stage), { recursive: true });
-    const args = ['clone', '--depth', '1'];
-    if (declaration.ref) args.push('--branch', ref);
-    args.push('--', repository, stage);
-    const clone = spawnSync('git', args, { encoding: 'utf8' });
-    if (clone.status !== 0) fail(`could not clone profile ${name}: ${maskTextUrls((clone.stderr || '').trim().slice(-400))}`);
-  }
-
-  const commit = assertCommit(repositoryHead(stage), `profile ${name} HEAD`);
-  if (!fs.existsSync(path.join(stage, 'gojo.json'))) fail(`Git profile ${name} has no gojo.json at its repository root`);
-  const cache = path.join(gojoConfigHome(), 'cache', 'profiles', commit);
-  if (!fs.existsSync(path.join(cache, 'gojo.json'))) {
-    fs.rmSync(cache, { recursive: true, force: true });
-    copyProfileContents(stage, cache);
-  }
-  return { dir: cache, info: { kind: 'git', commit, ref } };
-}
-
-function resolveProfile(ws = workspaceDir()) {
-  const key = path.resolve(ws);
-  const cached = resolvedProfiles.get(key);
-  if (cached && cached.refresh === refreshProfileSources) return cached;
-  const declaration = profileDeclaration(ws) || { name: activeProfileName(ws), source: 'auto' };
-  // The name becomes a directory under several roots; never a path.
-  if (!simpleName(declaration.name)) fail(`profile name ${JSON.stringify(declaration.name)} must be a simple name`);
-  let resolved;
-  if (declaration.source === 'auto') {
-    resolved = namedProfile(ws, declaration.name) ||
-      fail(`unknown gojo profile '${declaration.name}'; create it with 'gojo profile create ${declaration.name}' or install it under ${homeProfileDir(declaration.name)}`);
-  } else if (declaration.source === 'bundled') {
-    const dir = bundledProfileDir(declaration.name);
-    if (!fs.existsSync(path.join(dir, 'gojo.json'))) fail(`unknown bundled profile '${declaration.name}'`);
-    resolved = { dir, info: { kind: 'bundled', commit: null } };
-  } else if (declaration.source === 'home') {
-    const dir = homeProfileDir(declaration.name);
-    if (!fs.existsSync(path.join(dir, 'gojo.json'))) fail(`home profile '${declaration.name}' is missing at ${dir}`);
-    resolved = { dir, info: { kind: 'home', commit: null } };
-  } else if (declaration.source === 'workspace') {
-    const dir = safeDomainPath(ws, declaration.path || '.gojo/profile', 'profile.path');
-    if (!fs.existsSync(path.join(dir, 'gojo.json'))) fail(`workspace profile '${declaration.name}' is missing at ${dir}`);
-    resolved = { dir, info: { kind: 'workspace', commit: null } };
-  } else {
-    resolved = gitProfile(ws, declaration);
-  }
-  const problems = profilePackageProblems(resolved.dir);
-  if (problems.length) fail(`invalid profile at ${resolved.dir}:\n  - ${problems.join('\n  - ')}`);
-  const result = { ...resolved, refresh: refreshProfileSources };
-  resolvedProfiles.set(key, result);
-  return result;
-}
-
-const activeProfileDir = (ws = workspaceDir()) => resolveProfile(ws).dir;
-const activeProfileInfo = (ws = workspaceDir()) => resolveProfile(ws).info;
-const profileAsset = (rel, ws = workspaceDir()) => path.join(activeProfileDir(ws), rel);
-
-function deepMerge(base, override) {
-  if (Array.isArray(override)) return override;
-  if (!override || typeof override !== 'object') return override === undefined ? base : override;
-  const out = { ...(base && typeof base === 'object' && !Array.isArray(base) ? base : {}) };
-  for (const [k, v] of Object.entries(override)) out[k] = deepMerge(out[k], v);
-  return out;
-}
 
 // ── shared-content trust ────────────────────────────────────────────────────
 // The context deliberately uses the same fallbacks as the real sync path. Git
@@ -1164,248 +984,6 @@ function existingRepositoryOriginProblems(ws, domain) {
 }
 
 // ── domain.json structural validation (stdlib subset of JSON Schema) ───────
-// Supports exactly the keywords domain.schema.json uses; an unknown keyword is
-// a packaging error, so a schema change can never be silently unenforced.
-const SCHEMA_ANNOTATIONS = new Set(['$schema', '$id', 'title', 'description', 'default', '$comment', 'examples', '$defs']);
-const SCHEMA_KEYWORDS = new Set(['type', 'const', 'enum', 'pattern', 'minLength', 'required', 'properties',
-  'additionalProperties', 'items', 'anyOf', 'allOf', 'if', 'then', 'else', '$ref']);
-
-function jsonType(value) {
-  if (value === null) return 'null';
-  if (Array.isArray(value)) return 'array';
-  if (typeof value === 'number') return Number.isInteger(value) ? 'integer' : 'number';
-  return typeof value;
-}
-
-function schemaErrors(value, schema, root, at = '') {
-  const errors = [];
-  const where = at || '/';
-  for (const key of Object.keys(schema)) {
-    if (!SCHEMA_KEYWORDS.has(key) && !SCHEMA_ANNOTATIONS.has(key)) throw new Error(`domain.schema.json uses unsupported keyword '${key}' at ${where}`);
-  }
-  if (schema.$ref) {
-    if (!schema.$ref.startsWith('#/')) throw new Error(`domain.schema.json: unsupported $ref ${schema.$ref}`);
-    const target = schema.$ref.slice(2).split('/').reduce((node, part) => node?.[part], root);
-    if (!target) throw new Error(`domain.schema.json: unresolved $ref ${schema.$ref}`);
-    errors.push(...schemaErrors(value, target, root, at));
-  }
-  const type = jsonType(value);
-  if (schema.type !== undefined) {
-    const types = Array.isArray(schema.type) ? schema.type : [schema.type];
-    const ok = types.some((t) => t === type || (t === 'number' && type === 'integer'));
-    if (!ok) { errors.push(`${where}: must be ${types.join(' or ')}`); return errors; }
-  }
-  if (schema.const !== undefined && JSON.stringify(value) !== JSON.stringify(schema.const)) errors.push(`${where}: must be ${JSON.stringify(schema.const)}`);
-  if (schema.enum && !schema.enum.some((v) => JSON.stringify(v) === JSON.stringify(value))) {
-    errors.push(`${where}: must be one of ${schema.enum.map((v) => JSON.stringify(v)).join(', ')}`);
-  }
-  if (type === 'string') {
-    if (schema.minLength !== undefined && value.length < schema.minLength) errors.push(`${where}: must not be empty`);
-    if (schema.pattern && !new RegExp(schema.pattern, 'u').test(value)) errors.push(`${where}: ${JSON.stringify(value)} does not match ${schema.pattern}`);
-  }
-  if (type === 'object') {
-    for (const key of schema.required || []) if (!Object.hasOwn(value, key)) errors.push(`${where}: missing required property '${key}'`);
-    const props = schema.properties || {};
-    for (const [key, child] of Object.entries(value)) {
-      const childAt = `${at}/${key}`;
-      if (Object.hasOwn(props, key)) errors.push(...schemaErrors(child, props[key], root, childAt));
-      else if (schema.additionalProperties === false) errors.push(`${where}: unexpected property '${key}'`);
-      else if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
-        errors.push(...schemaErrors(child, schema.additionalProperties, root, childAt));
-      }
-    }
-  }
-  if (type === 'array' && schema.items) value.forEach((item, i) => errors.push(...schemaErrors(item, schema.items, root, `${at}/${i}`)));
-  if (schema.anyOf) {
-    const branches = schema.anyOf.map((s) => schemaErrors(value, s, root, at));
-    if (!branches.some((b) => !b.length)) errors.push(...branches.reduce((a, b) => (b.length < a.length ? b : a)));
-  }
-  for (const s of schema.allOf || []) errors.push(...schemaErrors(value, s, root, at));
-  if (schema.if) {
-    const branch = schemaErrors(value, schema.if, root, at).length ? schema.else : schema.then;
-    if (branch) errors.push(...schemaErrors(value, branch, root, at));
-  }
-  return errors;
-}
-
-let domainSchemaCache = null;
-function domainSchemaProblems(doc) {
-  if (!domainSchemaCache) {
-    const file = path.join(HERE, 'domain.schema.json');
-    domainSchemaCache = readJsonStrict(file, null) || fail(`packaged ${file} is missing; reinstall gojo`);
-  }
-  try { return schemaErrors(doc, domainSchemaCache, domainSchemaCache); }
-  catch (e) { return fail(e.message); }
-}
-
-// Paths a declared repository/context/root may never occupy: gojo's own state
-// and the domain contract files.
-const RESERVED_TOP_LEVEL = ['.git', '.gojo', '.claude', '.claude-home', '.agent-workspace', '.mcp.json', '.gitignore',
-  '.gitmodules', DOMAIN_FILE, DOMAIN_LOCAL_FILE, DOMAIN_LOCK_FILE, 'domain.schema.json', DOMAIN_LOCK_SCHEMA_FILE];
-
-function reservedDestinationProblem(ws, resolved, worktreeRoot) {
-  const root = path.resolve(ws);
-  if (resolved === root) return 'is the workspace root';
-  const first = path.relative(root, resolved).split(path.sep)[0].toLowerCase();
-  if (RESERVED_TOP_LEVEL.some((r) => r.toLowerCase() === first)) return `is inside gojo's reserved '${first}'`;
-  if (worktreeRoot && isWithin(path.resolve(worktreeRoot), resolved)) return 'is inside worktrees.root';
-  return null;
-}
-
-let warnedExperimentalBlock = false;
-
-/** Semantic checks schema validation cannot express. */
-function validateDomainSemantics(ws, raw, local, domain) {
-  if (raw.experimental !== undefined && !warnedExperimentalBlock) {
-    warnedExperimentalBlock = true;
-    warn(`${domainFile(ws)}: the "experimental" block is deprecated and ignored (gojo has no feature switches; gojo --help lists experimental commands under Experimental); remove it`);
-  }
-  if (raw.worktrees?.root !== undefined && path.isAbsolute(String(raw.worktrees.root))) {
-    fail(`${domainFile(ws)}: worktrees.root must be relative to the workspace; put a machine path in ${DOMAIN_LOCAL_FILE}`);
-  }
-  if (local.worktrees?.root !== undefined && typeof local.worktrees.root !== 'string') fail(`${DOMAIN_LOCAL_FILE}: worktrees.root must be a string`);
-  const worktreeRoot = safeDomainPath(ws, domain.worktrees.root, 'worktrees.root', path.isAbsolute(String(local.worktrees?.root || '')));
-  if (!path.isAbsolute(String(domain.worktrees.root))) {
-    const problem = reservedDestinationProblem(ws, worktreeRoot, null);
-    if (problem) fail(`worktrees.root ${problem}`);
-  }
-  for (const [label, value] of [['repositories.root', domain.repositories.root], ['context.source', domain.context.source]]) {
-    const problem = reservedDestinationProblem(ws, safeDomainPath(ws, value, label), worktreeRoot);
-    if (problem) fail(`${label} ${problem}`);
-  }
-  const seen = new Set();
-  for (const item of repositoryEntries(domain)) {
-    const repo = normalizeRepo(item);
-    const dest = safeDomainPath(ws, repo.path, `repository path ${repo.path}`);
-    const problem = reservedDestinationProblem(ws, dest, worktreeRoot);
-    if (problem) fail(`repository path ${repo.path} ${problem}`);
-    if (seen.has(dest)) fail(`repository path ${repo.path} is declared twice`);
-    seen.add(dest);
-    if (repo.repo !== undefined) assertGitSource(repo.repo, `repository ${repo.path}`);
-    if (repo.ref !== undefined) { const p = gitRefProblem(repo.ref); if (p) fail(`repository ${repo.path}: ref ${p}`); }
-  }
-  // Artifacts and the tasks repository are submodules of the workspace
-  // itself: they may not share or nest with the wiki, a declared repository,
-  // the agent context folder or each other.
-  const sharedDests = [];
-  for (const key of SHARED_FOLDERS) {
-    const entry = domain[key];
-    const dest = safeDomainPath(ws, entry.path, `${key}.path`);
-    const problem = reservedDestinationProblem(ws, dest, worktreeRoot);
-    if (problem) fail(`${key}.path ${problem}`);
-    for (const other of [...seen, safeDomainPath(ws, domain.context.source, 'context.source'), ...sharedDests]) {
-      if (isWithin(other, dest) || isWithin(dest, other)) {
-        fail(`${key}.path ${entry.path} overlaps the wiki, a declared repository, context.source or another shared folder`);
-      }
-    }
-    sharedDests.push(dest);
-    if (entry.repo !== undefined) assertGitSource(entry.repo, key);
-    if (entry.ref !== undefined) { const p = gitRefProblem(entry.ref); if (p) fail(`${key}: ref ${p}`); }
-  }
-  const declaration = profileDeclaration(ws);
-  if (declaration && !['auto', 'bundled', 'home', 'workspace'].includes(declaration.source)) {
-    assertGitSource(declaration.source, `profile ${declaration.name}`);
-    if (declaration.ref !== undefined) { const p = gitRefProblem(declaration.ref); if (p) fail(`profile ${declaration.name}: ref ${p}`); }
-  }
-  for (const src of raw.mcp?.bundleSources || []) {
-    if (src && typeof src.repository === 'string') assertGitSource(src.repository, 'mcp.bundleSources');
-  }
-  for (const item of domain.skills || []) {
-    if (item.source === 'apm' && String(item.package).startsWith('-')) fail(`APM package '${item.package}' must not start with '-'`);
-  }
-}
-
-function validateDomainLocal(local) {
-  if (!local || typeof local !== 'object' || Array.isArray(local)) fail(`${DOMAIN_LOCAL_FILE} must contain a JSON object`);
-  // mcp.servers is the per-machine connector selection; arrays replace whole
-  // (deepMerge), so a local subset becomes the effective selection everywhere.
-  const allowed = { worktrees: ['root'], runtime: ['target'], mcp: ['enabled', 'gateway', 'servers'] };
-  for (const [key, value] of Object.entries(local)) {
-    if (!allowed[key]) fail(`${DOMAIN_LOCAL_FILE}: '${key}' is shared state; put it in domain.json`);
-    if (!value || typeof value !== 'object' || Array.isArray(value)) fail(`${DOMAIN_LOCAL_FILE}: '${key}' must be an object`);
-    for (const nested of Object.keys(value)) {
-      if (!allowed[key].includes(nested)) fail(`${DOMAIN_LOCAL_FILE}: '${key}.${nested}' is not an allowed machine override`);
-    }
-  }
-}
-
-function loadDomain(ws = workspaceDir(), required = true) {
-  const raw = rawDomain(ws);
-  if (!raw) {
-    if (required) fail(`no domain.json in ${ws}; run 'gojo init' in that directory, 'gojo clone <workspace-repository>', or add one from domain.example.json`);
-    return null;
-  }
-  if (raw.schemaVersion !== 1) fail(`${domainFile(ws)}: schemaVersion must be 1`);
-  const structural = domainSchemaProblems(raw);
-  if (structural.length) fail(`${domainFile(ws)} does not match domain.schema.json:\n  - ${structural.join('\n  - ')}`);
-  const declaration = profileDeclaration(ws);
-  if (!declaration || !/^[A-Za-z0-9._-]+$/.test(declaration.name || '')) fail(`${domainFile(ws)}: profile must be a simple name or a named source object`);
-  if (declaration.source === 'workspace') safeDomainPath(ws, declaration.path || '.gojo/profile', 'profile.path');
-  if (!['auto', 'bundled', 'home', 'workspace'].includes(declaration.source) && typeof declaration.source !== 'string') {
-    fail(`${domainFile(ws)}: invalid profile source`);
-  }
-  if (!['auto', 'bundled', 'home', 'workspace'].includes(declaration.source) && !declaration.source.trim()) {
-    fail(`${domainFile(ws)}: Git profile source must be non-empty`);
-  }
-  for (const problem of bundleSourceProblems(raw.mcp?.bundleSources, 'domain.json mcp.bundleSources')) fail(`${domainFile(ws)}: ${problem}`);
-  const profileDir = activeProfileDir(ws);
-  if (!fs.existsSync(path.join(profileDir, 'gojo.json'))) fail(`unknown gojo profile '${raw.profile}' (${profileDir} is missing)`);
-  const local = readDomainLocal(ws);
-  validateDomainLocal(local);
-  const domain = deepMerge({
-    repositories: { root: 'repos', items: [], submodules: true },
-    context: { source: 'docs' },
-    skills: [
-      { source: 'local', path: '.gojo/skills', target: 'skills' },
-      { source: 'local', path: '.gojo/hooks', target: 'hooks' },
-    ],
-    mcp: { enabled: false, servers: [] },
-    worktrees: { root: '.worktrees', layout: '{group}/{repo}/{task}' },
-    runtime: { target: 'host' },
-  }, deepMerge(raw, local));
-  normalizeWikiAndArtifacts(ws, domain);
-  // Validate every path before any command can write through it.
-  validateDomainSemantics(ws, raw, local, domain);
-  for (const item of domain.skills || []) {
-    if (!['local', 'apm'].includes(item.source)) fail(`unsupported skill source '${item.source}'`);
-    if (item.source === 'local') {
-      safeDomainPath(ws, item.path, `skills path ${item.path}`);
-      if (!['skills', 'hooks', 'claude'].includes(item.target || 'skills')) fail(`unsupported local asset target '${item.target}'`);
-    } else if (typeof item.package !== 'string' || !item.package.trim()) {
-      fail('APM skill entries require a non-empty package');
-    }
-  }
-  const worktreeRoot = safeDomainPath(ws, domain.worktrees.root, 'worktrees.root', true);
-  if (worktreeRoot === path.resolve(ws)) fail('worktrees.root must not be the workspace root');
-  for (const item of repositoryEntries(domain)) {
-    safeDomainPath(ws, typeof item === 'string' ? item : item.path, 'repository path');
-  }
-  return domain;
-}
-
-/**
- * The wiki is the workspace's human-first Markdown documentation: a folder
- * tracked by the workspace repository, or its own repository (wiki.repo)
- * cloned and locked like any declared repository. Artifacts (HTML and
- * Markdown outputs) are a Git submodule of the workspace (artifacts.repo).
- */
-function normalizeWikiAndArtifacts(ws, domain) {
-  const listed = domain.repositories.wiki || [];
-  if (listed.length > 1) fail(`${domainFile(ws)}: declare one wiki, as the top-level "wiki" object`);
-  if (listed.length && domain.wiki) fail(`${domainFile(ws)}: the wiki is declared twice; keep only the top-level "wiki" object`);
-  const wiki = domain.wiki || (listed.length ? normalizeRepo(listed[0]) : {});
-  domain.wiki = { ...wiki, path: wiki.path || 'wiki' };
-  delete domain.repositories.wiki;
-  for (const key of SHARED_FOLDERS) domain[key] = { ...(domain[key] || {}), path: domain[key]?.path || key };
-}
-
-/** Top-level folders that are Git submodules of the workspace when they declare a repo. */
-const SHARED_FOLDERS = ['artifacts', 'tasks'];
-
-/** The wiki (when it is a repository declaration) followed by repositories.items. */
-function repositoryEntries(domain) {
-  return [...(domain.wiki ? [domain.wiki] : []), ...(domain.repositories?.items || [])];
-}
 
 const IGNORED_SUBMODULES_TEXT = 'repositories[].submodules is ignored: nested submodules are not supported; remove it from domain.json';
 
@@ -1413,8 +991,6 @@ const IGNORED_SUBMODULES_TEXT = 'repositories[].submodules is ignored: nested su
 function ignoredRepositorySubmodules(domain) {
   return repositoryEntries(domain).map(normalizeRepo).some((repo) => repo && typeof repo === 'object' && Object.hasOwn(repo, 'submodules'));
 }
-
-const slashPath = (p) => `/${String(p).replace(/^\/+|\/+$/g, '')}/`;
 
 function ensureIgnoreRules(file, rules) {
   // A tracked symlink (e.g. .gitignore -> ~/.bashrc) must not be appended through.
@@ -1498,50 +1074,6 @@ function ensureDomainLayout(ws, domain) {
 }
 
 // ── reproducibility contract and domain.lock.json ───────────────────────────
-// The lock contains shared resolved inputs only. Local overrides, credentials,
-// transcripts, caches and absolute repository source paths never enter it.
-const domainLockFile = (ws) => path.join(ws, DOMAIN_LOCK_FILE);
-
-function canonicalValue(value) {
-  if (Array.isArray(value)) return value.map(canonicalValue);
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalValue(value[key])]));
-  }
-  return value;
-}
-const jsonSha256 = (value) => crypto.createHash('sha256').update(JSON.stringify(canonicalValue(value))).digest('hex');
-
-function readDomainLock(ws, required = false) {
-  const file = domainLockFile(ws);
-  if (!fs.existsSync(file)) {
-    if (required) fail(`missing ${file}; run 'gojo sync --update-lock'`);
-    return null;
-  }
-  let lock;
-  try { lock = JSON.parse(fs.readFileSync(file, 'utf8')); }
-  catch (e) { fail(`${file} is invalid JSON: ${e.message}`); }
-  if (lock?.schemaVersion !== 1) fail(`${file}: schemaVersion must be 1`);
-  // lockFormat versions the lock's own layout; locks written before it existed
-  // are format 1 and stay readable.
-  const format = lock.lockFormat === undefined ? 1 : lock.lockFormat;
-  if (!Number.isInteger(format) || format < 1) fail(`${file}: lockFormat must be a positive integer`);
-  if (format > LOCK_FORMAT) {
-    fail(`${file} uses lockFormat ${format}, but this gojo ${VERSION} reads up to ${LOCK_FORMAT}; upgrade gojo`);
-  }
-  return { ...lock, lockFormat: format };
-}
-
-let warnedLockEngine = false;
-/** Engine differences never fail a lock; they are reported once per run. */
-function warnLockEngine(lock) {
-  if (warnedLockEngine) return;
-  warnedLockEngine = true;
-  if (lock.lockFormat < LOCK_FORMAT) {
-    warn(`domain.lock.json uses lockFormat ${lock.lockFormat} (current ${LOCK_FORMAT}); gojo sync --update-lock upgrades it`);
-  } else if (lock.engine?.version && lock.engine.version !== VERSION) {
-    warn(`domain.lock.json was written by gojo ${lock.engine.version}; this is gojo ${VERSION}`);
-  }
-}
 
 function ensureDomainSchemas(ws) {
   for (const name of ['domain.schema.json', DOMAIN_LOCK_SCHEMA_FILE]) {
@@ -1644,12 +1176,6 @@ function packageLocks(ws, domain, previous, resolutions, { allowPending = false 
     }
   }
   return result.sort((a, b) => a.name.localeCompare(b.name));
-}
-
-function declaredRepositories(domain) {
-  return repositoryEntries(domain)
-    .map(normalizeRepo).filter((repo) => repo.repo)
-    .sort((a, b) => a.path.localeCompare(b.path));
 }
 
 function repositoryLock(ws, repo) {
@@ -1760,8 +1286,6 @@ function syncSubmodules(ws, label = 'workspace') {
 const notClonedMessage = (key, rel) =>
   `${rel}/ has local files but is not a clone of the declared ${key} repository; ` +
   'run gojo sync --update-lock to adopt them (copied into the clone, never overwritten), or move the folder aside';
-
-function normalizeRepo(item) { return typeof item === 'string' ? { path: item } : item; }
 
 function repositoryDestinationMissing(dest) {
   if (!fs.existsSync(dest)) return true;
@@ -1938,8 +1462,6 @@ function reconcileSharedFolder(ws, domain, key, options = {}) {
   reconcileSharedFolderCore(ws, domain, key, options);
   if (key === 'tasks' && domain.tasks.repo) ensureTasksUserBranch(ws, domain);
 }
-
-const slashTrim = (p) => String(p).replace(/^\/+|\/+$/g, '');
 
 /** Gitlinks under repositories.root that no declaration claims any more (needs a Git workspace). */
 function undeclaredRepositoryGitlinks(ws, domain) {
@@ -3242,7 +2764,7 @@ function syncDomainApmPackages(domain, ws = workspaceDir()) {
 }
 
 async function syncDomain(opts = {}) {
-  refreshProfileSources = Boolean(opts.updateLock);
+  refreshProfilesFromSource(Boolean(opts.updateLock));
   const ws = opts.workspacePath || workspaceDir();
   const domain = loadDomain(ws);
   // A locally scaffolded workspace is still a Git workspace. Ordinary sync
@@ -5296,42 +4818,6 @@ function executePreparedPlugins(prepared, opts = {}) {
 
 function syncPlugins(opts = {}) {
   return executePreparedPlugins(opts.prepared || preparePlugins(opts), opts);
-}
-
-function profilePackageProblems(dir) {
-  const problems = [];
-  const file = path.join(dir, 'gojo.json');
-  if (!fs.existsSync(file)) return [`missing ${file}`];
-  const manifest = readJson(file, null);
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return ['gojo.json must contain a JSON object'];
-  if (manifest.schemaVersion !== 1) problems.push('gojo.json schemaVersion must be 1');
-  if (!/^[A-Za-z0-9._-]+$/.test(manifest.name || '')) problems.push('gojo.json name must be a simple name');
-  if (manifest.version !== undefined && (typeof manifest.version !== 'string' || !manifest.version.trim())) problems.push('version must be a non-empty string');
-  if (manifest.checks !== undefined) {
-    if (!Array.isArray(manifest.checks)) problems.push('checks must be an array');
-    else manifest.checks.forEach((c, i) => {
-      if (!c || typeof c.name !== 'string' || !Array.isArray(c.command) || !c.command.length || !c.command.every((x) => typeof x === 'string')) {
-        problems.push(`checks[${i}] needs a name and a non-empty command array`);
-      }
-    });
-  }
-  if (manifest.sync !== undefined) {
-    if (!manifest.sync || typeof manifest.sync !== 'object' || Array.isArray(manifest.sync)) problems.push('sync must be an object');
-    else for (const [key, value] of Object.entries(manifest.sync)) {
-      if (!['plugins', 'mcp'].includes(key)) problems.push(`unsupported sync setting '${key}'`);
-      else if (typeof value !== 'boolean') problems.push(`sync.${key} must be boolean`);
-    }
-  }
-  const plugins = path.join(dir, 'plugins.json');
-  if (fs.existsSync(plugins)) {
-    const doc = readJson(plugins, null);
-    if (!doc || !Array.isArray(doc.plugins)) problems.push('plugins.json must contain a plugins array');
-  }
-  problems.push(...bundleSourceProblems(manifest.bundleSources, 'gojo.json bundleSources'));
-  const catalog = path.join(dir, 'mcp-catalog.json');
-  if (fs.existsSync(catalog) && !readJson(catalog, null)) problems.push('mcp-catalog.json must contain a JSON object');
-  if (fs.existsSync(path.join(dir, 'mcp', '.env'))) problems.push('mcp/.env is runtime credential state and must not be packaged');
-  return problems;
 }
 
 function cmdProfile(opts) {
