@@ -46,6 +46,9 @@ import { canonicalValue, DOMAIN_FILE, DOMAIN_IGNORES, DOMAIN_LOCAL_FILE, DOMAIN_
 import { activeProfileDir, activeProfileInfo, activeProfileName, bundledProfileDir, copyProfileContents, deepMerge, DEFAULT_PROFILE, gitProfile, homeProfileDir, namedProfile, profileAsset, profileDeclaration, profilePackageProblems, refreshProfilesFromSource, refreshProfileSources, resolvedProfiles, resolveProfile, workspaceProfileDir, workspaceProfilesRoot } from './src/domain/profiles.mjs';
 import { domainSchemaCache, domainSchemaProblems, jsonType, SCHEMA_ANNOTATIONS, SCHEMA_KEYWORDS, schemaErrors } from './src/domain/schema.mjs';
 import { declaredRepositories, loadDomain, normalizeRepo, normalizeWikiAndArtifacts, repositoryEntries, RESERVED_TOP_LEVEL, reservedDestinationProblem, SHARED_FOLDERS, slashPath, slashTrim, validateDomainLocal, validateDomainSemantics, warnedExperimentalBlock } from './src/domain/load.mjs';
+import { comparePathSegments, existingRepositoryOriginProblems, fileTreeHash, lockTreeHash, notClonedMessage, repositoryDestinationMissing, repositoryOriginProblem } from './src/domain/repositories.mjs';
+import { pluginConfig, pluginConfigProblems } from './src/domain/plugin-config.mjs';
+import { assertLockableRepositories, buildDomainLock, domainAssetLocks, lockedRepositoryProblems, lockIdentityProblems, packageLocks, packageVersion, repositoryLock, validatePackagePins } from './src/domain/lock.mjs';
 import {
   INCOMPLETE_SETUP_IGNORE, INCOMPLETE_SETUP_RELATIVE, assertCopyTreeMissing,
   assertDomainMatchesIncompleteSetup, armPendingRecovery, clearPendingRecovery,
@@ -957,32 +960,6 @@ function runTrustMigration(cmd) {
 
 // ── Git sources ─────────────────────────────────────────────────────────────
 
-/**
- * The origin of an existing clone that disagrees with domain.json. `missing`
- * marks a clone with no origin remote (informational: cp'd fixtures and
- * local-only repos have none); anything else is a real mismatch.
- */
-function repositoryOriginProblem(ws, repo, dest) {
-  if (!repo.repo) return null; // a path-only declaration has no URL to verify
-  const actual = gitOriginUrl(dest);
-  const declared = normalizeOriginUrl(repo.repo, ws);
-  if (!actual) return { path: repo.path, missing: true, text: 'no origin remote to verify against domain.json' };
-  if (normalizeOriginUrl(actual, ws) === declared) return null;
-  return { path: repo.path, missing: false, text: `origin ${maskGitUrl(actual)} does not match domain.json (${maskGitUrl(repo.repo)})` };
-}
-
-function existingRepositoryOriginProblems(ws, domain) {
-  const problems = [];
-  for (const repo of declaredRepositories(domain)) {
-    if (!repo.repo) continue;
-    const dest = safeDomainPath(ws, repo.path, 'repository path');
-    if (repositoryDestinationMissing(dest) || !fs.existsSync(path.join(dest, '.git'))) continue;
-    const problem = repositoryOriginProblem(ws, repo, dest);
-    if (problem) problems.push(problem);
-  }
-  return problems;
-}
-
 // ── domain.json structural validation (stdlib subset of JSON Schema) ───────
 
 const IGNORED_SUBMODULES_TEXT = 'repositories[].submodules is ignored: nested submodules are not supported; remove it from domain.json';
@@ -1082,179 +1059,6 @@ function ensureDomainSchemas(ws) {
   }
 }
 
-function domainAssetLocks(ws, domain) {
-  const assets = (domain.skills || []).filter((item) => item.source === 'local').map((item) => ({
-    path: item.path,
-    target: item.target || 'skills',
-  }));
-  assets.push({ path: domain.context.source, target: 'context' });
-  return assets.map((item) => {
-    const source = safeDomainPath(ws, item.path, `${item.target} asset path`);
-    return {
-      ...item,
-      // Git does not preserve empty directories; a missing declared source is
-      // equivalent to an empty one until sync creates the layout.
-      sha256: fs.existsSync(source) ? lockTreeHash(source) : crypto.createHash('sha256').digest('hex'),
-    };
-  }).sort((a, b) => `${a.path}\0${a.target}`.localeCompare(`${b.path}\0${b.target}`));
-}
-
-function lockIdentityProblems(ws, domain, lock) {
-  const problems = [];
-  const domainHash = jsonSha256(rawDomain(ws));
-  if (lock.domainSha256 !== domainHash) problems.push('domain.json changed (run gojo sync --update-lock)');
-  // The engine is not content-pinned: a different gojo version only warns.
-  // Reproducibility rests on the content hashes below and the repository commits.
-  warnLockEngine(lock);
-  const profileHash = lockTreeHash(activeProfileDir(ws));
-  if (lock.profile?.name !== activeProfileName(ws) || lock.profile?.source !== activeProfileInfo(ws).kind ||
-    lock.profile?.commit !== activeProfileInfo(ws).commit || lock.profile?.ref !== (activeProfileInfo(ws).ref || null) ||
-    lock.profile?.assetsSha256 !== profileHash) {
-    problems.push('profile assets changed (run gojo sync --update-lock)');
-  }
-  const actualAssets = domainAssetLocks(ws, domain);
-  if (JSON.stringify(lock.assets || []) !== JSON.stringify(actualAssets)) {
-    problems.push('local context/skill/hook/MCP sources changed (run gojo sync --update-lock)');
-  }
-  return problems;
-}
-
-function packageVersion(spec) {
-  if (typeof spec !== 'string') return null;
-  const index = spec.lastIndexOf('#');
-  return index > 0 && index < spec.length - 1 ? spec.slice(index + 1) : null;
-}
-
-function validatePackagePins(ws, domain) {
-  for (const item of domain.skills || []) {
-    if (item.source === 'apm' && !packageVersion(item.package)) {
-      fail(`APM package '${item.package}' must include an immutable #version before a lock can be written`);
-    }
-  }
-  const profile = readJson(path.join(activeProfileDir(ws), 'gojo.json'), {});
-  if (profile.sync?.plugins) {
-    for (const plugin of pluginConfig().plugins || []) {
-      if (plugin.kind === 'apm' && !packageVersion(plugin.package)) {
-        fail(`profile APM package '${plugin.package}' must include an immutable #version before a lock can be written`);
-      }
-    }
-  }
-}
-
-function packageLocks(ws, domain, previous, resolutions, { allowPending = false } = {}) {
-  const result = [];
-  for (const item of domain.skills || []) {
-    if (item.source !== 'apm') continue;
-    result.push({ name: `domain:${item.package}`, source: 'apm', package: item.package, version: packageVersion(item.package) });
-  }
-  const profile = readJson(path.join(activeProfileDir(ws), 'gojo.json'), {});
-  if (profile.sync?.plugins) {
-    for (const plugin of pluginConfig().plugins || []) {
-      const name = `profile:${plugin.name}`;
-      if (plugin.kind === 'apm') {
-        result.push({ name, source: 'apm', package: plugin.package, version: packageVersion(plugin.package) });
-        continue;
-      }
-      if (plugin.kind !== 'git-subdir') fail(`unsupported profile plugin kind '${plugin.kind}'`);
-      const resolved = resolutions[name] || (previous?.packages || []).find((item) =>
-        item.name === name && item.source === 'git' && item.repository === plugin.repo &&
-        item.ref === plugin.ref && item.path === (plugin.path || '') && item.commit);
-      if (!resolved?.commit) {
-        if (allowPending) {
-          result.push({
-            name, source: 'git', repository: plugin.repo, ref: plugin.ref,
-            path: plugin.path || '', pending: true,
-          });
-          continue;
-        }
-        fail(`cannot lock ${plugin.name} without a resolved Git commit; run without --no-plugins first`);
-      }
-      result.push({
-        name, source: 'git', repository: plugin.repo, ref: plugin.ref,
-        path: plugin.path || '', commit: resolved.commit,
-      });
-    }
-  }
-  return result.sort((a, b) => a.name.localeCompare(b.name));
-}
-
-function repositoryLock(ws, repo) {
-  const dest = safeDomainPath(ws, repo.path, 'repository path');
-  return { commit: repositoryHead(dest), requestedRef: repo.ref || null };
-}
-
-function assertLockableRepositories(ws, domain, allowMissing = true, { adopted = new Set() } = {}) {
-  for (const repo of declaredRepositories(domain)) {
-    const dest = safeDomainPath(ws, repo.path, 'repository path');
-    if (repositoryDestinationMissing(dest)) {
-      if (!allowMissing) fail(`locked repository is missing: ${repo.path}`);
-      continue;
-    }
-    if (!fs.existsSync(path.join(dest, '.git'))) fail(repo.path === domain.wiki?.path ? notClonedMessage('wiki', repo.path) : `cannot lock ${repo.path}: not a Git repository`);
-    const origin = repositoryOriginProblem(ws, repo, dest);
-    // A lock records what this clone contains, so it must be the declared repository.
-    if (origin && !origin.missing) fail(`cannot lock ${repo.path}: ${origin.text}`);
-    // Files adopted from the local folder are uncommitted by design; the lock records HEAD.
-    if (!adopted.has(repo.path) && repositoryDirty(dest)) fail(`cannot lock ${repo.path}: commit, stash, or remove its uncommitted changes first`);
-  }
-}
-
-function lockedRepositoryProblems(ws, domain, lock, allowMissing = false) {
-  const problems = [];
-  const entries = lock?.repositories || {};
-  for (const repo of declaredRepositories(domain)) {
-    const entry = entries[repo.path];
-    if (!entry?.commit) { problems.push(`${repo.path}: no locked commit`); continue; }
-    const dest = safeDomainPath(ws, repo.path, 'repository path');
-    if (repositoryDestinationMissing(dest)) {
-      if (!allowMissing) problems.push(`${repo.path}: repository is missing`);
-      continue;
-    }
-    if (!fs.existsSync(path.join(dest, '.git'))) {
-      problems.push(`${repo.path}: ${repo.path === domain.wiki?.path ? notClonedMessage('wiki', repo.path) : 'exists but is not a Git repository'}`);
-      continue;
-    }
-    if (repositoryHead(dest) !== entry.commit) problems.push(`${repo.path}: HEAD differs from domain.lock.json`);
-    if (repositoryDirty(dest)) problems.push(`${repo.path}: uncommitted changes`);
-    // A clean HEAD from another repository is still the wrong content: fail
-    // closed so --frozen cannot bless a clone whose origin was repointed.
-    const origin = repositoryOriginProblem(ws, repo, dest);
-    if (origin && !origin.missing) problems.push(`${repo.path}: ${origin.text}`);
-  }
-  for (const key of Object.keys(entries)) {
-    if (!declaredRepositories(domain).some((repo) => repo.path === key)) problems.push(`${key}: stale lock entry not declared by domain.json`);
-  }
-  return problems;
-}
-
-function buildDomainLock(ws, domain, previous, resolutions, { allowPendingPlugins = false } = {}) {
-  const repositories = {};
-  for (const repo of declaredRepositories(domain)) {
-    repositories[repo.path] = repositoryLock(ws, repo);
-  }
-  const raw = rawDomain(ws);
-  const runtime = { target: raw.runtime?.target || 'host' };
-  if (raw.runtime?.image) runtime.image = raw.runtime.image;
-  return {
-    $schema: `./${DOMAIN_LOCK_SCHEMA_FILE}`,
-    schemaVersion: 1,
-    lockFormat: LOCK_FORMAT,
-    domainSha256: jsonSha256(raw),
-    engine: { version: VERSION },
-    profile: {
-      name: activeProfileName(ws),
-      source: activeProfileInfo(ws).kind,
-      ref: activeProfileInfo(ws).ref || null,
-      commit: activeProfileInfo(ws).commit,
-      assetsSha256: lockTreeHash(activeProfileDir(ws)),
-    },
-    repositories,
-    assets: domainAssetLocks(ws, domain),
-    packages: packageLocks(ws, domain, previous, resolutions, { allowPending: allowPendingPlugins }),
-    runtime,
-  };
-}
-
 /**
  * Initialise workspace submodules that are not cloned yet (a fresh `git clone`
  * of a published workspace). Submodules that already exist are left alone: gojo
@@ -1280,17 +1084,6 @@ function syncSubmodules(ws, label = 'workspace') {
   say(`initialising ${toInit.length} submodule${toInit.length === 1 ? '' : 's'}: ${label}`);
   const update = spawnSync('git', ['-C', ws, 'submodule', 'update', '--init', '--', ...toInit], { encoding: 'utf8' });
   if (update.status !== 0) fail(`git submodule update failed in ${ws}: ${(update.stderr || '').trim().slice(-500)}`);
-}
-
-/** Why a non-empty folder that should be a clone is not one, and how to continue. */
-const notClonedMessage = (key, rel) =>
-  `${rel}/ has local files but is not a clone of the declared ${key} repository; ` +
-  'run gojo sync --update-lock to adopt them (copied into the clone, never overwritten), or move the folder aside';
-
-function repositoryDestinationMissing(dest) {
-  if (!fs.existsSync(dest)) return true;
-  // An uninitialized gitlink is an empty placeholder directory, not a clone.
-  return fs.statSync(dest).isDirectory() && fs.readdirSync(dest).filter((name) => name !== '.DS_Store').length === 0;
 }
 
 function reconcileRepository(ws, item, locked = null, key = null) {
@@ -1763,79 +1556,6 @@ function wikiNonMarkdownFiles(ws, domain) {
     return /\.md$/i.test(base) || base === '.order' || base.startsWith('.');
   };
   return rels.filter((rel) => !allowed(rel)).sort();
-}
-
-function fileTreeHash(target) {
-  const h = crypto.createHash('sha256');
-  function walk(p, rel = '') {
-    const st = fs.lstatSync(p);
-    if (st.isSymbolicLink()) { h.update(`L${rel}\0${fs.readlinkSync(p)}\0`); return; }
-    if (st.isDirectory()) {
-      for (const name of fs.readdirSync(p).sort()) walk(path.join(p, name), `${rel}/${name}`);
-    } else if (st.isFile()) { h.update(`F${rel}\0`); h.update(fs.readFileSync(p)); }
-  }
-  walk(target);
-  return h.digest('hex');
-}
-
-/** Component-wise path order, matching fileTreeHash's depth-first sorted walk. */
-function comparePathSegments(a, b) {
-  const aa = a.split('/');
-  const bb = b.split('/');
-  for (let i = 0; i < Math.min(aa.length, bb.length); i++) {
-    if (aa[i] < bb[i]) return -1;
-    if (aa[i] > bb[i]) return 1;
-  }
-  return aa.length - bb.length;
-}
-
-/**
- * Hash of what a fresh clone of this workspace would contain, for lock hashes
- * only. Inside a Git work tree that is exactly Git's view - tracked files plus
- * untracked, non-ignored files (git ls-files --cached --others
- * --exclude-standard) - so machine-local, git-ignored files (__pycache__,
- * .claude, domain.local.json) never enter the lock and a clean clone can
- * reproduce it. Outside Git the tree is walked with the same machine-local
- * skips. Byte format and ordering match fileTreeHash, so locks of clean trees
- * stay valid; fileTreeHash itself must keep hashing every file, because it
- * compares a source tree against a git-ignored destination during sync.
- */
-function lockTreeHash(target) {
-  const h = crypto.createHash('sha256');
-  const apply = (rel, p) => {
-    const st = fs.lstatSync(p);
-    if (st.isSymbolicLink()) { h.update(`L/${rel}\0${fs.readlinkSync(p)}\0`); return; }
-    if (st.isFile()) { h.update(`F/${rel}\0`); h.update(fs.readFileSync(p)); }
-  };
-  if (fs.existsSync(target)) {
-    const top = spawnSync('git', ['-C', target, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
-    if (top.status === 0) {
-      const listed = spawnSync('git', ['-C', target, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8' });
-      if (listed.status === 0) {
-        const rels = listed.stdout.split('\0').filter(Boolean).sort(comparePathSegments);
-        for (const rel of rels) {
-          try { apply(rel, path.join(target, rel)); }
-          catch (e) { if (e.code !== 'ENOENT') throw e; } // staged but deleted: not in a clone
-        }
-        return h.digest('hex');
-      }
-    }
-  }
-  const skipDirs = new Set(['.git', '__pycache__']);
-  function walk(p, rel = '') {
-    const st = fs.lstatSync(p);
-    if (st.isSymbolicLink()) { h.update(`L${rel}\0${fs.readlinkSync(p)}\0`); return; }
-    if (st.isDirectory()) {
-      for (const name of fs.readdirSync(p).sort()) {
-        if (skipDirs.has(name)) continue;
-        walk(path.join(p, name), `${rel}/${name}`);
-      }
-    } else if (st.isFile() && !p.endsWith('.pyc') && !p.endsWith('.DS_Store')) {
-      h.update(`F${rel}\0`); h.update(fs.readFileSync(p));
-    }
-  }
-  walk(target);
-  return h.digest('hex');
 }
 
 /** A fresh, unique directory name under the state backups dir. */
@@ -4532,71 +4252,6 @@ function cmdRun(opts) {
 }
 
 // ── mandatory plugins (APM) ─────────────────────────────────────────────────
-// APM deploys to the active Claude config home (CLAUDE_CONFIG_DIR, default
-// ~/.claude). gojo never uses a per-workspace .claude-home.
-const pluginConfig = (ws = workspaceDir()) => {
-  const file = profileAsset('plugins.json', ws);
-  const source = fs.existsSync(file) ? file : path.join(HERE, 'plugins.json');
-  const doc = readJsonStrict(source, { plugins: [] });
-  const problems = pluginConfigProblems(doc);
-  if (problems.length) fail(`${source} is invalid:\n  - ${problems.join('\n  - ')}`);
-  return doc;
-};
-
-/**
- * plugins.json comes from a shared profile. Every name becomes a directory
- * under the Claude skills dir or gojo's state, and every path is joined onto a
- * cloned repository, so they are validated before anything is removed or copied.
- */
-function pluginConfigProblems(doc) {
-  const problems = [];
-  if (!doc || typeof doc !== 'object' || !Array.isArray(doc.plugins ?? [])) return ['plugins must be an array'];
-  const names = new Set();
-  (doc.plugins || []).forEach((p, i) => {
-    const at = `plugins[${i}]`;
-    if (!p || typeof p !== 'object' || Array.isArray(p)) { problems.push(`${at} must be an object`); return; }
-    if (!simpleName(p.name)) problems.push(`${at}.name must be a simple name (letters, digits, . _ -)`);
-    else if (names.has(p.name)) problems.push(`${at}.name '${p.name}' is declared twice`);
-    else names.add(p.name);
-    if (!['git-subdir', 'apm'].includes(p.kind)) problems.push(`${at}.kind must be git-subdir or apm`);
-    if (p.aliasOf !== undefined && (!simpleName(p.aliasOf) || p.aliasOf === p.name)) problems.push(`${at}.aliasOf must be another simple skill name`);
-    if (p.kind === 'git-subdir') {
-      const source = gitSourceProblem(p.repo);
-      if (source && source !== 'file') problems.push(`${at}.repo ${source}`);
-      const ref = gitRefProblem(p.ref);
-      if (ref) problems.push(`${at}.ref ${ref}`);
-      if (p.path !== undefined && p.path !== '' && !containedRelative(p.path)) problems.push(`${at}.path must be a relative path inside the repository`);
-      if (p.sanitize !== undefined && (!Array.isArray(p.sanitize) || !p.sanitize.every((s) => containedRelative(s) && s !== '.'))) {
-        problems.push(`${at}.sanitize must list relative paths inside the plugin`);
-      }
-    }
-    if (p.kind === 'apm' && (typeof p.package !== 'string' || !p.package.trim() || p.package.startsWith('-'))) {
-      problems.push(`${at}.package must be a non-empty APM package spec`);
-    }
-  });
-  const mp = doc.marketplace;
-  if (mp !== undefined) {
-    if (!mp || typeof mp !== 'object' || !simpleName(mp.name)) problems.push('marketplace.name must be a simple name');
-    else {
-      const source = gitSourceProblem(mp.repo);
-      if (source && source !== 'file') problems.push(`marketplace.repo ${source}`);
-      // The ref may ride on the repo as `#ref`; ensureMarketplace splits it off
-      // before apm sees it, so an embedded ref alone is a valid declaration.
-      const hash = typeof mp.repo === 'string' ? mp.repo.lastIndexOf('#') : -1;
-      const embedded = hash > 0 ? mp.repo.slice(hash + 1) : '';
-      if (mp.ref !== undefined && mp.ref !== '') {
-        const ref = gitRefProblem(mp.ref);
-        if (ref) problems.push(`marketplace.ref ${ref}`);
-      } else if (!embedded) {
-        problems.push('marketplace.ref must be a non-empty string (or name it as #ref in marketplace.repo)');
-      } else {
-        const ref = gitRefProblem(embedded);
-        if (ref) problems.push(`marketplace.repo #ref ${ref}`);
-      }
-    }
-  }
-  return problems;
-}
 
 /** A skill directory gojo may replace: a simple name directly inside the Claude skills dir. */
 function skillDir(name) {
