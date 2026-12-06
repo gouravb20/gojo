@@ -13,13 +13,8 @@ gojo 0.11.0+).
 
 ## Run it
 
-`gojo doctor --json` -> `{ok, failures, warnings, skipped,
-strict:{enabled, warnings}, checks[{level, text}]}`; exit code 1 when a check
-fails, and also when `--strict` (or `GOJO_STRICT=1`) is on and actionable
-warnings exist. Levels: `ok`, `warn` (advisory), `fail`, and `skip`
-(informational; `--offline` prints `SKIP ... (offline)` rows). A `skip` row is
-never a failure and never fails strict.
-<!-- pending: items 4 and 5 (skipped/strict fields) -->
+`gojo doctor --json` -> `{ok, failures, warnings, checks[{level, text}]}`; exit
+code 1 when a check fails. Levels: `ok`, `warn` (advisory), `fail`.
 
 ## Sort every failing or warning row
 

@@ -82,7 +82,7 @@
     },
     "experimental": {
       "type": "object",
-      "description": "Switches for features outside the stable core. Omitted keys mean enabled, so existing workspaces keep every feature; a team profile sets a key to false to disable it. Booleans only. Precedence per key: --experimental flag, GOJO_EXPERIMENTAL, domain.local.json, machine settings, this block, the profile gojo.json, then the built-in default (enabled).",
+      "description": "Reserved for switches on features outside the stable core (tasks, adoption, publish, herdr, artifacts, orca, foreach). Accepted and validated, but not enforced yet: every feature stays enabled in this release. Booleans only.",
       "properties": {
         "tasks": {
           "type": "boolean",
@@ -339,7 +339,7 @@
     },
     "tasks": {
       "type": "object",
-      "description": "One repository holding pending tasks for every repo, laid out as <path>/<group>/<repo>/<id>.md and mounted as a Git submodule of the workspace. Its working branch is the user's branch; its default branch is the team branch. Without repo it stays local to the machine and is not tracked; an empty local folder is valid, and the at-risk warning covers only this repository path (user, mine and workspace tasks live outside it).",
+      "description": "One repository holding pending tasks for every repo, laid out as <path>/<group>/<repo>/<id>.md and mounted as a Git submodule of the workspace. Its working branch is the user's branch; its default branch is the team branch. Without repo it stays local to the machine and is not tracked.",
       "properties": {
         "path": {
           "type": "string"

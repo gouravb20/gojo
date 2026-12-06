@@ -107,30 +107,6 @@ The copied profile is named after the environment directory's basename; pass
 changes the default parent directory. Existing legacy workspaces rooted
 directly at `~/gojo` remain valid.
 
-### Resume an interrupted first setup
-
-When setup fails after the directory exists, `gojo new` leaves
-`<workspace>/.gojo/incomplete-setup.json` (mode 0600, excluded through
-`.git/info/exclude`) and prints the exact command to finish:
-
-```bash
-gojo new team1 --resume --path "$HOME/gojo/team1"
-```
-
-Resume is non-interactive and reads every choice from the marker — team, user,
-profile, `--env-from`, wiki/artifacts URLs, `--default`, `--no-plugins`,
-`--no-mcp`, `--no-agents`. Passing one of those flags again is allowed only
-with the recorded value; any other value stops with `--flag conflicts with the
-recorded incomplete-setup option` before a file changes. Existing files,
-including your edits to `domain.json`, are never overwritten and nothing is
-deleted or rolled back. The marker disappears only on success; a repeated
-failure leaves it for the next attempt. Fix the underlying cause (SSH access,
-Git identity, APM, unreachable artifacts repository) and rerun. `--resume`
-without a valid marker refuses and changes nothing; a plain `gojo new` keeps
-the non-empty refusal and never adopts the directory. `--strict` is
-operational and may be added or dropped on the retry.
-<!-- pending: item 2 -->
-
 ## 3. Create, list, and switch workspaces
 
 ```bash
@@ -302,54 +278,6 @@ keeps one `fatal:` line per failed source, and exits 1 at the end when any
 failed. `gojo doctor` warns once about declared sources that have never
 synced — including for users who deliberately run everything with `--no-mcp`;
 the warning clears after a successful `gojo mcp bundle sync`.
-<!-- pending: G12 -->
-
-### Strict mode in CI
-
-`--strict` on `new`, `configure`/`setup`, `sync` and `doctor` exits 1 when any
-actionable warning was recorded. `GOJO_STRICT=1` is the environment equivalent;
-unset, empty, or `0` is off. Any other value — `GOJO_STRICT=true`, `yes`, `2` —
-fails with `invalid GOJO_STRICT value ...; use 1, 0, or empty` before the
-command changes anything, and `--strict` on any other command is refused the
-same way. A CI gate that wants actionable warnings to fail the build can use:
-
-```bash
-GOJO_STRICT=1 gojo sync --frozen
-gojo doctor --strict
-GOJO_STRICT= gojo doctor        # empty = off
-```
-
-Strict never withholds work: reconciliation runs, a `new` still completes and
-removes its marker, and an existing nonzero exit is kept. The summary and its
-warning list go to stderr, one line per warning and an overflow count, so
-stdout stays machine-readable. Informational notices such as a local `file://`
-repository or bundle source stay quiet; unreachable bundle sources, drift,
-dirty/unpushed content, failed environment `checks`, and every doctor WARN
-count. `doctor --json` reports `strict: {enabled, warnings}` and sets `ok`
-accordingly.
-<!-- pending: item 4 -->
-
-### Offline doctor
-
-`gojo doctor --offline` proves local declarative consistency only. It never
-probes SSH, clones or fetches a Git-backed profile, or performs an MCP
-handshake; doctor has no other network Git access, and `gojo mcp check` is the
-separate upstream check.
-
-| Online operation | `--offline` behavior | Follow-up online |
-|---|---|---|
-| SSH host probe per declared host (repositories, wiki/artifacts/tasks, bundle sources, Git profile) | Skipped; one `SKIP SSH <provider/host> (offline)` row per host. | `gojo doctor`, or `ssh -T git@<host>` by hand. |
-| Git-backed profile clone/fetch for an uncached locked commit | Cached content or local stage only; an unavailable required profile prints `SKIP Git profile <name>@<ref> (offline)` and then FAILs that check with exit 1, and the remaining local checks are not reported in that run. | `gojo configure -y` or `gojo sync --update-lock` online once, then offline doctor again. |
-| MCP initialize / upstream handshake | None. Local gateway process state and catalog/bundle inspection still run. | `gojo mcp check [name...]`. |
-
-Everything else that is local still runs: schema and domain checks, clone
-presence/origin/dirty/unpushed/gitlink state, lock and content hashes, local
-stores, generated-file tracking, profile assets, and route/credential
-availability. SKIP rows are printed through `note`, never counted as failures
-or strict warnings. A clean offline run exits 0 with and without `--strict`
-(except for the unavailable-profile case above). `doctor --json` adds
-`skipped` and `strict: {enabled, warnings}`; SKIP rows use `level: "skip"`.
-<!-- pending: item 5 -->
 
 ## 6. Team and user branches
 
@@ -438,15 +366,6 @@ move `in-discovery → initialized → working → completed`, with `blocked` an
 `dropped` on the side; see the README "Tasks" section for the full state
 machine and the four tiers.
 
-An empty local store is valid: without a repository, sync still creates
-`artifacts/` or `tasks/`, and neither sync nor doctor warns until the folder
-contains user content — a regular file (dotfiles included), symlink, nested
-repository, or other filesystem entry. `.DS_Store` alone counts as empty. For
-tasks the check covers only the tasks repository path, so `user`, `mine` and
-`workspace` tasks never trigger the repo-task warning. A configured empty
-clone is clean for the same reason.
-<!-- pending: item 6 -->
-
 ### From local to shared
 
 `set` on a folder that already has files adopts it instead of failing. `set`
@@ -457,13 +376,9 @@ copies your files in as uncommitted changes (a file already on the remote
 wins; the differing local copy is kept as `<name>.local`), verifies the copy,
 and swaps the folder in atomically. The original folder is kept as
 `.<name>.gojo-prev-*` next to the new clone; check the clone, then remove it
-— `gojo doctor` warns until you do. Until the adopted files are pushed,
-doctor WARNs that you should commit and push the folder and the lock check
-leaves that folder out, so adoption is a guided state rather than a lock
-failure. For tasks, commit the adopted files with `gojo task save`; for the
-wiki, commit and push from the folder (or a worktree), then
-`gojo sync --update-lock`.
-<!-- pending: G4 -->
+— `gojo doctor` warns until you do. For tasks, commit the adopted files with
+`gojo task save`; for the wiki, commit and push from the folder (or a
+worktree), then `gojo sync --update-lock`.
 
 ## 9. Environments and profiles
 
@@ -490,7 +405,6 @@ in `profile list`, configure and `status --json` is the one to pass to
 `--profile` and `profile use`. A directory copied in with `--env-from` is registered under
 its directory basename; `gojo new --profile <name>` still selects a specific
 name when the domain expects one.
-<!-- pending: G29 -->
 
 ## 10. MCP servers and bundles
 
@@ -581,7 +495,6 @@ bundle hosts, tries every declared source even when one fails, keeps one
 the sources softly instead (see section 5): non-interactive, bounded, warnings
 only — and `--no-mcp` skips them altogether. `gojo doctor` reports declared
 sources that have never synced as one `WARN` line.
-<!-- pending: G12 -->
 
 If a bundle is replaced or repacked, its content hash changes. Update both the
 content-addressed file name and `sha256` in the environment's MCP catalog, then
@@ -676,10 +589,8 @@ workspace's `.claude/settings.json` is machine-local and not published — copy
 | `bundle source(s) never synced` in `gojo doctor` | The declared source has no successful sync marker. Run `gojo mcp bundle sync`. The warning also appears while you deliberately use `--no-mcp`, which never fetches bundle sources. |
 | `warning: ... retry with gojo mcp bundle sync` during `new`/`configure` | A bundle source was unreachable; the workspace is still complete. Fix access and rerun `gojo mcp bundle sync`. |
 | Bundle SHA mismatch | Restore the exact pinned artifact or deliberately update the catalog file name and hash; never bypass verification. |
+| `... is not trusted: review with gojo trust --show ...` | The workspace would run commands, plugins, hooks or MCPs this machine has not approved. Review `gojo trust --show`, then `gojo trust` (or pass `--trust` to new/init/sync/configure). Nothing ran yet. |
 | Unexpected old CLI after upgrade | Check `command -v gojo`, `gojo --version`, and competing brew/npm/pnpm installations. |
-| `gojo new` failed partway | Run the printed `gojo new <name> --resume --path <dir>`. The marker is `<workspace>/.gojo/incomplete-setup.json`; fix the named cause first (SSH, Git identity, APM, remote), then rerun. Never delete the workspace. |
-| `gojo doctor` prints `SKIP ... (offline)` | The run used `--offline`; those network checks did not run. Follow up with online `gojo doctor` and `gojo mcp check`. |
-| `error: invalid GOJO_STRICT value ...` | `GOJO_STRICT` accepts only `1`, `0`, or empty. Unset it or use one of those values. |
 
 Finish recovery with:
 

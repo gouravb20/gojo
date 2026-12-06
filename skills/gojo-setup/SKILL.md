@@ -70,16 +70,14 @@ project settings, hooks or MCP config that could leak into the new workspace.
    herdr are optional: mention `gojo orca install` and `gojo herdr` as
    available commands, but do not prompt for them, probe them, or install
    them during setup.
-5. **Verify.** `gojo doctor` exits 0 with no `WARN` or `FAIL` row — do not
-   require every line to be `ok`; a `SKIP` row (for example offline-only
-   output) is informational. Include "no .claude-home shim" among the checks.
+5. **Verify.** `gojo doctor` exits 0 with no `WARN` or `FAIL` row. Include
+   "no .claude-home shim" among the checks.
    Also run `gojo mcps` (available / needed / configured counts) and
    `gojo profile list`: the environment shows its resolution kind — `workspace`
    for one copied in with `--env-from` or created with `--in-domain`,
    `bundled` for `base` or another packaged name, `home` for one under
-   `~/.gojo/profiles`. For automation or CI, use `gojo doctor --strict` (or
-   `GOJO_STRICT=1`) as the gate: it exits 1 on actionable warnings while a
-   plain doctor would exit 0; never parse doctor text to decide success.
+   `~/.gojo/profiles`. For automation, use `gojo doctor --json` and its `ok`
+   field; never parse doctor text to decide success.
 6. **MCPs (optional).** `gojo mcp clients` registers the declared MCPs in Claude
    Code, Cursor, and Claude Desktop without starting the gateway (registration
    is not gated by `mcp.enabled`; only the user decides whether to run it).
@@ -96,16 +94,12 @@ project settings, hooks or MCP config that could leak into the new workspace.
 
 ## Recovery
 
-- `gojo new` failed partway: run the exact command it printed,
-  `gojo new <name> --resume --path <dir>`, after fixing the named cause (SSH
-  access, Git identity, APM, unreachable repository). Resume reuses the
-  recorded options, never overwrites existing files and never deletes or rolls
-  back user work; the marker is
-  `<workspace>/.gojo/incomplete-setup.json` and disappears only on success.
-  Never delete the workspace yourself.
-- `gojo new` says the directory is not empty and there is no valid marker: pick
-  another name, or have the user move the old directory aside. Never delete it
-  yourself.
+- `gojo new` says the directory is not empty: pick another name, or have the
+  user move the old directory aside. Never delete it yourself.
+- `... is not trusted: review with gojo trust --show ...`: show the user the
+  output of `gojo trust --show` and let them decide. Run `gojo trust` (or pass
+  `--trust`) only after the user agrees; never trust a workspace on their
+  behalf.
 - `gojo doctor` fails on `.claude-home`: remove the shim directory or symlink
   after the user confirms nothing still uses it (`ps eww -ax | grep .claude-home`).
 - Team was not set: `gojo branch --team <teamName>`.
@@ -115,5 +109,3 @@ project settings, hooks or MCP config that could leak into the new workspace.
   `gojo settings set workspace <path>`), and unset any exported
   `GOJO_WORKSPACE`. Commands run inside a workspace operate on that workspace;
   the `==> workspace:` stderr line names the effective one.
-
-<!-- pending: items 2 (resume) and 4 (--strict) describe intended final behavior -->

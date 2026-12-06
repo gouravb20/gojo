@@ -45,11 +45,6 @@ Two things to keep apart:
 - **`gojo mcp status` is the read-only check.** `gojo mcp clients` (re)writes
   the client registrations; it is not a status command and takes no arguments —
   `gojo mcp clients status` is rejected with a pointer at `gojo mcp status`.
-  Its `packages:` row appears only when a selected route needs the runtime
-  package directory: zero selected routes and HTTP-only selections print
-  `packages: not needed ...`, while a selected stdio route that runs from
-  `mcp-servers/...` keeps the target/MISSING line and remedy.
-  <!-- pending: item 12 -->
 
 ## Per-machine selection
 

@@ -35,6 +35,12 @@ cd ~/gojo/<name>
 gojo doctor                        # must end with no failures
 ```
 
+`gojo init` shows what the team workspace would run on your machine (checks,
+plugins, hooks, MCP servers) and asks `Trust this workspace and run these?`
+before running any of it. Without a terminal it stops instead: review with
+`gojo trust --show`, then run `gojo trust`. Trust is recorded per machine and
+asked again when the workspace adds something new.
+
 `gojo doctor` is the first thing to run whenever something looks wrong; it
 usually names the command that fixes each problem. `gojo sync --frozen` checks
 the workspace against its lock without writing the lock.
