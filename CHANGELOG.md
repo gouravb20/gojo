@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Deprecated
+- `gojo setup --git-ssh URL` and the `GOJO_GIT_SSH` / `AGENT_WORKSPACE_GIT_SSH`
+  settings. Cloning a workspace is `gojo clone <url>`'s job; `gojo setup`
+  prepares a workspace that exists. Until they are removed in a later minor
+  release the flag and keys still clone, with one warning that names
+  `gojo clone`. `gojo setup` no longer writes `GOJO_GIT_SSH` into gojo's `.env`
+  (inside the install directory, so it was lost on every upgrade), and with
+  no workspace and no URL it now points to `gojo clone <url>` or `gojo new`.
+
 ### Fixed
 - A flag that takes a value (`--branch`, `--origin`, `--ref`, `--base`,
   `--git-ssh`, `--profile`, `--group`, `--task`, `--scope`, `--from`, `--path`,

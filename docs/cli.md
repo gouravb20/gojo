@@ -381,7 +381,11 @@ run environment checks and required plugins
 
 ```
 Usage:
-  gojo setup [--profile NAME] [--git-ssh URL] [-y] [--no-mcp] [--trust]
+  gojo setup [--profile NAME] [-y] [--no-mcp] [--trust]
+
+Internal:
+  gojo setup --git-ssh URL
+      deprecated: use gojo clone <url>
 
 Prepares this machine for the workspace: selects and verifies the
 environment, runs its declared checks, syncs mandatory plugins and

@@ -663,12 +663,13 @@ INV=$R/init-inventory
   && ok '24: inventory-only init leaves no submodule worktree (independent clone)' || fail 'gitlink initialized'
 G sync --no-plugins --no-mcp --frozen > "$R/init-frozen.log" 2>&1 && ok '24: sync --frozen passes after init --branch' || { cat "$R/init-frozen.log"; fail 'frozen after init'; }
 unset GOJO_WORKSPACE
-# setup/setup clones with the same rule
+# setup clones with the same rule
 export GOJO_WORKSPACE=$R/setup-inventory
-# The legacy key name is still read; setup records the URL under GOJO_GIT_SSH.
+# Deprecated: the legacy key still clones, with one warning naming gojo clone, and is no longer written to .env.
 AGENT_WORKSPACE_GIT_SSH=$BARE G setup -y --no-mcp --no-plugins > "$R/setup-inv.log" 2>&1 || { cat "$R/setup-inv.log"; fail 'setup inventory clone'; }
-[[ -d "$R/setup-inventory/.git" ]] && grep -qx "GOJO_GIT_SSH=$BARE" "$B/.env" && ! grep -qi 'AGENT_WORKSPACE_GIT_SSH' "$R/setup-inv.log" \
-  && ok 'setup reads the legacy AGENT_WORKSPACE_GIT_SSH quietly and records GOJO_GIT_SSH' || { cat "$R/setup-inv.log"; cat "$B/.env"; fail 'git ssh key'; }
+[[ -d "$R/setup-inventory/.git" ]] && ! grep -qs 'GIT_SSH' "$B/.env" \
+  && [[ $(grep -c 'AGENT_WORKSPACE_GIT_SSH is deprecated since 0.16.1' "$R/setup-inv.log") == 1 ]] && grep -q 'gojo clone <url>' "$R/setup-inv.log" \
+  && ok 'setup still clones from the legacy AGENT_WORKSPACE_GIT_SSH, warns once naming gojo clone, and writes nothing to .env' || { cat "$R/setup-inv.log"; cat "$B/.env" 2>&1; fail 'git ssh key'; }
 # setup may not reconcile repositories yet; the point is that no gitlink
 # worktree was checked out by the clone itself.
 [[ ! -e "$R/setup-inventory/.git/modules/repos/child" ]] \

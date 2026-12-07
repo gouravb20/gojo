@@ -33,7 +33,7 @@ export function runEnvironmentChecks(ws) {
 }
 
 /** Select (when asked) and verify the one profile this domain or machine uses. */
-export async function configureProfile(ws, opts) {
+export async function setupProfile(ws, opts) {
   say('profile');
   const hasDomain = Boolean(rawDomain(ws));
   let requested = opts.profile || '';

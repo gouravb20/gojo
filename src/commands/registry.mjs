@@ -317,7 +317,8 @@ default.`,
     load: () => import('./setup.mjs'),
     arity: 0,
     summary: 'run environment checks and required plugins',
-    usage: ['setup [--profile NAME] [--git-ssh URL] [-y] [--no-mcp] [--trust]'],
+    usage: ['setup [--profile NAME] [-y] [--no-mcp] [--trust]'],
+    internal: ['setup --git-ssh URL   deprecated: use gojo clone <url>'],
     details: `Prepares this machine for the workspace: selects and verifies the
 environment, runs its declared checks, syncs mandatory plugins and
 registers MCP clients. Optional tools are never prompted for.`,

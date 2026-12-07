@@ -1323,8 +1323,10 @@ domain you can copy into a fresh workspace.
 - Experimental commands (the Experimental group of `gojo --help`) may change
   or go without this notice.
 
-Deprecated now: `gojo init <url>` (since 0.13.0; use `gojo clone <url>`) and
-the `experimental` block in `domain.json` (ignored; remove it).
+Deprecated now: `gojo init <url>` (since 0.13.0; use `gojo clone <url>`),
+`gojo setup --git-ssh` with the `GOJO_GIT_SSH` and `AGENT_WORKSPACE_GIT_SSH`
+settings (since 0.16.1; use `gojo clone <url>`) and the `experimental` block
+in `domain.json` (ignored; remove it).
 
 ## Current limits
 

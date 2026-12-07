@@ -10,8 +10,7 @@ import { usernameOverride } from '../core/settings.mjs';
 import { ensureProfileSshKey, ensureSshAccess } from '../ssh/access.mjs';
 import { spawnSync } from 'node:child_process';
 import { assertGitSource } from '../core/git.mjs';
-import { setEnvKey } from '../core/files.mjs';
-import { configureProfile, offerUserScopeHooks, runEnvironmentChecks } from '../services/setup.mjs';
+import { setupProfile, offerUserScopeHooks, runEnvironmentChecks } from '../services/setup.mjs';
 import { pluginConfig } from '../domain/plugin-config.mjs';
 import { preparePlugins } from '../plugins/stage.mjs';
 import { gateWorkspaceTrust } from '../services/trust-gate.mjs';
@@ -23,8 +22,11 @@ export async function run(opts) {
   if (inMsys) fail('Git Bash/MSYS is not supported; use WSL2 or PowerShell/cmd.');
   const ws = workspaceDir();
   assertNoClaudeHomeShim(ws);
-  // GOJO_GIT_SSH is the name; AGENT_WORKSPACE_GIT_SSH is the legacy one, still read.
+  // Deprecated since 0.16.1: cloning the workspace is gojo clone's job. The flag
+  // and the two config keys keep working for now and are not written any more.
+  const urlSource = opts.gitSsh ? '--git-ssh' : cfg('GOJO_GIT_SSH') ? 'GOJO_GIT_SSH' : cfg('AGENT_WORKSPACE_GIT_SSH') ? 'AGENT_WORKSPACE_GIT_SSH' : '';
   const url = opts.gitSsh || cfg('GOJO_GIT_SSH') || cfg('AGENT_WORKSPACE_GIT_SSH');
+  if (urlSource) warn(`${urlSource} is deprecated since 0.16.1 and will be removed in a later minor release; use gojo clone <url> to clone a workspace (gojo setup now prepares one that exists)`);
   say(`workspace: ${ws}`);
   const existingDomain = rawDomain(ws);
   if (existingDomain) ensureWorkspaceGit(ws, existingDomain, { username: usernameOverride(opts) });
@@ -38,8 +40,8 @@ export async function run(opts) {
     const r = spawnSync('git', ['-C', ws, 'submodule', 'update', '--init'], { stdio: 'inherit' });
     if (r.status !== 0) warn('submodule update failed; re-run later with git submodule update --init');
   } else if (!url) {
-    warn('GOJO_GIT_SSH is not set, so no repository was cloned.');
-    note('set it in .env or pass --git-ssh git@<host>:<owner>/<repo>.git');
+    warn(`no workspace at ${ws}, so nothing was cloned.`);
+    note('clone a team workspace with: gojo clone <git-url>   (or create one with gojo new)');
   } else {
     if (fs.existsSync(ws) && fs.readdirSync(ws).length) {
       fail(`${ws} exists and is not empty but is not a git clone. Move it aside or set GOJO_WORKSPACE elsewhere.`);
@@ -72,11 +74,7 @@ export async function run(opts) {
     if (!name) note("git identity not set in this workspace; set user.name/user.email before committing");
   }
 
-  // The workspace is machine state (~/.gojo/settings.json registry) or a
-  // per-invocation override; it is never persisted into the install .env.
-  if (url) setEnvKey('GOJO_GIT_SSH', url);
-
-  await configureProfile(ws, opts);
+  await setupProfile(ws, opts);
   const preparedPlugins = !opts.noPlugins && pluginConfig(ws).plugins?.length ? preparePlugins({ ws }) : null;
   await gateWorkspaceTrust(ws, opts);
   if (!opts.noMcp && !(await syncClients(ws, { nestedTrust: true }))) process.exitCode = 1;
