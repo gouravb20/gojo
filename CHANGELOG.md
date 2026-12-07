@@ -1,5 +1,25 @@
 # Changelog
 
+## [Unreleased]
+
+### Internal
+- The split of `gojo.mjs` into modules is complete: the entry file is now
+  only parsing, dispatch and the bare-workspace summary (~230 lines), and
+  every command loads from `src/commands/<name>.mjs` on use. No command,
+  option, message or exit code changed.
+  - `src/domain/`: domain files, profiles, schema, loading, lock building,
+    repository checks, workspace Git and workspace registration;
+  - `src/services/`: trust gate, adoption, assets, status, init, sync,
+    setup and the wiki/artifacts outputs;
+  - `src/mcp/`, `src/plugins/`, `src/hooks/`, `src/host/`, `src/ssh/`,
+    `src/tasks/`, `src/worktrees/` and `src/herdr/` for their features.
+- Startup cost fell rather than rose: `gojo --version` is ~72 ms against
+  ~78 ms at 0.15.1, because a short-lived invocation no longer resolves the
+  whole module graph.
+- `tools/move-decls.mjs` now tracks strings, template literals and comments
+  when finding declaration boundaries, and `tools/check-names.sh` fails on
+  TypeScript syntax errors (which previously silenced its semantic checks).
+
 ## [0.15.1] - 2026-12-07
 
 ### Added
