@@ -1,0 +1,706 @@
+import path from 'node:path';
+import readline from 'node:readline/promises';
+import fs from 'node:fs';
+import crypto from 'node:crypto';
+import os from 'node:os';
+import { workspaceDir } from '../core/workspace.mjs';
+import { catalog, catalogFiles, environmentCatalog, routeKind } from './catalog.mjs';
+import { declaredMcpServers, manifestMcps, neededVars, setLocalMcpSelection, updateDomainLocal } from './selection.mjs';
+import { readSecrets } from '../core/secrets.mjs';
+import { readJson, tryChmod, writeFileAtomic, writeJson } from '../core/files.mjs';
+import { fail, note, say, sleep, warn } from '../cli/output.mjs';
+import { activeProfileDir, activeProfileName } from '../domain/profiles.mjs';
+import { DOMAIN_LOCAL_FILE, readDomainLocal } from '../domain/store.mjs';
+import { cfg, ENV_NAME_RE, gatewayBase, hasCmd, secretsFile, stateDir, winNative } from '../core/env.mjs';
+import { engineSource, GATEWAY_SCRIPT, gatewayHome, gatewayLogDir, gatewayPidFile, gatewayRunDir, mcpPort } from './gateway.mjs';
+import { claudeConfigDir } from '../plugins/stage.mjs';
+import { spawn, spawnSync } from 'node:child_process';
+import { bundleCacheRoot, bundleSearchPath } from '../mcpb-sources.mjs';
+import { assertWorkspaceStillTrusted, gateWorkspaceTrust } from '../services/trust-gate.mjs';
+import { ensureIgnoreRules } from '../domain/layout.mjs';
+/**
+ * One row per MCP: available (in the environment), needed (domain.json
+ * mcp.servers), configured (credentials stored + Claude Code entry), and
+ * whether this machine can serve it (platform / runtime / required values).
+ */
+export function mcpInventory(ws = workspaceDir()) {
+  const cat = catalog(ws);
+  const needed = new Set(manifestMcps(ws));
+  const store = readSecrets();
+  const claude = readJson(path.join(ws, '.mcp.json'), {}).mcpServers || {};
+  let unavailable = {};
+  let bundles = {};
+  try { ({ unavailable, bundles } = mcpTarget(ws).describe({ all: true })); } catch { /* no python / bad catalog: columns stay blank */ }
+  const rows = Object.entries(cat).sort(([a], [b]) => a.localeCompare(b)).map(([name, def]) => {
+    const missing = (def.requiredEnv || []).filter((v) => !store[v] && !process.env[v]);
+    return {
+      name, kind: routeKind(def), needed: needed.has(name),
+      configured: missing.length === 0 && Boolean(claude[name]), missing,
+      bundle: bundles[name] ? `${bundles[name].name}@${bundles[name].version}` : '',
+      // a missing credential is 'not configured', not a property of this machine
+      unavailable: /^required user_config /.test(unavailable[name] || '') ? '' : unavailable[name] || '' };
+  });
+  const unknown = [...needed].filter((n) => !(n in cat)).sort();
+  return { rows, unknown };
+}
+
+export function clearLocalMcpSelection(ws) {
+  return updateDomainLocal(ws, (doc) => {
+    if (!doc.mcp || !Object.hasOwn(doc.mcp, 'servers')) return null;
+    const mcp = { ...doc.mcp };
+    delete mcp.servers;
+    const next = { ...doc };
+    if (Object.keys(mcp).length) next.mcp = mcp; else delete next.mcp;
+    return next;
+  });
+}
+
+/** Parse an interactive/flag answer into route names. 'all' = the shared declared set. */
+export function parseMcpSelection(answer, { defaults, declared }) {
+  const cat = catalog();
+  const text = String(answer ?? '').trim();
+  if (!text) return { names: defaults };
+  const lower = text.toLowerCase();
+  if (lower === 'all') return { names: declared };
+  if (lower === 'none') return { names: [] };
+  const names = [];
+  const bad = [];
+  for (const want of text.split(',').map((s) => s.trim()).filter(Boolean)) {
+    const hit = Object.keys(cat).find((k) => k === want) || Object.keys(cat).find((k) => k.toLowerCase() === want.toLowerCase());
+    if (hit) names.push(hit); else bad.push(want);
+  }
+  if (bad.length) return { error: `unknown MCP route${bad.length > 1 ? 's' : ''}: ${bad.join(', ')} (run gojo mcps to list them)` };
+  return { names: [...new Set(names)].sort() };
+}
+
+export async function askMcpSelection(ws, { defaults, declared = declaredMcpServers(ws) }) {
+  const cat = catalog();
+  const declaredSet = new Set(declared);
+  say(`MCP routes of environment ${activeProfileName(ws)} (${Object.keys(cat).length}):`);
+  for (const name of Object.keys(cat).sort()) {
+    const marks = [declaredSet.has(name) ? 'declared by domain.json' : '', defaults.includes(name) ? 'selected' : ''].filter(Boolean);
+    note(`${name}${marks.length ? `  [${marks.join('; ')}]` : ''}`);
+  }
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    for (;;) {
+      let answer;
+      try {
+        answer = (await rl.question(`Enable on this machine (comma-separated, all, none) [${defaults.join(', ') || 'none'}]: `)).trim();
+      } catch {
+        fail('no selection entered; nothing was changed');
+      }
+      const parsed = parseMcpSelection(answer, { defaults, declared });
+      if ('names' in parsed) return parsed.names;
+      warn(parsed.error);
+    }
+  } finally { rl.close(); }
+}
+
+export function reportMcpSelection(ws, { machineOverride }) {
+  const cat = catalog();
+  const effective = [...new Set(manifestMcps(ws))].sort();
+  const declared = declaredMcpServers(ws);
+  say(`MCP selection on this machine: ${effective.length ? effective.join(', ') : '(none)'}`);
+  note(machineOverride
+    ? `${DOMAIN_LOCAL_FILE} overrides the shared set (domain.json declares: ${declared.join(', ') || 'none'})`
+    : `no machine override; domain.json declares: ${declared.join(', ') || 'none'}`);
+  // Advisory report only: a corrupt credential store must not fail a
+  // selection that has already been written.
+  const store = readJson(secretsFile(), {});
+  for (const name of effective) {
+    const missing = (cat[name]?.requiredEnv || []).filter((v) => !store[v] && !process.env[v]);
+    if (missing.length) note(`missing credentials for ${name}: ${missing.join(', ')} (run gojo add-mcp ${name})`);
+  }
+  note('client registration follows on the next gojo sync or with gojo mcp clients');
+  note('previously registered client entries are not removed when the selection narrows');
+}
+
+/**
+ * First-run prompt (TTY only, before the first sync): the shared domain
+ * declares MCP routes and this machine has no local selection yet. Writes the
+ * same domain.local.json override as `gojo mcp use`; default enables all.
+ */
+export async function promptFirstMcpSelection(ws, { interactive = true } = {}) {
+  if (!interactive || !process.stdin.isTTY) return false;
+  const declared = declaredMcpServers(ws);
+  if (!declared.length) return false;
+  if (Object.hasOwn(readDomainLocal(ws).mcp || {}, 'servers')) return false;
+  const cat = catalog();
+  const known = declared.filter((n) => cat[n]);
+  if (!known.length) return false;
+  say(`This workspace declares ${known.length} MCP connector${known.length === 1 ? '' : 's'}: ${known.join(', ')}`);
+  const names = await askMcpSelection(ws, { defaults: known, declared: known });
+  setLocalMcpSelection(ws, names);
+  reportMcpSelection(ws, { machineOverride: true });
+  return true;
+}
+
+export function hostPython() {
+  for (const c of winNative ? ['python', 'py'] : ['python3', 'python']) if (hasCmd(c)) return c;
+  return fail('python 3 not found on the host (the MCP gateway needs it)');
+}
+
+export const fileHash = (file) => fs.existsSync(file) ? crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') : null;
+
+/** Install (or refresh) gojo's copy of the engine; the workspace never holds one. */
+export function provisionEngine() {
+  const dir = gatewayHome();
+  fs.mkdirSync(dir, { recursive: true });
+  const dest = path.join(dir, GATEWAY_SCRIPT);
+  const wanted = fs.readFileSync(engineSource());
+  if (!fs.existsSync(dest) || !fs.readFileSync(dest).equals(wanted)) {
+    fs.writeFileSync(dest, wanted, { mode: 0o755 });
+    tryChmod(dest, 0o755);
+  }
+  return dest;
+}
+
+/** Runtime packages for stdio servers (node/python/dotnet packages live here). */
+export function packagesDir() {
+  const cands = [cfg('GOJO_MCP_PACKAGES'), path.join(claudeConfigDir(), 'mcp-servers'),
+    path.join(os.homedir(), '.claude', 'mcp-servers')].filter(Boolean);
+  return cands.find((c) => { try { return fs.statSync(c).isDirectory(); } catch { return false; } }) || null;
+}
+
+/**
+ * Control handle for the one gateway this gojo installation runs: enough to
+ * see, reach and stop it. Needs no workspace, environment or catalog, so
+ * `gojo mcp down` works even after the workspace was deleted.
+ */
+export function gatewayControl() {
+  // The engine is gojo's own artifact: install/refresh it on any mcp command
+  // so status, logs and down also work on a machine that never ran `mcp up`.
+  const engine = provisionEngine();
+  const dir = gatewayRunDir();
+  fs.mkdirSync(gatewayLogDir(), { recursive: true });
+  return {
+    mode: 'host',
+    dir,
+    engine,
+    engineSha256: fileHash(engine),
+    logDir: gatewayLogDir(),
+    controlArgs: ['--log-dir', gatewayLogDir(), '--port', String(mcpPort())],
+    run: (args, o = {}) => spawnSync(hostPython(), [engine, ...args], {
+      encoding: 'utf8', cwd: dir, env: process.env, timeout: 60000, ...o }) };
+}
+
+// The gateway gets a scrubbed environment: operating-system basics, gojo's own
+// GOJO_MCP_* controls, and the credentials of the routes this workspace selects.
+// Nothing else from ~/.gojo.json or the caller's environment reaches it, and no
+// second copy of the credentials is persisted (see gatewayCredentials).
+export const GATEWAY_ENV_ALLOW = new Set(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'TERM', 'TZ',
+  'SystemRoot', 'SYSTEMROOT', 'COMSPEC', 'ComSpec', 'PATHEXT', 'WINDIR', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
+  'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR', 'XDG_CACHE_HOME', 'XDG_DATA_HOME',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'REQUESTS_CA_BUNDLE', 'PYTHONDONTWRITEBYTECODE']);
+
+export function scrubbedGatewayEnv(source = process.env) {
+  const env = {};
+  for (const [k, v] of Object.entries(source)) {
+    if (v === undefined) continue;
+    if (GATEWAY_ENV_ALLOW.has(k) || k.startsWith('LC_') || k.startsWith('GOJO_MCP_')) env[k] = v;
+  }
+  return env;
+}
+
+/** Credential names a set of routes uses: requiredEnv plus every ${VAR} in their definitions. */
+export function routeCredentialNames(names, cat) {
+  const out = new Set();
+  for (const n of names) {
+    const def = cat[n];
+    if (!def) continue;
+    for (const v of def.requiredEnv || []) out.add(v);
+    for (const m of JSON.stringify(def).matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}/g)) out.add(m[1]);
+  }
+  return [...out].filter((v) => ENV_NAME_RE.test(v) && !GATEWAY_ENV_ALLOW.has(v)).sort();
+}
+
+/** Values for the selected routes: ~/.gojo.json first, then the caller's environment. */
+export function gatewayCredentials(names, cat) {
+  const store = readSecrets();
+  const need = routeCredentialNames(names, cat);
+  const required = new Set(neededVars(names, cat));
+  const values = {};
+  for (const v of need) {
+    if (store[v]) values[v] = store[v];
+    else if (process.env[v]) values[v] = process.env[v];
+  }
+  const missing = need.filter((v) => required.has(v) && values[v] === undefined);
+  return { values, missing };
+}
+
+export const engineSupports = (() => {
+  let text = null;
+  return (flag) => {
+    if (text === null) { try { text = fs.readFileSync(engineSource(), 'utf8'); } catch { text = ''; } }
+    return text.includes(`"${flag}"`);
+  };
+})();
+
+/** The gateway with its catalogs, credentials and expected identity. */
+export function mcpTarget(ws = workspaceDir()) {
+  const control = gatewayControl();
+  const { engine, dir } = control;
+  const envPath = path.join(dir, '.env');
+  const cat = catalog(ws);
+  const names = [...new Set(manifestMcps(ws))].sort();
+  const creds = gatewayCredentials(names, cat);
+  const env = { ...scrubbedGatewayEnv(), ...creds.values };
+  // Kafka's Mac native addon is built for Node 24. The gateway accepts a
+  // per-route runtime override, so other host tools can keep a newer Node.
+  if (!env.GOJO_MCP_NODE && process.platform === 'darwin') {
+    const node24 = ['/opt/homebrew/opt/node@24/bin/node', '/usr/local/opt/node@24/bin/node'].find((p) => fs.existsSync(p));
+    if (node24) env.GOJO_MCP_NODE = node24;
+  }
+  const pkgs = packagesDir();
+  if (pkgs) env.GOJO_MCP_PACKAGES = pkgs;
+  env.GOJO_MCP_BUNDLE_PATH = bundleSearchPath(activeProfileDir(ws), bundleCacheRoot(stateDir(), ws, activeProfileDir(ws)));
+  const catalogs = catalogFiles(ws);
+  if (!catalogs.length) fail(`environment '${activeProfileName(ws)}' has no mcp-catalog.json`);
+  const baseArgs = [...catalogs.flatMap((c) => ['--catalog', c]), ...control.controlArgs,
+    '--bundle-cache', path.join(dir, 'bundles')];
+  if (pkgs) baseArgs.push('--package-dir', pkgs);
+  env.PYTHONDONTWRITEBYTECODE = '1'; // hooks imports must not write __pycache__ into a locked environment
+  // Launch contract: serve only the routes this workspace selects, from the
+  // scrubbed environment, without reading any dotenv file. An engine without
+  // these flags gets the legacy .env, rewritten with only the active set.
+  const routeArgs = engineSupports('--routes') && names.length ? ['--routes', ...names] : [];
+  const noEnvFile = engineSupports('--no-env-file');
+  const serveArgs = [...baseArgs, ...routeArgs, ...(noEnvFile ? ['--no-env-file'] : [])];
+  // Control and describe calls are short-lived; they see the same scrubbed
+  // environment, and a describe sees only the credentials of the routes it
+  // describes (whether a required value is present decides "unavailable").
+  const controlEnv = Object.fromEntries(Object.entries(env).filter(([k]) => !Object.hasOwn(creds.values, k)));
+  const run = (args, o = {}) => spawnSync(hostPython(), [engine, ...args], {
+    encoding: 'utf8', cwd: dir, env: controlEnv, timeout: 120000, ...o });
+  const described = new Map();
+  return {
+    ...control,
+    catalog: catalogs[0],
+    catalogs,
+    profileDir: activeProfileDir(ws),
+    envPath,
+    env,
+    names,
+    credentials: creds,
+    legacyEnvFile: !noEnvFile,
+    packages: pkgs,
+    baseArgs,
+    serveArgs,
+    run,
+    /**
+     * What the engine would serve on this machine (routes, unavailable, bundles).
+     * Default: the selected routes, as served; {all: true}: the whole catalog.
+     */
+    describe({ all = false } = {}) {
+      const key = all ? 'all' : 'served';
+      if (described.has(key)) return described.get(key);
+      const shown = all ? Object.keys(cat) : names;
+      const r = run(['--describe', ...baseArgs, ...(all ? [] : routeArgs)],
+        { env: { ...controlEnv, ...(all ? gatewayCredentials(shown, cat).values : creds.values) } });
+      if (r.status !== 0) fail((r.stderr || r.stdout || 'gateway catalog check failed').trim().replace(/^gojo-mcp: /, ''));
+      described.set(key, JSON.parse(r.stdout));
+      return described.get(key);
+    },
+    get fingerprint() { return this.describe().fingerprint; } };
+}
+
+/** Salted digest of the credential set a gateway was started with (no values persisted). */
+export const credentialStateFile = () => path.join(gatewayRunDir(), 'credentials.state');
+
+export function credentialDigest(values, salt) {
+  const h = crypto.createHash('sha256').update(salt);
+  for (const k of Object.keys(values).sort()) h.update(`${k}\0${values[k]}\0`);
+  return h.digest('hex');
+}
+
+export function credentialsChanged(values) {
+  const state = readJson(credentialStateFile(), null);
+  return !state?.salt || state.digest !== credentialDigest(values, state.salt);
+}
+
+export function recordCredentials(values) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  writeJson(credentialStateFile(), { salt, digest: credentialDigest(values, salt) }, false, { mode: 0o600 });
+}
+
+/** Remove gateway credential copies gojo itself wrote (legacy .env, launch digest). */
+export function removeGatewayCredentialFiles() {
+  for (const f of [path.join(gatewayRunDir(), '.env'), credentialStateFile()]) fs.rmSync(f, { force: true });
+}
+
+export const gwRunning = (t) => (t.run(['--status', ...t.controlArgs]).stdout || '').trim() === 'running';
+
+export function nodeMajor(t) {
+  const r = spawnSync('node', ['-p', 'process.versions.node'], { encoding: 'utf8' });
+  return { major: Number(String(r.stdout || '').trim().split('.')[0] || 0),
+    version: String(r.stdout || '').trim() || 'not found' };
+}
+
+export function ensureNodeRuntime() {
+  const cur = nodeMajor();
+  if (cur.major < 20) warn(`Node ${cur.version} is too old for several stdio MCP packages; install Node 20+ (22 LTS recommended)`);
+  return cur;
+}
+
+/** One HTTP call to the gateway. */
+// A restarted gateway leaves fetch's pooled keep-alive socket dead; the first
+// reuse fails with ECONNRESET before the request reaches the new process.
+export const STALE_SOCKET = new Set(['ECONNRESET', 'UND_ERR_SOCKET', 'EPIPE']);
+
+export async function gwRequest(t, method, urlPath, body, seconds = 30, extra = {}, retry = true) {
+  const url = `${gatewayBase()}${urlPath}`;
+  const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...extra };
+  try {
+    const signal = AbortSignal.timeout(seconds * 1000);
+    const res = await fetch(url, { method, headers, body, signal });
+    let text;
+    if ((res.headers.get('content-type') || '').includes('text/event-stream') && res.body) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      const chunks = [];
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(decoder.decode(value, { stream: true }));
+          if (parseRpc(chunks.join(''))) break; // do not wait for SSE EOF
+        }
+      } finally { await reader.cancel().catch(() => {}); }
+      text = chunks.join('');
+    } else {
+      text = await res.text();
+    }
+    return { status: res.status, headers: Object.fromEntries(res.headers), text };
+  } catch (e) {
+    if (retry && STALE_SOCKET.has(e.cause?.code)) return gwRequest(t, method, urlPath, body, seconds, extra, false);
+    return { status: 0, headers: {}, text: '', error: e.message };
+  }
+}
+
+export function parseRpc(text) {
+  const candidates = [];
+  const t = text.trim();
+  if (t.startsWith('{')) { try { candidates.push(JSON.parse(t)); } catch { /* partial JSON */ } }
+  for (const line of t.split(/\r?\n/)) {
+    if (!line.startsWith('data:')) continue;
+    try { candidates.push(JSON.parse(line.slice(5).trim())); } catch { /* partial event */ }
+  }
+  // initialize is the only JSON-RPC request this probe sends.
+  return candidates.find((m) => m && m.id === 1 && (m.result || m.error)) || null;
+}
+
+export async function gwInfo(t, seconds = 10) {
+  const r = await gwRequest(t, 'GET', '/', undefined, seconds);
+  try { return JSON.parse(r.text); } catch { return null; }
+}
+
+/** True when the running gateway is this engine serving exactly these catalogs. */
+export const sameGateway = (info, t) => Boolean(info && info.fingerprint === t.fingerprint && info.engine_sha256 === t.engineSha256);
+
+export const gwRoutes = async (t) => (await gwInfo(t))?.servers || null;
+
+/** MCP initialize handshake: proves the route, its upstream and credentials work. */
+export async function checkRoute(t, name) {
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
+    params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'gojo', version: '1' } } });
+  const r = await gwRequest(t, 'POST', `/${name}`, body, 90);
+  const rpc = parseRpc(r.text);
+  // Do not DELETE the session: for stdio routes that kills the upstream
+  // process and defeats the gateway's warm pool. Its idle reaper owns cleanup.
+  if (r.status === 200 && rpc && rpc.result) return { ok: true, detail: (rpc.result.serverInfo || {}).name || 'ok' };
+  return { ok: false, detail: (rpc && rpc.error && rpc.error.message) || r.error || `HTTP ${r.status}` };
+}
+
+/**
+ * Credentials reach the gateway through its launch environment only. For an
+ * engine that still reads a dotenv file, that file is rewritten (0600) with
+ * exactly the active set; otherwise any legacy copy is deleted.
+ */
+export function prepareGatewayCredentials(t) {
+  const { values, missing } = t.credentials;
+  if (t.legacyEnvFile) {
+    const text = Object.keys(values).sort().map((k) => `${k}=${JSON.stringify(String(values[k]))}`).join('\n');
+    writeFileAtomic(t.envPath, text ? `${text}\n` : '', { mode: 0o600 });
+  } else {
+    fs.rmSync(t.envPath, { force: true });
+  }
+  if (missing.length) warn(`no value for ${missing.join(', ')} (gojo add-mcp <name>, or gojo mcp import)`);
+  return { missing, changed: credentialsChanged(values) };
+}
+
+/** True when a plain stdio route still launches from the packages dir (mcp-servers/...). */
+export const needsPackages = (cat) => Object.values(cat).some((d) => !d.mcpb && !d.url &&
+  (d.command || []).some((a) => /^(\.\/)?mcp-servers[\\/]/.test(String(a))));
+
+export function packagesState(t) {
+  return { ok: Boolean(t.packages), target: t.packages };
+}
+
+export function repairPackages(t, cat = catalog()) {
+  const st = packagesState(t);
+  if (!st.ok && needsPackages(cat)) warn(`no MCP runtime packages directory found (set GOJO_MCP_PACKAGES); stdio routes that need one will fail`);
+  return st;
+}
+
+/** OS pid listening on the gateway port (works without a pidfile). */
+export function listenerPid() {
+  if (winNative) {
+    const r = spawnSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8' });
+    const line = (r.stdout || '').split(/\r?\n/).find((l) => new RegExp(`:${mcpPort()}\\s.*LISTENING`).test(l));
+    return line ? Number(line.trim().split(/\s+/).pop()) || null : null;
+  }
+  const r = spawnSync('lsof', ['-nP', `-iTCP:${mcpPort()}`, '-sTCP:LISTEN', '-t'], { encoding: 'utf8' });
+  return Number((r.stdout || '').trim().split(/\s+/)[0]) || null;
+}
+
+/** Only ever kill a process that really is this gateway engine. */
+export function pidIsGateway(pid) {
+  if (!pid) return false;
+  const r = spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' });
+  const cmd = (r.stdout || '').trim();
+  // engine.py (bundled copy), gojo-mcp-gateway (packaged), custom-mcps.py (pre-engine gateway)
+  const known = [GATEWAY_SCRIPT, 'gojo-mcp-gateway', 'gojo_mcp_gateway', 'custom-mcps.py'].some((n) => cmd.includes(n));
+  return known && (cmd.includes(gatewayHome()) || cmd.includes('--catalog') || cmd.includes('--serve') || cmd.includes('custom-mcps.py'));
+}
+
+// Register only routes selected by this workspace. Configuring clients never launches the gateway.
+export async function syncClients(ws, { nestedTrust = false } = {}) {
+  if (['0', 'false', 'no'].includes(cfg('GOJO_MCP_SYNC_CLIENTS', '1').toLowerCase())) {
+    note('client configs: not synced (GOJO_MCP_SYNC_CLIENTS=0)');
+    return true;
+  }
+  const selected = [...new Set(manifestMcps(ws))].sort();
+  if (!selected.length) { note('client configs: no MCPs declared by the workspace'); return true; }
+  const available = environmentCatalog(ws);
+  const names = selected.filter((name) => Object.hasOwn(available, name) && !available[name]?.profile);
+  const skipped = selected.filter((name) => !names.includes(name));
+  if (skipped.length) warn(`not configured (missing or disabled in environment): ${skipped.join(', ')}`);
+  if (!names.length) return false;
+
+  if (nestedTrust) assertWorkspaceStillTrusted(ws);
+  else await gateWorkspaceTrust(ws);
+  // For Git workspaces, keep new machine-local Claude Code settings out of Git.
+  // A tracked .mcp.json is user-managed; still configure the two GUI clients.
+  const git = (...args) => spawnSync('git', ['-C', ws, ...args], { encoding: 'utf8' });
+  let skipCode = false;
+  if (fs.existsSync(path.join(ws, '.git'))) {
+    if (git('ls-files', '--error-unmatch', '--', '.mcp.json').status === 0) {
+      skipCode = true;
+      warn('Claude Code: tracked .mcp.json left untouched');
+    } else if (git('check-ignore', '-q', '--', '.mcp.json').status !== 0) {
+      const exclude = git('rev-parse', '--path-format=absolute', '--git-path', 'info/exclude');
+      if (exclude.status !== 0) fail('cannot locate Git exclude file for .mcp.json');
+      fs.mkdirSync(path.dirname(exclude.stdout.trim()), { recursive: true });
+      ensureIgnoreRules(exclude.stdout.trim(), ['/.mcp.json']);
+    }
+  }
+  const r = spawnSync(hostPython(), ['-I', engineSource(), '--client-workspace', ws,
+    '--client-base-url', gatewayBase(), ...(skipCode ? ['--skip-code-client'] : []), '--client-routes', ...names], { stdio: 'inherit' });
+  if (r.error) warn(`client config sync failed: ${r.error.message}`);
+  return !skipCode && !skipped.length && r.status === 0;
+}
+
+export async function mcpUp({ force = false, verify = false, ws = workspaceDir(), nestedTrust = false } = {}) {
+  const t = mcpTarget(ws);
+  const cat = catalog(ws);
+  say(`MCP gateway: ${t.dir}`);
+  note(`engine:  ${t.engine}`);
+  note(`profile: ${activeProfileName(ws)} (${t.profileDir})`);
+  const names = t.names;
+  if (!names.length) {
+    // Nothing selected means nothing to serve: never fall back to every route.
+    note('this workspace selects no MCP servers (domain.json mcp.servers); gojo add-mcp <name> adds one');
+    if (gwRunning(t)) await mcpDown();
+    return;
+  }
+  if (nestedTrust) assertWorkspaceStillTrusted(ws);
+  else await gateWorkspaceTrust(ws);
+  ensureNodeRuntime();
+  const sync = prepareGatewayCredentials(t);
+  repairPackages(t, cat);
+  if (!t.packages && needsPackages(cat)) fail('no MCP runtime packages directory: install them under ~/.claude/mcp-servers or set GOJO_MCP_PACKAGES');
+
+  const was = gwRunning(t);
+  const info = was ? await gwInfo(t) : null;
+  if (was && info && !sameGateway(info, t)) {
+    note(info.engine_sha256 === t.engineSha256
+      ? 'gateway is running a different catalog; restarting it for this profile'
+      : 'gateway is running another engine build; restarting it with this one');
+    force = true;
+  }
+  force = force || sync.changed;
+  if (!was || force) {
+    if (was) await gwShutdown(t, 10);
+    for (let i = 0; i < 20 && gwRunning(t); i++) sleep(500);
+    const out = openGatewayLog(t.logDir);
+    const child = spawn(hostPython(), [t.engine, '--serve', ...t.serveArgs, '--no-sync-clients'], {
+      cwd: t.dir, env: t.env, detached: true, stdio: ['ignore', out, out] });
+    child.unref();
+    fs.closeSync(out);
+    let up = false;
+    for (let i = 0; i < 60 && !up; i++) { up = gwRunning(t); if (!up) sleep(500); }
+    if (!up) fail(`gateway did not come up on ${gatewayBase()}; see ${path.join(t.logDir, 'custom-mcps.log')}`);
+    recordCredentials(t.credentials.values);
+  }
+  note(`gateway: running at ${gatewayBase()}${was && !force ? ' (already up)' : ''}`);
+
+  const live = await gwInfo(t);
+  if (!sameGateway(live, t)) fail(`gateway is up but serves a different catalog (gateway ${String(live?.fingerprint || 'none').slice(0, 12)}, profile ${t.fingerprint.slice(0, 12)})`);
+  if (!(await syncClients(ws, { nestedTrust: true }))) process.exitCode = 1;
+  const routes = live.servers || [];
+  const unavailable = live.unavailable || {};
+  const missing = names.filter((n) => !routes.includes(n));
+  note(`routes: ${routes.length} registered; ${names.length - missing.length}/${names.length} manifest servers present`);
+  for (const [n, why] of Object.entries(unavailable)) warn(`${n}: not served on this machine: ${why}`);
+  const absent = missing.filter((n) => !(n in unavailable));
+  if (absent.length) warn(`not registered by this gateway: ${absent.join(', ')}`);
+  if (verify) await mcpCheck(t, names);
+}
+
+export async function mcpCheck(t, names) {
+  say(`handshake check (${names.length} server(s))`);
+  let bad = 0;
+  for (const n of names) {
+    const r = await checkRoute(t, n);
+    note(`${r.ok ? 'ok  ' : 'FAIL'} ${n.padEnd(32)} ${r.detail}`);
+    if (!r.ok) bad++;
+  }
+  if (bad) process.exitCode = 1;
+}
+
+// The engine keeps a bearer token beside its installed copy
+// (<state>/gateway/token) and a JSON pidfile {pid, started, token} in the log
+// dir, both 0600. They are read without following links, only when they are
+// private regular files owned by this user, and their contents never printed.
+export const gatewayTokenFile = () => path.join(gatewayHome(), 'token');
+
+export function readPrivateFile(file, maxBytes = 8192) {
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  let fd;
+  try { fd = fs.openSync(file, flags); } catch { return null; }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > maxBytes) return null;
+    if (!winNative && ((st.mode & 0o777) !== 0o600 || (typeof process.getuid === 'function' && st.uid !== process.getuid()))) return null;
+    return fs.readFileSync(fd, 'utf8');
+  } catch { return null; } finally { fs.closeSync(fd); }
+}
+
+export function gatewayToken() {
+  const text = readPrivateFile(gatewayTokenFile(), 4096);
+  const token = text?.trim();
+  return token && !/\s/.test(token) ? token : null;
+}
+
+/** The engine's pidfile, accepted only when its token matches the gateway token. */
+export function gatewayPidRecord() {
+  const text = readPrivateFile(gatewayPidFile());
+  if (!text) return null;
+  let record;
+  try { record = JSON.parse(text); } catch { return null; } // a pre-0.7 bare-integer pidfile is not trusted
+  const token = gatewayToken();
+  const pid = Number(record?.pid);
+  if (!token || !Number.isInteger(pid) || pid <= 0 || typeof record.token !== 'string') return null;
+  const a = Buffer.from(record.token); const b = Buffer.from(token);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  return { pid, started: record.started };
+}
+
+/** POST /__shutdown with the engine's bearer token (the engine refuses it without). */
+export async function gwShutdown(t, seconds = 5) {
+  const token = gatewayToken();
+  if (!token) warn(`no usable gateway token at ${gatewayTokenFile()}; the gateway will refuse a graceful shutdown`);
+  return gwRequest(t, 'POST', '/__shutdown', '{}', seconds, token ? { Authorization: `Bearer ${token}` } : {});
+}
+
+/** Append-only 0600 gateway log, never through a link; rotated past 5 MiB. */
+export function openGatewayLog(dir) {
+  const file = path.join(dir, 'custom-mcps.log');
+  try {
+    const st = fs.lstatSync(file);
+    if (!st.isFile()) fail(`${file} is not a regular file; refusing to log through it`);
+    if (st.size > Number(cfg('GOJO_MCP_LOG_MAX_BYTES', String(5 * 1024 * 1024)))) fs.renameSync(file, `${file}.1`);
+  } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW || 0), 0o600);
+  try { fs.fchmodSync(fd, 0o600); } catch { /* Windows */ }
+  return fd;
+}
+
+export async function mcpDown() {
+  const t = gatewayControl();
+  if (!gwRunning(t)) {
+    fs.rmSync(gatewayPidFile(), { force: true });
+    removeGatewayCredentialFiles();
+    note('gateway is not running');
+    return;
+  }
+  // Ask before acting: only a listener that identifies as the gojo engine gets
+  // the shutdown request; anything else on the port is never waited on or killed.
+  const info = await gwInfo(t, 3);
+  const isGojo = info?.engine === 'gojo-mcp';
+  if (isGojo) {
+    await gwShutdown(t, 5);
+    for (let i = 0; i < 20 && gwRunning(t); i++) sleep(500);
+  }
+  if (gwRunning(t)) {
+    // Shutdown refused or ignored (older engine, lost token): stop only a
+    // process that is provably the gojo gateway on this port - first the
+    // token-verified pidfile, then the port listener if it is the engine.
+    let pid = gatewayPidRecord()?.pid || null;
+    if (!pidIsGateway(pid)) pid = listenerPid();
+    if (!pidIsGateway(pid)) fail(`a process holds port ${mcpPort()} but is not the gojo gateway; refusing to kill it (pid ${pid || '?'})`);
+    note(`stopping unmanaged gateway pid ${pid} on port ${mcpPort()}`);
+    try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ }
+    for (let i = 0; i < 20 && gwRunning(t); i++) sleep(500);
+  }
+  if (gwRunning(t)) fail('gateway is still running after shutdown');
+  fs.rmSync(gatewayPidFile(), { force: true });
+  removeGatewayCredentialFiles();
+  say('gateway stopped');
+}
+
+export async function mcpStatus() {
+  const t = mcpTarget();
+  say('MCP gateway: host');
+  note(`engine:   ${t.engine}`);
+  note(`runtime:  ${t.dir}`);
+  note(`profile:  ${activeProfileName()} (${t.profileDir})`);
+  const running = gwRunning(t);
+  const info = running ? await gwInfo(t) : null;
+  const owned = running && sameGateway(info, t);
+  note(`gateway:  ${running ? (owned ? 'running (this profile)' : 'running (different catalog; gojo mcp up will restart it)') : 'stopped'} (${gatewayBase()})`);
+  const node = nodeMajor();
+  note(`node:     ${node.version}${node.major < 20 ? ' (too old for some stdio servers; install Node 20+)' : ''}`);
+  const creds = t.credentials;
+  note(`credentials: ${Object.keys(creds.values).length} for ${t.names.length} selected route(s), passed at launch only${creds.missing.length ? `; missing ${creds.missing.join(', ')}` : ''}`);
+  const pk = packagesState(t);
+  note(`packages: ${pk.ok ? pk.target : 'MISSING (set GOJO_MCP_PACKAGES) - stdio routes may fail'}`);
+  const cat = catalog();
+  note(`catalog:  ${Object.keys(cat).length} routes in ${t.catalogs.map((c) => path.relative(os.homedir(), c) || c).join(' + ')}`);
+  const unavailable = (running && owned ? info?.unavailable : t.describe({ all: true }).unavailable) || {};
+  for (const [n, why] of Object.entries(unavailable)) note(`${n.padEnd(32)} unavailable here: ${why}`);
+  const names = manifestMcps();
+  if (!names.length) { note('manifest lists no MCP servers (gojo add-mcp <name>)'); return; }
+  const routes = running ? info?.servers || null : null;
+  for (const n of names) {
+    const need = (cat[n] || {}).requiredEnv || [];
+    const noCred = need.filter((v) => creds.values[v] === undefined);
+    const route = routes ? (routes.includes(n) ? 'route ok' : 'route MISSING') : 'gateway down';
+    note(`${n.padEnd(32)} ${route}${noCred.length ? `, no value for ${noCred.join(', ')}` : ''}`);
+  }
+}
+
+export async function promptSecret(varName) {
+  if (process.env[varName]) return process.env[varName]; // supplied, never echoed
+  if (!process.stdin.isTTY) fail(`${varName} is required; set it in the environment or run interactively`);
+  process.stdout.write(`  ${varName} (input hidden): `);
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+  if (rl._writeToOutput) rl._writeToOutput = () => {}; // do not echo the secret
+  const value = (await rl.question('')).trim();
+  rl.close();
+  process.stdout.write('\n');
+  if (!value) fail(`${varName} cannot be empty`);
+  return value;
+}

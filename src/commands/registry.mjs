@@ -190,6 +190,7 @@ configure records trust for that run; -y never implies it.`,
   // ── MCP servers ──────────────────────────────────────────────────────────
   {
     name: 'mcp', group: 'MCP servers',
+    load: () => import('./mcp.mjs'),
     arity: {
       up: 0, restart: 0, down: 0, status: 0, clients: 0, use: Infinity, import: 0, logs: 0, check: Infinity,
       bundle: { list: 0, sync: 0, inspect: 1, add: 1, remove: 1 },
@@ -215,6 +216,7 @@ bundle manages MCP Bundles (.mcpb) pinned by sha256.`,
   },
   {
     name: 'mcps', group: 'MCP servers', label: 'mcps', topLevel: false,
+    load: () => import('./mcps.mjs'),
     arity: 1,
     summary: 'list MCPs available, needed and configured here',
     usage: ['mcps [available|needed|configured|missing] [--json]'],
@@ -222,6 +224,7 @@ bundle manages MCP Bundles (.mcpb) pinned by sha256.`,
   },
   {
     name: 'add-mcp', group: 'MCP servers', label: 'add-mcp <name>',
+    load: () => import('./add-mcp.mjs'),
     arity: 1,
     summary: 'enable an MCP here and store its credentials',
     usage: ['add-mcp <name> [--no-start]'],
