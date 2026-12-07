@@ -90,7 +90,7 @@ if (file) addImports(path.resolve(file), names);
 else {
   const r = spawnSync('bash', [path.join(ROOT, 'tools', 'check-names.sh')], { encoding: 'utf8', cwd: ROOT });
   const missing = new Map();
-  for (const m of (r.stdout || '').matchAll(/^(\S+?)\(\d+,\d+\): error TS(?:2304|2552): Cannot find name '([^']+)'/gm)) {
+  for (const m of (r.stdout || '').matchAll(/^(\S+?)\(\d+,\d+\): error TS(?:2304|2552|2593): Cannot find name '([^']+)'/gm)) {
     (missing.get(m[1]) || missing.set(m[1], new Set()).get(m[1])).add(m[2]);
   }
   if (!missing.size) { console.log('nothing to import'); process.exit(r.status === 0 ? 0 : 1); }

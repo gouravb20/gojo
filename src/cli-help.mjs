@@ -37,6 +37,9 @@ export function topLevelHelp() {
   return `${[...HEADER, ...renderGroups(), ...FOOTER].join('\n')}\n`;
 }
 
+/** `gojo --help`, `gojo help` and bare `gojo` outside a workspace. */
+export function help() { process.stdout.write(topLevelHelp()); }
+
 /** Bare `gojo` inside a workspace: a status summary, then the two everyday groups. */
 export function workspaceHelp(summaryLines) {
   return `${[...summaryLines, '', ...renderGroups(GROUPS.slice(0, 2)),

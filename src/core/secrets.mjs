@@ -23,3 +23,8 @@ export function updateSecrets(mutate) {
     return result;
   });
 }
+
+/** Secrets from ~/.gojo.json, merged over the current environment. */
+export function secretEnv() {
+  return { ...process.env, ...readSecrets() };
+}

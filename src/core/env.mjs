@@ -89,3 +89,6 @@ export const secretsFile = () => cfg('GOJO_SECRETS_FILE', path.join(os.homedir()
 export const gatewayBase = () => cfg('GOJO_MCP_GATEWAY', `http://127.0.0.1:${cfg('GOJO_MCP_PORT', '3100')}`);
 
 export const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** POSIX single-quoted shell word: safe inside eval for any byte sequence. */
+export const shellQuote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;

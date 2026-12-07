@@ -1,0 +1,72 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { bundledSkillNames, bundledSkillsDir, SKILL_SCOPES, skillKind, skillTarget } from '../host/skills.mjs';
+import { fail, note, say } from '../cli/output.mjs';
+import { VERSION, workspaceHome } from '../core/env.mjs';
+import { claudeSkillsDir } from '../plugins/stage.mjs';
+import { workspaceDir } from '../core/workspace.mjs';
+import { domainFile } from '../domain/store.mjs';
+import { assertNoClaudeHomeShim } from '../host/guards.mjs';
+import { assertNoSymlinkBelow, simpleName } from '../core/paths.mjs';
+import { replaceTree } from '../domain/repositories.mjs';
+export function run(opts) {
+  const sub = opts.positionals[0] || 'list';
+  const names = bundledSkillNames();
+  if (sub === 'list') {
+    say(`skills bundled with gojo ${VERSION} (${names.length})`);
+    const home = claudeSkillsDir();
+    let ws = null;
+    try { const dir = workspaceDir(); if (fs.existsSync(domainFile(dir))) ws = dir; } catch { /* no workspace is fine */ }
+    const gojoDir = path.join(workspaceHome(), '.claude', 'skills');
+    for (const n of names) {
+      const here = [];
+      if (ws && fs.existsSync(path.join(ws, '.claude', 'skills', n, 'SKILL.md'))) here.push('workspace (.claude/skills)');
+      if (ws && fs.existsSync(path.join(ws, '.gojo', 'skills', n, 'SKILL.md'))) here.push('workspace source (.gojo/skills)');
+      if (fs.existsSync(path.join(gojoDir, n, 'SKILL.md'))) here.push(`gojo directory (${gojoDir})`);
+      const inHome = fs.existsSync(path.join(home, n, 'SKILL.md'));
+      if (inHome) here.push(`Claude home (${home})`);
+      const kind = skillKind(n);
+      const hint = kind === 'user' ? (inHome ? '' : `; not in ${home} (gojo skills install)`) : (here.length ? '' : '; gojo skills install [--scope user|workspace|directory]');
+      note(`${n.padEnd(24)} ${kind.padEnd(9)} installed: ${here.join(', ') || 'nowhere'}${hint}`);
+    }
+    return;
+  }
+  if (sub === 'install') {
+    assertNoClaudeHomeShim(null);
+    const scope = opts.scope || '';
+    if (scope && !SKILL_SCOPES.includes(scope)) fail(`unknown skills scope '${scope}' (${SKILL_SCOPES.join('|')})`);
+    const wanted = opts.positionals.slice(1);
+    for (const n of wanted) if (!names.includes(n)) fail(`unknown bundled skill '${n}' (gojo skills list)`);
+    // No name and no scope keeps the old meaning: the home-directory skills.
+    // A scope with no name installs every skill valid for that scope; the
+    // workspace skills may also go into the Claude config home because Claude
+    // Code does not load workspace skills in sessions started inside a main
+    // clone or a task worktree. They gate themselves on `gojo status --json`,
+    // so they stay inert outside a gojo workspace.
+    const chosen = wanted.length ? wanted : (scope
+      ? names.filter((n) => scope === 'user' || skillKind(n) === 'workspace')
+      : names.filter((n) => skillKind(n) === 'user'));
+    if (!chosen.length) fail(`no bundled skills to install for scope ${scope || 'user'}`);
+    for (const n of chosen) {
+      const target = scope || skillKind(n);
+      if (target !== 'user' && skillKind(n) === 'user') fail(`${n} runs from the home directory; install it without --scope (Claude config home)`);
+    }
+    for (const n of chosen) {
+      const target = skillTarget(scope || skillKind(n));
+      if (!simpleName(n)) fail(`skill name ${JSON.stringify(n)} must be a simple name`);
+      const base = target.base || target.root;
+      const dest = assertNoSymlinkBelow(base, path.join(target.root, n), `skill ${n}`);
+      if (target.base) fs.mkdirSync(target.root, { recursive: true });
+      // A differing install (local edits, another version) is backed up first.
+      const changed = replaceTree(base, path.join(bundledSkillsDir(), n), dest, `skill-${n}`);
+      note(changed ? `installed skill ${n} -> ${dest}` : `skill ${n} already up to date in ${dest}`);
+      // `gojo sync` re-materializes .gojo/skills over .claude/skills: keep that copy current too.
+      const source = target.ws && path.join(target.ws, '.gojo', 'skills', n);
+      if (source && fs.existsSync(source) && replaceTree(target.ws, path.join(bundledSkillsDir(), n), source, `skill-source-${n}`)) {
+        note(`refreshed ${path.relative(target.ws, source)} (commit it to share the update)`);
+      }
+    }
+    return;
+  }
+  return fail('usage: gojo skills [list] | gojo skills install [--scope user|workspace|directory] [name...]');
+}

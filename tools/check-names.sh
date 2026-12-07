@@ -13,9 +13,11 @@ out=$(tsc --allowJs --checkJs --noEmit --skipLibCheck --strict false --target es
   --module nodenext --moduleResolution nodenext --lib es2023 --types '' \
   gojo.mjs src/*.mjs src/*/*.mjs tools/*.mjs 2>&1)
 # TS2304/TS2552 cannot find name; TS2591/TS2580 a name tsc thinks needs Node
-# types; TS2448/TS2454/TS2729 used before declaration or assignment; TS2305/
-# TS2724 importing a name a module does not export; TS2307 a missing module.
-problems=$(printf '%s\n' "$out" | grep -E 'error TS(2304|2552|2591|2580|2448|2454|2729|2305|2724|2307|2614):' \
+# types; TS2593 tsc's "install a test-runner's types" hint, which is how it
+# reports a missing describe/it/expect; TS2448/TS2454/TS2729 used before
+# declaration or assignment; TS2305/TS2724 importing a name a module does not
+# export; TS2307 a missing module.
+problems=$(printf '%s\n' "$out" | grep -E 'error TS(2304|2552|2591|2593|2580|2448|2454|2729|2305|2724|2307|2614):' \
   | grep -Ev "name '(($NODE_GLOBALS)|node:[^']+)'")
 if [[ -n $problems ]]; then printf '%s\n' "$problems"; exit 1; fi
 echo 'check-names: every name used is defined or imported'
