@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.15.2] - 2026-12-07
 
 ### Internal
 - The split of `gojo.mjs` into modules is complete: the entry file is now
