@@ -1,0 +1,53 @@
+import * as agent from '../agent.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { secretsFile } from '../core/env.mjs';
+import { buildStatus, statusLines } from '../services/status.mjs';
+import { loadDomain } from '../domain/load.mjs';
+import { findWorktreeMarker, guardDenial, worktreeIdentity } from '../worktrees/identity.mjs';
+import { spawnSync } from 'node:child_process';
+import { loadWorktreePolicy } from '../worktrees/policy.mjs';
+import { activeProfileDir } from '../domain/profiles.mjs';
+import { gitText } from '../core/git.mjs';
+import { ensureActiveContext } from '../worktrees/lifecycle.mjs';
+import { fail, invocation } from '../cli/output.mjs';
+import { HOOK_GUARDED_TOOLS, hookErrorLog, logHookError, readAllStdin } from './infra.mjs';
+
+export async function agentHook(event, input) {
+  const cwd = input.cwd || process.cwd();
+  if (event === 'pre-tool-use') {
+    const tool = input.tool_name;
+    const args = input.tool_input || {};
+    const decision = tool === 'Bash'
+      ? agent.decideBash({ command: args.command, cwd, secrets: secretsFile(), guardDenial })
+      : agent.decideFileTool({ tool, input: args, cwd, secrets: secretsFile() });
+    return agent.preToolUseDecision(decision);
+  }
+  const info = agent.findWorkspace(cwd);
+  if (!info) return null; // outside a gojo workspace the hooks do nothing
+  if (event === 'session-start') {
+    const status = await buildStatus(info.ws, { cwd, light: true });
+    const text = [...statusLines(status), 'Rules: see the gojo section of CLAUDE.md; the gojo-workspace skill explains the layout.'].join('\n');
+    return { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } };
+  }
+  if (event === 'stop') {
+    if (input.stop_hook_active) return null;
+    const domain = loadDomain(info.ws);
+    const id = worktreeIdentity(info.ws, domain, cwd);
+    if (id?.kind !== 'worktree' || !id.managed) return null;
+    // Not gitText: it trims, which would eat the first status column.
+    const changes = (spawnSync('git', ['-C', id.path, 'status', '--porcelain'], { encoding: 'utf8' }).stdout || '').split('\n').filter(Boolean);
+    if (!changes.length) return null;
+    const newest = (files) => files.reduce((m, f) => { try { return Math.max(m, fs.statSync(f).mtimeMs); } catch { return m; } }, 0);
+    const changed = newest(changes.map((l) => path.join(id.path, l.slice(3).replace(/^.* -> /, '').replace(/^"|"$/g, ''))));
+    const policy = loadWorktreePolicy(info.ws, activeProfileDir(info.ws));
+    // The marker keeps the exact notes directory name (a nested task name is not a valid agent name).
+    const common = gitText(id.path, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    const marker = findWorktreeMarker(common, id.path)?.marker ?? null;
+    const dir = ensureActiveContext(info.ws, policy.contextRoot, id.group, id.repo, marker?.task || id.task);
+    if (newest(fs.readdirSync(dir).map((n) => path.join(dir, n))) >= changed) return null;
+    return { decision: 'block', reason: `Your task notes are behind your changes in ${id.agent}. Update ${path.join(dir, 'README.md')} (what changed, decisions, how to verify, PR links)${' and, for a tracked task, gojo task note <id> "<update>"'}, then finish.` };
+  }
+  return null;
+}
+

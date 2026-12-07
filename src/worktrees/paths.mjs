@@ -1,0 +1,176 @@
+import path from 'node:path';
+import fs from 'node:fs';
+import { resolveContextRoot, taskDirectoryName } from './policy.mjs';
+import { fail, softly } from '../cli/output.mjs';
+import { isWithin, realpathLoose, safeDomainPath } from '../core/paths.mjs';
+import { SHARED_FOLDERS } from '../domain/load.mjs';
+import { readDomainLock } from '../domain/store.mjs';
+import { lockIdentityProblems } from '../domain/lock.mjs';
+import { ensureDomainIgnores } from '../domain/workspace-git.mjs';
+import { gitOutput, gitText } from '../core/git.mjs';
+import { createLifecycleWorktree, markerPath } from './lifecycle.mjs';
+import { findWorktreeMarker } from './identity.mjs';
+import { spawnSync } from 'node:child_process';
+import { readJson } from '../core/files.mjs';
+import { taskContext } from '../tasks/state.mjs';
+/** Where a task's local notes live (the directory exists once the worktree was created). */
+export function ensureActiveContextPath(ws, policy, group, repo, taskDir) {
+  return path.resolve(resolveContextRoot(ws, policy.contextRoot), group, repo, taskDir);
+}
+
+export function worktreeParts(group, repo, task) {
+  for (const [label, value] of [['group', group], ['repository', repo]]) {
+    if (!/^[A-Za-z0-9._-]+$/.test(value || '')) fail(`${label} must be one safe path segment`);
+  }
+  if (!task || task.startsWith('/') || task.includes('\\') || task.split('/').some((p) => !p || p === '.' || p === '..')) {
+    fail('task must be a safe relative branch/path name');
+  }
+}
+
+export function worktreeDestination(ws, domain, group, repo, task, taskDir = task) {
+  worktreeParts(group, repo, task);
+  const layout = domain.worktrees.layout || '{group}/{repo}/{task}';
+  for (const token of ['{group}', '{repo}', '{task}']) if (!layout.includes(token)) fail(`worktrees.layout must contain ${token}`);
+  const relative = layout.replaceAll('{group}', group).replaceAll('{repo}', repo).replaceAll('{task}', taskDir);
+  const root = safeDomainPath(ws, domain.worktrees.root, 'worktrees.root', true);
+  const dest = path.resolve(root, relative);
+  if (dest !== root && !dest.startsWith(`${root}${path.sep}`)) fail('worktrees.layout escapes worktrees.root');
+  return dest;
+}
+
+/**
+ * The wiki and artifacts repositories are top-level (not under repositories.root).
+ * They are worktree-capable like any declared repository: the group is the
+ * setting name ('artifacts' or 'wiki') and the repo is the folder name, so
+ * gojo worktree create artifacts <task> works. Only configured repositories count.
+ */
+export function topLevelRepos(ws, domain) {
+  const found = new Map();
+  for (const group of ['wiki', ...SHARED_FOLDERS]) {
+    const section = domain[group];
+    if (!section?.repo || typeof section.path !== 'string') continue;
+    const repo = path.basename(section.path.replace(/\/+$/, ''));
+    if (!/^[A-Za-z0-9._-]+$/.test(repo) || repo === '.' || repo === '..') continue;
+    found.set(`${group}/${repo}`, { group, repo, source: safeDomainPath(ws, section.path, `${group}.path`) });
+  }
+  return found;
+}
+
+export function worktreeSource(ws, domain, group, repo) {
+  worktreeParts(group, repo, 'task');
+  const top = topLevelRepos(ws, domain).get(`${group}/${repo}`);
+  if (top) return top.source;
+  return safeDomainPath(ws, `${domain.repositories.root}/${group}/${repo}`, 'worktree source');
+}
+
+/** Create one task worktree (`gojo worktree create` and `gojo task start --worktrees`). */
+export function createTaskWorktree(ws, domain, policy, topLevel, group, repo, task, { base = '', lockedBase = false } = {}) {
+  const source = worktreeSource(ws, domain, group, repo);
+  if (!fs.existsSync(path.join(source, '.git'))) fail(`worktree source is not a Git repository: ${source}`);
+  const lock = readDomainLock(ws, false);
+  if (lock) {
+    const problems = lockIdentityProblems(ws, domain, lock);
+    if (problems.length) fail(`cannot create a reproducible worktree with a stale lock:\n  - ${problems.join('\n  - ')}`);
+  }
+  const repoPath = `${domain.repositories.root}/${group}/${repo}`.replaceAll(path.sep, '/');
+  const lockedCommit = lock?.repositories?.[repoPath]?.commit;
+  const taskDir = taskDirectoryName(task, policy);
+  const dest = worktreeDestination(ws, domain, group, repo, task, taskDir);
+  ensureDomainIgnores(ws, domain);
+  const sourceGitDir = gitOutput(source, ['rev-parse', '--absolute-git-dir'], `could not resolve Git directory for ${source}`);
+  return createLifecycleWorktree({
+    ws, source, sourceGitDir, group, repoName: repo, branch: task, destination: dest,
+    baseOverride: base || '', lockedCommit: lockedCommit || '', useLockedBase: Boolean(lockedBase), policy,
+    topLevel: topLevel.has(`${group}/${repo}`) });
+}
+
+/** Remove one task worktree; refuses unmanaged, dirty or unpushed work unless forced. Keeps the notes. */
+export function removeTaskWorktree(source, dest, { force = false } = {}) {
+  if (!fs.existsSync(path.join(source, '.git'))) fail(`worktree source is not a Git repository: ${source}`);
+  const sourceGitDir = gitOutput(source, ['rev-parse', '--absolute-git-dir'], `could not resolve Git directory for ${source}`);
+  const listed = (gitText(source, ['worktree', 'list', '--porcelain']) || '').split('\n').filter((l) => l.startsWith('worktree ')).map((l) => realpathLoose(l.slice(9)));
+  if (!listed.includes(realpathLoose(dest))) fail(`${dest} is not a worktree of ${source}`);
+  if (isWithin(realpathLoose(dest), realpathLoose(process.cwd()))) fail('the current directory is inside this worktree; leave it before removing it');
+  const found = findWorktreeMarker(sourceGitDir, dest);
+  const markerFile = found?.file || markerPath(sourceGitDir, dest);
+  const marker = found?.marker ?? null;
+  if (marker?.created_by !== 'gojo' && !force) fail(`${dest} was not created by gojo; pass --force to remove it anyway`);
+  const branch = gitText(dest, ['branch', '--show-current']) || null;
+  if (!force) {
+    const dirty = gitText(dest, ['status', '--porcelain']);
+    if (dirty) fail(`${dest} has uncommitted changes (commit or discard them, or pass --force):\n  ${dirty.split('\n').slice(0, 8).join('\n  ')}`);
+    const unpushed = branch ? Number(gitText(source, ['rev-list', '--count', branch, '--not', '--remotes']) || 0) : 0;
+    if (unpushed) fail(`branch ${branch} has ${unpushed} commit(s) that are on no remote (push them, or pass --force)`);
+  }
+  gitOutput(source, ['worktree', 'remove', ...(force ? ['--force'] : []), dest], `git worktree remove failed for ${dest}`);
+  fs.rmSync(markerFile, { force: true });
+  // Only a branch gojo made, and only when Git itself considers it merged.
+  const branchDeleted = Boolean(branch && marker?.created_by === 'gojo' && spawnSync('git', ['-C', source, 'branch', '-d', branch], { encoding: 'utf8' }).status === 0);
+  return { destination: dest, branch, branchDeleted };
+}
+
+/** `worktree prune`: forget vanished worktrees; with --merged, list (or with --apply remove) finished ones. */
+export function pruneWorktrees(ws, domain, opts) {
+  const report = { pruned: [], merged: [], removed: [], kept: [] };
+  for (const c of mainCloneDirs(ws, domain)) {
+    const out = spawnSync('git', ['-C', c.source, 'worktree', 'prune', '-v'], { encoding: 'utf8' });
+    for (const line of `${out.stdout || ''}${out.stderr || ''}`.split('\n').filter(Boolean)) report.pruned.push(`${c.group}/${c.repo}: ${line}`);
+    const gitDir = gitText(c.source, ['rev-parse', '--absolute-git-dir']);
+    if (!gitDir) continue;
+    const markers = path.join(gitDir, 'gojo-worktrees');
+    const live = new Set((gitText(c.source, ['worktree', 'list', '--porcelain']) || '').split('\n').filter((l) => l.startsWith('worktree ')).map((l) => realpathLoose(l.slice(9))));
+    for (const name of fs.existsSync(markers) ? fs.readdirSync(markers) : []) {
+      const file = path.join(markers, name);
+      const marker = readJson(file, null);
+      if (marker?.path && !live.has(realpathLoose(marker.path)) && !fs.existsSync(marker.path)) { fs.rmSync(file, { force: true }); report.pruned.push(`${c.group}/${c.repo}: stale marker for ${marker.path}`); continue; }
+      if (!opts.merged || !marker?.path || !live.has(realpathLoose(marker.path)) || marker.created_by !== 'gojo') continue;
+      const wt = marker.path;
+      const label = `${c.group}/${c.repo} ${marker.task}`;
+      const tip = gitText(wt, ['rev-parse', 'HEAD']);
+      const clean = !gitText(wt, ['status', '--porcelain']);
+      // A fresh worktree has no commits of its own: only finished work (commits that reached the base) is a candidate.
+      const finished = marker.base_commit && marker.base_ref && tip && tip !== marker.base_commit
+        && spawnSync('git', ['-C', wt, 'merge-base', '--is-ancestor', 'HEAD', marker.base_ref], { encoding: 'utf8' }).status === 0;
+      if (!clean || !finished) { report.kept.push(`${label}: ${!marker.base_commit ? 'created before merge tracking' : !clean ? 'uncommitted changes' : 'not merged into ' + marker.base_ref}`); continue; }
+      report.merged.push(label);
+      if (opts.apply) {
+        try { softly(() => removeTaskWorktree(c.source, wt)); report.removed.push(label); } catch (e) { report.kept.push(`${label}: ${e.message}`); }
+      }
+    }
+  }
+  return report;
+}
+
+/** Every main clone of the workspace: declared repositories plus the wiki/artifacts/tasks repositories. */
+export function mainCloneDirs(ws, domain) {
+  const found = [];
+  const root = safeDomainPath(ws, domain.repositories.root, 'repositories.root');
+  if (fs.existsSync(root)) {
+    for (const group of fs.readdirSync(root).sort()) {
+      if (!fs.statSync(path.join(root, group)).isDirectory()) continue;
+      for (const repo of fs.readdirSync(path.join(root, group)).sort()) {
+        const source = path.join(root, group, repo);
+        if (fs.existsSync(path.join(source, '.git'))) found.push({ group, repo, source });
+      }
+    }
+  }
+  for (const top of topLevelRepos(ws, domain).values()) if (fs.existsSync(path.join(top.source, '.git'))) found.push(top);
+  return found;
+}
+
+/** The branch a task works on: --task may be a task id or a plain branch name. */
+export async function resolveTaskBranch(opts, ref) {
+  if (/^t-[0-9a-z]{6}$/.test(ref)) {
+    const T = await import('../tasks.mjs');
+    const ctx = taskContext(opts);
+    const task = T.loadTasks(ctx.roots).tasks.find((t) => t.id === ref);
+    if (task) return { branch: task.branch || task.id, task };
+  }
+  return { branch: ref, task: null };
+}
+
+/** Run `fn` with fail() throwing instead of exiting, so a caller can report one failure and go on. */
+export function agentRepoRef(ref) {
+  if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(String(ref))) fail(`'${ref}' is not a repository reference (use group/repo)`);
+  return ref;
+}
