@@ -166,5 +166,5 @@ export async function run(opts) {
   removeIncompleteSetup(ws, name);
   clearPendingRecovery();
   say(`workspace ${name} ready: ${ws}`);
-  note('next: gojo configure, then gojo doctor');
+  note('next: gojo setup, then gojo doctor');
 }

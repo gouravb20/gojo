@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Breaking
+- `gojo configure` is now `gojo setup`, and the `configure` and `boot`
+  spellings are gone. Flags, behavior and exit codes are unchanged; update
+  scripts, workspaces and docs that call `gojo configure` or `gojo boot`.
+  The command module moved to `src/commands/setup.mjs`.
+
 ## [0.15.2] - 2026-12-07
 
 ### Internal

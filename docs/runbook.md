@@ -73,7 +73,7 @@ non-interactive setup.
 cd "$HOME"
 gojo new team1 --team your-team --user your-username
 cd "$HOME/gojo/team1"
-gojo configure -y
+gojo setup -y
 gojo doctor
 ```
 
@@ -190,7 +190,7 @@ Use a fresh destination and avoid unrelated local Git histories:
 ```bash
 gojo clone <workspace-git-url> "$HOME/gojo/team1"
 cd "$HOME/gojo/team1"
-gojo configure -y
+gojo setup -y
 gojo doctor
 ```
 
@@ -238,7 +238,7 @@ From the active workspace:
 
 ```bash
 gojo sync                 # converge declared repositories, docs, skills, MCP
-gojo configure -y         # machine checks, packages, skills, bundle sources
+gojo setup -y         # machine checks, packages, skills, bundle sources
 gojo doctor               # validate the result
 gojo settings show
 gojo workspaces
@@ -268,10 +268,10 @@ declared repositories are not supported.
 to reconcile everything else without touching MCP — use it for setup-only runs
 when the gateway is not wanted yet; it also skips Git bundle sources entirely
 (no clone, fetch or SSH probe of bundle hosts). Client registration is separate:
-`gojo mcp clients` and `gojo configure` write the declared client entries
+`gojo mcp clients` and `gojo setup` write the declared client entries
 even when `mcp.enabled` is false.
 
-Without the flag, `gojo new` and `gojo configure` synchronize declared bundle
+Without the flag, `gojo new` and `gojo setup` synchronize declared bundle
 sources non-interactively (no password or host-key prompts; each Git call is
 bounded to two minutes). An unreachable source only prints a `warning:` naming
 it and suggesting `gojo mcp bundle sync`; the command still finishes and the
@@ -401,9 +401,9 @@ The domain selects the active one. Machine-local defaults belong in
 (`.gojo/profiles/<name>/`), `bundled` (`profiles/<name>/`, including `base`)
 or `home` (`~/.gojo/profiles/<name>/`). Resolution checks workspace first,
 then bundled, then home. Use the name `profile list` prints with `--profile`
-and `profile use`; the bundled `base` resolves as `bundled`. `gojo configure`
+and `profile use`; the bundled `base` resolves as `bundled`. `gojo setup`
 prints the same resolved name (`domain profile: <name>`), so the name you see
-in `profile list`, configure and `status --json` is the one to pass to
+in `profile list`, setup and `status --json` is the one to pass to
 `--profile` and `profile use`. A directory copied in with `--env-from` is registered under
 its directory basename; `gojo new --profile <name>` still selects a specific
 name when the domain expects one.
@@ -493,7 +493,7 @@ old bundle versions are retained so existing pins do not break.
 
 `gojo mcp bundle sync` is the loud path: it preflights SSH access to the
 bundle hosts, tries every declared source even when one fails, keeps one
-`fatal:` line per failed source, and exits 1 at the end if any failed. `gojo new` and `gojo configure` fetch
+`fatal:` line per failed source, and exits 1 at the end if any failed. `gojo new` and `gojo setup` fetch
 the sources softly instead (see section 5): non-interactive, bounded, warnings
 only — and `--no-mcp` skips them altogether. `gojo doctor` reports declared
 sources that have never synced as one `WARN` line.
@@ -589,15 +589,15 @@ workspace's `.claude/settings.json` is machine-local and not published — copy
 | `gojo doctor` warns about `.<name>.gojo-prev-*` | Your original folder was kept after an adoption. Check the adopted clone, then remove the `.gojo-prev-*` directory with `rm -rf`. |
 | Bundle source path does not exist | Check `path`, `ref`/`commit`, repository access, then rerun `gojo mcp bundle sync`. |
 | `bundle source(s) never synced` in `gojo doctor` | The declared source has no successful sync marker. Run `gojo mcp bundle sync`. The warning also appears while you deliberately use `--no-mcp`, which never fetches bundle sources. |
-| `warning: ... retry with gojo mcp bundle sync` during `new`/`configure` | A bundle source was unreachable; the workspace is still complete. Fix access and rerun `gojo mcp bundle sync`. |
+| `warning: ... retry with gojo mcp bundle sync` during `new`/`setup` | A bundle source was unreachable; the workspace is still complete. Fix access and rerun `gojo mcp bundle sync`. |
 | Bundle SHA mismatch | Restore the exact pinned artifact or deliberately update the catalog file name and hash; never bypass verification. |
-| `... is not trusted: review with gojo trust --show ...` | The workspace would run commands, plugins, hooks or MCPs this machine has not approved. Review `gojo trust --show`, then `gojo trust` (or pass `--trust` to new/init/sync/configure). Nothing ran yet. |
+| `... is not trusted: review with gojo trust --show ...` | The workspace would run commands, plugins, hooks or MCPs this machine has not approved. Review `gojo trust --show`, then `gojo trust` (or pass `--trust` to new/init/sync/setup). Nothing ran yet. |
 | Unexpected old CLI after upgrade | Check `command -v gojo`, `gojo --version`, and competing brew/npm/pnpm installations. |
 
 Finish recovery with:
 
 ```bash
-gojo configure -y
+gojo setup -y
 gojo sync --update-lock
 gojo doctor
 ```

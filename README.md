@@ -90,7 +90,7 @@ Optional tools, by feature:
   what is missing.
 - the `apm` CLI for `gojo plugins sync` and any profile/domain APM packages.
 - Anything else a team needs is declared per environment in the `checks` list
-  of its `gojo.json` (see Profiles), which `gojo configure` runs and reports.
+  of its `gojo.json` (see Profiles), which `gojo setup` runs and reports.
 
 ```bash
 ./gojo --help                 # macOS/Linux/WSL; ./gojo links to gojo.mjs
@@ -118,7 +118,7 @@ workspace in a mode-0600 store (default `~/.gojo.json`).
 cd ~
 gojo new                                   # creates ~/gojo/gojo (the default name)
 gojo new work --env-from <environment-dir> # ~/gojo/work with that environment copied in
-cd ~/gojo/gojo && gojo configure -y && gojo doctor
+cd ~/gojo/gojo && gojo setup -y && gojo doctor
 ```
 
 `gojo new [name]` refuses a non-empty target, scaffolds `domain.json`, copies the
@@ -207,7 +207,7 @@ flow from `$HOME`. `gojo skills install` puts it in the Claude config home
 workspace `.claude/skills`, the workspace source `.gojo/skills`, and/or the
 Claude config home.
 
-gojo never uses a per-workspace Claude config home. `gojo configure` and
+gojo never uses a per-workspace Claude config home. `gojo setup` and
 `gojo skills install` refuse, and `gojo doctor` fails, when `CLAUDE_CONFIG_DIR`
 points at a `.claude-home` or the workspace contains one.
 
@@ -227,7 +227,7 @@ Trust is never shared through Git.
 
 - `gojo trust --show [--json]` lists what the workspace would run and whether
   this machine trusts it; `gojo trust` records it; `gojo trust --revoke` forgets it.
-- `--trust` on `new`, `init`, `sync` and `configure` records trust without
+- `--trust` on `new`, `init`, `sync` and `setup` records trust without
   asking. `-y` never implies trust.
 - Without a terminal, or with `--json`, an untrusted workspace fails closed:
   `<workspace> is not trusted: review with gojo trust --show, then run gojo trust
@@ -486,7 +486,7 @@ gojo task done t-a1b2c3 && gojo task save -m "done" && gojo task land --push
 - installs mandatory profile plugins when enabled by the profile;
 - reconciles MCP state when `mcp.enabled` is true: it starts and reconciles
   the gateway (also checked by `gojo doctor`). Client registration is not
-  gated by `mcp.enabled` — `gojo configure` and `gojo mcp clients` register
+  gated by `mcp.enabled` — `gojo setup` and `gojo mcp clients` register
   the declared routes regardless (see the
   [MCP client setup guide](docs/mcp-clients.md)).
 
@@ -790,7 +790,7 @@ gojo settings set defaultProfile <name>
 into `.gojo/profiles/<name>/` and updates `domain.json` with `--in-domain`.
 Existing destinations are never overwritten.
 
-`gojo configure [--profile NAME] [-y]` (alias: `gojo setup`) is the one-step
+`gojo setup [--profile NAME] [-y]` is the one-step
 way to prepare a machine and workspace around the profile:
 
 - With a `domain.json`, it reports the domain's profile (resolving and caching
@@ -1007,10 +1007,10 @@ other remote-helper transports, leading-dash values, and credential query
 parameters are rejected. `ref` must not start with `-`, `commit` must be a
 full 40-character SHA, and `path` must stay inside the repository.
 
-Run `gojo mcp bundle sync`; `gojo new` and `gojo configure` also synchronize
+Run `gojo mcp bundle sync`; `gojo new` and `gojo setup` also synchronize
  declared sources. `--no-mcp` skips bundle sources entirely — no clone, no
  fetch, no SSH probe of the bundle hosts. Without the flag, `new` and
- `configure` fetch the sources non-interactively (no password or host-key
+ `setup` fetch the sources non-interactively (no password or host-key
  prompts; each Git call is bounded to two minutes), and a source that cannot
  be reached only prints a `warning:` naming it — the command still finishes,
  the workspace stays usable, and `gojo mcp bundle sync` is the retry (that
@@ -1257,7 +1257,7 @@ stderr.
 
 ## Optional host tools
 
-`gojo configure` (also `gojo setup`) does not run a general version check or
+`gojo setup` does not run a general version check or
 prompt to install Orca or herdr. Neither is required. If you want one later,
 use `gojo orca install` or `gojo herdr install` on macOS; on Linux gojo prints
 the herdr.dev and Orca release links instead of those macOS-only commands.

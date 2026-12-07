@@ -24,7 +24,7 @@
 #       Deletes only this workspace's row; prints revokedMessage(ws) or
 #       notRecordedMessage(ws); --json prints {"workspace":..., "revoked":true|false}.
 #       Uninstalls nothing. A corrupt store exits 1 (no implicit replacement).
-#   --trust on new, init, sync and configure
+#   --trust on new, init, sync and setup
 #       gateDecision -> action "record", trustedBy "flag", applied to the
 #       surface computed at that gate only; a later change in the same run
 #       fails with changedDuringRunMessage(ws). Never replaces a corrupt store.
@@ -620,7 +620,7 @@ const storeFile = path.join(STATE, 'trust.json');
   const ws = s.workspace;
   const expectLine = (l) => assert.ok(lines.includes(l), `missing line:\n${l}\n--- got ---\n${lines.join('\n')}`);
   expectLine(`${ws} would make gojo run or install on this machine:`);
-  expectLine('  Checks - commands gojo configure and gojo setup run on this machine:');
+  expectLine('  Checks - commands gojo setup runs on this machine:');
   expectLine(`    probe: sh -c 'touch ${MARKER}'  [profile/gojo.json]`);
   expectLine('  APM installs - installed user-global into Claude Code by gojo sync:');
   expectLine('    domain:someone/unreviewed-package: apm install someone/unreviewed-package#1.0.0 -g -t claude  [workspace/domain.json]');

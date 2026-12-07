@@ -34,7 +34,7 @@ G() { node "$B/gojo.mjs" "$@"; }
 SUM() { if [[ -f $1 ]]; then shasum "$1" | cut -d" " -f1; else echo missing; fi; }
 trust_ws() { G trust --workspace "$GOJO_WORKSPACE" > "$R/trust.log" 2>&1 || { cat "$R/trust.log"; exit 1; }; }
 cd "$R"
-G configure -y --trust > "$R/setup.log" 2>&1 || { cat "$R/setup.log"; exit 1; }
+G setup -y --trust > "$R/setup.log" 2>&1 || { cat "$R/setup.log"; exit 1; }
 python3 -I - "$K" "$C" "$D" <<'PY'
 import json, os, sys
 from pathlib import Path
@@ -50,7 +50,7 @@ assert all('extra' not in x['mcpServers'] and 'marker-not-a-real-credential' not
 PY
 git -C "$GOJO_WORKSPACE" check-ignore -q .mcp.json
 [[ ! -e "$R/state/mcp/logs/custom-mcps.pid" ]]
-echo 'ok 1 - configure registers only declared routes, preserves unrelated settings, and does not launch the gateway'
+echo 'ok 1 - setup registers only declared routes, preserves unrelated settings, and does not launch the gateway'
 G mcp clients > "$R/clients.log"
 [[ $(grep -c '(0 added)' "$R/clients.log") == 3 ]]
 echo 'ok 2 - explicit client sync is idempotent'

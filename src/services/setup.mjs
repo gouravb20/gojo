@@ -64,12 +64,12 @@ export async function configureProfile(ws, opts) {
 
 /**
  * Sessions started inside a main clone or task worktree read only the user
- * Claude settings. Interactive configure offers user-scope hooks; -y and non-TTY
+ * Claude settings. Interactive setup offers user-scope hooks; -y and non-TTY
  * runs only print the command (user settings are never written silently).
  */
 export async function offerUserScopeHooks(ws, opts) {
   let clones = 0;
-  // An advisory hint must never abort configure: fail() exits unless run softly.
+  // An advisory hint must never abort setup: fail() exits unless run softly.
   try { if (rawDomain(ws)) clones = softly(() => mainCloneDirs(ws, loadDomain(ws)).length); } catch { return; }
   if (!clones || hooksState('user', ws)) return;
   const hint = 'user-scope gojo hooks guard Claude sessions started inside a main clone or task worktree: gojo hooks install --scope user';

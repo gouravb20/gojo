@@ -24,7 +24,7 @@ SCRIPT
   chmod +x "$R/bin/$name"
 done
 G() { node "$B/gojo.mjs" "$@"; }
-G configure --trust --no-mcp > "$R/setup.log" 2>&1 || { cat "$R/setup.log"; exit 1; }
+G setup --trust --no-mcp > "$R/setup.log" 2>&1 || { cat "$R/setup.log"; exit 1; }
 [[ $(cat "$CALLS") == 'setup-check status' ]]
 grep -Fq 'Orca (gojo orca install), herdr (gojo herdr)' "$R/setup.log"
 echo 'ok 1 - setup lists optional tools without probing them and runs only the declared environment check'
@@ -60,18 +60,18 @@ cat > "$P/gojo.json" <<'JSON'
  {"name":"absent tool","command":["gojo-test-no-such-binary"],"missing":"install the absent tool"},
  {"name":"broken tool","command":["failing-check"],"failing":"run broken-tool login"}]}
 JSON
-G configure --trust --no-mcp > "$R/checks.log" 2>&1 || { cat "$R/checks.log"; exit 1; }
+G setup --trust --no-mcp > "$R/checks.log" 2>&1 || { cat "$R/checks.log"; exit 1; }
 grep -Fq 'absent tool: gojo-test-no-such-binary not found - install the absent tool' "$R/checks.log"
 grep -Fq 'broken tool: run broken-tool login' "$R/checks.log"
 echo 'ok 5 - missing (ENOENT) and failing environment checks report their guidance without aborting setup'
-# TEMPORARY gate (removed by window C1): strict configure is not integrated yet.
+# TEMPORARY gate (removed by window C1): strict setup is not integrated yet.
 if G doctor --help 2>&1 | grep -q -- '--offline'; then
-  if G configure --trust --no-mcp --strict > "$R/checks-strict.log" 2>&1; then
-    echo 'strict configure accepted failed environment checks' >&2; exit 1
+  if G setup --trust --no-mcp --strict > "$R/checks-strict.log" 2>&1; then
+    echo 'strict setup accepted failed environment checks' >&2; exit 1
   fi
   grep -Fq 'strict: 2 actionable warnings; exiting 1' "$R/checks-strict.log"
-  if GOJO_STRICT=1 G configure --trust --no-mcp > "$R/checks-env-strict.log" 2>&1; then
-    echo 'GOJO_STRICT=1 configure accepted failed environment checks' >&2; exit 1
+  if GOJO_STRICT=1 G setup --trust --no-mcp > "$R/checks-env-strict.log" 2>&1; then
+    echo 'GOJO_STRICT=1 setup accepted failed environment checks' >&2; exit 1
   fi
-  echo 'ok 6 - failed and missing environment checks fail strict configure and GOJO_STRICT=1 after reporting guidance'
+  echo 'ok 6 - failed and missing environment checks fail strict setup and GOJO_STRICT=1 after reporting guidance'
 fi

@@ -115,8 +115,8 @@ grep -Fq 'recorded trust for ' "$R/trust.log" && ok 'bare gojo trust records wit
 G sync --workspace "$W" > "$R/sync1.log" 2>&1 || { cat "$R/sync1.log"; fail 'trusted sync'; }
 [ -e "$W/.claude/hooks/review-me.sh" ] && [ -e "$W/.claude/settings.json" ] && grep -Fq 'install someone/unreviewed-package#1.0.0 -g -t claude' "$APM_LOG" \
   && ok 'trusted sync installs and materializes the reviewed surface' || { cat "$R/sync1.log" "$APM_LOG"; fail 'trusted side effects'; }
-G configure -y --workspace "$W" > "$R/configure1.log" 2>&1 || { cat "$R/configure1.log"; fail 'trusted configure'; }
-[ -e "$MARKER" ] && ok 'trusted configure runs the reviewed profile check' || fail 'profile check did not run'
+G setup -y --workspace "$W" > "$R/configure1.log" 2>&1 || { cat "$R/configure1.log"; fail 'trusted setup'; }
+[ -e "$MARKER" ] && ok 'trusted setup runs the reviewed profile check' || fail 'profile check did not run'
 G sync --workspace "$W" > "$R/sync2.log" 2>&1 || { cat "$R/sync2.log"; fail 'second trusted sync'; }
 ! grep -Eq 'Trust this workspace|would make gojo run|is not trusted' "$R/sync2.log" && ok 'an unchanged second run is silent about trust' || { cat "$R/sync2.log"; fail 'unexpected trust output'; }
 G sync --no-plugins --workspace "$W" > "$R/no-plugins.log" 2>&1 || { cat "$R/no-plugins.log"; fail 'subset sync'; }
@@ -145,13 +145,13 @@ JS
 G sync --workspace "$W" > "$R/changed.log" 2>&1 && { cat "$R/changed.log"; fail 'changed surface was trusted'; }
 grep -Fq '~ probe:' "$R/changed.log" && ! grep -Fq 'Hooks - copied' "$R/changed.log" && ! grep -Fq 'Claude files - copied' "$R/changed.log" \
   && ok 'editing a check re-prompts with only the changed entry' || { cat "$R/changed.log"; fail 'changed diff'; }
-expect_fail 'changed check cannot run under configure -y' 'is not trusted' G configure -y --workspace "$W" </dev/null
+expect_fail 'changed check cannot run under setup -y' 'is not trusted' G setup -y --workspace "$W" </dev/null
 [ ! -e "$MARKER2" ] && ok 'the edited check did not run before re-review' || fail 'changed check ran'
 G trust --show --json --workspace "$W" > "$R/changed.json" 2>/dev/null || fail 'changed show JSON'
 node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if(!d.changed||d.diff.changed.join()!=="profile-check:probe"||d.diff.added.length) throw Error(JSON.stringify(d))' "$R/changed.json" \
   && ok 'changed JSON identifies only profile-check:probe' || fail 'changed JSON diff'
 G trust --workspace "$W" >/dev/null 2>&1 || fail 're-record changed surface'
-G configure -y --workspace "$W" >/dev/null 2>&1 || fail 'configure after re-review'
+G setup -y --workspace "$W" >/dev/null 2>&1 || fail 'setup after re-review'
 [ -e "$MARKER2" ] && ok 'explicit re-review permits the edited check' || fail 'reviewed edit did not run'
 
 G trust --revoke --json --workspace "$W" > "$R/revoke.json" 2>/dev/null || fail 'trust revoke'
@@ -264,7 +264,7 @@ G new created --env-from "$NEWENV" --path "$R/created" --no-plugins > "$R/create
   || { cat "$R/created.log"; fail 'checks-bearing gojo new creation'; }
 node -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(d.workspaces[fs.realpathSync(process.argv[2])].trustedBy!=="new")throw Error("not new")' "$GOJO_STATE_DIR/trust.json" "$R/created" \
   && ok 'fresh gojo new records its creation surface as trustedBy new' || fail 'creation trust record'
-G configure -y --workspace "$R/created" > "$R/created-configure.log" 2>&1 || { cat "$R/created-configure.log"; fail 'configure created workspace'; }
+G setup -y --workspace "$R/created" > "$R/created-setup.log" 2>&1 || { cat "$R/created-setup.log"; fail 'setup created workspace'; }
 [ -e "$R/new-check-ran" ] && ok 'the creation record covers the selected profile check' || fail 'creation check did not run'
 
 # The bundled base has no executable surface and never prompts.

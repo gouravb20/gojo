@@ -1,6 +1,6 @@
 ---
 name: gojo-setup
-description: Set up a machine and a fresh gojo workspace from the home directory - reuse or install the gojo CLI, create a named workspace (default ~/gojo/gojo), copy or select its environment, sync, configure and verify it. Use for "set up gojo", "new gojo workspace", "onboard this machine with gojo", "/gojo-setup", or when gojo doctor reports a broken setup. Never creates or uses a .claude-home directory.
+description: Set up a machine and a fresh gojo workspace from the home directory - reuse or install the gojo CLI, create a named workspace (default ~/gojo/gojo), copy or select its environment, sync, run `gojo setup` and verify it. Use for "set up gojo", "new gojo workspace", "onboard this machine with gojo", "/gojo-setup", or when gojo doctor reports a broken setup. Never creates or uses a .claude-home directory.
 ---
 
 # gojo setup
@@ -62,7 +62,7 @@ project settings, hooks or MCP config that could leak into the new workspace.
    when the user does not want MCP work or the gateway during setup — a plain
    sync starts the gateway when the environment enables MCP — and `--no-agents`
    to skip the managed `CLAUDE.md` block and hooks.
-4. **Configure.** `cd ~/gojo/<name> && gojo configure -y --no-mcp` (drop
+4. **Set up the machine.** `cd ~/gojo/<name> && gojo setup -y --no-mcp` (drop
    `--no-mcp` only when the user asked for MCPs during setup). Read the
    environment checks it reports; fix or report each failing one. Optional
    tools by feature (gcloud ADC, SSH key, apm) are listed in the README's

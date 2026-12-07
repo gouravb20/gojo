@@ -511,7 +511,7 @@ grep -q -- '--no-agents' "$R/help-new.out" || fail 'new --help omits --no-agents
 grep -q -- '--strict' "$R/help-new.out" || fail 'new --help omits --strict'
 G status --help > "$R/help-status.out" 2>&1 || fail 'status --help failed'
 grep -q 'setup' "$R/help-status.out" || fail 'status --help omits setup recovery state'
-for command in sync configure doctor publish repo init status; do
+for command in sync setup doctor publish repo init status; do
   G "$command" --help > "$R/help-$command.out" 2>&1
   ! grep -q -- '--resume' "$R/help-$command.out" || fail "--resume leaked into $command help"
 done

@@ -582,7 +582,7 @@ const fullDiff = (surface) => ({ ...emptyDiff(), added: surface.entries.filter(i
 
 const GROUPS = {
   'profile-source': 'Profile (where the rest comes from)',
-  'profile-check': 'Checks - commands gojo configure and gojo setup run on this machine',
+  'profile-check': 'Checks - commands gojo setup runs on this machine',
   'apm-install': 'APM installs - installed user-global into Claude Code by gojo sync',
   'git-plugin': 'Git plugins - fetched by gojo, then installed user-global into Claude Code by APM',
   'hook-asset': 'Hooks - copied into <ws>/.claude/hooks; Claude Code runs them',

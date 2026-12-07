@@ -36,7 +36,7 @@ G profile list 2>&1 | grep -q "test-env *workspace $HOME/gojo/work/.gojo/profile
 G mcps > "$R/mcps.log" 2>&1 && head -1 "$R/mcps.log" | grep -q ': 2 available,' && ok 'copied environment: 2 MCPs available from new workspace' || { head -2 "$R/mcps.log"; fail 'mcps'; }
 mkdir $HOME/gojo/work/.claude-home
 G doctor > $R/doc.log 2>&1; grep -q 'FAIL .*claude-home' $R/doc.log && ok 'doctor fails on workspace .claude-home' || { cat $R/doc.log; fail 'doctor guard'; }
-G configure -y > $R/cfg.log 2>&1 && fail 'configure accepted .claude-home' || grep -q 'gojo does not use .claude-home' $R/cfg.log && ok 'configure refuses workspace .claude-home'
+G setup -y > $R/cfg.log 2>&1 && fail 'setup accepted .claude-home' || grep -q 'gojo does not use .claude-home' $R/cfg.log && ok 'setup refuses workspace .claude-home'
 rmdir $HOME/gojo/work/.claude-home
 CLAUDE_CONFIG_DIR=$R/x/.claude-home G skills install > $R/sk.log 2>&1 && fail 'skills install accepted .claude-home' || grep -q 'points at a .claude-home' $R/sk.log && ok 'skills install refuses CLAUDE_CONFIG_DIR=.claude-home'
 G skills install > /dev/null 2>&1 && [[ -f $HOME/.claude/skills/gojo-setup/SKILL.md ]] && ok 'skills install -> CLAUDE_CONFIG_DIR/skills' || fail 'skills install'
@@ -107,7 +107,7 @@ G task --help > /dev/null 2>&1 && G new --help > "$R/help-new.log" 2>&1
 grep -q -- '--default' "$R/help-new.log" && ok 'new --help documents --default' || { cat "$R/help-new.log"; fail 'new help --default'; }
 G skills list > "$R/skills-list.log" 2>&1
 grep -q 'installed: workspace' "$R/skills-list.log" && grep -q '.claude/skills' "$R/skills-list.log" && ok 'skills list reports the workspace-installed copy' || { cat "$R/skills-list.log"; fail 'skills list locations'; }
-# ── P1: a broken bundle source never blocks new or configure ───────────────
+# ── P1: a broken bundle source never blocks new or setup ───────────────
 mkdir -p "$R/bundle-env"
 printf '%s\n' '{"schemaVersion":1,"name":"bundle-env","version":"1","features":{},"sync":{"plugins":false,"mcp":false},"bundleSources":[{"repository":"'"$R"'/missing-bundles.git","ref":"main","path":"."}]}' > "$R/bundle-env/gojo.json"
 G new bund --env-from "$R/bundle-env" --no-plugins --team acme-team --user alice > $R/newb.log 2>&1 && ok 'P1: a broken bundle source does not fail gojo new' || { cat $R/newb.log; fail 'P1: new with a broken bundle source'; }
@@ -117,7 +117,7 @@ grep -aq '^==> workspace bund ready: ' $R/newb.log && ok 'P1: new still reports 
 [[ ! -e $HOME/gojo/bund/.gojo/incomplete-setup.json ]] && ok 'P1: a soft bundle warning removes the incomplete marker' || fail 'P1: soft bundle warning left an incomplete marker'
 [[ -e $HOME/gojo/bund/.git ]] && ok 'P1: the workspace is a Git root despite the broken source' || fail 'P1: no .git after a bundle failure'
 [[ "$(git -C "$HOME/gojo/bund" symbolic-ref --short HEAD)" == "alice/$OS_NAME" ]] && ok 'P1: HEAD is the unborn user branch after a bundle failure' || fail 'P1: user branch after bundle failure'
-G configure -y --workspace "$HOME/gojo/bund" --no-mcp > $R/cfgb.log 2>&1 && ! grep -q 'the workspace is usable' $R/cfgb.log && [[ $(grep -ac 'bundle sources skipped (--no-mcp)' $R/cfgb.log) == 1 ]] && ok 'P1: configure --no-mcp skips bundle sources with one note' || { cat $R/cfgb.log; fail 'P1: configure --no-mcp'; }
+G setup -y --workspace "$HOME/gojo/bund" --no-mcp > $R/cfgb.log 2>&1 && ! grep -q 'the workspace is usable' $R/cfgb.log && [[ $(grep -ac 'bundle sources skipped (--no-mcp)' $R/cfgb.log) == 1 ]] && ok 'P1: setup --no-mcp skips bundle sources with one note' || { cat $R/cfgb.log; fail 'P1: setup --no-mcp'; }
 BUNDLES_BEFORE=$(find "$GOJO_STATE_DIR/bundle-sources" -mindepth 1 -maxdepth 1 2>/dev/null | sort)
 BUNDLES_AFTER=$(find "$GOJO_STATE_DIR/bundle-sources" -mindepth 1 -maxdepth 1 2>/dev/null | sort)
 [[ "$BUNDLES_BEFORE" == "$BUNDLES_AFTER" ]] && ok 'P1: --no-mcp never clones a bundle repository' || fail 'P1: bundle clone under --no-mcp'

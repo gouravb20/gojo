@@ -52,7 +52,7 @@ export function syncDeclaredBundleSources(ws) {
 }
 
 /**
- * `new`/`configure`: bundle sources never block the workspace. --no-mcp skips
+ * `new`/`setup`: bundle sources never block the workspace. --no-mcp skips
  * them entirely; otherwise one failing source warns and the rest still sync.
  * fail() must throw (invocation.softErrors) because inspectBundle and the gateway calls
  * inside sync exit the process otherwise.

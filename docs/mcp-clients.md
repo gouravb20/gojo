@@ -23,7 +23,7 @@ workspace. To target one workspace without changing the default, run
 persisted in gojo's `.env` does not beat the workspace you stand in; it
 applies only outside any workspace.
 
-`gojo configure` also registers clients without starting the gateway. To add
+`gojo setup` also registers clients without starting the gateway. To add
 another route and enter its credentials without starting the gateway, use
 `gojo add-mcp <name> --no-start`. To do the same non-interactively, pass the
 route's required credential names in the environment
@@ -33,12 +33,12 @@ values go straight to the mode-0600 store and are never printed. Run
 stdio servers need Node 20+; `gojo mcp status` names an older Node. `gojo mcp
 up` runs client registration even when the gateway was already running. Set
 `GOJO_MCP_SYNC_CLIENTS=0` to opt out of client config changes, or use
-`gojo configure --no-mcp` for that invocation.
+`gojo setup --no-mcp` for that invocation.
 
 Two things to keep apart:
 
 - **Registration is not gated by `mcp.enabled`.** `gojo mcp clients` and
-  `gojo configure` write the declared entries even when the domain disables
+  `gojo setup` write the declared entries even when the domain disables
   MCP reconciliation. `mcp.enabled` (with `--no-mcp` as the per-run opt-out)
   controls whether `gojo sync` starts and reconciles the gateway, and whether
   `gojo doctor` checks it.

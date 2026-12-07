@@ -116,7 +116,7 @@ PATH="$BASE" G hooks install --workspace "$W" > /dev/null 2>&1
 
 # ── user scope ──────────────────────────────────────────────────────────────
 PATH="$BASE" G doctor --workspace "$W" > "$R/doc5.log" 2>&1; grep -q 'WARN user-scope gojo hooks are not installed: .*gojo hooks install --scope user' "$R/doc5.log" && ok 'doctor WARNs that sessions inside a main clone are unguarded without user-scope hooks' || { cat "$R/doc5.log"; fail 'user-scope WARN'; }
-PATH="$BASE" G configure -y --no-mcp --no-plugins --workspace "$W" > "$R/cfg.log" 2>&1 </dev/null; grep -q 'gojo hooks install --scope user' "$R/cfg.log" && [[ ! -e $USER_SETTINGS ]] && ok 'configure -y only prints the user-scope command; it never writes user settings' || { cat "$R/cfg.log"; fail 'configure hint'; }
+PATH="$BASE" G setup -y --no-mcp --no-plugins --workspace "$W" > "$R/cfg.log" 2>&1 </dev/null; grep -q 'gojo hooks install --scope user' "$R/cfg.log" && [[ ! -e $USER_SETTINGS ]] && ok 'setup -y only prints the user-scope command; it never writes user settings' || { cat "$R/cfg.log"; fail 'setup hint'; }
 mkdir -p "$CLAUDE_CONFIG_DIR"; echo '{"model":"keep-me","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}' > "$USER_SETTINGS"
 PATH="$BASE" G hooks install --scope user --workspace "$W" > /dev/null 2>&1
 [[ $(hook_cmd "$USER_SETTINGS" PreToolUse) == "$PRE" ]] && grep -q 'keep-me' "$USER_SETTINGS" && grep -q 'say done' "$USER_SETTINGS" && ok 'hooks install --scope user writes the absolute command and keeps the user settings' || { cat "$USER_SETTINGS"; fail 'user install'; }

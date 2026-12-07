@@ -187,7 +187,7 @@ G worktree guard grp tool status > "$R/guard.out" 2> "$R/guard.err"; rc=$?
 # ── P3: unexpected positional arguments are rejected centrally ──────────────
 cd "$HOME"
 SETTINGS_SUM=$(shasum "$HOME/.gojo/settings.json" | cut -d' ' -f1)
-STRAY_CASES=('sync junk' 'configure junk' 'doctor extra' 'publish junk' 'branch junk' 'repo list extra' 'worktree list extra' 'workspaces list junk' 'mcp down junk' 'mcp status foo')
+STRAY_CASES=('sync junk' 'setup junk' 'doctor extra' 'publish junk' 'branch junk' 'repo list extra' 'worktree list extra' 'workspaces list junk' 'mcp down junk' 'mcp status foo')
 stray_all=1
 for c in "${STRAY_CASES[@]}"; do
   G $c > "$R/stray.out" 2> "$R/stray.err"; rc=$?

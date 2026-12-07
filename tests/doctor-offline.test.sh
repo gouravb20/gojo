@@ -153,7 +153,7 @@ rm -rf "$GOJO_CONFIG_HOME/cache/profiles/$COMMIT" "$GOJO_STATE_DIR/profile-sourc
 : > "$SSH_CALLS"; : > "$GIT_CALLS"; : > "$PYTHON_CALLS"
 check_rc 1 'evicted Git profile offline' G doctor --workspace "$PW" --offline >"$R/profile-evicted.out" 2>"$R/profile-evicted.err"
 grep -q 'SKIP Git profile git-env@main (offline)' "$R/profile-evicted.out" || { cat "$R/profile-evicted.out"; fail 'Git profile SKIP missing'; }
-grep -q 'FAIL profile git-env is not available locally; run gojo configure online' "$R/profile-evicted.out" || { cat "$R/profile-evicted.out"; fail 'unavailable local profile did not FAIL'; }
+grep -q 'FAIL profile git-env is not available locally; run gojo setup online' "$R/profile-evicted.out" || { cat "$R/profile-evicted.out"; fail 'unavailable local profile did not FAIL'; }
 ! grep -q 'no generated local paths tracked\|domain.lock.json exists' "$R/profile-evicted.out" || { cat "$R/profile-evicted.out"; fail 'unavailable profile did not return before other local checks'; }
 [[ $(grep -c '^FAIL' "$R/profile-evicted.out") == 1 ]] || { cat "$R/profile-evicted.out"; fail 'unavailable profile caused extra failures instead of only its local-profile row'; }
 [[ ! -s $SSH_CALLS ]] && ! grep -q FORBIDDEN "$GIT_CALLS" "$PYTHON_CALLS" || { cat "$GIT_CALLS"; fail 'evicted profile attempted network'; }
@@ -163,7 +163,7 @@ ok 'cached Git profiles work offline; evicted cache/stage produces SKIP plus loc
 
 G doctor --help > "$R/help-doctor" 2>&1 || fail 'doctor help'
 grep -q -- '--offline' "$R/help-doctor" && grep -q -- '--strict' "$R/help-doctor" || fail 'doctor help omits new flags'
-for cmd in new configure setup sync publish; do
+for cmd in new setup sync publish; do
   G "$cmd" --help > "$R/help-$cmd" 2>&1 || fail "$cmd help"
   ! grep -q -- '--offline' "$R/help-$cmd" || fail "$cmd help has doctor-only --offline"
 done

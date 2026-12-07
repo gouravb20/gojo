@@ -94,15 +94,15 @@ printf '#!/bin/sh\nexit 7\n' > "$R/bin/failing-check"; chmod +x "$R/bin/failing-
 export PATH="$R/bin:$PATH"
 check_rc 0 'checks workspace creation' G new checks --env-from "$R/check-env" --no-plugins --no-mcp --team acme --user alice --yes >"$R/checks-new.out" 2>"$R/checks-new.err"
 CHECKS=$GOJO_WORKSPACE_HOME/checks
-check_rc 0 'plain configure checks' G configure --workspace "$CHECKS" -y --no-plugins --no-mcp >"$R/checks-plain.out" 2>"$R/checks-plain.err"
-check_rc 1 'strict configure checks' G configure --workspace "$CHECKS" -y --no-plugins --no-mcp --strict >"$R/checks-strict.out" 2>"$R/checks-strict.err"
+check_rc 0 'plain setup checks' G setup --workspace "$CHECKS" -y --no-plugins --no-mcp >"$R/checks-plain.out" 2>"$R/checks-plain.err"
+check_rc 1 'strict setup checks' G setup --workspace "$CHECKS" -y --no-plugins --no-mcp --strict >"$R/checks-strict.out" 2>"$R/checks-strict.err"
 grep -q 'absent: gojo-test-absent-binary not found - install absent' "$R/checks-strict.err" || fail 'missing check guidance absent'
 grep -q 'broken: run broken login' "$R/checks-strict.out" || fail 'failing check guidance absent'
 grep -q '^strict: 2 actionable warnings; exiting 1$' "$R/checks-strict.err" || { cat "$R/checks-strict.err"; fail 'environment checks did not both count'; }
-[[ $(grep -c '^strict: [0-9]' "$R/checks-strict.err") == 1 ]] || fail 'configure strict finalizer ran more than once'
+[[ $(grep -c '^strict: [0-9]' "$R/checks-strict.err") == 1 ]] || fail 'setup strict finalizer ran more than once'
 grep -q '^strict:   - \[warning\] absent:' "$R/checks-strict.err" && grep -q '^strict:   - \[environment-check\] broken:' "$R/checks-strict.err" || fail 'strict summary omitted an environment-check code or first line'
-(export GOJO_STRICT=1; check_rc 1 'env strict configure' G setup --workspace "$CHECKS" -y --no-plugins --no-mcp >"$R/checks-env.out" 2>"$R/checks-env.err") || exit 1
-ok 'missing and nonzero environment checks are plain 0 and strict/GOJO_STRICT=1 configure 1'
+(export GOJO_STRICT=1; check_rc 1 'env strict setup' G setup --workspace "$CHECKS" -y --no-plugins --no-mcp >"$R/checks-env.out" 2>"$R/checks-env.err") || exit 1
+ok 'missing and nonzero environment checks are plain 0 and strict/GOJO_STRICT=1 setup 1'
 
 # Nonempty local content warns on sync/doctor and carries its remedy under strict.
 printf '<h1>local</h1>\n' > "$CLEAN/artifacts/index.html"
@@ -176,13 +176,13 @@ grep -q 'local file bundle repositories are trusted inputs' "$R/file-sources.err
 ! grep -q '^strict:' "$R/file-sources.err" || { cat "$R/file-sources.err"; fail 'informational provenance failed strict'; }
 ok 'local Git and local bundle provenance warnings remain visible but do not fail strict'
 
-for cmd in new configure setup sync; do
+for cmd in new setup sync; do
   G "$cmd" --help > "$R/help-$cmd" 2>&1 || fail "$cmd help"
   grep -q -- '--strict' "$R/help-$cmd" || fail "$cmd help omits --strict"
   ! grep -q -- '--offline' "$R/help-$cmd" || fail "$cmd help has doctor-only --offline"
 done
 G publish --help > "$R/help-publish" 2>&1
 ! grep -q -- '--strict\|--offline' "$R/help-publish" || fail 'unrelated help gained strict/offline'
-ok 'strict help appears only on new/configure/setup/sync (offline remains doctor-only)'
+ok 'strict help appears only on new/setup/sync (offline remains doctor-only)'
 
 echo "PASS: $pass strict tests"

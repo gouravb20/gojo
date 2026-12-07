@@ -188,11 +188,11 @@ G mcp bundle sync > "$R/sync2.log" 2>&1
 grep -q "repo-two@${B1COMMIT:0:12}" "$R/sync2.log" && ok 'commit-pinned source does not follow the advanced branch' || { cat "$R/sync2.log"; fail 'commit pin'; }
 G mcp bundle list > "$R/list2.log" 2>&1
 [[ "$(grep -c ' ok$' "$R/list2.log")" == 2 ]] && ok 'catalog pins remain valid after the source ref advances' || fail 'pins after update'
-# configure performs the same installation and restores a deleted cache file.
+# setup performs the same installation and restores a deleted cache file.
 rm "$CACHE/beta-1.0.0-${B1:0:8}.mcpb"
-G trust --workspace "$WS" > "$R/trust.log" 2>&1 || { cat "$R/trust.log"; fail 'gojo trust (configure fixture)'; }
-G configure -y > "$R/configure.log" 2>&1 || { tail -20 "$R/configure.log"; fail 'configure failed'; }
-[[ -f "$CACHE/beta-1.0.0-${B1:0:8}.mcpb" ]] && ok 'gojo configure materializes declared bundle sources' || fail 'configure bundle sync'
+G trust --workspace "$WS" > "$R/trust.log" 2>&1 || { cat "$R/trust.log"; fail 'gojo trust (setup fixture)'; }
+G setup -y > "$R/setup.log" 2>&1 || { tail -20 "$R/setup.log"; fail 'setup failed'; }
+[[ -f "$CACHE/beta-1.0.0-${B1:0:8}.mcpb" ]] && ok 'gojo setup materializes declared bundle sources' || fail 'setup bundle sync'
 # Corrupting a cached bundle is detected by the catalog's SHA pin.
 printf 'corrupt' >> "$CACHE/beta-1.0.0-${B1:0:8}.mcpb"
 if G mcp bundle list > "$R/corrupt.log" 2>&1; then fail 'corrupt cached bundle accepted'; fi
@@ -242,7 +242,7 @@ G mcp bundle list > "$R/informational.log" 2>&1; rc=$?
 export ECHO_API_TOKEN=dummy
 [[ $rc -eq 0 ]] && grep -q "required user_config 'api_token' has no value" "$R/informational.log" && ! grep -q 'bundle integrity check failed' "$R/informational.log" \
   && ok 'missing bundle credentials stay informational and exit zero' || { cat "$R/informational.log"; fail 'informational bundle exit status'; }
-# ── P1: doctor never-synced WARN, markers, soft configure, loud sync ────────
+# ── P1: doctor never-synced WARN, markers, soft setup, loud sync ────────
 python3 -I - "$PROF/gojo.json" <<'PY'
 import json,sys
 p=sys.argv[1]; d=json.load(open(p)); d['bundleSources'][0]['path']='packages'; json.dump(d,open(p,'w'))
@@ -261,22 +261,22 @@ PY
 G doctor > "$R/doc1.log" 2>&1; true
 [[ $(grep -ac 'bundle source(s) never synced: ' "$R/doc1.log") == 1 ]] && grep "bundle source(s) never synced" "$R/doc1.log" | grep -q "$R3" && grep "bundle source(s) never synced" "$R/doc1.log" | grep -q "$BAD" && grep -q 'run gojo mcp bundle sync' "$R/doc1.log" \
   && ok 'P1: doctor lists every never-synced source on one WARN line' || { cat "$R/doc1.log"; fail 'P1: doctor never-synced WARN'; }
-G trust --workspace "$WS" > "$R/trust.log" 2>&1 || { cat "$R/trust.log"; fail 'gojo trust (configure fixture)'; }
-G configure -y > "$R/cfg-soft.log" 2>&1 && ok 'P1: configure exits 0 with a failing source' || { cat "$R/cfg-soft.log"; fail 'P1: configure soft exit'; }
+G trust --workspace "$WS" > "$R/trust.log" 2>&1 || { cat "$R/trust.log"; fail 'gojo trust (setup fixture)'; }
+G setup -y > "$R/cfg-soft.log" 2>&1 && ok 'P1: setup exits 0 with a failing source' || { cat "$R/cfg-soft.log"; fail 'P1: setup soft exit'; }
 # TEMPORARY gate (removed by window C1): strict mode is not wired yet.
 if G doctor --help 2>&1 | grep -q -- '--offline'; then
-if G configure -y --strict > "$R/cfg-strict.log" 2>&1; then fail 'P1: strict configure accepted a failing source'; fi
-grep -q '^strict: 1 actionable warning; exiting 1$' "$R/cfg-strict.log" && ok 'P1: the same soft source failure makes strict configure exit 1' || { cat "$R/cfg-strict.log"; fail 'P1: strict configure'; }
+if G setup -y --strict > "$R/cfg-strict.log" 2>&1; then fail 'P1: strict setup accepted a failing source'; fi
+grep -q '^strict: 1 actionable warning; exiting 1$' "$R/cfg-strict.log" && ok 'P1: the same soft source failure makes strict setup exit 1' || { cat "$R/cfg-strict.log"; fail 'P1: strict setup'; }
 else
-ok 'P1: strict configure (pending window C1)'
+ok 'P1: strict setup (pending window C1)'
 fi
-[[ $(grep -ac '; the workspace is usable, retry with gojo mcp bundle sync' "$R/cfg-soft.log") == 1 ]] && ok 'P1: configure warns exactly once for the failing source' || { cat "$R/cfg-soft.log"; fail 'P1: configure soft warning'; }
+[[ $(grep -ac '; the workspace is usable, retry with gojo mcp bundle sync' "$R/cfg-soft.log") == 1 ]] && ok 'P1: setup warns exactly once for the failing source' || { cat "$R/cfg-soft.log"; fail 'P1: setup soft warning'; }
 [[ -f "$CACHE/delta-1.0.0-${D1:0:8}.mcpb" ]] && ok 'P1: the good source is still cached beside the failing one' || fail 'P1: good source not cached'
 MARKERS=$(dirname "$CACHE")/sources
 [[ $(ls "$MARKERS"/*.json 2>/dev/null | wc -l | tr -d ' ') -ge 1 ]] && ok 'P1: a successful source writes a sync marker' || fail 'P1: no marker written'
 G doctor > "$R/doc2.log" 2>&1; true
 grep "bundle source(s) never synced" "$R/doc2.log" | grep -q "$BAD" && ! grep "bundle source(s) never synced" "$R/doc2.log" | grep -q "$R3" \
-  && ok 'P1: the WARN line shrinks to the still-failing source after a soft configure' || { cat "$R/doc2.log"; fail 'P1: doctor after soft configure'; }
+  && ok 'P1: the WARN line shrinks to the still-failing source after a soft setup' || { cat "$R/doc2.log"; fail 'P1: doctor after soft setup'; }
 if G mcp bundle sync > "$R/loud.log" 2>&1; then fail 'P1: loud sync accepted a missing source'; fi
 grep -q '^error: ' "$R/loud.log" && ok 'P1: mcp bundle sync stays loud (exit 1) on a failing source' || { cat "$R/loud.log"; fail 'P1: loud sync'; }
 mkdir "$BAD"; git -C "$BAD" init -qb main
@@ -284,10 +284,10 @@ python3 "$SOURCE/tests/fixtures/make_bundle.py" "$BAD/epsilon.mcpb" --name epsil
 commit "$BAD" epsilon
 G mcp bundle sync > "$R/loud2.log" 2>&1 || { cat "$R/loud2.log"; fail 'P1: loud sync after healing the source'; }
 if G doctor --help 2>&1 | grep -q -- '--offline'; then
-G configure -y --strict > "$R/cfg-strict-clean.log" 2>&1 || { cat "$R/cfg-strict-clean.log"; fail 'P1: strict configure rejected healed local sources'; }
-! grep -q '^strict:' "$R/cfg-strict-clean.log" && ok 'P1: local file provenance notices do not fail strict configure after healing' || fail 'P1: informational strict configure'
+G setup -y --strict > "$R/cfg-strict-clean.log" 2>&1 || { cat "$R/cfg-strict-clean.log"; fail 'P1: strict setup rejected healed local sources'; }
+! grep -q '^strict:' "$R/cfg-strict-clean.log" && ok 'P1: local file provenance notices do not fail strict setup after healing' || fail 'P1: informational strict setup'
 else
-ok 'P1: informational strict configure (pending window C1)'
+ok 'P1: informational strict setup (pending window C1)'
 fi
 G doctor > "$R/doc3.log" 2>&1; true
 ! grep -q 'bundle source(s) never synced' "$R/doc3.log" && ok 'P1: the WARN is gone after a successful mcp bundle sync' || { cat "$R/doc3.log"; fail 'P1: doctor WARN after sync'; }

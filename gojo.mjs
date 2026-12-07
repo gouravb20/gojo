@@ -197,8 +197,8 @@ async function main(argv) {
   if (opts.resume && cmd !== 'new') fail('--resume is only valid with gojo new');
   if (opts.home && cmd !== 'clone') fail('--home is only valid with gojo clone');
   if (opts.repos && cmd !== 'init') fail('--repos is only valid with gojo init');
-  if (opts.trust && !['new', 'init', 'clone', 'sync', 'configure', 'setup'].includes(cmd)) {
-    fail('--trust is only valid with gojo new, init, clone, sync or configure');
+  if (opts.trust && !['new', 'init', 'clone', 'sync', 'setup'].includes(cmd)) {
+    fail('--trust is only valid with gojo new, init, clone, sync or setup');
   }
   if (cmd && findCommand(cmd)) runTrustMigration(cmd);
   requireRegisteredWorkspace(cmd, opts);

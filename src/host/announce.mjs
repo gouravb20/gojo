@@ -28,7 +28,7 @@ export function isMutatingCommand(cmd, opts) {
   if (cmd === 'trust') return !opts.show;
   if (!cmd || ALWAYS_READ_ONLY.has(cmd) || NO_ANNOUNCE.has(cmd)) return false;
   const readOnly = READ_ONLY_SUBCOMMANDS[cmd];
-  if (!readOnly) return true; // sync, configure, setup, add-mcp, publish, branch, herdr, ...
+  if (!readOnly) return true; // sync, setup, add-mcp, publish, branch, herdr, ...
   const sub = opts.positionals[0] || DEFAULT_SUBCOMMAND[cmd];
   if ((cmd === 'task' || cmd === 'tasks') && sub === 'repo') return !['show', undefined].includes(opts.positionals[1]);
   if (cmd === 'mcp' && sub === 'bundle') return !['list', undefined].includes(opts.positionals[1]);

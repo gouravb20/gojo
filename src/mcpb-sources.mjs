@@ -118,7 +118,7 @@ export function bundleSourceSynced(cacheRoot, source) {
   return fs.existsSync(path.join(cacheRoot, 'sources', `${bundleSourceKey(source)}.json`));
 }
 
-// The soft path (new/configure) no longer runs inside the SSH pre-flight, so
+// The soft path (new/setup) no longer runs inside the SSH pre-flight, so
 // its git calls must never stop for a password, passphrase or host-key prompt:
 // non-interactive and bounded. The loud `mcp bundle sync` keeps the defaults.
 export const GIT_TIMEOUT_MS = 120000;

@@ -205,7 +205,7 @@ servers on your machine. gojo shows them and asks first; the answer is kept
 per machine and asked again when something new arrives. --show lists what
 would run, bare trust records it, --revoke forgets it. Without a terminal an
 untrusted workspace fails closed. --trust on new, init, clone, sync and
-configure records trust for that run; -y never implies it.
+setup records trust for that run; -y never implies it.
 
 Examples:
   gojo trust --show
@@ -374,23 +374,21 @@ Examples:
 Also runs as: gojo workspace
 ```
 
-### gojo configure
+### gojo setup
 
 run environment checks and required plugins
 
 ```
 Usage:
-  gojo configure [--profile NAME] [--git-ssh URL] [-y] [--no-mcp] [--trust]
+  gojo setup [--profile NAME] [--git-ssh URL] [-y] [--no-mcp] [--trust]
 
 Prepares this machine for the workspace: selects and verifies the
 environment, runs its declared checks, syncs mandatory plugins and
 registers MCP clients. Optional tools are never prompted for.
 
 Examples:
-  gojo configure -y
-  gojo configure --no-mcp
-
-Also runs as: gojo setup, gojo boot
+  gojo setup -y
+  gojo setup --no-mcp
 ```
 
 ### gojo plugins

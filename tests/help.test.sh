@@ -42,7 +42,7 @@ want_groups=$'Get started\nDaily work\nMCP servers\nAgents\nWorkspace and machin
 
 # 2. plumbing and aliases stay off the short help but are in help --all
 awk '/^  [a-z]/ { print $1 }' "$R/top.txt" | tr -d , > "$R/top-words"
-for hidden in hook orca repos workspace setup tasks help; do
+for hidden in hook orca repos workspace tasks help; do
   grep -qx -- "$hidden" "$R/top-words" && { cat "$R/top.txt"; fail "top-level help lists '$hidden'"; }
 done
 for phrase in 'worktree guard' 'context-path' 'mcp import' 'init <url>' '--offline' '--resume' '--strict'; do
@@ -50,7 +50,7 @@ for phrase in 'worktree guard' 'context-path' 'mcp import' 'init <url>' '--offli
 done
 ok 'hook, worktree guard/context-path, mcp import, orca, init <url> and the aliases are not in the short help'
 G help --all > "$R/all.txt" 2>&1 || { cat "$R/all.txt"; fail 'help --all'; }
-for shown in 'gojo hook session-start' 'gojo worktree guard' 'gojo worktree context-path' 'gojo mcp import' 'gojo orca' 'gojo init <url>' 'Also runs as: gojo repos' 'Also runs as: gojo workspace' 'Also runs as: gojo setup' 'GOJO_WORKSPACE_HOME'; do
+for shown in 'gojo hook session-start' 'gojo worktree guard' 'gojo worktree context-path' 'gojo mcp import' 'gojo orca' 'gojo init <url>' 'Also runs as: gojo repos' 'Also runs as: gojo workspace' 'gojo setup' 'GOJO_WORKSPACE_HOME'; do
   grep -qF -- "$shown" "$R/all.txt" || { cat "$R/all.txt"; fail "help --all lacks '$shown'"; }
 done
 ok 'help --all lists the plumbing, the aliases and the environment'
@@ -131,7 +131,7 @@ G worktree --help | grep -q 'worktree guard' && fail 'worktree --help shows the 
 ok 'per-command help leaves internal subcommands to help --all'
 G repo update --help > "$R/sub.txt" && grep -q 'gojo repo update' "$R/sub.txt" && ! grep -q 'gojo repo add' "$R/sub.txt" \
   && ok 'gojo repo update --help narrows the usage to that subcommand' || { cat "$R/sub.txt"; fail 'subcommand narrowing'; }
-for pair in repos:repo workspace:workspaces setup:configure tasks:task; do
+for pair in repos:repo workspace:workspaces tasks:task; do
   [[ "$(G "${pair%%:*}" --help)" == "$(G "${pair##*:}" --help)" ]] || fail "gojo ${pair%%:*} --help differs from ${pair##*:}"
 done
 ok 'aliases print the help of the command they run'

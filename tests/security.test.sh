@@ -183,10 +183,10 @@ G skills install gojo-setup > "$R/sk2.log" 2>&1; grep -q 'already up to date' "$
 
 # ── 9: GOJO_WORKSPACE is never persisted into the install .env ─────────────
 WS=$(mkws persist)
-G configure -y --no-mcp --workspace "$WS" > "$R/cfg.log" 2>&1 || true
+G setup -y --no-mcp --workspace "$WS" > "$R/cfg.log" 2>&1 || true
 G doctor --workspace "$WS" > /dev/null 2>&1 || true
-GOJO_WORKSPACE="$WS" G configure -y --no-mcp > /dev/null 2>&1 || true
-! grep -qs '^GOJO_WORKSPACE=' "$B/.env" && ok '9: configure and --workspace never write GOJO_WORKSPACE to .env' || fail '.env persisted GOJO_WORKSPACE'
+GOJO_WORKSPACE="$WS" G setup -y --no-mcp > /dev/null 2>&1 || true
+! grep -qs '^GOJO_WORKSPACE=' "$B/.env" && ok '9: setup and --workspace never write GOJO_WORKSPACE to .env' || fail '.env persisted GOJO_WORKSPACE'
 G settings show --workspace "$WS" 2>&1 | grep -q "(active: $WS)" && ok '9: --workspace is a per-invocation override' || fail '--workspace override'
 G settings set workspace "$WS" > /dev/null 2>&1
 printf 'GOJO_WORKSPACE=%s\n' "$R/stale-ws" >> "$B/.env"
@@ -663,18 +663,18 @@ INV=$R/init-inventory
   && ok '24: inventory-only init leaves no submodule worktree (independent clone)' || fail 'gitlink initialized'
 G sync --no-plugins --no-mcp --frozen > "$R/init-frozen.log" 2>&1 && ok '24: sync --frozen passes after init --branch' || { cat "$R/init-frozen.log"; fail 'frozen after init'; }
 unset GOJO_WORKSPACE
-# configure/setup clones with the same rule
+# setup/setup clones with the same rule
 export GOJO_WORKSPACE=$R/setup-inventory
-# The legacy key name is still read; configure records the URL under GOJO_GIT_SSH.
-AGENT_WORKSPACE_GIT_SSH=$BARE G configure -y --no-mcp --no-plugins > "$R/setup-inv.log" 2>&1 || { cat "$R/setup-inv.log"; fail 'configure inventory clone'; }
+# The legacy key name is still read; setup records the URL under GOJO_GIT_SSH.
+AGENT_WORKSPACE_GIT_SSH=$BARE G setup -y --no-mcp --no-plugins > "$R/setup-inv.log" 2>&1 || { cat "$R/setup-inv.log"; fail 'setup inventory clone'; }
 [[ -d "$R/setup-inventory/.git" ]] && grep -qx "GOJO_GIT_SSH=$BARE" "$B/.env" && ! grep -qi 'AGENT_WORKSPACE_GIT_SSH' "$R/setup-inv.log" \
-  && ok 'configure reads the legacy AGENT_WORKSPACE_GIT_SSH quietly and records GOJO_GIT_SSH' || { cat "$R/setup-inv.log"; cat "$B/.env"; fail 'git ssh key'; }
-# configure may not reconcile repositories yet; the point is that no gitlink
+  && ok 'setup reads the legacy AGENT_WORKSPACE_GIT_SSH quietly and records GOJO_GIT_SSH' || { cat "$R/setup-inv.log"; cat "$B/.env"; fail 'git ssh key'; }
+# setup may not reconcile repositories yet; the point is that no gitlink
 # worktree was checked out by the clone itself.
 [[ ! -e "$R/setup-inventory/.git/modules/repos/child" ]] \
   && { [[ ! -e "$R/setup-inventory/repos/child/.git" ]] || [[ -d "$R/setup-inventory/repos/child/.git" ]]; } \
-  && ok '24: configure clone leaves no submodule worktree for an inventory-only domain' \
-  || { ls -la "$R/setup-inventory/repos/child" 2>&1; fail 'configure gitlink initialized'; }
+  && ok '24: setup clone leaves no submodule worktree for an inventory-only domain' \
+  || { ls -la "$R/setup-inventory/repos/child" 2>&1; fail 'setup gitlink initialized'; }
 unset GOJO_WORKSPACE
 # submodule-mode domains still initialize their gitlinks after the clone
 SRC2=$R/wsrepo2-src; git init -qb master "$SRC2"; mkdir -p "$SRC2/docs"

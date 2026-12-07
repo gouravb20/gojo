@@ -190,7 +190,7 @@ servers on your machine. gojo shows them and asks first; the answer is kept
 per machine and asked again when something new arrives. --show lists what
 would run, bare trust records it, --revoke forgets it. Without a terminal an
 untrusted workspace fails closed. --trust on new, init, clone, sync and
-configure records trust for that run; -y never implies it.`,
+setup records trust for that run; -y never implies it.`,
     examples: ['gojo trust --show', 'gojo trust'],
   },
 
@@ -312,15 +312,15 @@ default.`,
     examples: ['gojo workspaces', 'gojo workspaces use team'],
   },
   {
-    name: 'configure', group: 'Workspace and machine', aliases: ['setup', 'boot'],
-    load: () => import('./configure.mjs'),
+    name: 'setup', group: 'Workspace and machine',
+    load: () => import('./setup.mjs'),
     arity: 0,
     summary: 'run environment checks and required plugins',
-    usage: ['configure [--profile NAME] [--git-ssh URL] [-y] [--no-mcp] [--trust]'],
+    usage: ['setup [--profile NAME] [--git-ssh URL] [-y] [--no-mcp] [--trust]'],
     details: `Prepares this machine for the workspace: selects and verifies the
 environment, runs its declared checks, syncs mandatory plugins and
 registers MCP clients. Optional tools are never prompted for.`,
-    examples: ['gojo configure -y', 'gojo configure --no-mcp'],
+    examples: ['gojo setup -y', 'gojo setup --no-mcp'],
   },
   {
     name: 'plugins', group: 'Workspace and machine', topLevel: false,
