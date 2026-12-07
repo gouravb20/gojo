@@ -160,4 +160,12 @@ grep -qx 'Get started' "$R/bare.txt" && grep -qx 'Daily work' "$R/bare.txt" && !
   && ok 'then only the Get started and Daily work groups' || { cat "$R/bare.txt"; fail 'bare groups'; }
 G --help | cmp -s - "$R/top.txt" && ok 'gojo --help inside a workspace is still the full short help' || fail 'help in a workspace'
 
+# 6. a flag that takes a value fails without one instead of using an empty string
+for flag in --branch --origin --ref --base --git-ssh --profile --group --task --scope --from --path --wiki --artifacts --message --workspace --team --user --env-from; do
+  G sync "$flag" > "$R/novalue.txt" 2>&1 && { cat "$R/novalue.txt"; fail "$flag without a value was accepted"; }
+  grep -q -- "needs a value" "$R/novalue.txt" || { cat "$R/novalue.txt"; fail "$flag without a value gave no 'needs a value' error"; }
+done
+ok 'value flags reject a missing value'
+G sync --team --yes > "$R/novalue.txt" 2>&1; grep -q -- '--team needs a value' "$R/novalue.txt" && ok 'a flag-looking value is not taken for --team' || { cat "$R/novalue.txt"; fail '--team swallowed the next flag'; }
+
 echo "PASS: $pass help tests"

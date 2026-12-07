@@ -37,6 +37,7 @@ Usage:
   gojo new [name] [--team NAME] [--user NAME] [--wiki URL] [--artifacts URL]
            [--env-from DIR] [--profile NAME] [--path DIR] [--default]
            [--no-plugins] [--no-mcp] [--no-agents] [--trust]
+  gojo new --resume [--path DIR]
 
 Creates ~/gojo/<name> (default ~/gojo/gojo, or --path), copies an
 environment in (--env-from) or selects one (--profile), installs gojo's
@@ -530,7 +531,7 @@ task's clean, pushed worktrees.
 
 Examples:
   gojo task add "Add coupon codes" --scope workspace
-  gojo task start 12 --repo shop/api --worktrees
+  gojo task start t-ab12cd --repo shop/api --worktrees
 
 Also runs as: gojo tasks
 ```

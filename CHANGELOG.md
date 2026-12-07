@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- A flag that takes a value (`--branch`, `--origin`, `--ref`, `--base`,
+  `--git-ssh`, `--profile`, `--group`, `--task`, `--scope`, `--from`, `--path`,
+  `--wiki`, `--artifacts`, `--message`, `--workspace` and the rest) now fails
+  with "<flag> needs a value" when the value is missing or empty. It used to
+  become an empty string and run on. `--team`, `--user` and `--env-from` also
+  refuse a value that looks like the next flag, as before.
+- `gojo new --resume` is listed in the usage of `gojo new --help`, and the
+  `gojo task start` example uses the real task id shape (`t-ab12cd`).
+
 ## [0.16.0] - 2026-12-07
 
 ### Breaking

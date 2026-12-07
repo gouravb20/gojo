@@ -60,6 +60,7 @@ shown for review first (see gojo trust).`,
       'new [name] [--team NAME] [--user NAME] [--wiki URL] [--artifacts URL]',
       '    [--env-from DIR] [--profile NAME] [--path DIR] [--default]',
       '    [--no-plugins] [--no-mcp] [--no-agents] [--trust]',
+      'new --resume [--path DIR]',
     ],
     details: `Creates ~/gojo/<name> (default ~/gojo/gojo, or --path), copies an
 environment in (--env-from) or selects one (--profile), installs gojo's
@@ -415,7 +416,7 @@ and dropped. Tiers: user (~/gojo/tasks), mine (your user branch), workspace
 (team branch), repo (the tasks repository, laid out by repo). start creates
 one worktree per repository on one branch; done --cleanup removes the
 task's clean, pushed worktrees.`,
-    examples: ['gojo task add "Add coupon codes" --scope workspace', 'gojo task start 12 --repo shop/api --worktrees'],
+    examples: ['gojo task add "Add coupon codes" --scope workspace', 'gojo task start t-ab12cd --repo shop/api --worktrees'],
   },
   {
     name: 'publish', group: 'Experimental (may change)', experimental: true,

@@ -95,15 +95,26 @@ async function main(argv) {
 
   const opts = { hostCreds: false, up: false, noLink: false, workdir: '', follow: false, print: false, positionals: [] };
   if (cmd === 'foreach') { const at = rest.indexOf('--'); if (at >= 0) { opts.foreachArgs = rest.slice(at + 1); rest = rest.slice(0, at); } }
+  // The value of a flag that takes one. A missing or empty value is an error
+  // rather than an empty string. A value that starts with a dash is passed on
+  // (ref and URL validators reject it with a precise message), except for the
+  // flags that name things and never legitimately start with one.
+  let i = 0;
+  const value = (flag, { text = false, noDash = false } = {}) => {
+    const v = rest[i + 1];
+    if (v === undefined || (!text && v === '') || (noDash && v.startsWith('-'))) fail(`${flag} needs a value`);
+    i += 1;
+    return v;
+  };
   const rawGuardArgs = cmd === 'worktree' && rest[0] === 'guard';
   invocation.guarded = rawGuardArgs;
-  for (let i = 0; i < rest.length; i++) {
+  for (; i < rest.length; i++) {
     if (rawGuardArgs) { opts.positionals = rest; break; } // Git flags belong to the guarded command
     const a = rest[i];
     if (a === '-f' || a === '--follow') opts.follow = true;
-    else if (a === '--git-ssh') opts.gitSsh = rest[++i] || '';
+    else if (a === '--git-ssh') opts.gitSsh = value('--git-ssh');
     else if (a === '--workspace') {
-      const dir = rest[++i] || fail('--workspace needs a path');
+      const dir = value('--workspace');
       opts.workspacePath = posixPath(path.resolve(dir));
       invocation.workspaceOverride = opts.workspacePath; // this invocation only; never persisted
     }
@@ -112,8 +123,8 @@ async function main(argv) {
     else if (a === '--repos') opts.repos = true;
     else if (a === '--orca') opts.orca = true;
     else if (a === '--herdr') opts.herdr = true;
-    else if (a === '--origin') opts.origin = rest[++i] || '';
-    else if (a === '--branch') opts.branch = rest[++i] || '';
+    else if (a === '--origin') opts.origin = value('--origin');
+    else if (a === '--branch') opts.branch = value('--branch');
     else if (a === '--apply') opts.apply = true;
     else if (a === '--push') opts.push = true;
     else if (a === '--force-origin') opts.forceOrigin = true;
@@ -127,7 +138,7 @@ async function main(argv) {
     else if (a === '--show') opts.show = true;
     else if (a === '--revoke') opts.revoke = true;
     else if (a === '--shell') opts.shell = true;
-    else if (a === '--group') opts.group = rest[++i] || '';
+    else if (a === '--group') opts.group = value('--group');
     else if (a === '-y' || a === '--yes') opts.yes = true;
     else if (a === '--export') opts.export = true;
     else if (a === '--scaffold') opts.scaffold = true;
@@ -140,10 +151,10 @@ async function main(argv) {
     else if (a === '--cleanup') opts.cleanup = true;
     else if (a === '--ff-only') opts.ffOnly = true;
     else if (a === '--check') opts.check = true;
-    else if (a === '--task') opts.task = rest[++i] || '';
+    else if (a === '--task') opts.task = value('--task');
     else if (a === '--update-lock') opts.updateLock = true;
     else if (a === '--frozen') opts.frozen = true;
-    else if (a === '--base') opts.base = rest[++i] || '';
+    else if (a === '--base') opts.base = value('--base');
     else if (a === '--locked-base') opts.lockedBase = true;
     else if (a === '--force') opts.force = true;
     else if (a === '--verify') opts.verify = true;
@@ -153,39 +164,27 @@ async function main(argv) {
     else if (a === '--reset') opts.reset = true;
     else if (a === '--replace') opts.replace = true;
     else if (a === '--overwrite') opts.overwrite = true;
-    else if (a === '--from') opts.from = rest[++i] || '';
-    else if (a === '--path') opts.path = rest[++i] || '';
+    else if (a === '--from') opts.from = value('--from');
+    else if (a === '--path') opts.path = value('--path');
     else if (a === '--in-domain') opts.inDomain = true;
-    else if (a === '--env-from') {
-      const value = rest[i + 1];
-      if (!value || value.startsWith('-')) fail('--env-from needs a value');
-      opts.envFrom = rest[++i];
-    }
-    else if (a === '--team') {
-      const value = rest[i + 1];
-      if (!value || value.startsWith('-')) fail('--team needs a value');
-      opts.team = rest[++i];
-    }
-    else if (a === '--wiki') opts.wiki = rest[++i] || '';
-    else if (a === '--artifacts') opts.artifacts = rest[++i] || '';
-    else if (a === '--ref') opts.ref = rest[++i] || '';
-    else if (a === '--scope') opts.scope = rest[++i] || '';
-    else if (a === '--repo') (opts.repoFlags ||= []).push(rest[++i] || '');
-    else if (a === '--parent') opts.parent = rest[++i] || '';
-    else if (a === '--state') opts.state = rest[++i] || '';
+    else if (a === '--env-from') opts.envFrom = value('--env-from', { noDash: true });
+    else if (a === '--team') opts.team = value('--team', { noDash: true });
+    else if (a === '--wiki') opts.wiki = value('--wiki');
+    else if (a === '--artifacts') opts.artifacts = value('--artifacts');
+    else if (a === '--ref') opts.ref = value('--ref');
+    else if (a === '--scope') opts.scope = value('--scope');
+    else if (a === '--repo') (opts.repoFlags ||= []).push(value('--repo'));
+    else if (a === '--parent') opts.parent = value('--parent');
+    else if (a === '--state') opts.state = value('--state');
     else if (a === '--tree') opts.tree = true;
-    else if (a === '-m' || a === '--message') opts.message = rest[++i] || '';
-    else if (a === '--body') opts.body = rest[++i] || '';
-    else if (a === '--reason') opts.reason = rest[++i] || '';
-    else if (a === '--user') {
-      const value = rest[i + 1];
-      if (!value || value.startsWith('-')) fail('--user needs a value');
-      opts.user = rest[++i];
-    }
+    else if (a === '-m' || a === '--message') opts.message = value('--message', { text: true });
+    else if (a === '--body') opts.body = value('--body', { text: true });
+    else if (a === '--reason') opts.reason = value('--reason', { text: true });
+    else if (a === '--user') opts.user = value('--user', { noDash: true });
     else if (a === '--common') opts.common = true;
-    else if (a === '--profile') opts.profile = rest[++i] || '';
-    else if (a === '--name') opts.name = rest[++i] || '';
-    else if (a === '--set') (opts.set ||= []).push(rest[++i] || '');
+    else if (a === '--profile') opts.profile = value('--profile');
+    else if (a === '--name') opts.name = value('--name');
+    else if (a === '--set') (opts.set ||= []).push(value('--set'));
     else if (a === '-h' || a === '--help') { const text = cmd ? commandHelp(cmd, opts.positionals[0]) : ''; if (text) process.stdout.write(text); else help(); return; }
     else if (a === '-v' || a === '--version') { console.log(`gojo ${VERSION}`); return; }
     else if (a.startsWith('-')) fail(`unknown option: ${a} (see gojo --help)`);
