@@ -43,14 +43,14 @@ import { computeWorkspace, currentDirectory, resolveWorkspace, samePlace, source
 import { AGENT_NAME_RE, assertNoSymlinkBelow, containedRelative, isWithin, realpathLoose, safeDomainPath, SIMPLE_NAME_RE, simpleName } from './src/core/paths.mjs';
 import { assertCommit, assertGitSource, COMMIT_RE, CREDENTIAL_QUERY_RE, gitOriginUrl, gitOutput, gitRefProblem, gitSourceProblem, gitText, maskDeepUrls, maskGitUrl, maskTextUrls, normalizeOriginUrl, repositoryDirty, repositoryHead, warnedLocalSources } from './src/core/git.mjs';
 import { canonicalValue, DOMAIN_FILE, DOMAIN_IGNORES, DOMAIN_LOCAL_FILE, DOMAIN_LOCK_FILE, DOMAIN_LOCK_SCHEMA_FILE, domainFile, domainLockFile, jsonSha256, LOCK_FORMAT, rawDomain, readDomainLocal, readDomainLock, warnedLockEngine, warnLockEngine } from './src/domain/store.mjs';
-import { activeProfileDir, activeProfileInfo, activeProfileName, bundledProfileDir, copyProfileContents, deepMerge, DEFAULT_PROFILE, gitProfile, homeProfileDir, namedProfile, profileAsset, profileDeclaration, profilePackageProblems, refreshProfilesFromSource, refreshProfileSources, resolvedProfiles, resolveProfile, workspaceProfileDir, workspaceProfilesRoot } from './src/domain/profiles.mjs';
+import { activeProfileDir, activeProfileInfo, activeProfileName, bundledProfileDir, copyProfileContents, deepMerge, DEFAULT_PROFILE, gitProfile, homeProfileDir, namedProfile, profileAsset, profileDeclaration, profileFeature, profilePackageProblems, refreshProfilesFromSource, refreshProfileSources, resolvedProfiles, resolveProfile, workspaceProfileDir, workspaceProfilesRoot } from './src/domain/profiles.mjs';
 import { domainSchemaCache, domainSchemaProblems, jsonType, SCHEMA_ANNOTATIONS, SCHEMA_KEYWORDS, schemaErrors } from './src/domain/schema.mjs';
 import { declaredRepositories, loadDomain, normalizeRepo, normalizeWikiAndArtifacts, repositoryEntries, RESERVED_TOP_LEVEL, reservedDestinationProblem, SHARED_FOLDERS, slashPath, slashTrim, validateDomainLocal, validateDomainSemantics, warnedExperimentalBlock } from './src/domain/load.mjs';
 import { comparePathSegments, existingRepositoryOriginProblems, fileTreeHash, lockTreeHash, notClonedMessage, replaceTree, repositoryDestinationMissing, repositoryOriginProblem } from './src/domain/repositories.mjs';
 import { pluginConfig, pluginConfigProblems } from './src/domain/plugin-config.mjs';
 import { assertLockableRepositories, buildDomainLock, domainAssetLocks, lockedRepositoryProblems, lockIdentityProblems, packageLocks, packageVersion, repositoryLock, validatePackagePins } from './src/domain/lock.mjs';
 import { domainIgnoreRules, ensureDomainLayout, ensureIgnoreRules, localWorktreePath, removeIgnoreRules } from './src/domain/layout.mjs';
-import { artifactsBranch, artifactsUntrackedText, ensureIncompleteSetupExclude, ensureTasksUserBranch, ensureWorkspaceGit, reconcileRepository, registerSharedSubmodule, registerWorkspaceSubmodules, sharedUntrackedText, switchTasksUserBranch, syncSubmodules, workspaceIsGitRoot } from './src/domain/workspace-git.mjs';
+import { artifactsBranch, artifactsUntrackedText, commitPathsFromHead, ensureDomainIgnores, ensureDomainSchemas, ensureIncompleteSetupExclude, ensureTasksUserBranch, ensureWorkspaceGit, IGNORED_SUBMODULES_TEXT, ignoredRepositorySubmodules, reconcileRepository, registerDeclaredRepositories, registerSharedSubmodule, registerWorkspaceSubmodules, sharedUntrackedText, submoduleCommitMessage, switchTasksUserBranch, syncSubmodules, trackedIgnoredPaths, undeclaredRepositoryGitlinks, unregisterUndeclaredRepositories, workspaceIsGitRoot } from './src/domain/workspace-git.mjs';
 import { rememberWorkspace, setDefaultProfile, setDefaultWorkspace } from './src/domain/workspaces.mjs';
 import { backupSkill, claudeConfigDir, claudeSkillsDir, ensureMarketplace, haveCmd, pluginSourceDir, pluginStageRoot, pluginStateRoot, preparedPluginSurfaces, preparePlugins, removeStaleStagedDeps, runApm, skillDir, stagedPluginResolutions, stageGitPlugin, syncSkillAlias } from './src/plugins/stage.mjs';
 import { engineSource, GATEWAY_SCRIPT, gatewayHome, gatewayLogDir, gatewayPidFile, gatewayRunDir, mcpMode, mcpPort } from './src/mcp/gateway.mjs';
@@ -60,6 +60,11 @@ import { askTrust, assertWorkspaceStillTrusted, ensureTrustPluginPreparation, ga
 import { askText } from './src/cli/prompt.mjs';
 import { adoptableFolder, adoptFolder, adoptionRecovery, adoptLocalFolders, detectRemoteBranch, excludeLocally, gitFailureReason, probeAdoptionRemote, reconcileSharedFolder, reconcileSharedFolderCore, remoteLocation, resolveRemoteRef, trackedInWorkspace, wikiNonMarkdownFiles } from './src/services/adoption.mjs';
 import { materializeDomainAssets, materializeOne, preflightDomainAssetTargets } from './src/services/assets.mjs';
+import { ALWAYS_READ_ONLY, announceWorkspace, DEFAULT_SUBCOMMAND, isMutatingCommand, NO_ANNOUNCE, READ_ONLY_SUBCOMMANDS, requireRegisteredWorkspace } from './src/host/announce.mjs';
+import { hasBrew, installHerdr, installOrca, orcaCli, orcaLogFile, orcaPidFile, orcaVersion } from './src/host/orca.mjs';
+import { bundledSkillNames, bundledSkillsDir, SKILL_SCOPES, skillKind, skillTarget, USER_SKILLS } from './src/host/skills.mjs';
+import { profileRows, selectDomainProfile, updateDomain } from './src/host/domain-config.mjs';
+import { assertNoClaudeHomeShim, claudeHomeShimProblems } from './src/host/guards.mjs';
 import {
   INCOMPLETE_SETUP_IGNORE, INCOMPLETE_SETUP_RELATIVE, assertCopyTreeMissing,
   assertDomainMatchesIncompleteSetup, armPendingRecovery, clearPendingRecovery,
@@ -71,185 +76,6 @@ import {
 process.stdout.on('error', (e) => { if (e.code === 'EPIPE') process.exit(0); throw e; });
 
 // ── host mode: workspace, tools, Orca and herdr on this machine ─────────────
-const NO_ANNOUNCE = new Set([undefined, 'help', 'new', 'init', 'clone', 'trust', 'workspaces', 'workspace', 'settings', 'skills', 'identity', 'env', 'run', 'orca', 'shell-init', 'hook']);
-const READ_ONLY_SUBCOMMANDS = {
-  worktree: ['list', 'path', 'context-path', 'whoami', 'guard'],
-  repo: ['list'],
-  repos: ['list'],
-  wiki: ['show'],
-  artifacts: ['show'],
-  task: ['list', 'show', 'tree', 'status'],
-  tasks: ['list', 'show', 'tree', 'status'],
-  hooks: ['status'],
-  mcp: ['status', 'logs', 'check', 'inspect', 'list'], // 'bundle' is handled below
-  profile: ['list', 'validate', 'show'],
-  plugins: ['status', 'list', 'show'],
-};
-const ALWAYS_READ_ONLY = new Set(['doctor', 'mcps', 'status']);
-const DEFAULT_SUBCOMMAND = { worktree: 'list', repo: 'list', repos: 'list', wiki: 'show', artifacts: 'show', task: 'list', tasks: 'list', mcp: 'status', profile: 'list', plugins: 'status', hooks: 'status' };
-function isMutatingCommand(cmd, opts) {
-  if (cmd === 'trust') return !opts.show;
-  if (!cmd || ALWAYS_READ_ONLY.has(cmd) || NO_ANNOUNCE.has(cmd)) return false;
-  const readOnly = READ_ONLY_SUBCOMMANDS[cmd];
-  if (!readOnly) return true; // sync, configure, setup, add-mcp, publish, branch, herdr, ...
-  const sub = opts.positionals[0] || DEFAULT_SUBCOMMAND[cmd];
-  if ((cmd === 'task' || cmd === 'tasks') && sub === 'repo') return !['show', undefined].includes(opts.positionals[1]);
-  if (cmd === 'mcp' && sub === 'bundle') return !['list', undefined].includes(opts.positionals[1]);
-  return !readOnly.includes(sub);
-}
-// A directory that merely contains a domain.json may be a repository checkout,
-// not the user's workspace: reporting commands may use it, writes need registration.
-function requireRegisteredWorkspace(cmd, opts) {
-  if (!isMutatingCommand(cmd, opts)) return;
-  const resolved = resolveWorkspace();
-  if (resolved.source === 'cwd' && resolved.registered === false) {
-    fail(`${resolved.dir} has a domain.json but is not registered; run gojo workspaces add ${path.basename(resolved.dir)} ${resolved.dir} or pass --workspace ${resolved.dir}`);
-  }
-}
-// One line on stderr (stdout carries parseable output) whenever the effective
-// workspace is not what the registry default or the current directory suggests.
-function announceWorkspace(cmd, opts) {
-  if (NO_ANNOUNCE.has(cmd) || opts.json || opts.shell) return;
-  if (cmd === 'worktree' && ['whoami', 'path', 'context-path', 'guard'].includes(opts.positionals[0])) return;
-  try {
-    const effective = resolveWorkspace();
-    const settings = readGojoSettings();
-    const cwd = currentDirectory();
-    const inside = cwd ? workspaceContaining(cwd, workspaceEntries(settings)) : null;
-    const differsFromDefault = !(settings.workspace && samePlace(settings.workspace, effective.dir));
-    const insideElsewhere = Boolean(inside) && !samePlace(inside.path, effective.dir);
-    const why = {
-      flag: '--workspace',
-      env: effective.origin === 'file' ? `GOJO_WORKSPACE in ${ENV_FILE}` : 'GOJO_WORKSPACE',
-      cwd: 'current directory',
-    }[effective.source];
-    if (!((why && differsFromDefault) || insideElsewhere)) return;
-    const unregistered = (item) => (item.registered === false ? ', unregistered' : '');
-    let label = why || 'default';
-    if (effective.source === 'cwd') label += unregistered(effective);
-    const elsewhere = insideElsewhere
-      ? `; current directory is in ${inside.name || path.basename(inside.path)}${unregistered(inside)}`
-      : '';
-    process.stderr.write(`==> workspace: ${workspaceLabel(effective.dir)} (${label})${elsewhere}\n`);
-  } catch { /* the command itself reports unreadable settings */ }
-}
-const orcaPidFile = () => path.join(stateDir(), 'orca-serve.pid');
-const orcaLogFile = () => path.join(stateDir(), 'orca-serve.log');
-
-const hasBrew = () => process.platform === 'darwin' && !spawnSync('brew', ['--version'], { stdio: 'ignore' }).error;
-const orcaCli = () => (hasCmd('orca') ? 'orca' : null);
-const orcaVersion = () => cfg('ORCA_VERSION', '1.4.284');
-
-function installHerdr() {
-  if (hasCmd('herdr')) { note('herdr: already installed'); return; }
-  if (!hasBrew()) fail('herdr: install it manually (macOS: brew install herdr; other platforms: https://herdr.dev)');
-  say('installing herdr (Homebrew)');
-  if (spawnSync('brew', ['install', 'herdr'], { stdio: 'inherit' }).status !== 0) fail('brew install herdr failed');
-}
-
-function installOrca() {
-  if (orcaCli()) { note('orca: already installed'); return; }
-  if (!hasBrew()) {
-    fail('orca: install it from https://github.com/stablyai/orca/releases/latest ' +
-      '(macOS Apple Silicon: orca-macos-arm64.dmg), then re-run. `orca serve` ships with the app.');
-  }
-  // `orca serve` ships with the desktop app; building the monorepo from source
-  // is the contributor path, not a supported way to get a server.
-  say('installing Orca (Homebrew cask stablyai/orca/orca)');
-  if (spawnSync('brew', ['install', '--cask', 'stablyai/orca/orca'], { stdio: 'inherit' }).status !== 0) {
-    fail('brew install failed; alternative: https://github.com/stablyai/orca/releases/latest/download/orca-macos-arm64.dmg');
-  }
-}
-
-function profileRows(ws = workspaceDir()) {
-  const rows = [];
-  for (const [kind, root] of [['workspace', workspaceProfilesRoot(ws)], ['bundled', path.join(HERE, 'profiles')], ['home', path.join(gojoConfigHome(), 'profiles')]]) {
-    if (!fs.existsSync(root)) continue;
-    for (const name of fs.readdirSync(root).sort()) {
-      const dir = path.join(root, name);
-      if (fs.existsSync(path.join(dir, 'gojo.json'))) rows.push({ name, kind, dir });
-    }
-  }
-  return rows;
-}
-
-/**
- * Locked read-modify-write of a workspace domain.json. `mutate` receives the
- * file as parsed under the lock and returns the next object, or null to leave
- * the file untouched; the effective domain is returned either way. Never write
- * a domain object that was read before the lock was taken.
- */
-function updateDomain(ws, mutate, { backup = false } = {}) {
-  const file = domainFile(ws);
-  return withFileLock(file, () => {
-    const domain = readJsonStrict(file, null);
-    if (!domain) fail(`${file} is missing; create the workspace first`);
-    const next = mutate(domain);
-    if (!next) return domain;
-    writeJson(file, next, backup);
-    return next;
-  });
-}
-
-function selectDomainProfile(ws, name) {
-  if (!namedProfile(ws, name)) fail(`unknown profile '${name}' (not in ${workspaceProfilesRoot(ws)}, bundled or home)`);
-  let same = false;
-  updateDomain(ws, (domain) => {
-    same = domain.profile === name;
-    if (same) return null;
-    domain.profile = name;
-    return domain;
-  });
-  return !same;
-}
-
-// gojo never uses a per-workspace Claude config home: Claude Code keeps its
-// own state in ~/.claude (or CLAUDE_CONFIG_DIR), and workspace skills go to
-// <workspace>/.claude/skills. A `.claude-home` shim is a leftover of the old
-// container layout and is refused.
-function claudeHomeShimProblems(ws) {
-  const problems = [];
-  const dir = cfg('CLAUDE_CONFIG_DIR', '');
-  if (dir && path.basename(path.resolve(dir)) === '.claude-home') {
-    problems.push(`CLAUDE_CONFIG_DIR=${dir} points at a .claude-home shim; unset it (Claude Code defaults to ~/.claude)`);
-  }
-  if (ws && fs.existsSync(path.join(ws, '.claude-home'))) {
-    problems.push(`${path.join(ws, '.claude-home')} exists; remove it (gojo does not use .claude-home)`);
-  }
-  return problems;
-}
-function assertNoClaudeHomeShim(ws) {
-  const problems = claudeHomeShimProblems(ws);
-  if (problems.length) fail(problems.join('\n  '));
-}
-
-const bundledSkillsDir = () => path.join(HERE, 'skills');
-const bundledSkillNames = () => (fs.existsSync(bundledSkillsDir())
-  ? fs.readdirSync(bundledSkillsDir()).filter((n) => fs.existsSync(path.join(bundledSkillsDir(), n, 'SKILL.md')))
-  : []);
-
-// Skills come in two kinds. `gojo-setup` runs from the home directory and lives
-// in the Claude config home. Every other bundled skill drives work *inside* a
-// gojo workspace: it installs into one workspace's `.claude/skills`, into the
-// gojo directory (`~/gojo`, GOJO_WORKSPACE_HOME) for sessions started there,
-// or into the Claude config home (`--scope user`) for sessions that start
-// inside a main clone or task worktree, where Claude Code cannot see workspace
-// skills. Each gates itself on `gojo status --json`, so it stays inert outside
-// a gojo workspace either way.
-const USER_SKILLS = new Set(['gojo-setup']);
-const skillKind = (name) => (USER_SKILLS.has(name) ? 'user' : 'workspace');
-const SKILL_SCOPES = ['user', 'workspace', 'directory'];
-
-function skillTarget(scope) {
-  if (scope === 'user') return { root: claudeSkillsDir(), where: `Claude home (${claudeSkillsDir()})` };
-  if (scope === 'directory') {
-    const dir = workspaceHome();
-    return { root: path.join(dir, '.claude', 'skills'), base: dir, where: `gojo directory (${dir})` };
-  }
-  const ws = workspaceDir();
-  if (!fs.existsSync(domainFile(ws))) fail(`${ws} is not a gojo workspace (no domain.json); run from inside a workspace or pass --workspace`);
-  return { root: path.join(ws, '.claude', 'skills'), base: ws, ws, where: `workspace (${ws})` };
-}
 
 function cmdSkills(opts) {
   const sub = opts.positionals[0] || 'list';
@@ -525,9 +351,6 @@ async function askChoice(question, options, fallback) {
   const picked = options[Number(answer) - 1] || (options.includes(answer) ? answer : null);
   return picked || fail(`'${answer}' is not one of: ${options.join(', ')}`);
 }
-
-const profileFeature = (ws, key) =>
-  Boolean(readJson(path.join(activeProfileDir(ws), 'gojo.json'), {}).features?.[key]);
 
 /**
  * Tool checks an environment declares in its gojo.json, e.g.
@@ -829,151 +652,7 @@ function cmdOrcaStatus() {
 
 // ── domain.json structural validation (stdlib subset of JSON Schema) ───────
 
-const IGNORED_SUBMODULES_TEXT = 'repositories[].submodules is ignored: nested submodules are not supported; remove it from domain.json';
-
-/** True when any repository (or the wiki) still carries the removed per-repository submodules field. */
-function ignoredRepositorySubmodules(domain) {
-  return repositoryEntries(domain).map(normalizeRepo).some((repo) => repo && typeof repo === 'object' && Object.hasOwn(repo, 'submodules'));
-}
-
-function ensureDomainIgnores(ws, domain = null) {
-  const rules = domainIgnoreRules(domain, ws);
-  const stale = [
-    ...SHARED_FOLDERS.filter((key) => domain?.[key]?.repo).map((key) => slashPath(domain[key].path)),
-    ...(domain && domain.repositories?.submodules !== false
-      ? repositoryEntries(domain).map(normalizeRepo).filter((r) => r.repo).map((r) => slashPath(r.path)) : []),
-  ];
-  ensureIgnoreRules(path.join(ws, '.gitignore'), rules);
-  if (stale.length) removeIgnoreRules(path.join(ws, '.gitignore'), stale);
-  const gitDir = path.join(ws, '.git');
-  if (fs.existsSync(gitDir) && fs.statSync(gitDir).isDirectory()) {
-    const info = path.join(gitDir, 'info');
-    fs.mkdirSync(info, { recursive: true });
-    ensureIgnoreRules(path.join(info, 'exclude'), rules);
-    if (stale.length) removeIgnoreRules(path.join(info, 'exclude'), stale);
-  }
-}
-
-function trackedIgnoredPaths(ws, domain = null) {
-  if (!fs.existsSync(path.join(ws, '.git'))) return [];
-  const paths = ['.claude', '.worktrees', 'domain.local.json', INCOMPLETE_SETUP_RELATIVE];
-  const worktree = localWorktreePath(ws, domain);
-  if (worktree) paths.push(worktree);
-  const r = spawnSync('git', ['-C', ws, 'ls-files', '-z', '--', ...new Set(paths)], { encoding: 'utf8' });
-  return r.status === 0 ? (r.stdout || '').split('\0').filter(Boolean) : [];
-}
-
 // ── reproducibility contract and domain.lock.json ───────────────────────────
-
-function ensureDomainSchemas(ws) {
-  for (const name of ['domain.schema.json', DOMAIN_LOCK_SCHEMA_FILE]) {
-    const dest = path.join(ws, name);
-    if (!fs.existsSync(dest)) fs.copyFileSync(path.join(HERE, name), dest);
-  }
-}
-
-const submoduleCommitMessage = (rels) =>
-  `gojo: register ${rels.length} ${rels.length === 1 ? 'repository as a submodule' : 'repositories as submodules'}`;
-
-/** Declared repositories (those with a URL) that are cloned and not yet a gitlink in the workspace. */
-function registerDeclaredRepositories(ws, domain) {
-  if (domain.repositories.submodules === false) return [];
-  const pending = declaredRepositories(domain).filter((repo) => {
-    const rel = String(repo.path).replace(/^\/+|\/+$/g, '');
-    const dest = safeDomainPath(ws, repo.path, 'repository path');
-    return fs.existsSync(path.join(dest, '.git')) && !(workspaceIsGitRoot(ws) && (gitText(ws, ['ls-files', '--stage', '--', rel]) || '').startsWith('160000 '));
-  });
-  if (!pending.length) return [];
-  // Not a Git repository yet (a fresh `gojo new` workspace): nothing to register; a later sync does it.
-  if (!workspaceIsGitRoot(ws)) return [];
-  return registerWorkspaceSubmodules(ws, pending.map((repo) => ({ path: repo.path, repo: repo.repo, branch: repo.ref || null })), { message: submoduleCommitMessage });
-}
-
-/** Gitlinks under repositories.root that no declaration claims any more (needs a Git workspace). */
-function undeclaredRepositoryGitlinks(ws, domain) {
-  if (!workspaceIsGitRoot(ws)) return [];
-  const declared = [
-    ...repositoryEntries(domain).map((item) => normalizeRepo(item).path),
-    ...SHARED_FOLDERS.map((key) => domain[key].path),
-  ];
-  return undeclaredGitlinks(gitText(ws, ['ls-files', '--stage']) || '', domain.repositories.root || 'repos', declared);
-}
-
-/**
- * Commit only the given path changes on top of HEAD, without touching the index or anything
- * else the user staged. `git commit -- <path>` cannot do this for a removed gitlink: it would
- * re-add the clone that is still on disk. Built with plumbing in a temporary index.
- * `remove` paths are deleted from the tree; `files` take their working-tree content (or are
- * deleted when absent). Returns false when it could not commit (no HEAD, no identity, ...).
- */
-function commitPathsFromHead(ws, message, { remove = [], files = [] }) {
-  const head = gitText(ws, ['rev-parse', '--verify', '-q', 'HEAD']);
-  const gitDir = gitText(ws, ['rev-parse', '--absolute-git-dir']);
-  if (!head || !gitDir) return false;
-  const index = path.join(gitDir, `gojo-index-${process.pid}`);
-  const git = (args) => spawnSync('git', ['-C', ws, ...args], { encoding: 'utf8', env: { ...process.env, GIT_INDEX_FILE: index } });
-  try {
-    if (git(['read-tree', 'HEAD']).status !== 0) return false;
-    for (const rel of remove) if (git(['update-index', '--force-remove', '--', rel]).status !== 0) return false;
-    for (const rel of files) {
-      if (!fs.existsSync(path.join(ws, rel))) { git(['update-index', '--force-remove', '--', rel]); continue; }
-      const blob = git(['hash-object', '-w', '--', rel]);
-      if (blob.status !== 0 || git(['update-index', '--add', '--cacheinfo', `100644,${blob.stdout.trim()},${rel}`]).status !== 0) return false;
-    }
-    const tree = git(['write-tree']);
-    if (tree.status !== 0) return false;
-    if (tree.stdout.trim() === gitText(ws, ['rev-parse', 'HEAD^{tree}'])) return true;
-    const commit = git(['commit-tree', tree.stdout.trim(), '-p', head, '-m', message]);
-    if (commit.status !== 0) return false;
-    return git(['update-ref', '-m', `commit: ${message}`, 'HEAD', commit.stdout.trim(), head]).status === 0;
-  } finally { fs.rmSync(index, { force: true }); }
-}
-
-/**
- * Drop the gitlink and .gitmodules section of repositories that are no longer
- * declared, in ONE path-limited local commit. The clone on disk is never touched.
- */
-function unregisterUndeclaredRepositories(ws, domain, lockedPaths = new Set()) {
-  if (domain.repositories.submodules === false) return [];
-  // Only what gojo registered: a path that was locked before and is not declared now.
-  // Hand-added submodules are left alone (doctor warns about them).
-  const gone = undeclaredRepositoryGitlinks(ws, domain).filter((rel) => lockedPaths.has(rel));
-  if (!gone.length) return [];
-  const removed = [];
-  for (const rel of gone) {
-    const r = spawnSync('git', ['-C', ws, 'rm', '--cached', '-q', '--', rel], { encoding: 'utf8' });
-    if (r.status !== 0) { warn(`could not unregister ${rel}: ${(r.stderr || '').trim().slice(-200)}`); continue; }
-    removed.push(rel);
-  }
-  if (!removed.length) return [];
-  const modules = path.join(ws, '.gitmodules');
-  let touchedModules = false;
-  const absorbed = [];
-  if (fs.existsSync(modules)) {
-    const names = gitmodulesNamesForPaths(fs.readFileSync(modules, 'utf8'), removed);
-    for (const name of names) {
-      const dir = path.join(ws, '.git', 'modules', name);
-      if (fs.existsSync(dir)) absorbed.push({ name, dir });
-    }
-    for (const name of names) {
-      spawnSync('git', ['-C', ws, 'config', '-f', '.gitmodules', '--remove-section', `submodule.${name}`], { encoding: 'utf8' });
-      spawnSync('git', ['-C', ws, 'config', '--remove-section', `submodule.${name}`], { encoding: 'utf8' }); // .git/config may not have it
-      touchedModules = true;
-    }
-    if (touchedModules) {
-      if (/^\[submodule /m.test(fs.readFileSync(modules, 'utf8'))) spawnSync('git', ['-C', ws, 'add', '--', '.gitmodules'], { encoding: 'utf8' });
-      else {
-        spawnSync('git', ['-C', ws, 'rm', '-q', '--cached', '--', '.gitmodules'], { encoding: 'utf8' });
-        fs.rmSync(modules, { force: true });
-      }
-    }
-  }
-  const message = `gojo: unregister ${removed.length} ${removed.length === 1 ? 'repository' : 'repositories'}`;
-  if (!commitPathsFromHead(ws, message, { remove: removed, files: touchedModules ? ['.gitmodules'] : [] })) warn(`${removed.join(', ')} ${removed.length === 1 ? 'is' : 'are'} unregistered in the index but not committed; commit the removal before publishing`);
-  for (const rel of removed) note(`${rel}: unregistered (clone left on disk; git status will list it as untracked until you delete it)`);
-  for (const { dir } of absorbed) note(`git data: ${dir} still holds the clone's history; deleting only the clone directory leaves it, deleting it loses unpushed commits`);
-  return removed;
-}
 
 // ── adopting local folders ──────────────────────────────────────────────────
 // artifacts/, tasks/ and the wiki start life as local folders. When a repository

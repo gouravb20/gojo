@@ -3,13 +3,17 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fail, note, say, warn } from '../cli/output.mjs';
 import { notClonedMessage, repositoryDestinationMissing } from './repositories.mjs';
-import { normalizeRepo } from './load.mjs';
+import { declaredRepositories, normalizeRepo, repositoryEntries, SHARED_FOLDERS, slashPath } from './load.mjs';
 import { realpathLoose, safeDomainPath } from '../core/paths.mjs';
 import { assertCommit, assertGitSource, gitText, maskGitUrl, maskTextUrls, repositoryDirty } from '../core/git.mjs';
-import { INCOMPLETE_SETUP_IGNORE } from '../new-setup.mjs';
+import { INCOMPLETE_SETUP_IGNORE, INCOMPLETE_SETUP_RELATIVE } from '../new-setup.mjs';
 import { inspectBranches, selectWorkspaceBranch } from '../branches.mjs';
 import { workspaceIdentity } from '../identity.mjs';
 import { settingsUsername } from '../core/settings.mjs';
+import { domainIgnoreRules, ensureIgnoreRules, localWorktreePath, removeIgnoreRules } from './layout.mjs';
+import { DOMAIN_LOCK_SCHEMA_FILE } from './store.mjs';
+import { HERE } from '../core/env.mjs';
+import { gitmodulesNamesForPaths, undeclaredGitlinks } from '../superproject.mjs';
 /**
  * Initialise workspace submodules that are not cloned yet (a fresh `git clone`
  * of a published workspace). Submodules that already exist are left alone: gojo
@@ -202,4 +206,148 @@ export function switchTasksUserBranch(dest, domain) {
   if (sw.status !== 0) sw = spawnSync('git', ['-C', dest, 'switch', '-q', '-c', username, ...(base ? [base] : [])], { encoding: 'utf8' });
   if (sw.status !== 0) { warn(`${domain.tasks.path}: could not switch to ${username}: ${(sw.stderr || '').trim().slice(-200)}`); return; }
   note(`${domain.tasks.path}: working on branch ${username}`);
+}
+
+export const IGNORED_SUBMODULES_TEXT = 'repositories[].submodules is ignored: nested submodules are not supported; remove it from domain.json';
+
+/** True when any repository (or the wiki) still carries the removed per-repository submodules field. */
+export function ignoredRepositorySubmodules(domain) {
+  return repositoryEntries(domain).map(normalizeRepo).some((repo) => repo && typeof repo === 'object' && Object.hasOwn(repo, 'submodules'));
+}
+
+export function ensureDomainIgnores(ws, domain = null) {
+  const rules = domainIgnoreRules(domain, ws);
+  const stale = [
+    ...SHARED_FOLDERS.filter((key) => domain?.[key]?.repo).map((key) => slashPath(domain[key].path)),
+    ...(domain && domain.repositories?.submodules !== false
+      ? repositoryEntries(domain).map(normalizeRepo).filter((r) => r.repo).map((r) => slashPath(r.path)) : []),
+  ];
+  ensureIgnoreRules(path.join(ws, '.gitignore'), rules);
+  if (stale.length) removeIgnoreRules(path.join(ws, '.gitignore'), stale);
+  const gitDir = path.join(ws, '.git');
+  if (fs.existsSync(gitDir) && fs.statSync(gitDir).isDirectory()) {
+    const info = path.join(gitDir, 'info');
+    fs.mkdirSync(info, { recursive: true });
+    ensureIgnoreRules(path.join(info, 'exclude'), rules);
+    if (stale.length) removeIgnoreRules(path.join(info, 'exclude'), stale);
+  }
+}
+
+export function trackedIgnoredPaths(ws, domain = null) {
+  if (!fs.existsSync(path.join(ws, '.git'))) return [];
+  const paths = ['.claude', '.worktrees', 'domain.local.json', INCOMPLETE_SETUP_RELATIVE];
+  const worktree = localWorktreePath(ws, domain);
+  if (worktree) paths.push(worktree);
+  const r = spawnSync('git', ['-C', ws, 'ls-files', '-z', '--', ...new Set(paths)], { encoding: 'utf8' });
+  return r.status === 0 ? (r.stdout || '').split('\0').filter(Boolean) : [];
+}
+
+export function ensureDomainSchemas(ws) {
+  for (const name of ['domain.schema.json', DOMAIN_LOCK_SCHEMA_FILE]) {
+    const dest = path.join(ws, name);
+    if (!fs.existsSync(dest)) fs.copyFileSync(path.join(HERE, name), dest);
+  }
+}
+
+export const submoduleCommitMessage = (rels) =>
+  `gojo: register ${rels.length} ${rels.length === 1 ? 'repository as a submodule' : 'repositories as submodules'}`;
+
+/** Declared repositories (those with a URL) that are cloned and not yet a gitlink in the workspace. */
+export function registerDeclaredRepositories(ws, domain) {
+  if (domain.repositories.submodules === false) return [];
+  const pending = declaredRepositories(domain).filter((repo) => {
+    const rel = String(repo.path).replace(/^\/+|\/+$/g, '');
+    const dest = safeDomainPath(ws, repo.path, 'repository path');
+    return fs.existsSync(path.join(dest, '.git')) && !(workspaceIsGitRoot(ws) && (gitText(ws, ['ls-files', '--stage', '--', rel]) || '').startsWith('160000 '));
+  });
+  if (!pending.length) return [];
+  // Not a Git repository yet (a fresh `gojo new` workspace): nothing to register; a later sync does it.
+  if (!workspaceIsGitRoot(ws)) return [];
+  return registerWorkspaceSubmodules(ws, pending.map((repo) => ({ path: repo.path, repo: repo.repo, branch: repo.ref || null })), { message: submoduleCommitMessage });
+}
+
+/** Gitlinks under repositories.root that no declaration claims any more (needs a Git workspace). */
+export function undeclaredRepositoryGitlinks(ws, domain) {
+  if (!workspaceIsGitRoot(ws)) return [];
+  const declared = [
+    ...repositoryEntries(domain).map((item) => normalizeRepo(item).path),
+    ...SHARED_FOLDERS.map((key) => domain[key].path),
+  ];
+  return undeclaredGitlinks(gitText(ws, ['ls-files', '--stage']) || '', domain.repositories.root || 'repos', declared);
+}
+
+/**
+ * Commit only the given path changes on top of HEAD, without touching the index or anything
+ * else the user staged. `git commit -- <path>` cannot do this for a removed gitlink: it would
+ * re-add the clone that is still on disk. Built with plumbing in a temporary index.
+ * `remove` paths are deleted from the tree; `files` take their working-tree content (or are
+ * deleted when absent). Returns false when it could not commit (no HEAD, no identity, ...).
+ */
+export function commitPathsFromHead(ws, message, { remove = [], files = [] }) {
+  const head = gitText(ws, ['rev-parse', '--verify', '-q', 'HEAD']);
+  const gitDir = gitText(ws, ['rev-parse', '--absolute-git-dir']);
+  if (!head || !gitDir) return false;
+  const index = path.join(gitDir, `gojo-index-${process.pid}`);
+  const git = (args) => spawnSync('git', ['-C', ws, ...args], { encoding: 'utf8', env: { ...process.env, GIT_INDEX_FILE: index } });
+  try {
+    if (git(['read-tree', 'HEAD']).status !== 0) return false;
+    for (const rel of remove) if (git(['update-index', '--force-remove', '--', rel]).status !== 0) return false;
+    for (const rel of files) {
+      if (!fs.existsSync(path.join(ws, rel))) { git(['update-index', '--force-remove', '--', rel]); continue; }
+      const blob = git(['hash-object', '-w', '--', rel]);
+      if (blob.status !== 0 || git(['update-index', '--add', '--cacheinfo', `100644,${blob.stdout.trim()},${rel}`]).status !== 0) return false;
+    }
+    const tree = git(['write-tree']);
+    if (tree.status !== 0) return false;
+    if (tree.stdout.trim() === gitText(ws, ['rev-parse', 'HEAD^{tree}'])) return true;
+    const commit = git(['commit-tree', tree.stdout.trim(), '-p', head, '-m', message]);
+    if (commit.status !== 0) return false;
+    return git(['update-ref', '-m', `commit: ${message}`, 'HEAD', commit.stdout.trim(), head]).status === 0;
+  } finally { fs.rmSync(index, { force: true }); }
+}
+
+/**
+ * Drop the gitlink and .gitmodules section of repositories that are no longer
+ * declared, in ONE path-limited local commit. The clone on disk is never touched.
+ */
+export function unregisterUndeclaredRepositories(ws, domain, lockedPaths = new Set()) {
+  if (domain.repositories.submodules === false) return [];
+  // Only what gojo registered: a path that was locked before and is not declared now.
+  // Hand-added submodules are left alone (doctor warns about them).
+  const gone = undeclaredRepositoryGitlinks(ws, domain).filter((rel) => lockedPaths.has(rel));
+  if (!gone.length) return [];
+  const removed = [];
+  for (const rel of gone) {
+    const r = spawnSync('git', ['-C', ws, 'rm', '--cached', '-q', '--', rel], { encoding: 'utf8' });
+    if (r.status !== 0) { warn(`could not unregister ${rel}: ${(r.stderr || '').trim().slice(-200)}`); continue; }
+    removed.push(rel);
+  }
+  if (!removed.length) return [];
+  const modules = path.join(ws, '.gitmodules');
+  let touchedModules = false;
+  const absorbed = [];
+  if (fs.existsSync(modules)) {
+    const names = gitmodulesNamesForPaths(fs.readFileSync(modules, 'utf8'), removed);
+    for (const name of names) {
+      const dir = path.join(ws, '.git', 'modules', name);
+      if (fs.existsSync(dir)) absorbed.push({ name, dir });
+    }
+    for (const name of names) {
+      spawnSync('git', ['-C', ws, 'config', '-f', '.gitmodules', '--remove-section', `submodule.${name}`], { encoding: 'utf8' });
+      spawnSync('git', ['-C', ws, 'config', '--remove-section', `submodule.${name}`], { encoding: 'utf8' }); // .git/config may not have it
+      touchedModules = true;
+    }
+    if (touchedModules) {
+      if (/^\[submodule /m.test(fs.readFileSync(modules, 'utf8'))) spawnSync('git', ['-C', ws, 'add', '--', '.gitmodules'], { encoding: 'utf8' });
+      else {
+        spawnSync('git', ['-C', ws, 'rm', '-q', '--cached', '--', '.gitmodules'], { encoding: 'utf8' });
+        fs.rmSync(modules, { force: true });
+      }
+    }
+  }
+  const message = `gojo: unregister ${removed.length} ${removed.length === 1 ? 'repository' : 'repositories'}`;
+  if (!commitPathsFromHead(ws, message, { remove: removed, files: touchedModules ? ['.gitmodules'] : [] })) warn(`${removed.join(', ')} ${removed.length === 1 ? 'is' : 'are'} unregistered in the index but not committed; commit the removal before publishing`);
+  for (const rel of removed) note(`${rel}: unregistered (clone left on disk; git status will list it as untracked until you delete it)`);
+  for (const { dir } of absorbed) note(`git data: ${dir} still holds the clone's history; deleting only the clone directory leaves it, deleting it loses unpushed commits`);
+  return removed;
 }

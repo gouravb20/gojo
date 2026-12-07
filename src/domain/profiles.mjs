@@ -212,3 +212,6 @@ export function profilePackageProblems(dir) {
   if (fs.existsSync(path.join(dir, 'mcp', '.env'))) problems.push('mcp/.env is runtime credential state and must not be packaged');
   return problems;
 }
+
+export const profileFeature = (ws, key) =>
+  Boolean(readJson(path.join(activeProfileDir(ws), 'gojo.json'), {}).features?.[key]);
