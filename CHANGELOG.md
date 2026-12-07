@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.16.0] - 2026-12-07
 
 ### Breaking
 - `gojo configure` is now `gojo setup`, and the `configure` and `boot`
