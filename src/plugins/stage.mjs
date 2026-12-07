@@ -11,6 +11,7 @@ import { assertCommit, assertGitSource, repositoryHead } from '../core/git.mjs';
 import { backupDestination, writeFileAtomic } from '../core/files.mjs';
 import { workspaceDir } from '../core/workspace.mjs';
 import { packageVersion } from '../domain/lock.mjs';
+import { assertWorkspaceStillTrusted } from '../services/trust-gate.mjs';
 export const preparedPluginSurfaces = new Map();
 
 /** A skill directory gojo may replace: a simple name directly inside the Claude skills dir. */
@@ -195,4 +196,34 @@ export function preparePlugins(opts = {}) {
   }
   preparedPluginSurfaces.set(path.resolve(ws), prepared.trustResolutions);
   return prepared;
+}
+
+/** Install an already prepared surface; the trust re-check precedes all APM/Claude writes. */
+export function executePreparedPlugins(prepared, opts = {}) {
+  const { ws, config, resolutions, stages } = prepared;
+  const cfgPlugins = config.plugins || [];
+  if (!cfgPlugins.length) { note('no mandatory plugins configured'); return resolutions; }
+  assertWorkspaceStillTrusted(ws, opts);
+  if (!haveCmd('apm')) fail('apm CLI not found; install APM before syncing mandatory plugins');
+  fs.mkdirSync(claudeSkillsDir(), { recursive: true });
+  ensureMarketplace(config);
+
+  for (const plugin of cfgPlugins) {
+    say(`plugin ${plugin.name} (mandatory)`);
+    if (plugin.kind === 'git-subdir') {
+      const stage = stages[plugin.name];
+      backupSkill(plugin.name, path.join(stage, '.apm', 'skills', plugin.name, 'SKILL.md'));
+      removeStaleStagedDeps(stage);
+      const r = runApm(['install', stage, '-g', '-t', 'claude', '--force'], { stdio: 'inherit' });
+      if (r.status !== 0) fail(`APM install failed for ${plugin.name}`);
+      const deployed = path.join(claudeSkillsDir(), plugin.name, 'SKILL.md');
+      if (!fs.existsSync(deployed)) fail(`APM reported success but ${plugin.name} is not deployed`);
+      note(`${plugin.name}: installed at ${path.dirname(deployed)}`);
+    } else if (plugin.kind === 'apm') {
+      const r = runApm(['install', plugin.package, '-g', '-t', 'claude'], { stdio: 'inherit' });
+      if (r.status !== 0) fail(`APM install failed for ${plugin.package}`);
+      if (plugin.aliasOf) syncSkillAlias(plugin);
+    }
+  }
+  return resolutions;
 }

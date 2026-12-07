@@ -64,13 +64,12 @@ import { pathToFileURL } from 'node:url';
 const [src, mod, topFile] = process.argv.slice(2);
 const { COMMANDS, GROUPS, findCommand, commandWords, wrapUsage } = await import(pathToFileURL(mod).href);
 const text = fs.readFileSync(src, 'utf8');
-// The code each command runs: the keys of gojo.mjs's HANDLERS object, keyed by
-// canonical name. (Commands that move into src/commands/ get a registry load()
-// instead; then their coverage holds by construction.)
+// The code each command runs: every command now loads its src/commands/
+// module through the registry's load(), so coverage holds by construction.
+// A HANDLERS table in gojo.mjs (if any rows remain there) must not go stale.
 const hb = text.indexOf('const HANDLERS = {');
-if (hb < 0) { console.error('gojo.mjs has no HANDLERS table'); process.exit(1); }
-const table = text.slice(hb, text.indexOf('\n};', hb));
-const handled = [...table.matchAll(/(?:^|[\s,{])(?:'([^']+)'|([a-z][\w-]*)):\s/gm)].map((m) => m[1] || m[2]);
+const table = hb < 0 ? '' : text.slice(hb, text.indexOf('\n};', hb));
+const handled = table ? [...table.matchAll(/(?:^|[\s,{])(?:'([^']+)'|([a-z][\w-]*)):\s/gm)].map((m) => m[1] || m[2]) : [];
 const problems = [];
 const say = (msg) => problems.push(msg);
 for (const h of handled) if (findCommand(h)?.name !== h) say(`HANDLERS row '${h}' is not a registry command name`);

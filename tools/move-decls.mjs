@@ -25,9 +25,59 @@ if (!target || !names.length) { console.error('usage: move-decls.mjs [--from FIL
 
 const lines = fs.readFileSync(from, 'utf8').split('\n');
 const DECL = /^(export )?(async function|function|const|let|class) ([A-Za-z_$][\w$]*)\b/;
-const topLevel = (line) => line !== '' && !/^[\s})\]`]/.test(line);
+// A line can only start the next declaration when it is outside strings,
+// template literals and comments: shell snippets inside a template literal
+// often put `claude() {` at column 0, which is not a top-level statement.
+const inside = inCode(lines);
+const topLevel = (line, i) => !inside[i] && line !== '' && !/^[\s})\]`]/.test(line);
 const isComment = (line) => /^(\/\/|\/\*|\s\*)/.test(line);
 const isBanner = (line) => /^\/\/ ─/.test(line);
+
+/** Per line: true when the first character of the line is inside a string,
+ * template literal or block comment. A small state machine; ${...} in a
+ * template switches back to code until the matching brace closes it. */
+function inCode(rows) {
+  const text = rows.join('\n');
+  const flags = new Array(text.length + 1).fill(false);
+  let mode = 'code'; // code | line | block | single | double | template
+  let brace = 0;
+  const stack = []; // 'template' for each open ${ ... }
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    const next = text[i + 1];
+    if (c === '\n') { flags[i + 1] = mode !== 'code'; if (mode === 'line') mode = 'code'; continue; }
+    if (mode === 'code') {
+      if (c === '/' && next === '/') { mode = 'line'; i += 1; }
+      else if (c === '/' && next === '*') { mode = 'block'; i += 1; }
+      else if (c === "'") mode = 'single';
+      else if (c === '"') mode = 'double';
+      else if (c === '`') { mode = 'template'; brace = 0; }
+      else if (c === '{') brace += 1;
+      else if (c === '}') {
+        if (brace > 0) brace -= 1;
+        else if (stack.at(-1) === 'template') { stack.pop(); mode = 'template'; }
+      }
+    } else if (mode === 'line') { /* until newline */ }
+    else if (mode === 'block') { if (c === '*' && next === '/') { mode = 'code'; i += 1; } }
+    else if (mode === 'single' || mode === 'double') {
+      if (c === '\\') i += 1;
+      else if ((mode === 'single' && c === "'") || (mode === 'double' && c === '"')) mode = 'code';
+    } else if (mode === 'template') {
+      if (c === '\\') i += 1;
+      else if (c === '`') mode = 'code';
+      else if (c === '$' && next === '{') { stack.push('template'); mode = 'code'; brace = 0; i += 1; }
+    }
+  }
+  // fold per-character flags into per-line flags (line index -> inside?)
+  const perLine = [];
+  let line = 0;
+  let at = 0;
+  for (let i = 0; i < rows.length; i += 1) {
+    perLine.push(flags[at]);
+    at += rows[i].length + 1;
+  }
+  return perLine;
+}
 
 function blockOf(name) {
   const at = lines.findIndex((line) => DECL.exec(line)?.[3] === name);
@@ -37,7 +87,7 @@ function blockOf(name) {
   while (start > 0 && isComment(lines[start - 1]) && !isBanner(lines[start - 1])) start -= 1;
   let end = at + 1;
   // a top-level line (code or comment) starts the next item; keep blanks out
-  while (end < lines.length && !topLevel(lines[end])) end += 1;
+  while (end < lines.length && !topLevel(lines[end], end)) end += 1;
   while (end > at + 1 && lines[end - 1] === '') end -= 1;
   return { start, end, exported: Boolean(DECL.exec(lines[at])[1]), at };
 }

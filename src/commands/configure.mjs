@@ -1,0 +1,104 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { cfg, inMsys } from '../core/env.mjs';
+import { fail, invocation, note, say, warn } from '../cli/output.mjs';
+import { workspaceDir } from '../core/workspace.mjs';
+import { assertNoClaudeHomeShim } from '../host/guards.mjs';
+import { rawDomain } from '../domain/store.mjs';
+import { ensureDomainIgnores, ensureWorkspaceGit, syncSubmodules } from '../domain/workspace-git.mjs';
+import { usernameOverride } from '../core/settings.mjs';
+import { ensureProfileSshKey, ensureSshAccess } from '../ssh/access.mjs';
+import { spawnSync } from 'node:child_process';
+import { assertGitSource } from '../core/git.mjs';
+import { setEnvKey } from '../core/files.mjs';
+import { configureProfile, offerUserScopeHooks, runEnvironmentChecks } from '../services/setup.mjs';
+import { pluginConfig } from '../domain/plugin-config.mjs';
+import { preparePlugins } from '../plugins/stage.mjs';
+import { gateWorkspaceTrust } from '../services/trust-gate.mjs';
+import { syncClients } from '../mcp/control.mjs';
+import { syncBundleSourcesForSetup } from '../mcp/bundles.mjs';
+import { installHerdr, installOrca } from '../host/orca.mjs';
+import { syncPlugins } from '../services/sync.mjs';
+export async function run(opts) {
+  if (inMsys) fail('Git Bash/MSYS is not supported; use WSL2 or PowerShell/cmd.');
+  const ws = workspaceDir();
+  assertNoClaudeHomeShim(ws);
+  // GOJO_GIT_SSH is the name; AGENT_WORKSPACE_GIT_SSH is the legacy one, still read.
+  const url = opts.gitSsh || cfg('GOJO_GIT_SSH') || cfg('AGENT_WORKSPACE_GIT_SSH');
+  say(`workspace: ${ws}`);
+  const existingDomain = rawDomain(ws);
+  if (existingDomain) ensureWorkspaceGit(ws, existingDomain, { username: usernameOverride(opts) });
+  ensureProfileSshKey(ws, opts);
+  ensureSshAccess(ws, url ? [url] : [], { bundles: false });
+
+  if (fs.existsSync(path.join(ws, '.git')) && rawDomain(ws)?.repositories?.submodules === false) {
+    note('inventory-only workspace; skipping submodule checkout');
+  } else if (fs.existsSync(path.join(ws, '.git'))) {
+    note('already a git clone; initialising submodules');
+    const r = spawnSync('git', ['-C', ws, 'submodule', 'update', '--init'], { stdio: 'inherit' });
+    if (r.status !== 0) warn('submodule update failed; re-run later with git submodule update --init');
+  } else if (!url) {
+    warn('GOJO_GIT_SSH is not set, so no repository was cloned.');
+    note('set it in .env or pass --git-ssh git@<host>:<owner>/<repo>.git');
+  } else {
+    if (fs.existsSync(ws) && fs.readdirSync(ws).length) {
+      fail(`${ws} exists and is not empty but is not a git clone. Move it aside or set GOJO_WORKSPACE elsewhere.`);
+    }
+    say(`cloning agent workspace: ${url}`);
+    assertGitSource(url, 'agent workspace');
+    const r = spawnSync('git', ['clone', '--', url, ws], {
+      stdio: 'inherit', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+    if (r.status !== 0) fail('git clone failed (check SSH access and that the URL is the SSH form)');
+    ensureSshAccess(ws, [], { bundles: false }); // the clone brought the domain: its repositories may use other hosts
+    // Same rule as gojo init: an inventory-only superproject must not check
+    // out its gitlinks; submodule-mode domains initialize after the clone.
+    if (rawDomain(ws)?.repositories?.submodules !== false) syncSubmodules(ws);
+  }
+
+  if (fs.existsSync(ws)) {
+    if (fs.existsSync(path.join(ws, '.gojo'))) note('.gojo/ present');
+    else if (fs.existsSync(path.join(ws, '.agent-workspace'))) note('legacy .agent-workspace/ present (rename it to .gojo when ready)');
+    else warn('this workspace has no .gojo/ directory');
+
+    // Local-only state stays out of git without editing the repo's .gitignore.
+    for (const d of ['.gojo', '.claude']) fs.mkdirSync(path.join(ws, d), { recursive: true });
+    const exclude = path.join(ws, '.git', 'info', 'exclude');
+    if (fs.existsSync(path.dirname(exclude))) {
+      const cur = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
+      if (!cur.split(/\r?\n/).includes('.claude/')) fs.appendFileSync(exclude, '\n.claude/\n');
+    }
+    if (!rawDomain(ws)) note('no domain.json yet; run gojo init in the workspace directory to create it');
+    const name = spawnSync('git', ['-C', ws, 'config', 'user.name'], { encoding: 'utf8' }).stdout?.trim();
+    if (!name) note("git identity not set in this workspace; set user.name/user.email before committing");
+  }
+
+  // The workspace is machine state (~/.gojo/settings.json registry) or a
+  // per-invocation override; it is never persisted into the install .env.
+  if (url) setEnvKey('GOJO_GIT_SSH', url);
+
+  await configureProfile(ws, opts);
+  const preparedPlugins = !opts.noPlugins && pluginConfig(ws).plugins?.length ? preparePlugins({ ws }) : null;
+  await gateWorkspaceTrust(ws, opts);
+  if (!opts.noMcp && !(await syncClients(ws, { nestedTrust: true }))) process.exitCode = 1;
+  syncBundleSourcesForSetup(ws, opts);
+
+  runEnvironmentChecks(ws);
+
+  // The compatibility flags are explicit opt-ins; normal setup never probes or installs these tools.
+  if (opts.orca) installOrca();
+  if (opts.herdr) installHerdr();
+
+  if (rawDomain(ws)) ensureDomainIgnores(ws);
+  if (preparedPlugins) {
+    const previousSoftErrors = invocation.softErrors;
+    invocation.softErrors = true;
+    try { syncPlugins({ ws, prepared: preparedPlugins }); } catch (e) { warn(`mandatory plugins not synced: ${e.message}`); } finally { invocation.softErrors = previousSoftErrors; }
+  }
+
+  await offerUserScopeHooks(ws, opts);
+
+  process.stdout.write(`
+Done. Workspace: ${ws}
+  Optional tools (not required): Orca (gojo orca install), herdr (gojo herdr)
+`);
+}
