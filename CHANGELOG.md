@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.23.1] - 2026-12-09
+
+### Changed
+- `gojo sync` keeps the workspace's `domain.schema.json` and
+  `domain.lock.schema.json` current. Before, a copy was written once by `new`
+  or `init` and never updated, so an older workspace showed valid keys as
+  errors in editors. A copy that differs from the bundled schema is refreshed
+  and the sync says so; `--frozen` never rewrites an existing copy, and a
+  deleted copy is restored. A refreshed copy records the gojo that wrote it in
+  a `$comment`; a gojo older than that leaves the file alone, so teammates on
+  different versions do not overwrite each other. `gojo doctor` warns (never
+  fails) about a missing or out-of-date copy. Commit the refreshed file.
+
 ## [0.23.0] - 2026-12-09
 
 ### Changed
@@ -47,17 +60,6 @@
 - `gojo setup --install-tools`: install the missing declared tools without
   asking, with or without a terminal (containers, CI). It is still behind the
   trust review and is only valid with `gojo setup`.
-
-### Changed
-- `gojo sync` keeps the workspace's `domain.schema.json` and
-  `domain.lock.schema.json` current. Before, a copy was written once by `new`
-  or `init` and never updated, so an older workspace showed valid keys as
-  errors in editors. A copy that differs from the bundled schema is refreshed
-  and the sync says so; `--frozen` never rewrites an existing copy, and a
-  deleted copy is restored. A refreshed copy records the gojo that wrote it in
-  a `$comment`; a gojo older than that leaves the file alone, so teammates on
-  different versions do not overwrite each other. `gojo doctor` warns (never
-  fails) about a missing or out-of-date copy. Commit the refreshed file.
 
 ## [0.21.1] - 2026-12-08
 
