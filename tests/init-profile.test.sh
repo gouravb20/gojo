@@ -13,7 +13,14 @@ NODE=$(command -v node)
 mkdir -p "$R/home" "$R/bin" "$R/ws/.gojo/profiles/p"
 export HOME="$R/home" GOJO_STATE_DIR="$R/state" GOJO_CONFIG_HOME="$R/config"
 export GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$R/home/.claude"
-export PATH="$R/bin:/usr/bin:/bin"
+# Hermetic PATH: only the stubs plus the plain utilities this script uses. A
+# CI runner ships real CLIs in /usr/bin (az, gh...), which would make the
+# "missing" tools present.
+mkdir -p "$R/sys"
+for c in bash sh env cat grep sed mkdir chmod rm cp ls head tail tr wc dirname basename mktemp expect; do
+  p=$(command -v "$c" 2>/dev/null) && ln -s "$p" "$R/sys/$c"
+done
+export PATH="$R/bin:$R/sys"
 unset GOJO_WORKSPACE GOJO_PROFILE XDG_CONFIG_HOME
 
 G() { "$NODE" "$SOURCE/gojo.mjs" "$@"; }
