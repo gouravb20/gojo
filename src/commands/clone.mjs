@@ -52,7 +52,7 @@ export async function run(opts) {
   // from --profile (else the machine's default environment), else the host:
   // Azure DevOps wants RSA, GitHub and others ed25519.
   if (sshHostsOf([url]).length) {
-    ensureProfileSshKey(dest, opts, [url]);
+    await ensureProfileSshKey(dest, opts, [url]);
     ensureSshAccess(dest, [url], { bundles: false });
   }
   opts.workspacePath = dest;

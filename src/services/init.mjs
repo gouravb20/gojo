@@ -151,7 +151,7 @@ export async function initDomain(opts) {
   // The cloned domain and its environment may name hosts the clone URL did not
   // (a GitHub plugin or marketplace repository, other Git hosts): make sure a
   // key of the type each needs exists before the sync fetches from them.
-  ensureProfileSshKey(ws, opts);
+  await ensureProfileSshKey(ws, opts);
   await promptFirstMcpSelection(ws, { interactive: !opts.yes });
   await syncDomain(opts);
   rememberWorkspace(ws, { activate: false });

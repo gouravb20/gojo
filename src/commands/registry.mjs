@@ -41,7 +41,7 @@ export const COMMANDS = [
     load: () => import('./clone.mjs'),
     arity: 2,
     summary: 'clone a team workspace and run the first sync',
-    usage: ['clone <git-url> [dir] [--team NAME] [--profile NAME] [--branch NAME] [--default] [--trust]'],
+    usage: ['clone <git-url> [dir] [--team NAME] [--profile NAME] [--branch NAME] [--create-ssh-key] [--default] [--trust]'],
     internal: ['clone --home   deprecated: the gojo home is now the default'],
     details: `Asks for the team name first (--team skips the question): the team is the
 shared branch and, unless you give a directory, the workspace directory, so
@@ -50,11 +50,13 @@ terminal the repository name and the repository's own branch are used
 (unless --team is passed). The gojo home is ~/gojo; change it with
 gojo settings set defaultGojoHome. Registers the workspace, runs the first
 sync and reports the environment it detected there. For an SSH URL it first
-checks the key: with no key on this machine it creates one, of the type the
-environment (--profile, else your default) declares or else the one the host
-wants (Azure DevOps: RSA, others: ed25519), and prints the public key to
-register; a host that rejects your key stops the clone before anything is
-fetched. It becomes the default only when it is the first workspace or with
+checks the key: the type follows the environment's ssh policy (--profile,
+else your default) or else the host (Azure DevOps: RSA, others: ed25519);
+with no key of that type it asks on a terminal before creating one
+(--create-ssh-key answers yes; -y does not, and nothing is created without a
+terminal) and prints the public key to register. A host that rejects your key
+stops the clone before anything is fetched. It becomes the default only when
+it is the first workspace or with
 --default. Refused before anything is cloned: a non-empty destination, a
 place inside another workspace, and a folder name already registered for
 another path. Shared commands, hooks and MCPs it would run are shown for
@@ -86,7 +88,7 @@ also skips Git bundle sources (fetch them later with gojo mcp bundle sync).`,
     load: () => import('./init.mjs'),
     arity: 1,
     summary: 'make the current directory a workspace',
-    usage: ['init [--profile NAME] [--repos] [--team NAME] [--trust]'],
+    usage: ['init [--profile NAME] [--repos] [--team NAME] [--create-ssh-key] [--trust]'],
     internal: ['init <url>   deprecated: use gojo clone <url>'],
     details: `Writes domain.json for the directory you are in, registers it and runs
 the first sync. Asks for the team name when the directory does not name one
@@ -95,8 +97,11 @@ selects. The environment comes from --profile, else .gojo/profile,
 else the single .gojo/profiles/<name>, else your default, else base. Git
 checkouts already in the directory are listed; --repos declares them
 (declared clones become read-only, and work moves to task worktrees). A
-directory that has a domain.json is registered as it is. Refuses your home
-directory and any place inside another workspace.`,
+directory that has a domain.json is registered as it is. When the declared
+remotes need an SSH key this machine lacks, it offers to create one on a
+terminal (--create-ssh-key answers yes; -y does not, and nothing is created
+without a terminal). Refuses your home directory and any place inside
+another workspace.`,
     examples: ['cd ~/projects/shop && gojo init', 'gojo init --profile team --repos'],
   },
   {
@@ -344,14 +349,15 @@ default.`,
     load: () => import('./setup.mjs'),
     arity: 0,
     summary: 'run environment checks and required plugins',
-    usage: ['setup [--profile NAME] [-y] [--install-tools] [--no-mcp] [--trust]'],
+    usage: ['setup [--profile NAME] [-y] [--install-tools] [--create-ssh-key] [--no-mcp] [--trust]'],
     internal: ['setup --git-ssh URL   deprecated: use gojo clone <url>'],
     details: `Prepares this machine for the workspace: selects and verifies the
 environment, installs the command-line tools its 'tools' list declares
 (one confirmation, default no; -y never installs; without a terminal only
 --install-tools installs), runs its declared checks, syncs mandatory plugins
-and registers MCP clients. Tools are part of the trust review. Optional
-compatibility tools are never prompted for.`,
+and registers MCP clients. Tools are part of the trust review. An SSH key it
+offers to create needs a terminal and a yes (--create-ssh-key answers it; -y
+does not). Optional compatibility tools are never prompted for.`,
     examples: ['gojo setup', 'gojo setup -y --install-tools', 'gojo setup --no-mcp'],
   },
   {

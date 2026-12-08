@@ -5,10 +5,12 @@ import path from 'node:path';
 import os from 'node:os';
 import { rawDomain } from '../domain/store.mjs';
 import { SHARED_FOLDERS } from '../domain/load.mjs';
-import { activeProfileDir, activeProfileName, namedProfile, profileDeclaration } from '../domain/profiles.mjs';
+import { activeProfileDir, activeProfileName, bundledProfileDir, homeProfileDir, namedProfile, profileDeclaration } from '../domain/profiles.mjs';
 import { readJson } from '../core/files.mjs';
+import { safeDomainPath, simpleName } from '../core/paths.mjs';
 import { pluginConfig } from '../domain/plugin-config.mjs';
-import { PROFILE_SSH_DEFAULTS, generateSshKey, hasSshKeyOfType, localPublicKeys, probeSshHost, sshHostsOf, sshKeyPolicy, sshProblemText } from '../ssh.mjs';
+import { generateSshKey, hasSshKeyOfType, localPublicKeys, probeSshHost, sshHostsOf, sshKeyFileName, sshKeyPolicy, sshProblemText } from '../ssh.mjs';
+import { askYes } from '../cli/prompt.mjs';
 import { fail, note, say, warn } from '../cli/output.mjs';
 export const sshProbes = new Map();
 
@@ -90,35 +92,53 @@ export function ensureSshAccess(ws, extraUrls = [], options = {}) {
 }
 
 /**
- * When the profile or the Git host asks for a key and this machine has no key
- * of that type, create one and print the public key to register. The key type
- * follows the profile's policy when it has one, else the hosts the workspace
- * will use (Azure DevOps: RSA; GitHub and others: ed25519). A key of another
- * type does not stop this: an ed25519 key for GitHub does not open Azure
- * DevOps. Runs before the SSH probe, which then reports the host as not
- * accepting the (new) key until it is added. On a fresh machine the workspace,
- * and so its domain.json, may not be cloned yet: `urls` names what is known.
+ * When the environment or the Git host asks for a key and this machine has no
+ * key of that type, offer to create one and print the public key to register.
+ * The key type follows the environment's `ssh` policy when it has one, else the
+ * hosts the workspace will use (Azure DevOps: RSA; GitHub and others:
+ * ed25519). A key of another type does not stop this: an ed25519 key for GitHub
+ * does not open Azure DevOps. Creating a key changes the machine, so it happens
+ * only on a terminal, after an explicit yes (the default is no) or with
+ * --create-ssh-key; -y never counts. Runs before the SSH probe, which reports
+ * a missing key or one that the host has not accepted yet.
+ * On a fresh machine the workspace, and so its domain.json, may not be cloned
+ * yet: `urls` names what is known.
  */
-export function ensureProfileSshKey(ws, opts, urls = []) {
+export async function ensureProfileSshKey(ws, opts, urls = []) {
   const profile = opts.profile || activeProfileName(ws);
-  const declaration = namedProfile(ws, profile);
-  const dir = declaration?.dir;
+  if (!simpleName(profile)) fail(`environment '${profile}' is not available (gojo profile list)`);
+  // Only inspect local manifests here: a Git-sourced profile may itself need
+  // the SSH access this code is preparing.
+  const active = profileDeclaration(ws);
+  let dir;
+  if (opts.profile || !active || active.source === 'auto') dir = namedProfile(ws, profile)?.dir;
+  else if (active.source === 'workspace') dir = safeDomainPath(ws, active.path || '.gojo/profile', 'profile.path');
+  else if (active.source === 'bundled') dir = bundledProfileDir(profile);
+  else if (active.source === 'home') dir = homeProfileDir(profile);
+  if (opts.profile && !dir) fail(`environment '${profile}' is not available (gojo profile list)`);
   const remotes = sshHostsOf([...urls, ...(rawDomain(ws) ? declaredRemoteUrls(ws, { bundles: false, plugins: !opts.noPlugins }) : [])]);
+  const manifestSsh = dir ? readJson(path.join(dir, 'gojo.json'), {})?.ssh : undefined;
   let policy;
-  try { policy = sshKeyPolicy(profile, dir ? readJson(path.join(dir, 'gojo.json'), {}).ssh : undefined, remotes); }
+  try { policy = sshKeyPolicy(manifestSsh, remotes); }
   catch (e) { fail(`profile ${profile}: ${e.message}`); }
-  // An explicit name that resolves to no profile and declares no key policy is
-  // the caller's mistake, and saying so beats a keygen hint for an environment
-  // that does not exist.
-  if (opts.profile && !declaration && !Object.hasOwn(PROFILE_SSH_DEFAULTS, profile)) fail(`environment '${profile}' is not available (gojo profile list)`);
   if (!policy || hasSshKeyOfType(policy)) return;
+  const file = `~/.ssh/${sshKeyFileName(policy)}`;
+  const kind = policy.bits ? `${policy.keyType}-${policy.bits}` : policy.keyType;
+  const manual = `ssh-keygen -t ${policy.keyType}${policy.bits ? ` -b ${policy.bits}` : ''}`;
+  const tty = process.stdin.isTTY && process.stdout.isTTY;
+  if (!tty && opts.createSshKey) fail(`--create-ssh-key needs a terminal: ssh-keygen asks for a passphrase there. Create the key with: ${manual}`);
+  if (!tty || (!opts.createSshKey && !(await askYes(`create a new ${kind} SSH key at ${file}?`, false)))) {
+    // The access probe gives host-based hints; show the chosen policy if it
+    // came from the profile instead.
+    if (manifestSsh) note(`to create the ${kind} key for profile ${profile}, run: ${manual}`);
+    return;
+  }
   const comment = `${os.userInfo().username}@${os.hostname()} gojo:${profile}`;
-  const r = generateSshKey({ policy, comment, interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY && !opts.yes) });
+  const r = generateSshKey({ policy, comment });
   if (r.status === 'no-keygen') fail('ssh-keygen not found. Install OpenSSH, then re-run.');
   if (r.status === 'failed') fail(`ssh-keygen failed: ${r.detail}`);
   if (r.status !== 'created') return;
-  say(`created ${policy.keyType}${policy.bits ? `-${policy.bits}` : ''} SSH key for profile ${profile}: ${r.file}`);
-  if (!r.passphrase) note('no passphrase was set; add one later with: ssh-keygen -p -f ' + r.file);
+  say(`created ${kind} SSH key for profile ${profile}: ${r.file}`);
   note('public key - register it with each Git host (GitHub, Azure DevOps), then re-run:');
   process.stdout.write(`\n${r.publicKey}\n\n`);
 }

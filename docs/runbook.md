@@ -222,9 +222,11 @@ missing. Prepare a fresh machine once:
 
 1. Install an OpenSSH client and create a key: `ssh-keygen -t ed25519`.
    Azure DevOps needs an RSA key instead: `ssh-keygen -t rsa -b 4096`.
-   `gojo clone` does this step for you, choosing the type the environment
-   (`--profile`, else your default) declares, else the one the host wants; it
-   prints the public key to approve.
+   `gojo clone` offers to do this step for you on a terminal, choosing the
+   type from the environment's `ssh` policy (else the one the host wants), and
+   prints the public key to approve. `-y` does not answer that question;
+   `--create-ssh-key` does. Nothing is created without a terminal, so in a
+   container or CI create the key ahead of time.
 2. Approve the public key with your Git host — for Azure DevOps, under
    *User settings > SSH public keys*.
 3. Trust the host key and verify authentication before the first gojo run:

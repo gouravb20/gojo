@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.23.0] - 2026-12-09
+
+### Changed
+- SSH keys are never created silently. `gojo setup`, `gojo clone` and
+  `gojo init` ask on the terminal before creating one, defaulting to no;
+  `-y` does not answer the question, and a run without a terminal never
+  creates a key. SSH preflight still gives manual setup instructions.
+- `ssh-keygen` always runs on the terminal, so you can set a passphrase: the
+  command is no longer given `-N ''` to create a key with an empty one.
+- Profile names no longer set a key type. The key type follows the
+  environment's `ssh` block (`{ "keyType": "rsa", "bits": 4096 }` in its
+  `gojo.json`), else the Git host (Azure DevOps: RSA-4096; GitHub and others:
+  ed25519). An unknown `--profile` no longer has a special-case exemption.
+
+### Added
+- `--create-ssh-key` on `gojo setup`, `gojo clone` and `gojo init`: answers
+  the key question with yes without asking. It still needs a terminal, because
+  `ssh-keygen` asks for the passphrase there.
+
 ## [0.22.0] - 2026-12-09
 
 ### Security

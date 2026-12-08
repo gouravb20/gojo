@@ -136,23 +136,13 @@ export function sshProblemText(remote, result) {
 }
 
 /**
- * Key policy per profile. A fresh machine has not cloned the workspace yet, so
- * the profile's own gojo.json is unreadable at the moment a key is needed; the
- * engine therefore carries a small name -> policy table and lets a resolvable
- * profile manifest override it with an `ssh` block:
+ * Key type each Git host expects, used when the environment names no policy of
+ * its own. Azure DevOps still wants an ssh-rsa key; GitHub and the other hosts
+ * take ed25519, so an unknown host gets ed25519 too. With several hosts one key
+ * must serve all of them, and RSA is accepted everywhere.
+ *
+ * An environment may override this with an `ssh` block in its gojo.json:
  *   { "ssh": { "keyType": "rsa", "bits": 4096 } }
- * RSA is the broadest choice: every Git host accepts it, while some Azure
- * DevOps organizations were slower to accept ed25519.
- */
-export const PROFILE_SSH_DEFAULTS = {
-  payoneer: { keyType: 'rsa', bits: 4096 },
-};
-
-/**
- * Key type each Git host expects, used when the profile names no policy of its
- * own. Azure DevOps still wants an ssh-rsa key; GitHub and the other hosts take
- * ed25519, so an unknown host gets ed25519 too. With several hosts one key must
- * serve all of them, and RSA is accepted everywhere.
  */
 export const PROVIDER_SSH_DEFAULTS = {
   'azure-devops': { keyType: 'rsa', bits: 4096 },
@@ -161,19 +151,23 @@ export const PROVIDER_SSH_DEFAULTS = {
 
 const KEY_FILES = { ed25519: 'id_ed25519', rsa: 'id_rsa' };
 
+/** The file name (~/.ssh/<name>) a policy's key uses. */
+export function sshKeyFileName(policy) {
+  return KEY_FILES[policy.keyType];
+}
+
 /**
  * Validate and normalise a policy: `{ keyType, bits? }`, or null when neither
- * the profile, the SSH hosts nor the manifest asks for one (gojo then only
- * explains how to create a key). The profile's own policy wins; without one,
- * the hosts decide (remotes are `sshHostsOf` rows). Throws on a bad value.
+ * the environment's manifest nor the SSH hosts ask for one (gojo then only
+ * explains how to create a key). Without a manifest `ssh` block the hosts
+ * decide (remotes are `sshHostsOf` rows). Throws on a bad value.
  */
-export function sshKeyPolicy(profile, manifestSsh, remotes = []) {
-  const byProfile = PROFILE_SSH_DEFAULTS[profile] || null;
-  const byHost = byProfile || !remotes.length ? null
+export function sshKeyPolicy(manifestSsh, remotes = []) {
+  const byHost = !remotes.length ? null
     : remotes.some((r) => PROVIDER_SSH_DEFAULTS[r.provider?.id]?.keyType === 'rsa')
       ? { keyType: 'rsa', bits: 4096 } : { keyType: 'ed25519' };
-  if (!byProfile && !byHost && !manifestSsh) return null;
-  const raw = { keyType: 'ed25519', ...(byProfile || {}), ...(byHost || {}), ...(manifestSsh || {}) };
+  if (!byHost && !manifestSsh) return null;
+  const raw = { keyType: 'ed25519', ...(byHost || {}), ...(manifestSsh || {}) };
   if (!Object.hasOwn(KEY_FILES, raw.keyType)) {
     throw new Error(`ssh.keyType must be one of ${Object.keys(KEY_FILES).join(', ')} (got ${JSON.stringify(raw.keyType)})`);
   }
@@ -196,18 +190,19 @@ export function hasSshKeyOfType(policy, { home = os.homedir() } = {}) {
 /**
  * Create ~/.ssh/id_<type> and return its public key. Never overwrites: if the
  * private or public file already exists it returns { status: 'exists' }.
- * interactive=true lets ssh-keygen ask for a passphrase on the terminal;
- * otherwise the key has none and the caller should say so.
+ * ssh-keygen runs on the terminal so the user can set a passphrase; it is never
+ * given an empty one on the command line. The caller decides whether a key may
+ * be created at all (a terminal and an explicit yes, or --create-ssh-key), and
+ * must not call this when no terminal is attached.
  */
-export function generateSshKey({ policy, comment, interactive = false, home = os.homedir(), run = spawnSync }) {
+export function generateSshKey({ policy, comment, home = os.homedir(), run = spawnSync }) {
   const dir = path.join(home, '.ssh');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, KEY_FILES[policy.keyType]);
   if (fs.existsSync(file) || fs.existsSync(`${file}.pub`)) return { status: 'exists', file };
   const args = ['-q', '-t', policy.keyType, ...(policy.bits ? ['-b', String(policy.bits)] : []), '-C', comment, '-f', file];
-  if (!interactive) args.push('-N', '');
-  const r = run('ssh-keygen', args, interactive ? { stdio: 'inherit' } : { encoding: 'utf8' });
+  const r = run('ssh-keygen', args, { stdio: 'inherit' });
   if (r.error?.code === 'ENOENT') return { status: 'no-keygen', file };
   if (r.status !== 0) return { status: 'failed', file, detail: String(r.stderr || r.error?.message || '').trim() };
-  return { status: 'created', file, publicKey: fs.readFileSync(`${file}.pub`, 'utf8').trim(), passphrase: interactive };
+  return { status: 'created', file, publicKey: fs.readFileSync(`${file}.pub`, 'utf8').trim() };
 }
