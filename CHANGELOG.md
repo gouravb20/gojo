@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.19.0] - 2026-12-08
 
 ### Changed
 - `gojo clone` asks for the team name first (`--team NAME` skips the
