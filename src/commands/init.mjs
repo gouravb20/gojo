@@ -27,7 +27,7 @@ export async function run(opts) {
   if (opts.positionals[0]) {
     // Deprecation policy (README): keeps working, one stderr warning naming the replacement.
     warn('gojo init <url> is deprecated since 0.13.0 and will be removed in a later minor release; use gojo clone <url> instead (gojo init now turns the current directory into a workspace)');
-    await askTeam(opts, '');
+    if (opts.team) opts.team = branchSegment(opts.team, 'team name'); // deprecated form: never prompts
     return initDomain(opts);
   }
   const ws = posixPath(path.resolve(opts.workspacePath || currentDirectory() || '.'));
@@ -37,8 +37,10 @@ export async function run(opts) {
   opts.workspacePath = ws;
   invocation.workspaceOverride = ws;
   const domain = rawDomain(ws);
-  // The directory is already named; its name is the natural team default.
-  if (!domain?.teamName) await askTeam(opts, path.basename(ws));
+  // A directory that already has a domain.json is registered as it is. Only a
+  // new workspace asks for its team; the directory's name is the default.
+  if (!domain) await askTeam(opts, path.basename(ws));
+  else if (opts.team) opts.team = branchSegment(opts.team, 'team name');
   const repos = detectLocalRepos(ws);
   if (domain) {
     note(`${ws} already has a domain.json; registering it and syncing`);

@@ -97,4 +97,19 @@ git -C "$R/team-src" add -A && git -C "$R/team-src" commit -qm s
 cd "$R"; G init "file://$R/team-src" --workspace "$R/urlws" --no-plugins --trust > "$R/i10.log" 2> "$R/i10.err" < /dev/null || { cat "$R/i10.log" "$R/i10.err"; fail 'init <url>'; }
 [[ -f "$R/urlws/domain.json" && $(grep -c 'deprecated' "$R/i10.err") -eq 1 ]] && grep -q '^warning: gojo init <url> is deprecated since 0.13.0 .*use gojo clone <url> instead' "$R/i10.err" && ! grep -q deprecated "$R/i10.log" \
   && ok 'init <url> still clones, with one stderr deprecation warning naming gojo clone' || { cat "$R/i10.log" "$R/i10.err"; fail 'deprecated path'; }
+# Team prompts under a terminal. Every expect has a timeout and exits non-zero on it,
+# so an unexpected prompt fails the test instead of hanging the suite.
+if command -v expect >/dev/null 2>&1; then
+  mkdir -p "$R/tty-new" && cd "$R/tty-new"
+  expect -c "set timeout 30; log_file -noappend $R/tty-new.log; spawn node $B/gojo.mjs init --no-plugins --no-mcp; expect -timeout 30 \"Team name\" {send \"squad\\r\"} timeout {exit 9}; expect -timeout 60 eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/tty-new.log"; fail 'init asked no team under a terminal'; }
+  node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.exit(d.teamName==="squad"?0:1)' "$R/tty-new/domain.json" \
+    && ok 'init on a new directory asks for the team under a terminal and records it' || { cat "$R/tty-new.log"; fail 'team not recorded by init'; }
+  mkdir -p "$R/tty-old" && printf '%s\n' '{"schemaVersion":1,"profile":"base","repositories":{"submodules":false}}' > "$R/tty-old/domain.json" && cd "$R/tty-old"
+  expect -c "set timeout 30; log_file -noappend $R/tty-old.log; spawn node $B/gojo.mjs init --no-plugins --no-mcp; expect -timeout 30 \"Team name\" {exit 7} eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 \
+    && ok 'init on a directory that already has a domain.json asks nothing' || { cat "$R/tty-old.log"; fail 'init asked the team of an existing workspace'; }
+  cd "$R"
+else
+  ok 'init team prompt (expect not installed)'
+fi
+
 printf 'PASS: %s init tests\n' "$pass"

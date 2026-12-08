@@ -134,4 +134,16 @@ git -C "$R/team-alpha" branch beta
 git clone -q --bare "$R/team-alpha" "$R/remote/alpha.git"
 expect_fail 'a team that contradicts the workspace teamName is refused' "teamName is already 'alpha'" G clone "file://$R/remote/alpha.git" --team beta --trust
 
+# 11. under a terminal clone asks the team before fetching and names the directory after it
+if command -v expect >/dev/null 2>&1; then
+  git -C "$R/team-scout" branch ttyteam
+  git clone -q --bare "$R/team-scout" "$R/remote/tty.git"
+  cd "$R/cwd"
+  expect -c "set timeout 30; log_file -noappend $R/c11.log; spawn node $B/gojo.mjs clone file://$R/remote/tty.git --trust; expect -timeout 30 \"Team name\" {send \"ttyteam\\r\"} timeout {exit 9}; expect -timeout 90 eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/c11.log"; fail 'clone under a terminal'; }
+  [[ -f "$R/gojohome/ttyteam/domain.json" && ! -e "$R/gojohome/tty" ]] && ok 'clone asks the team first under a terminal and names the directory after it' || { cat "$R/c11.log"; fail 'clone team prompt'; }
+  git -C "$R/gojohome/ttyteam" branch -r | grep -q 'origin/ttyteam' && ok 'and fetches that branch' || fail 'tty branch'
+  cd "$R"
+else
+  ok 'clone team prompt (expect not installed)'
+fi
 printf 'PASS: %s clone tests\n' "$pass"
