@@ -1,0 +1,112 @@
+// One machine-local record per cross-repo task: which repositories it touches,
+// the worktree of each, the merge order and the branch. The work item and the
+// pull requests are the shared truth; the record only lets this machine
+// resume. It lives under .gojo/context/tasks/, which is local state and never
+// enters git (DOMAIN_IGNORES keeps it out of status, commit and superproject).
+import path from 'node:path';
+import fs from 'node:fs';
+import { readJsonStrict, withFileLock, writeJson } from '../core/files.mjs';
+import { SHARED_FOLDERS, normalizeRepo, repositoryEntries } from '../domain/load.mjs';
+import { fail } from '../cli/output.mjs';
+
+/** A work item gojo can link to: ADO-123, AB#123 (Azure Boards), owner/repo#123 or #123 (a GitHub issue). */
+export const TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._#/\\-]{0,79}$/;
+
+/** The safe name a task id becomes: a branch and a directory name. */
+export function taskSlug(id) {
+  const slug = String(id).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(slug)) fail(`'${id}' has no usable task name left for a branch or directory`);
+  return slug;
+}
+
+export const taskRecordsDir = (ws) => path.join(ws, '.gojo', 'context', 'tasks');
+
+export const taskRecordFile = (ws, idOrSlug) => path.join(taskRecordsDir(ws), `${taskSlug(idOrSlug)}.json`);
+
+/** Read the record of one task; null when this machine has none. */
+export function readTaskRecord(ws, idOrSlug) {
+  const file = taskRecordFile(ws, idOrSlug);
+  if (!fs.existsSync(file)) return null;
+  return validateTaskRecord(readJsonStrict(file, null), file);
+}
+
+export function validateTaskRecord(record, file) {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) fail(`${file} is not a task record; remove it or re-run gojo start`);
+  if (record.schema !== 1) fail(`${file} uses schema ${record.schema}; this gojo reads schema 1 - upgrade gojo`);
+  if (typeof record.id !== 'string' || typeof record.branch !== 'string' || !Array.isArray(record.repos)
+    || record.repos.some((r) => !r || typeof r.ref !== 'string')) {
+    fail(`${file} is not a valid task record; remove it or re-run gojo start`);
+  }
+  return record;
+}
+
+/** Write one record under the cross-process lock (concurrent `gojo start` runs share this directory). */
+export function writeTaskRecord(ws, record) {
+  withFileLock(taskRecordFile(ws, record.slug), () => {
+    writeJson(taskRecordFile(ws, record.slug), record, false);
+  });
+}
+
+export function listTaskRecords(ws) {
+  const dir = taskRecordsDir(ws);
+  const found = [];
+  for (const name of fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []) {
+    if (!name.endsWith('.json')) continue;
+    const file = path.join(dir, name);
+    found.push(validateTaskRecord(readJsonStrict(file, null), file));
+  }
+  return found;
+}
+
+/** Every Git URL the domain declares: repositories, the wiki and the shared folders. */
+function declaredRepositoryUrls(domain) {
+  const urls = repositoryEntries(domain)
+    .map((item) => normalizeRepo(item)?.repo)
+    .filter((url) => typeof url === 'string' && url);
+  for (const key of SHARED_FOLDERS) {
+    if (typeof domain[key]?.repo === 'string' && domain[key].repo) urls.push(domain[key].repo);
+  }
+  return [...new Set(urls)];
+}
+
+/** `org/project` an Azure DevOps remote URL names, or null. */
+export function azureProjectOf(url) {
+  const ssh = /^git@(?:ssh\.dev\.azure\.com|vs-ssh\.visualstudio\.com):v3\/([^/]+)\/([^/]+)\/[^/]+/.exec(url);
+  if (ssh) return { org: ssh[1], project: ssh[2] };
+  const https = /dev\.azure\.com\/([^/]+)\/([^/]+)\/_git\//.exec(url);
+  if (https) return { org: https[1], project: https[2] };
+  const legacy = /https:\/\/([^/.@]+)\.visualstudio\.com\/([^/]+)\/_git\//.exec(url);
+  if (legacy) return { org: legacy[1], project: legacy[2] };
+  return null;
+}
+
+/** `owner/repo` a GitHub remote URL names, or null. */
+export function githubRepoOf(url) {
+  const ssh = /^git@github\.com:([^/]+)\/([^/]+?)(?:\.git)?$/i.exec(url);
+  if (ssh) return `${ssh[1]}/${ssh[2]}`;
+  const https = /^https:\/\/(?:[^@/]+@)?github\.com\/([^/]+)\/([^/]+?)(?:\.git)?$/i.exec(url);
+  if (https) return `${https[1]}/${https[2]}`;
+  return null;
+}
+
+/**
+ * The work item an id names, or null. The organisation and project come from
+ * this workspace's own remotes, so the link is the one this team uses;
+ * ADO-123 without an Azure DevOps remote links to nothing rather than guessing.
+ */
+export function workItemOf(domain, id) {
+  const urls = declaredRepositoryUrls(domain);
+  const ado = /^ADO-(\d+)$/i.exec(id) || /^AB#(\d+)$/i.exec(id);
+  if (ado) {
+    const project = urls.map(azureProjectOf).find(Boolean);
+    return project ? { provider: 'azure-boards', url: `https://dev.azure.com/${project.org}/${project.project}/_workitems/edit/${ado[1]}` } : null;
+  }
+  const namedIssue = /^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)#(\d+)$/.exec(id);
+  if (namedIssue) return { provider: 'github', url: `https://github.com/${namedIssue[1]}/${namedIssue[2]}/issues/${namedIssue[3]}` };
+  const localIssue = /^#(\d+)$/.exec(id);
+  if (localIssue) {
+    const repo = urls.map(githubRepoOf).find(Boolean);
+    return repo ? { provider: 'github', url: `https://github.com/${repo}/issues/${localIssue[1]}` } : null;
+  }
+  return null;
+}

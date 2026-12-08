@@ -139,6 +139,23 @@ the hooks are in place. Exits 1 outside a workspace.`,
 
   // ── Daily work ───────────────────────────────────────────────────────────
   {
+    name: 'start', group: 'Daily work',
+    load: () => import('./start.mjs'),
+    arity: 1,
+    summary: 'begin a task across several repositories at once',
+    usage: ['start <work-item> [--repos group/repo,...] [--branch NAME] [--base REF] [--locked-base] [--order LIST] [--json]'],
+    details: `One command per task: for each repository --repos names, it
+creates a task worktree on one shared branch (named after the work item,
+or --branch), records the task and prints the merge order and a launch line
+that opens the siblings alongside the first worktree. ADO-123 or AB#123 link
+to Azure DevOps, owner/repo#123 or #123 to a GitHub issue, anything else is
+just a name. Everything is checked first; a failure rolls back what this run
+created and writes no record, so re-running starts cleanly and only adds what
+is missing. --order restates the merge order of the given repositories.
+Legacy: gojo task start --worktrees does the same one task at a time.`,
+    examples: ['gojo start ADO-1234 --repos shop/schema,shop/producer,shop/consumer', 'gojo start 1281-fix-login --repos shop/api --branch fix-login'],
+  },
+  {
     name: 'worktree', group: 'Daily work',
     load: () => import('./worktree.mjs'),
     arity: { list: 0, whoami: 0, path: 3, 'context-path': 3, create: 3, remove: 3, prune: 0 },
@@ -455,7 +472,7 @@ with --common. Never commits or pushes.`,
       status: 1, note: Infinity, list: 0, show: 1, add: Infinity, init: 1, start: 1, block: 1, unblock: 1, done: 1, drop: 1, move: 2, share: 1, save: 0, land: 0,
       repo: { show: 0, set: 1, unset: 0 },
     },
-    summary: 'track tasks across repositories',
+    summary: 'track tasks across repositories (legacy)',
     usage: [
       'task add <title> [--scope user|mine|workspace|repo] [--repo group/repo] [--parent ID] [--body TEXT]',
       'task list [--all] [--scope S] [--repo group/repo] [--state S] [--tree] [--json]',

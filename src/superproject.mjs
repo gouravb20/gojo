@@ -9,7 +9,7 @@ import { UserError } from './errors.mjs';
 // --resolve-remote opt-in (git ls-remote). All subprocesses use argv arrays.
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
-const DOMAIN_IGNORES = ['/.claude/', '/.worktrees/', '/domain.local.json', '/.gojo/context/active/'];
+const DOMAIN_IGNORES = ['/.claude/', '/.worktrees/', '/domain.local.json', '/.gojo/context/active/', '/.gojo/context/tasks/'];
 const ROOT_FILES = new Set([
   'domain.json', 'domain.lock.json', 'domain.schema.json', 'domain.lock.schema.json',
   '.gitignore', '.gitattributes', '.env.example',

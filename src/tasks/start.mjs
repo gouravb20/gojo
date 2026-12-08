@@ -1,0 +1,176 @@
+// `gojo start`: one command begins a change that spans several repositories.
+// Everything is checked before anything is created; a failure rolls back what
+// this run created and leaves no record, so re-running starts cleanly.
+import path from 'node:path';
+import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { workspaceDir } from '../core/workspace.mjs';
+import { declaredRepositories, loadDomain } from '../domain/load.mjs';
+import { readDomainLock } from '../domain/store.mjs';
+import { lockIdentityProblems } from '../domain/lock.mjs';
+import { gitRefProblem, gitText } from '../core/git.mjs';
+import { loadWorktreePolicy, taskDirectoryName } from '../worktrees/policy.mjs';
+import { activeProfileDir } from '../domain/profiles.mjs';
+import { createTaskWorktree, removeTaskWorktree, topLevelRepos, worktreeDestination, worktreeSource } from '../worktrees/paths.mjs';
+import { findWorktreeMarker } from '../worktrees/identity.mjs';
+import { hooksState } from '../hooks/infra.mjs';
+import { TASK_ID_RE, readTaskRecord, taskSlug, workItemOf, writeTaskRecord } from './record.mjs';
+import { UserError } from '../errors.mjs';
+import { fail, note, say, warn } from '../cli/output.mjs';
+
+const REF_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+
+/** Every declared repository as `group/repo`: a short name must be unambiguous. */
+function declaredRefs(domain) {
+  const root = String(domain.repositories.root || '').replace(/\/+$/, '');
+  const refs = [];
+  for (const item of declaredRepositories(domain)) {
+    const relative = String(item.path).replace(/^\/+/, '');
+    if (!relative.startsWith(`${root}/`)) continue;
+    const ref = relative.slice(root.length + 1);
+    if (REF_RE.test(ref)) refs.push(ref);
+  }
+  return refs;
+}
+
+function resolveRef(domain, name) {
+  const refs = declaredRefs(domain);
+  if (!refs.length) fail('no repositories are declared in domain.json; gojo repo add, then gojo start');
+  const matches = name.includes('/')
+    ? refs.filter((ref) => ref === name)
+    : refs.filter((ref) => ref.split('/')[1] === name);
+  if (!matches.length) fail(`'${name}' is not declared in domain.json (gojo repo list shows what is)`);
+  if (matches.length > 1) fail(`'${name}' is ambiguous: ${matches.join(', ')}`);
+  return matches[0];
+}
+
+/** A context directory gojo created holds only the generated README until it is used. */
+function dropEmptyContext(contextDir) {
+  let entries = [];
+  try { entries = fs.readdirSync(contextDir); } catch { return; }
+  if (entries.length === 1 && entries[0] === 'README.md') fs.rmSync(contextDir, { recursive: true, force: true });
+}
+
+export function startTask(opts) {
+  const ws = opts.workspacePath || workspaceDir();
+  const id = opts.positionals[0];
+  if (!id || !TASK_ID_RE.test(id)) fail('usage: gojo start <work-item> [--repos group/repo,...] [--branch NAME] [--order LIST] [--json]');
+  const domain = loadDomain(ws);
+  const policy = loadWorktreePolicy(ws, activeProfileDir(ws));
+  const slug = taskSlug(id);
+  const branch = opts.branch || slug;
+  const branchProblem = gitRefProblem(branch);
+  if (branchProblem) fail(`branch '${branch}' ${branchProblem}`);
+
+  const existing = readTaskRecord(ws, id);
+  if (existing && existing.branch !== branch) {
+    fail(`task ${id} is already on branch ${existing.branch}; re-run with --branch ${existing.branch} to resume it`);
+  }
+
+  // Which repositories: the names given (in merge order), else the record's.
+  const requested = [...new Set((opts.repoFlags || [])
+    .flatMap((value) => String(value).split(','))
+    .map((name) => name.trim())
+    .filter(Boolean))];
+  if (!requested.length && existing?.repos?.length) requested.push(...existing.repos.map((r) => r.ref));
+  if (!requested.length) fail('which repositories does this task touch? pass --repos group/repo,group/repo (gojo repo list shows what is declared)');
+
+  // --order restates the merge order; it must name exactly the chosen repos.
+  let order = requested;
+  if (opts.order) {
+    const names = opts.order.split(',').map((name) => name.trim()).filter(Boolean);
+    const sorted = (list) => [...list].sort().join(',');
+    if (sorted(names) !== sorted(requested)) fail(`--order must arrange the chosen repositories: ${requested.join(', ')}`);
+    order = names;
+  }
+
+  const topLevel = topLevelRepos(ws, domain);
+  // Check everything before creating anything: declared, cloned, policy,
+  // branch and existing worktrees, and a stale lock.
+  const lock = readDomainLock(ws, false);
+  if (lock) {
+    const problems = lockIdentityProblems(ws, domain, lock);
+    if (problems.length) fail(`cannot create reproducible worktrees with a stale lock:\n  - ${problems.join('\n  - ')}`);
+  }
+  const plan = [];
+  for (const name of order) {
+    const ref = resolveRef(domain, name);
+    const [group, repo] = ref.split('/');
+    const source = worktreeSource(ws, domain, group, repo);
+    if (!fs.existsSync(path.join(source, '.git'))) fail(`${ref}: ${source} is not cloned; run gojo sync first`);
+    if (policy.repositoryGroups.length && !policy.repositoryGroups.includes(group)) fail(`${ref}: group ${group} is not allowed by worktree policy`);
+    const dest = worktreeDestination(ws, domain, group, repo, branch, taskDirectoryName(branch, policy));
+    const branchExists = spawnSync('git', ['-C', source, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`], { encoding: 'utf8' }).status === 0;
+    if (fs.existsSync(dest)) {
+      const there = gitText(dest, ['branch', '--show-current']);
+      if (there !== branch) fail(`${ref}: ${dest} already exists on branch ${there || '(detached)'}; remove it or choose another branch`);
+    } else if (branchExists) {
+      fail(`${ref}: branch ${branch} already exists without a worktree; delete it (git -C ${source} branch -D ${branch}) or pass --branch`);
+    }
+    // An adopted worktree keeps the base its own marker recorded (gojo
+    // worktree create, an earlier start): gojo finish compares against it.
+    let adopted = null;
+    if (fs.existsSync(dest)) {
+      const common = gitText(source, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+      const marker = common ? findWorktreeMarker(common, dest)?.marker : null;
+      adopted = marker ? { base: marker.base, baseRef: marker.base_ref, baseCommit: marker.base_commit } : null;
+    }
+    plan.push({ ref, group, repo, source, dest, adopt: fs.existsSync(dest), adopted });
+  }
+
+  // Create what is missing. A failure rolls back only what this run created.
+  const created = [];
+  try {
+    for (const step of plan) {
+      if (step.adopt) continue;
+      const result = createTaskWorktree(ws, domain, policy, topLevel, step.group, step.repo, branch, {
+        taskId: id, base: opts.base, lockedBase: opts.lockedBase });
+      created.push({ ...step, result });
+    }
+  } catch (e) {
+    for (const step of created) {
+      try {
+        removeTaskWorktree(step.source, step.dest);
+        dropEmptyContext(step.result.context);
+      } catch (rollback) { warn(`${step.ref}: could not roll back its worktree: ${rollback.message}`); }
+    }
+    throw new UserError(`task ${id}: nothing was created - ${e.message}`);
+  }
+
+  // The record is written last: a partial run leaves no record behind.
+  const now = new Date().toISOString();
+  const record = {
+    schema: 1, id, slug, branch,
+    title: opts.message || existing?.title || null,
+    workItem: workItemOf(domain, id),
+    status: existing?.status && existing.status !== 'merged' ? existing.status : 'active',
+    mergeOrder: plan.map((step) => step.ref),
+    repos: plan.map((step) => {
+      const previous = existing?.repos?.find((r) => r.ref === step.ref);
+      const made = created.find((c) => c.ref === step.ref)?.result;
+      return {
+        ref: step.ref,
+        path: path.relative(ws, step.dest),
+        base: made?.base ?? step.adopted?.base ?? previous?.base ?? null,
+        baseRef: made?.baseRef ?? step.adopted?.baseRef ?? previous?.baseRef ?? null,
+        baseCommit: made?.commit ?? step.adopted?.baseCommit ?? previous?.baseCommit ?? null,
+        pr: previous?.pr ?? null,
+      };
+    }),
+    created: existing?.created || now,
+    updated: now,
+  };
+  writeTaskRecord(ws, record);
+
+  if (opts.json) { process.stdout.write(`${JSON.stringify(record, null, 2)}\n`); return record; }
+  say(`task ${id} - branch ${branch}`);
+  for (const step of plan) note(`${step.ref}: ${step.dest}${step.adopt ? ' (existing worktree adopted)' : ''}`);
+  if (plan.length > 1) note(`merge order: ${plan.map((step) => step.ref).join(' -> ')}`);
+  if (record.workItem?.url) note(`work item: ${record.workItem.url}`);
+  if (plan.length > 1) {
+    const adds = plan.slice(1).map((step) => ` --add-dir ${step.dest}`).join('');
+    note(`start here, with the sibling worktrees added:\n  cd ${plan[0].dest} && claude${adds}`);
+  }
+  if (!hooksState('user', ws)) warn('user-scope gojo hooks are not installed; sessions in these worktrees carry no guard or context (gojo hooks install --scope user)');
+  return record;
+}

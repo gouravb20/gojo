@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.24.0] - 2026-12-09
+
+### Added
+- `gojo start <work-item> --repos group/repo,...`: one command begins a change
+  that spans several repositories. It creates a task worktree for each
+  repository on one shared branch, writes a machine-local task record with the
+  merge order and the work item, and prints a launch line that opens the
+  sibling worktrees alongside the first one. Everything is checked before
+  anything is created; a failure rolls back what the run created and writes no
+  record, so re-running fills only what is missing. `ADO-123`/`AB#123` link to
+  the Azure Boards work item of the workspace's own organization and project,
+  `owner/repo#123` and `#123` to the GitHub issue. `--order` restates the merge
+  order; `--branch`, `--base` and `--locked-base` pass through to the worktree
+  creation; `--json` prints the record. Task records live under
+  `.gojo/context/tasks/`, which stays out of git, and `gojo foreach --task`
+  resolves them too.
+- Worktree markers record the task id of the `gojo start` that created them,
+  and `gojo worktree whoami` reports it.
+
+### Changed
+- `gojo task` is labelled legacy in the help (it still works; `gojo start` and
+  `gojo worktree` are the commands being built on).
+
 ## [0.23.1] - 2026-12-09
 
 ### Changed
@@ -12,7 +35,6 @@
   a `$comment`; a gojo older than that leaves the file alone, so teammates on
   different versions do not overwrite each other. `gojo doctor` warns (never
   fails) about a missing or out-of-date copy. Commit the refreshed file.
-
 ## [0.23.0] - 2026-12-09
 
 ### Changed
