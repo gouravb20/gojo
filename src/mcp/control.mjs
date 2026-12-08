@@ -18,6 +18,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { bundleCacheRoot, bundleSearchPath } from '../mcpb-sources.mjs';
 import { assertWorkspaceStillTrusted, gateWorkspaceTrust } from '../services/trust-gate.mjs';
 import { ensureIgnoreRules } from '../domain/layout.mjs';
+import { askYes } from '../cli/prompt.mjs';
 /**
  * One row per MCP: available (in the environment), needed (domain.json
  * mcp.servers), configured (credentials stored + Claude Code entry), and
@@ -166,6 +167,16 @@ export async function offerMissingMcpCredentials(ws, { interactive = true } = {}
   note(count
     ? `stored ${count} credential${count === 1 ? '' : 's'} in ${secretsFile()} (mode 0600, outside the workspace)`
     : `no credentials entered; set them later with gojo add-mcp <name>`);
+  const remaining = [...new Set(wanted.filter(({ v }) => !entered[v] && !process.env[v]).map(({ name }) => name))];
+  // A route you cannot configure yet can be left out instead of half-enabled.
+  if (remaining.length) {
+    note(`still unconfigured: ${remaining.join(', ')} (configure later with gojo add-mcp <name>)`);
+    if (await askYes(`Leave the unconfigured route${remaining.length === 1 ? '' : 's'} out of this workspace for now?`, false)) {
+      const keep = [...new Set(manifestMcps(ws))].filter((n) => !remaining.includes(n));
+      setLocalMcpSelection(ws, keep);
+      note(`this workspace now enables: ${keep.join(', ') || '(none)'} (re-enable later with gojo mcp use <names...>)`);
+    }
+  }
   return count;
 }
 

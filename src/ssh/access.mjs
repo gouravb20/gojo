@@ -7,17 +7,27 @@ import { rawDomain } from '../domain/store.mjs';
 import { SHARED_FOLDERS } from '../domain/load.mjs';
 import { activeProfileDir, activeProfileName, namedProfile, profileDeclaration } from '../domain/profiles.mjs';
 import { readJson } from '../core/files.mjs';
+import { pluginConfig } from '../domain/plugin-config.mjs';
 import { PROFILE_SSH_DEFAULTS, generateSshKey, hasSshKeyOfType, probeSshHost, sshHostsOf, sshKeyPolicy, sshProblemText } from '../ssh.mjs';
 import { fail, note, say, warn } from '../cli/output.mjs';
 export const sshProbes = new Map();
 
 /** Remote URLs declared by domain.json (and, once resolvable, the profile). */
-export function declaredRemoteUrls(ws, { profile = false, bundles = true } = {}) {
+export function declaredRemoteUrls(ws, { profile = false, bundles = true, plugins = true } = {}) {
   const domain = rawDomain(ws) || {};
   const urls = [];
   for (const item of domain.repositories?.items || []) if (item && typeof item === 'object') urls.push(item.repo);
   for (const key of ['wiki', ...SHARED_FOLDERS]) urls.push(domain[key]?.repo);
   if (bundles) for (const src of domain.mcp?.bundleSources || []) urls.push(src?.repository);
+  // Git-sourced plugins (and an APM marketplace repo) are cloned by the same
+  // sync: a private GitHub plugin repo needs a key just like the workspace.
+  if (plugins) {
+    try {
+      const config = pluginConfig(ws);
+      for (const p of config.plugins || []) if (p.kind === 'git-subdir') urls.push(p.repo);
+      if (config.marketplace?.repo) urls.push(String(config.marketplace.repo).split('#')[0]);
+    } catch { /* an unreadable plugin config is reported by the sync itself */ }
+  }
   const declaration = profileDeclaration(ws);
   if (declaration && !['auto', 'bundled', 'home', 'workspace'].includes(declaration.source)) urls.push(declaration.source);
   if (profile) {
@@ -38,7 +48,7 @@ export function probeSshRemote(remote) {
  * { label, status, text }; status 'ok' means authenticated, 'network' means
  * unreachable (advisory), anything else is a missing/rejected key.
  */
-export function sshAccessRows(ws, extraUrls = [], { bundles = true } = {}) {
+export function sshAccessRows(ws, extraUrls = [], { bundles = true, plugins = true } = {}) {
   const rows = [];
   const seen = new Set();
   const check = (urls) => {
@@ -54,11 +64,11 @@ export function sshAccessRows(ws, extraUrls = [], { bundles = true } = {}) {
             : sshProblemText(remote, result) });
     }
   };
-  check([...extraUrls, ...(rawDomain(ws) ? declaredRemoteUrls(ws, { bundles }) : [])]);
+  check([...extraUrls, ...(rawDomain(ws) ? declaredRemoteUrls(ws, { bundles, plugins }) : [])]);
   // The profile's own sources can only be read once it resolves, which for a
   // Git profile needs the access just checked.
   if (rawDomain(ws) && rows.every((r) => r.status === 'ok' || r.status === 'network')) {
-    try { check(declaredRemoteUrls(ws, { profile: true, bundles })); } catch { /* an unresolvable profile is reported elsewhere */ }
+    try { check(declaredRemoteUrls(ws, { profile: true, bundles, plugins })); } catch { /* an unresolvable profile is reported elsewhere */ }
   }
   return rows;
 }
@@ -85,7 +95,7 @@ export function ensureProfileSshKey(ws, opts, urls = []) {
   const profile = opts.profile || activeProfileName(ws);
   const declaration = namedProfile(ws, profile);
   const dir = declaration?.dir;
-  const remotes = sshHostsOf([...urls, ...(rawDomain(ws) ? declaredRemoteUrls(ws, { bundles: false }) : [])]);
+  const remotes = sshHostsOf([...urls, ...(rawDomain(ws) ? declaredRemoteUrls(ws, { bundles: false, plugins: !opts.noPlugins }) : [])]);
   let policy;
   try { policy = sshKeyPolicy(profile, dir ? readJson(path.join(dir, 'gojo.json'), {}).ssh : undefined, remotes); }
   catch (e) { fail(`profile ${profile}: ${e.message}`); }

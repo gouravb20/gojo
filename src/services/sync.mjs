@@ -37,7 +37,7 @@ export async function syncDomain(opts = {}) {
   // A locally scaffolded workspace is still a Git workspace. Ordinary sync
   // repairs a missing repository; new/resume have already selected branches.
   ensureWorkspaceGit(ws, domain, { username: usernameOverride(opts) });
-  ensureSshAccess(ws, [], { bundles: false });
+  ensureSshAccess(ws, [], { bundles: false, plugins: !opts.noPlugins });
   const domainSha = jsonSha256(rawDomain(ws));
   if (opts.frozen && opts.updateLock) fail('--frozen and --update-lock are mutually exclusive');
   const previous = readDomainLock(ws, opts.frozen);

@@ -167,3 +167,23 @@ before=$(cksum < "$HOME/.ssh/id_ed25519")
 ADO=deny G clone "$ADOURL" --profile base -y --trust > "$R/cl8.log" 2>&1 < /dev/null || true
 [[ -f "$HOME/.ssh/id_rsa" ]] && [[ "$before" == "$(cksum < "$HOME/.ssh/id_ed25519")" ]] && grep -q 'created rsa-4096 SSH key for profile base' "$R/cl8.log" \
   && ok '19 an existing ed25519 key does not stand in for the RSA key Azure DevOps needs; both live side by side' || { cat "$R/cl8.log"; fail '19 mixed keys'; }
+
+# ── Git-sourced plugins are cloned by the same sync: their hosts need keys too ──
+PD="$GOJO_WORKSPACE/.gojo/profiles/base"
+mkdir -p "$PD"
+printf '%s\n' '{"schemaVersion":1,"name":"base","features":{},"sync":{"plugins":false,"mcp":false}}' > "$PD/gojo.json"
+printf '%s\n' '{"plugins":[{"name":"plug","kind":"git-subdir","repo":"git@github.com:acme/plug.git","ref":"main","path":"."}]}' > "$PD/plugins.json"
+write_domain '{"schemaVersion":1,"profile":"base","repositories":{"root":"repos","items":[],"submodules":false}}'
+rm -rf "$HOME/.ssh"; : > "$CALLS"
+GH=deny G sync --no-mcp > "$R/plug1.log" 2>&1 && fail '20 sync passed without a key for the plugin host' || true
+grep -q 'GitHub (github.com): no SSH key is set up' "$R/plug1.log" && grep -q 'ssh-keygen -t ed25519' "$R/plug1.log" \
+  && ok '20 a GitHub SSH plugin repository is included in the preflight: the missing key is explained before any fetch' || { cat "$R/plug1.log"; fail '20 plugin host'; }
+
+: > "$CALLS"
+GH=deny G sync --no-plugins --no-mcp > "$R/plug2.log" 2>&1 || true
+! grep -q 'no SSH key is set up' "$R/plug2.log" && [[ ! -s "$CALLS" ]] && ok '21 --no-plugins does not probe plugin hosts' || { cat "$R/plug2.log" "$CALLS"; fail '21 no-plugins'; }
+
+mkdir -p "$HOME/.ssh" && : > "$HOME/.ssh/id_ed25519"
+GH=ok G sync --no-mcp > "$R/plug3.log" 2>&1 || true
+! grep -q 'no SSH key is set up' "$R/plug3.log" && grep -q 'could not fetch plug' "$R/plug3.log" \
+  && ok '22 with a key the preflight passes and the plugin fetch itself is what runs (and here fails on the network)' || { cat "$R/plug3.log"; fail '22 plugin fetch'; }

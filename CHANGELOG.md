@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+- Git-sourced plugin repositories (and an APM marketplace repository) are now
+  part of the SSH preflight, so a private GitHub plugin repo gets the same key
+  creation and access check as the workspace before the fetch, instead of a
+  raw `git clone` failure. `--no-plugins` skips those probes.
+
 ### Added
 - Interactive `gojo clone`, `gojo new`, `gojo init`, `gojo setup` and
   `gojo mcp use` now offer to enter each selected connector's missing
