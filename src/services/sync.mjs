@@ -5,7 +5,8 @@ import { executePreparedPlugins, haveCmd, preparePlugins, runApm } from '../plug
 import { fail, note, say, warn } from '../cli/output.mjs';
 import { activeProfileDir, activeProfileName, refreshProfilesFromSource } from '../domain/profiles.mjs';
 import { loadDomain, normalizeRepo, repositoryEntries, SHARED_FOLDERS, slashTrim } from '../domain/load.mjs';
-import { ensureDomainIgnores, ensureDomainSchemas, ensureWorkspaceGit, IGNORED_SUBMODULES_TEXT, ignoredRepositorySubmodules, reconcileRepository, registerDeclaredRepositories, syncSubmodules, unregisterUndeclaredRepositories } from '../domain/workspace-git.mjs';
+import { ensureDomainIgnores, ensureWorkspaceGit, IGNORED_SUBMODULES_TEXT, ignoredRepositorySubmodules, reconcileRepository, registerDeclaredRepositories, syncSubmodules, unregisterUndeclaredRepositories } from '../domain/workspace-git.mjs';
+import { VERSION } from '../core/env.mjs';
 import { usernameOverride } from '../core/settings.mjs';
 import { ensureSshAccess } from '../ssh/access.mjs';
 import { domainFile, domainLockFile, jsonSha256, rawDomain, readDomainLock } from '../domain/store.mjs';
@@ -16,6 +17,7 @@ import { assertLockableRepositories, buildDomainLock, lockedRepositoryProblems, 
 import { adoptLocalFolders, reconcileSharedFolder, wikiNonMarkdownFiles } from './adoption.mjs';
 import { existingRepositoryOriginProblems } from '../domain/repositories.mjs';
 import { ensureDomainLayout } from '../domain/layout.mjs';
+import { ensureDomainSchemas } from '../domain/schema-files.mjs';
 import { syncAgentFiles } from '../agent-files.mjs';
 import { mcpUp } from '../mcp/control.mjs';
 export function syncDomainApmPackages(domain, ws = workspaceDir()) {
@@ -84,7 +86,9 @@ export async function syncDomain(opts = {}) {
   }
   ensureDomainIgnores(ws, domain);
   ensureDomainLayout(ws, domain);
-  ensureDomainSchemas(ws);
+  for (const { name, action } of ensureDomainSchemas(ws, { refresh: !opts.frozen })) {
+    note(`${action} ${name} (gojo ${VERSION}); commit it with the domain`);
+  }
   if (domain.repositories.submodules) syncSubmodules(ws);
   for (const item of repositoryEntries(domain)) {
     const repo = normalizeRepo(item);

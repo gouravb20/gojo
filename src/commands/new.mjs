@@ -2,6 +2,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fail, invocation, note, say } from '../cli/output.mjs';
 import { cfg, DEFAULT_WORKSPACE_NAME, HERE, posixPath, secretsFile, VERSION } from '../core/env.mjs';
+import { ensureDomainSchemas } from '../domain/schema-files.mjs';
 import { workspaceHome } from '../core/home.mjs';
 import { armPendingRecovery, assertCopyTreeMissing, assertDomainMatchesIncompleteSetup, clearPendingRecovery, copyTreeMissing, physicalChildPath, readIncompleteSetup, removeIncompleteSetup, resolveResumeCreationOptions, resumeCommand, tryReadIncompleteSetup, writeIncompleteSetup } from '../new-setup.mjs';
 import { assertGitSource } from '../core/git.mjs';
@@ -145,8 +146,7 @@ export async function run(opts) {
     writeJson(domainFile(ws), scaffold, false);
     note(`created ${domainFile(ws)} with profile ${profile}`);
   }
-  const schemaDest = path.join(ws, 'domain.schema.json');
-  if (!fs.existsSync(schemaDest)) fs.copyFileSync(path.join(HERE, 'domain.schema.json'), schemaDest);
+  ensureDomainSchemas(ws);
 
   // Git and branch selection precede every fallible reconciliation step. Resume
   // deliberately uses the persisted domain, preserving edits to other fields.

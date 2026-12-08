@@ -10,6 +10,7 @@ import { assertGitSource, gitRefProblem, gitText, maskTextUrls } from '../core/g
 import { DEFAULT_PROFILE, envProfile, namedProfile } from '../domain/profiles.mjs';
 import { readJson, writeJson } from '../core/files.mjs';
 import { cfg, HERE } from '../core/env.mjs';
+import { ensureDomainSchemas } from '../domain/schema-files.mjs';
 import { spawnSync } from 'node:child_process';
 import { syncSubmodules } from '../domain/workspace-git.mjs';
 import { branchSegment, workspaceIdentity } from '../identity.mjs';
@@ -129,8 +130,7 @@ export async function initDomain(opts) {
     scaffold.profile = opts.initProfile || envProfile() || readGojoSettings().defaultProfile || DEFAULT_PROFILE;
     if (opts.initRepos?.length) scaffold.repositories.items = opts.initRepos;
     writeJson(domainFile(ws), scaffold, false);
-    const schemaDest = path.join(ws, 'domain.schema.json');
-    if (!fs.existsSync(schemaDest)) fs.copyFileSync(path.join(HERE, 'domain.schema.json'), schemaDest);
+    ensureDomainSchemas(ws);
     note(`created ${domainFile(ws)} with profile ${scaffold.profile}; review the repository declarations`);
   }
   if (opts.team || rawDomain(ws)?.teamName) {

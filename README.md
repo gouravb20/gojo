@@ -338,8 +338,8 @@ migration has been performed beyond the `gojo.json` profile manifest.
 <workspace>/
   domain.json              shared desired state; commit and review it
   domain.lock.json         resolved source versions; commit it
-  domain.schema.json       manifest editor/CI schema
-  domain.lock.schema.json  lock editor/CI schema
+  domain.schema.json       manifest editor/CI schema (gojo keeps it current)
+  domain.lock.schema.json  lock editor/CI schema (gojo keeps it current)
   domain.local.json        non-secret machine overrides; always ignored
 
   .gojo/                   shared agent infrastructure
@@ -594,6 +594,15 @@ Current locks use `lockFormat: 2`, which records `engine.version` instead of an
 engine content hash. Older format-1 locks (with `engine.cliSha256`) remain
 readable; `gojo sync --update-lock` upgrades them. A lock written by a newer
 lock format than this gojo understands is refused with an upgrade hint.
+
+The two schema copies in the workspace are for editors and CI that read the
+workspace alone; gojo itself always validates against the schemas bundled with
+the installed version. `gojo sync` creates a missing copy and refreshes one that
+differs from the bundled schema (`--frozen` never rewrites an existing copy), and
+`gojo doctor` warns when a copy is missing or out of date. A refreshed copy
+records the gojo that wrote it in a `$comment`, and a gojo older than that leaves
+the file alone, so teammates on different versions never undo each other. Commit
+the refreshed file with the domain; local edits to these copies are overwritten.
 
 Lock writes revalidate `domain.json` and the previous lock inside the file
 lock. If either changed while sync was running, gojo refuses the stale write

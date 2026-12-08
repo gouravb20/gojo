@@ -18,6 +18,7 @@ import { domainIgnoreRules } from '../domain/layout.mjs';
 import { IGNORED_SUBMODULES_TEXT, ignoredRepositorySubmodules, sharedUntrackedText, trackedIgnoredPaths, undeclaredRepositoryGitlinks } from '../domain/workspace-git.mjs';
 import { spawnSync } from 'node:child_process';
 import { readDomainLock } from '../domain/store.mjs';
+import { schemaDoctorRows } from '../domain/schema-files.mjs';
 import { lockedRepositoryProblems, lockIdentityProblems } from '../domain/lock.mjs';
 import { existingRepositoryOriginProblems, repositoryOriginProblem } from '../domain/repositories.mjs';
 import { readJson } from '../core/files.mjs';
@@ -112,6 +113,7 @@ export function run(opts = {}) {
     ['worktrees', safeDomainPath(ws, domain.worktrees.root, 'worktrees.root', true)],
   ]) report(fs.existsSync(p), `${label} directory: ${p}`);
   if (ignoredRepositorySubmodules(domain)) warnRow(IGNORED_SUBMODULES_TEXT);
+  for (const row of schemaDoctorRows(ws)) (row.ok ? report(true, row.text) : warnRow(row.text));
   doctorWikiAndArtifacts(ws, domain, report, warnRow);
   doctorTaskTiers(ws, domain, warnRow);
   doctorAgents(ws, domain, warnRow, report);

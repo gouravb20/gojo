@@ -11,8 +11,6 @@ import { inspectBranches, selectWorkspaceBranch } from '../branches.mjs';
 import { workspaceIdentity } from '../identity.mjs';
 import { settingsUsername } from '../core/settings.mjs';
 import { domainIgnoreRules, ensureIgnoreRules, localWorktreePath, removeIgnoreRules } from './layout.mjs';
-import { DOMAIN_LOCK_SCHEMA_FILE } from './store.mjs';
-import { HERE } from '../core/env.mjs';
 import { gitmodulesNamesForPaths, undeclaredGitlinks } from '../superproject.mjs';
 /**
  * Initialise workspace submodules that are not cloned yet (a fresh `git clone`
@@ -240,13 +238,6 @@ export function trackedIgnoredPaths(ws, domain = null) {
   if (worktree) paths.push(worktree);
   const r = spawnSync('git', ['-C', ws, 'ls-files', '-z', '--', ...new Set(paths)], { encoding: 'utf8' });
   return r.status === 0 ? (r.stdout || '').split('\0').filter(Boolean) : [];
-}
-
-export function ensureDomainSchemas(ws) {
-  for (const name of ['domain.schema.json', DOMAIN_LOCK_SCHEMA_FILE]) {
-    const dest = path.join(ws, name);
-    if (!fs.existsSync(dest)) fs.copyFileSync(path.join(HERE, name), dest);
-  }
 }
 
 export const submoduleCommitMessage = (rels) =>
