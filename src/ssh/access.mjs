@@ -9,7 +9,8 @@ import { activeProfileDir, activeProfileName, bundledProfileDir, homeProfileDir,
 import { readJson } from '../core/files.mjs';
 import { safeDomainPath, simpleName } from '../core/paths.mjs';
 import { pluginConfig } from '../domain/plugin-config.mjs';
-import { generateSshKey, hasSshKeyOfType, localPublicKeys, probeSshHost, sshHostsOf, sshKeyFileName, sshKeyPolicy, sshProblemText } from '../ssh.mjs';
+import { existingProviderKey, generateSshKey, hasSshKeyOfType, localPublicKeys, pinBlockLines, probeSshHost, sshHostsOf, sshKeyExists, sshKeyFileName, sshKeyPolicy, sshKeyTargets, sshProblemText } from '../ssh.mjs';
+import { addPinBlocks, gojoPins, otherIdentityFiles, tilde, userPinnedIdentity } from './config.mjs';
 import { askYes } from '../cli/prompt.mjs';
 import { fail, note, say, warn } from '../cli/output.mjs';
 export const sshProbes = new Map();
@@ -39,6 +40,15 @@ export function declaredRemoteUrls(ws, { profile = false, bundles = true, plugin
   return urls.filter((u) => typeof u === 'string' && u);
 }
 
+/** `{ name, exists, pinned }` for the key gojo keeps for a provider, or null for other hosts. */
+export function providerKeyState(provider) {
+  if (!provider) return null;
+  const existing = existingProviderKey(provider);
+  const pinned = gojoPins().get(provider.id);
+  const name = existing || pinned || sshKeyTargets(undefined, [{ provider }])[0].name;
+  return { name, exists: !!existing, pinned: !!pinned };
+}
+
 export function probeSshRemote(remote) {
   const key = `${remote.user}@${remote.host}:${remote.port}`;
   if (!sshProbes.has(key)) sshProbes.set(key, probeSshHost(remote));
@@ -60,10 +70,10 @@ export function sshAccessRows(ws, extraUrls = [], { bundles = true, plugins = tr
       seen.add(label);
       const result = probeSshRemote(remote);
       rows.push({
-        label, status: result.status,
+        label, status: result.status, remote,
         text: result.status === 'ok' ? `SSH access to ${label}`
           : result.status === 'network' ? `${label}: could not reach host to verify SSH access (${result.detail || 'network error'})`
-            : sshProblemText(remote, result) });
+            : sshProblemText(remote, result, providerKeyState(remote.provider)) });
     }
   };
   check([...extraUrls, ...(rawDomain(ws) ? declaredRemoteUrls(ws, { bundles, plugins }) : [])]);
@@ -82,7 +92,10 @@ export function ensureSshAccess(ws, extraUrls = [], options = {}) {
   const bad = rows.filter((r) => !['ok', 'network'].includes(r.status));
   // A host that rejects the key you have needs that key registered: show it so
   // it can be copied, instead of only saying where to paste it.
-  const keys = bad.some((r) => r.status === 'denied') ? localPublicKeys() : [];
+  const denied = bad.filter((r) => r.status === 'denied');
+  const states = denied.map((r) => providerKeyState(r.remote.provider));
+  // When every rejecting host has a key of its own, show those keys; otherwise every key here.
+  const keys = !denied.length ? [] : localPublicKeys({ names: states.every((k) => k?.exists) ? states.map((k) => k.name) : undefined });
   if (keys.length) {
     note('public key(s) to register with the host above:');
     for (const k of keys) process.stdout.write(`\n  ${k.file}\n  ${k.key}\n`);
@@ -92,15 +105,21 @@ export function ensureSshAccess(ws, extraUrls = [], options = {}) {
 }
 
 /**
- * When the environment or the Git host asks for a key and this machine has no
- * key of that type, offer to create one and print the public key to register.
- * The key type follows the environment's `ssh` policy when it has one, else the
- * hosts the workspace will use (Azure DevOps: RSA; GitHub and others:
- * ed25519). A key of another type does not stop this: an ed25519 key for GitHub
- * does not open Azure DevOps. Creating a key changes the machine, so it happens
- * only on a terminal, after an explicit yes (the default is no) or with
- * --create-ssh-key; -y never counts. Runs before the SSH probe, which reports
- * a missing key or one that the host has not accepted yet.
+ * Prepare the SSH keys the workspace's remotes need.
+ *
+ * GitHub and Azure DevOps each get a key of their own (~/.ssh/id_ed25519_github,
+ * ~/.ssh/id_rsa_azure_devops) and a block in ~/.ssh/config that offers each
+ * host only that key (ssh/config.mjs). A host the user's own ssh config already
+ * gives a key is left alone. Other hosts share one key, ~/.ssh/id_<type>, as
+ * before; the environment's `ssh` block may set the key type for all of them.
+ *
+ * Creating a key or editing ~/.ssh/config changes the machine, so it happens
+ * only after an explicit yes on a terminal (the default is no) or with
+ * --create-ssh-key; -y never counts. ssh-keygen needs the terminal for the
+ * passphrase, so --create-ssh-key without one refuses when a key must be
+ * created; adding a config entry for a key that exists needs no terminal.
+ * Runs before the SSH probe, which reports a missing key or one that the host
+ * has not accepted yet.
  * On a fresh machine the workspace, and so its domain.json, may not be cloned
  * yet: `urls` names what is known.
  */
@@ -118,27 +137,105 @@ export async function ensureProfileSshKey(ws, opts, urls = []) {
   if (opts.profile && !dir) fail(`environment '${profile}' is not available (gojo profile list)`);
   const remotes = sshHostsOf([...urls, ...(rawDomain(ws) ? declaredRemoteUrls(ws, { bundles: false, plugins: !opts.noPlugins }) : [])]);
   const manifestSsh = dir ? readJson(path.join(dir, 'gojo.json'), {})?.ssh : undefined;
-  let policy;
-  try { policy = sshKeyPolicy(manifestSsh, remotes); }
+  let targets;
+  try { targets = sshKeyTargets(manifestSsh, remotes); }
   catch (e) { fail(`profile ${profile}: ${e.message}`); }
-  if (!policy || hasSshKeyOfType(policy)) return;
+  const context = { profile, manifestSsh, explicit: !!opts.createSshKey, tty: !!(process.stdin.isTTY && process.stdout.isTTY) };
+  const providers = targets.filter((t) => t.pin);
+  if (providers.length) await ensureProviderKeys(providers, context);
+  const generic = targets.find((t) => !t.pin);
+  if (generic) await ensureGenericKey(generic, context);
+}
+
+const kindOf = (policy) => (policy.bits ? `${policy.keyType}-${policy.bits}` : policy.keyType);
+const keygenCommand = (t) => `ssh-keygen -t ${t.policy.keyType}${t.policy.bits ? ` -b ${t.policy.bits}` : ''} -f ~/.ssh/${t.name}`;
+const keygenComment = (profile, id) => `${os.userInfo().username}@${os.hostname()} gojo:${profile}:${id}`;
+
+/** One key and one ~/.ssh/config entry per provider, so each host is offered only its own key. */
+async function ensureProviderKeys(targets, { profile, explicit, tty }) {
+  const pins = gojoPins();
+  const work = [];
+  for (const t of targets) {
+    const managed = pins.has(t.id);
+    if (!managed) {
+      const own = userPinnedIdentity(t.hosts[0]);
+      if (own) { note(`${t.hosts[0]} already uses ${tilde(own)} from your ssh config; left as it is`); continue; }
+      if (own === null) { note(`could not read your ssh configuration (ssh -G ${t.hosts[0]} failed); not changing it`); continue; }
+    }
+    work.push({ t, managed, keyExists: sshKeyExists(t.name) });
+  }
+  const needKey = work.filter((w) => !w.keyExists);
+  if (!needKey.length && work.every((w) => w.managed)) return;
+  if (needKey.length && !tty && explicit) {
+    fail(`--create-ssh-key needs a terminal: ssh-keygen asks for a passphrase there. Create the key${needKey.length > 1 ? 's' : ''} with:\n  ${needKey.map((w) => keygenCommand(w.t)).join('\n  ')}`);
+  }
+  // Without a terminal and without --create-ssh-key nothing changes; the access
+  // check that follows names the commands for each host.
+  if (!tty && !explicit) return;
+  const created = [];
+  for (const w of needKey) {
+    const { t } = w;
+    if (!explicit && !(await askYes(`create a new ${kindOf(t.policy)} SSH key for ${t.label} at ~/.ssh/${t.name}?`, false))) {
+      note(`to create the ${t.label} key yourself, run: ${keygenCommand(t)}`);
+      continue;
+    }
+    const r = generateSshKey({ policy: t.policy, comment: keygenComment(profile, t.id), name: t.name });
+    if (r.status === 'no-keygen') fail('ssh-keygen not found. Install OpenSSH, then re-run.');
+    if (r.status === 'failed') fail(`ssh-keygen failed: ${r.detail}`);
+    if (r.status !== 'created') continue;
+    w.keyExists = true;
+    created.push({ t, file: r.file, publicKey: r.publicKey });
+    say(`created ${kindOf(t.policy)} SSH key for ${t.label}: ${r.file}`);
+  }
+  let toPin = work.filter((x) => !x.managed && x.keyExists).map((x) => x.t);
+  if (toPin.length && !explicit) {
+    const question = toPin.length === 1
+      ? `offer only ~/.ssh/${toPin[0].name} to ${toPin[0].hosts.join(' and ')}, by adding it to ~/.ssh/config?`
+      : `offer each key only to its own hosts (${toPin.map((t) => `${t.hosts[0]}: ~/.ssh/${t.name}`).join(', ')}), by adding them to ~/.ssh/config?`;
+    if (!(await askYes(question, false))) {
+      note(`to do it yourself, add to ~/.ssh/config:\n${toPin.map((t) => pinBlockLines(t.provider, t.name).map((line) => `    ${line}`).join('\n')).join('\n')}`);
+      toPin = [];
+    }
+  }
+  if (toPin.length) {
+    try {
+      const r = addPinBlocks(toPin);
+      if (r.added.length) say(`${r.added.map((t) => t.label).join(' and ')}: added to ${tilde(r.file)}, so ssh offers each host only its key`);
+      for (const t of r.added) {
+        const others = otherIdentityFiles(t);
+        if (others.length) warn(`${t.hosts[0]} is still offered ${others.map((f) => tilde(f)).join(', ')} by other entries in your ssh config`);
+      }
+    } catch (e) {
+      warn(`could not update ~/.ssh/config (${e.message}); add the entries by hand:`);
+      for (const t of toPin) process.stdout.write(`\n${pinBlockLines(t.provider, t.name).map((line) => `    ${line}`).join('\n')}\n`);
+    }
+  }
+  for (const c of created) {
+    note(`public key for ${c.t.label} - register it at ${c.t.provider.addKey}, then re-run:`);
+    process.stdout.write(`\n${c.publicKey}\n\n`);
+  }
+  if (created.length) note(`if you gave a key a passphrase, load it once so checks can use it: ssh-add ${created.map((c) => `~/.ssh/${c.t.name}`).join(' ')}`);
+}
+
+/** The single key shared by hosts gojo has no provider rule for: ~/.ssh/id_<type>. */
+async function ensureGenericKey(target, { profile, manifestSsh, explicit, tty }) {
+  const policy = target.policy;
+  if (hasSshKeyOfType(policy)) return;
   const file = `~/.ssh/${sshKeyFileName(policy)}`;
-  const kind = policy.bits ? `${policy.keyType}-${policy.bits}` : policy.keyType;
+  const kind = kindOf(policy);
   const manual = `ssh-keygen -t ${policy.keyType}${policy.bits ? ` -b ${policy.bits}` : ''}`;
-  const tty = process.stdin.isTTY && process.stdout.isTTY;
-  if (!tty && opts.createSshKey) fail(`--create-ssh-key needs a terminal: ssh-keygen asks for a passphrase there. Create the key with: ${manual}`);
-  if (!tty || (!opts.createSshKey && !(await askYes(`create a new ${kind} SSH key at ${file}?`, false)))) {
+  if (!tty && explicit) fail(`--create-ssh-key needs a terminal: ssh-keygen asks for a passphrase there. Create the key with: ${manual}`);
+  if (!tty || (!explicit && !(await askYes(`create a new ${kind} SSH key at ${file}?`, false)))) {
     // The access probe gives host-based hints; show the chosen policy if it
     // came from the profile instead.
     if (manifestSsh) note(`to create the ${kind} key for profile ${profile}, run: ${manual}`);
     return;
   }
-  const comment = `${os.userInfo().username}@${os.hostname()} gojo:${profile}`;
-  const r = generateSshKey({ policy, comment });
+  const r = generateSshKey({ policy, comment: `${os.userInfo().username}@${os.hostname()} gojo:${profile}` });
   if (r.status === 'no-keygen') fail('ssh-keygen not found. Install OpenSSH, then re-run.');
   if (r.status === 'failed') fail(`ssh-keygen failed: ${r.detail}`);
   if (r.status !== 'created') return;
   say(`created ${kind} SSH key for profile ${profile}: ${r.file}`);
-  note('public key - register it with each Git host (GitHub, Azure DevOps), then re-run:');
+  note('public key - register it with your Git host, then re-run:');
   process.stdout.write(`\n${r.publicKey}\n\n`);
 }

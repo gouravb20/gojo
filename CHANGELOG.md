@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.25.0] - 2026-12-09
+
+### Changed
+- GitHub and Azure DevOps each get their own SSH key, and ssh is told to use
+  them that way. Before, a workspace that used both got one shared RSA key
+  (`~/.ssh/id_rsa`) and nothing configured ssh, so every host was offered
+  whatever keys were around. `gojo init`, `gojo setup` and `gojo clone` now
+  create `~/.ssh/id_ed25519_github` for GitHub and `~/.ssh/id_rsa_azure_devops`
+  for Azure DevOps, and put one marked block per provider at the top of
+  `~/.ssh/config` (`IdentityFile` plus `IdentitiesOnly yes`), so `github.com`
+  is offered only the GitHub key and `ssh.dev.azure.com` only the Azure DevOps
+  key. Each key and each config entry is asked for on a terminal (default no);
+  `--create-ssh-key` answers both. Without a terminal it still never creates a
+  key, but it can add the config entry for a key that already exists.
+- Your `~/.ssh/config` is kept exactly as it was below the new blocks (backed
+  up once as `config.gojo-backup`, mode kept, a symlink followed), a block that
+  exists is never rewritten, and a host your own config already gives a key is
+  left alone. Keys you already have (`id_rsa`, `id_ed25519`) are not touched or
+  reused. Hosts that are neither GitHub nor Azure DevOps keep sharing
+  `~/.ssh/id_<type>`; an environment's `ssh` block still sets the key type.
+- The SSH access check names each host's own key and the config lines to add,
+  says when a key exists but ssh is not set to offer it, and shows only that
+  host's public key when a host rejects it.
+
 ## [0.24.0] - 2026-12-09
 
 ### Added

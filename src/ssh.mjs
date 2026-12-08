@@ -14,12 +14,14 @@ const PROVIDERS = [
   {
     id: 'github',
     label: 'GitHub',
+    hosts: ['github.com', 'ssh.github.com'],
     match: (host) => host === 'github.com' || host === 'ssh.github.com',
     addKey: 'https://github.com/settings/ssh/new',
   },
   {
     id: 'azure-devops',
     label: 'Azure DevOps',
+    hosts: ['ssh.dev.azure.com', 'vs-ssh.visualstudio.com'],
     match: (host) => host === 'ssh.dev.azure.com' || host === 'vs-ssh.visualstudio.com',
     addKey: 'https://dev.azure.com/<your-organization>/_usersSettings/keys (User settings > SSH public keys)',
   },
@@ -94,23 +96,38 @@ export function probeSshHost(remote, { run = spawnSync, keys = hasLocalSshKey } 
   return { status: 'network', target, detail: text.trim().split('\n').filter(Boolean).pop() || r.error?.message || '' };
 }
 
-/** Public keys in ~/.ssh (id_*.pub only; private keys are never read), one per line. */
-export function localPublicKeys({ home = os.homedir() } = {}) {
+/**
+ * Public keys in ~/.ssh (id_*.pub only; private keys are never read). `names`
+ * limits it to those key files (without .pub).
+ */
+export function localPublicKeys({ home = os.homedir(), names } = {}) {
   try {
-    return fs.readdirSync(path.join(home, '.ssh')).filter((n) => /^id_[A-Za-z0-9_]+\.pub$/.test(n)).sort()
+    return fs.readdirSync(path.join(home, '.ssh')).filter((n) => /^id_[A-Za-z0-9_]+\.pub$/.test(n)
+      && (!names || names.includes(n.slice(0, -4)))).sort()
       .map((n) => ({ file: n, key: fs.readFileSync(path.join(home, '.ssh', n), 'utf8').trim() })).filter((k) => k.key);
   } catch { return []; }
 }
 
-/** Human instructions for one failed probe. */
-export function sshProblemText(remote, result) {
+/** The `Host` entry that makes ssh offer only one key to a provider's hosts. */
+export function pinBlockLines(provider, keyName) {
+  return [`Host ${provider.hosts.join(' ')}`, `  IdentityFile ~/.ssh/${keyName}`, '  IdentitiesOnly yes'];
+}
+
+/**
+ * Human instructions for one failed probe. For a known provider `keyState` is
+ * `{ name, exists, pinned }` for the key gojo keeps for that provider: whether
+ * the file is there and whether ~/.ssh/config offers it to the provider's hosts.
+ */
+export function sshProblemText(remote, result, keyState = null) {
   const name = remote.provider ? `${remote.provider.label} (${remote.host})` : remote.host;
   const verify = `ssh -T ${result.target}${remote.port ? ` -p ${remote.port}` : ''}`;
   const where = remote.provider?.addKey || `your Git host's SSH keys page for ${remote.host}`;
   // Azure DevOps still wants RSA; every other host takes ed25519.
+  const own = remote.provider ? keyState : null;
   const key = remote.provider?.id === 'azure-devops'
-    ? { args: '-t rsa -b 4096', file: '~/.ssh/id_rsa.pub', note: 'Azure DevOps wants an ssh-rsa key' }
-    : { args: '-t ed25519', file: '~/.ssh/id_ed25519.pub', note: 'ed25519 is the usual type' };
+    ? { args: `-t rsa -b 4096${own ? ` -f ~/.ssh/${own.name}` : ''}`, file: own ? `~/.ssh/${own.name}.pub` : '~/.ssh/id_rsa.pub', note: 'Azure DevOps wants an ssh-rsa key' }
+    : { args: `-t ed25519${own ? ` -f ~/.ssh/${own.name}` : ''}`, file: own ? `~/.ssh/${own.name}.pub` : '~/.ssh/id_ed25519.pub', note: 'ed25519 is the usual type' };
+  const pin = own ? pinBlockLines(remote.provider, own.name).map((line) => `        ${line}`) : [];
   if (result.status === 'no-ssh') {
     return `${name}: no ssh client found. Install OpenSSH (macOS/Linux: your package manager; Windows: Settings > Optional features > OpenSSH Client).`;
   }
@@ -119,18 +136,29 @@ export function sshProblemText(remote, result) {
       ? `${name}: the host key changed since it was trusted. Check ~/.ssh/known_hosts, then run: ${verify}`
       : `${name}: host key not trusted yet. Run once and answer yes: ${verify}`;
   }
+  if (own?.exists && !own.pinned) {
+    return [
+      `${name}: ${key.file.replace(/\.pub$/, '')} exists, but ssh is not told to offer it to ${remote.host}.`,
+      '    gojo setup --create-ssh-key adds it to ~/.ssh/config, or add by hand:',
+      ...pin,
+      `    register the public key (${key.file}) at ${where} if you have not`,
+      `    verify:      ${verify}`,
+    ].join('\n');
+  }
   if (result.status === 'no-key') {
     return [
       `${name}: no SSH key is set up on this machine.`,
       `    create one:  ssh-keygen ${key.args} -C "you@example.com"`,
       `    add the public key (${key.file}) at ${where}`,
+      ...(own ? ['    then offer only that key to this host (gojo setup --create-ssh-key does both), in ~/.ssh/config:', ...pin] : []),
       `    verify:      ${verify}`,
     ].join('\n');
   }
   return [
     `${name}: SSH key is not accepted.`,
-    `    add your public key at ${where} (${key.note})`,
-    `    if you use a separate key for this host, point ~/.ssh/config IdentityFile at it`,
+    `    add your public key${own?.exists ? ` (${key.file})` : ''} at ${where} (${key.note})`,
+    ...(own?.exists ? [`    if the key has a passphrase, load it once so this check can use it: ssh-add ${key.file.replace(/\.pub$/, '')}`]
+      : ['    if you use a separate key for this host, point ~/.ssh/config IdentityFile at it']),
     `    verify:      ${verify}`,
   ].join('\n');
 }
@@ -178,6 +206,50 @@ export function sshKeyPolicy(manifestSsh, remotes = []) {
 }
 
 /**
+ * GitHub and Azure DevOps register keys separately and want different key
+ * types, so each gets a key of its own, named for the provider:
+ *   id_ed25519_github, id_rsa_azure_devops
+ * ~/.ssh/config then offers each host only its key (see ssh/config.mjs).
+ */
+const PROVIDER_KEY_SLUG = { github: 'github', 'azure-devops': 'azure_devops' };
+
+/** The file name (~/.ssh/<name>) of a provider's key of this type. */
+export function providerKeyName(providerId, keyType) {
+  return `id_${keyType}_${PROVIDER_KEY_SLUG[providerId]}`;
+}
+
+/** True when ~/.ssh/<name> (private or public half) exists. */
+export function sshKeyExists(name, { home = os.homedir() } = {}) {
+  const file = path.join(home, '.ssh', name);
+  return fs.existsSync(file) || fs.existsSync(`${file}.pub`);
+}
+
+/** The name of this provider's key if one exists in ~/.ssh (any supported type), else null. */
+export function existingProviderKey(provider, opts = {}) {
+  return Object.keys(KEY_FILES).map((type) => providerKeyName(provider.id, type)).find((n) => sshKeyExists(n, opts)) || null;
+}
+
+/**
+ * The keys an environment's remotes need: one per known provider, named for it
+ * and pinned in ~/.ssh/config, plus (for other hosts, or when the environment
+ * asks for a key without naming a host) the single generic key
+ * ~/.ssh/id_<type>. Each is { id, label, provider, hosts, policy, name, pin }.
+ */
+export function sshKeyTargets(manifestSsh, remotes = []) {
+  const targets = [];
+  for (const provider of PROVIDERS) {
+    const mine = remotes.filter((r) => r.provider?.id === provider.id);
+    if (!mine.length) continue;
+    const policy = sshKeyPolicy(manifestSsh, [mine[0]]);
+    targets.push({ id: provider.id, label: provider.label, provider, hosts: provider.hosts, policy, name: providerKeyName(provider.id, policy.keyType), pin: true });
+  }
+  const others = remotes.filter((r) => !r.provider);
+  const generic = others.length || (!remotes.length && manifestSsh) ? sshKeyPolicy(manifestSsh, others) : null;
+  if (generic) targets.push({ id: 'generic', label: 'your Git hosts', provider: null, hosts: others.map((r) => r.host), policy: generic, name: KEY_FILES[generic.keyType], pin: false });
+  return targets;
+}
+
+/**
  * True when ~/.ssh already holds a key of this policy's type. Other key types
  * do not count: a GitHub ed25519 key does not open an Azure DevOps remote, so
  * the missing RSA key is still created next to it (never overwriting).
@@ -188,17 +260,17 @@ export function hasSshKeyOfType(policy, { home = os.homedir() } = {}) {
 }
 
 /**
- * Create ~/.ssh/id_<type> and return its public key. Never overwrites: if the
+ * Create ~/.ssh/<name> (default id_<type>) and return its public key. Never overwrites: if the
  * private or public file already exists it returns { status: 'exists' }.
  * ssh-keygen runs on the terminal so the user can set a passphrase; it is never
  * given an empty one on the command line. The caller decides whether a key may
  * be created at all (a terminal and an explicit yes, or --create-ssh-key), and
  * must not call this when no terminal is attached.
  */
-export function generateSshKey({ policy, comment, home = os.homedir(), run = spawnSync }) {
+export function generateSshKey({ policy, comment, name, home = os.homedir(), run = spawnSync }) {
   const dir = path.join(home, '.ssh');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = path.join(dir, KEY_FILES[policy.keyType]);
+  const file = path.join(dir, name || KEY_FILES[policy.keyType]);
   if (fs.existsSync(file) || fs.existsSync(`${file}.pub`)) return { status: 'exists', file };
   const args = ['-q', '-t', policy.keyType, ...(policy.bits ? ['-b', String(policy.bits)] : []), '-C', comment, '-f', file];
   const r = run('ssh-keygen', args, { stdio: 'inherit' });

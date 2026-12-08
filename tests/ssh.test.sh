@@ -19,6 +19,14 @@ cp "$SOURCE"/domain*.json "$B/"
 cat > "$R/bin/ssh" <<'SCRIPT'
 #!/bin/sh
 echo "ssh $*" >> "$CALLS"
+if [ "$1" = "-G" ]; then
+  # the identity files ssh would offer: those the config names for the host, else the defaults
+  files=
+  [ -f "$HOME/.ssh/config" ] && files=$(awk -v h="$2" '/^Host /{m=0; for(i=2;i<=NF;i++) if($i==h||$i=="*") m=1} m&&/^[ \t]*IdentityFile/{print $2}' "$HOME/.ssh/config")
+  if [ -n "$files" ]; then for f in $files; do echo "identityfile $f"; done
+  else for f in id_rsa id_ecdsa id_ecdsa_sk id_ed25519 id_ed25519_sk id_xmss; do echo "identityfile ~/.ssh/$f"; done; fi
+  exit 0
+fi
 case "$*" in *github.com*) mode=$GH;; *azure.com*) mode=$ADO;; *) mode=net;; esac
 case "$mode" in
   ok) echo "authenticated, no shell access" >&2; exit 1;;
@@ -151,20 +159,22 @@ printf 'ssh-%s FAKEPUBLIC %s\n' "$type" "$comment" > "$file.pub"
 chmod 600 "$file"
 SCRIPT
 chmod +x "$R/bin/ssh-keygen"
-ssh_tty() { # LOG EXPECTED_EXIT QUESTION ANSWER GOJO_ARGS...
+ssh_tty() { # LOG EXPECTED_EXIT QUESTION ANSWER GOJO_ARGS...   (more questions: TEST_Q2/TEST_A2 .. TEST_Q4/TEST_A4)
   local log=$1 status=$2 question=$3 answer=$4
   shift 4
-  TEST_BIN="$B/gojo.mjs" TEST_LOG="$R/$log" TEST_EXIT="$status" TEST_QUESTION="$question" TEST_ANSWER="$answer" \
+  TEST_BIN="$B/gojo.mjs" TEST_LOG="$R/$log" TEST_EXIT="$status" TEST_Q1="$question" TEST_A1="$answer" \
     expect -f - "$@" <<'EXPECT'
 set timeout 30
 log_user 0
 log_file -a -noappend $env(TEST_LOG)
 spawn node $env(TEST_BIN) {*}$argv
-if {$env(TEST_QUESTION) ne ""} {
-    expect {
-        -exact $env(TEST_QUESTION) { send -- "$env(TEST_ANSWER)\r" }
-        timeout { exit 8 }
-        eof { exit 9 }
+for {set i 1} {$i <= 4} {incr i} {
+    if {[info exists env(TEST_Q$i)] && $env(TEST_Q$i) ne ""} {
+        expect {
+            -exact $env(TEST_Q$i) { send -- "$env(TEST_A$i)\r" }
+            timeout { exit 8 }
+            eof { exit 9 }
+        }
     }
 }
 expect {
@@ -175,20 +185,22 @@ set result [wait]
 if {[llength $result] != 4 || [lindex $result 2] != 0 || [lindex $result 3] != $env(TEST_EXIT)} { exit 10 }
 EXPECT
 }
-ED_QUESTION='create a new ed25519 SSH key at ~/.ssh/id_ed25519? [y/N]'
-RSA_QUESTION='create a new rsa-4096 SSH key at ~/.ssh/id_rsa? [y/N]'
+ED_QUESTION='create a new ed25519 SSH key for GitHub at ~/.ssh/id_ed25519_github? [y/N]'
+RSA_QUESTION='create a new rsa-4096 SSH key for Azure DevOps at ~/.ssh/id_rsa_azure_devops? [y/N]'
+ED_PIN_QUESTION='offer only ~/.ssh/id_ed25519_github to github.com and ssh.github.com, by adding it to ~/.ssh/config? [y/N]'
+RSA_PIN_QUESTION='offer only ~/.ssh/id_rsa_azure_devops to ssh.dev.azure.com and vs-ssh.visualstudio.com, by adding it to ~/.ssh/config? [y/N]'
 GHONLY='{"schemaVersion":1,"profile":"base","repositories":{"root":"repos","items":[{"path":"repos/a/gh","repo":"git@github.com:acme/gh.git"}]}}'
 
 # 10. without a terminal nothing is created, not even with -y; the fix is named
 rm -rf "$HOME/.ssh"; write_domain "$GHONLY"
 GH=deny G setup --profile base -y --no-plugins --no-mcp > "$R/gen-nontty.log" 2>&1 < /dev/null && fail '10 setup passed without a key' || true
-[[ ! -e "$HOME/.ssh/id_ed25519" ]] && grep -q 'GitHub (github.com): no SSH key is set up' "$R/gen-nontty.log" && grep -q 'ssh-keygen -t ed25519' "$R/gen-nontty.log" \
+[[ ! -e "$HOME/.ssh/id_ed25519_github" && ! -e "$HOME/.ssh/config" ]] && grep -q 'GitHub (github.com): no SSH key is set up' "$R/gen-nontty.log" && grep -q 'ssh-keygen -t ed25519' "$R/gen-nontty.log" \
   && ok '10 without a terminal -y creates no key; the access check names the command' || { cat "$R/gen-nontty.log"; fail '10 non-tty'; }
 
 # 10b. --create-ssh-key is the explicit yes, but ssh-keygen needs a terminal
 rm -rf "$HOME/.ssh"
 G setup --profile base --create-ssh-key --no-plugins --no-mcp > "$R/gen-flag-nontty.log" 2>&1 < /dev/null && fail '10b setup --create-ssh-key passed without a terminal' || true
-[[ ! -e "$HOME/.ssh/id_ed25519" ]] && grep -Fq -- '--create-ssh-key needs a terminal' "$R/gen-flag-nontty.log" && grep -q 'ssh-keygen -t ed25519' "$R/gen-flag-nontty.log" \
+[[ ! -e "$HOME/.ssh/id_ed25519_github" ]] && grep -Fq -- '--create-ssh-key needs a terminal' "$R/gen-flag-nontty.log" && grep -q 'ssh-keygen -t ed25519' "$R/gen-flag-nontty.log" \
   && ok '10b --create-ssh-key without a terminal refuses and names the manual command' || { cat "$R/gen-flag-nontty.log"; fail '10b flag non-tty'; }
 
 # 10c. the flag is refused outside the commands that can create a key
@@ -201,32 +213,34 @@ if command -v expect >/dev/null 2>&1; then
   rm -rf "$HOME/.ssh"
   GH=deny ssh_tty ssh-n.log 1 "$ED_QUESTION" '' setup --profile base -y --no-plugins --no-mcp \
     || { cat "$R/ssh-n.log"; fail 'terminal case ssh-n.log'; }
-  [[ ! -e "$HOME/.ssh/id_ed25519" ]] && ! grep -q 'created ed25519' "$R/ssh-n.log" \
+  [[ ! -e "$HOME/.ssh/id_ed25519_github" && ! -e "$HOME/.ssh/config" ]] && ! grep -q 'created ed25519' "$R/ssh-n.log" \
     && ok '11 under a terminal -y does not answer the key question, and a blank answer creates nothing' || { cat "$R/ssh-n.log"; fail '11 decline'; }
 
   # 12. answering yes creates the key, prints it, and the access check then reports it is not registered
-  GH=deny ssh_tty ssh-y.log 1 "$ED_QUESTION" y setup --profile base --no-plugins --no-mcp \
+  GH=deny TEST_Q2="$ED_PIN_QUESTION" TEST_A2=y ssh_tty ssh-y.log 1 "$ED_QUESTION" y setup --profile base --no-plugins --no-mcp \
     || { cat "$R/ssh-y.log"; fail 'terminal case ssh-y.log'; }
-  [[ -f "$HOME/.ssh/id_ed25519" && -f "$HOME/.ssh/id_ed25519.pub" ]] \
-    && grep -q 'created ed25519 SSH key for profile base' "$R/ssh-y.log" && grep -q 'FAKEPUBLIC' "$R/ssh-y.log" \
+  [[ -f "$HOME/.ssh/id_ed25519_github" && -f "$HOME/.ssh/id_ed25519_github.pub" && ! -e "$HOME/.ssh/id_ed25519" ]] \
+    && grep -q 'created ed25519 SSH key for GitHub' "$R/ssh-y.log" && grep -q 'FAKEPUBLIC' "$R/ssh-y.log" \
+    && grep -q 'IdentityFile ~/.ssh/id_ed25519_github' "$HOME/.ssh/config" \
     && grep -q 'GitHub (github.com): SSH key is not accepted' "$R/ssh-y.log" \
-    && ok '12 a terminal yes creates the key, prints the public key, then reports it is not registered yet' || { cat "$R/ssh-y.log"; fail '12 yes'; }
+    && ok '12 a terminal yes creates GitHub'"'"'s own key and pins it, prints the public key, then reports it is not registered yet' || { cat "$R/ssh-y.log"; fail '12 yes'; }
 
   # 13. --create-ssh-key answers the question without asking
   rm -rf "$HOME/.ssh"
   GH=deny ssh_tty ssh-flag.log 1 '' '' setup --profile base --create-ssh-key --no-plugins --no-mcp \
     || { cat "$R/ssh-flag.log"; fail 'terminal case ssh-flag.log'; }
-  [[ -f "$HOME/.ssh/id_ed25519" ]] && grep -q 'created ed25519 SSH key for profile base' "$R/ssh-flag.log" \
-    && ! grep -Fq "$ED_QUESTION" "$R/ssh-flag.log" \
-    && ok '13 --create-ssh-key skips the question and creates the key' || { cat "$R/ssh-flag.log"; fail '13 flag'; }
+  [[ -f "$HOME/.ssh/id_ed25519_github" ]] && grep -q 'created ed25519 SSH key for GitHub' "$R/ssh-flag.log" \
+    && ! grep -Fq "$ED_QUESTION" "$R/ssh-flag.log" && ! grep -Fq "$ED_PIN_QUESTION" "$R/ssh-flag.log" \
+    && grep -q 'IdentityFile ~/.ssh/id_ed25519_github' "$HOME/.ssh/config" \
+    && ok '13 --create-ssh-key skips both questions: it creates the key and pins it' || { cat "$R/ssh-flag.log"; fail '13 flag'; }
 
   # 14. an existing key is never regenerated or overwritten
-  before=$(cksum "$HOME/.ssh/id_ed25519" "$HOME/.ssh/id_ed25519.pub")
+  before=$(cksum "$HOME/.ssh/id_ed25519_github" "$HOME/.ssh/id_ed25519_github.pub" "$HOME/.ssh/config")
   : > "$CALLS"
   GH=ok ssh_tty gen2.log 0 '' '' setup --profile base -y --create-ssh-key --no-plugins --no-mcp \
     || { cat "$R/gen2.log"; fail '14 setup'; }
-  [[ "$before" == "$(cksum "$HOME/.ssh/id_ed25519" "$HOME/.ssh/id_ed25519.pub")" ]] && ! grep -q '^ssh-keygen ' "$CALLS" \
-    && ok '14 an existing key is never regenerated or overwritten' || { cat "$R/gen2.log"; fail '14 overwrite'; }
+  [[ "$before" == "$(cksum "$HOME/.ssh/id_ed25519_github" "$HOME/.ssh/id_ed25519_github.pub" "$HOME/.ssh/config")" ]] && ! grep -q '^ssh-keygen ' "$CALLS" \
+    && ok '14 an existing key is never regenerated or overwritten, and a second run leaves ~/.ssh/config as it is' || { cat "$R/gen2.log"; fail '14 overwrite'; }
 else
   echo 'skip - SSH key prompts need expect(1)'
 fi
@@ -235,28 +249,28 @@ fi
 write_domain '{"schemaVersion":1,"profile":"base","repositories":{"root":"repos","items":[],"submodules":false}}'
 rm -rf "$HOME/.ssh"
 G setup --profile base -y --no-plugins --no-mcp > "$R/base.log" 2>&1 || { cat "$R/base.log"; fail '15 setup'; }
-[[ ! -e "$HOME/.ssh/id_rsa" && ! -e "$HOME/.ssh/id_ed25519" ]] && ok '15 a workspace whose remotes need no SSH key never generates one' || fail '15 base generated'
+[[ ! -e "$HOME/.ssh/id_rsa" && ! -e "$HOME/.ssh/id_ed25519" && ! -e "$HOME/.ssh/config" ]] && ok '15 a workspace whose remotes need no SSH key never generates one' || fail '15 base generated'
 
 # ── gojo clone: no key is created without a terminal -------------------------
 SSHURL='git@github.com:acme/ws.git'
 rm -rf "$HOME/.ssh" "$HOME/gojo"; : > "$CALLS"
 GH=deny G clone "$SSHURL" --profile base -y --trust > "$R/cl1.log" 2>&1 < /dev/null && fail '16 clone passed with a rejected key' || true
-[[ ! -e "$HOME/.ssh/id_ed25519" ]] && grep -q 'GitHub (github.com): no SSH key is set up' "$R/cl1.log" && grep -q 'ssh-keygen -t ed25519' "$R/cl1.log" \
+[[ ! -e "$HOME/.ssh/id_ed25519_github" ]] && grep -q 'GitHub (github.com): no SSH key is set up' "$R/cl1.log" && grep -q 'ssh-keygen -t ed25519' "$R/cl1.log" \
   && ok '16 a non-interactive clone with -y creates no key and stops at the access check' || { cat "$R/cl1.log"; fail '16 clone non-tty'; }
 [[ ! -e "$HOME/gojo/ws" ]] && ok '16 nothing was fetched' || fail '16 fetched'
 [[ ! -e "$GOJO_CONFIG_HOME/settings.json" ]] || ! grep -q '"name": "ws"' "$GOJO_CONFIG_HOME/settings.json" && ok '16 and no workspace was registered' || fail '16 registered'
 
 rm -rf "$HOME/.ssh"
 G clone "$SSHURL" --profile base --create-ssh-key -y --trust > "$R/cl1b.log" 2>&1 < /dev/null && fail '16b clone --create-ssh-key passed without a terminal' || true
-[[ ! -e "$HOME/.ssh/id_ed25519" && ! -e "$HOME/gojo/ws" ]] && grep -Fq -- '--create-ssh-key needs a terminal' "$R/cl1b.log" \
+[[ ! -e "$HOME/.ssh/id_ed25519_github" && ! -e "$HOME/gojo/ws" ]] && grep -Fq -- '--create-ssh-key needs a terminal' "$R/cl1b.log" \
   && ok '16b a non-interactive clone --create-ssh-key refuses before anything is fetched' || { cat "$R/cl1b.log"; fail '16b clone flag non-tty'; }
 
 if command -v expect >/dev/null 2>&1; then
   # 17. a terminal yes creates the key before the first fetch, which then stops at the access check
   rm -rf "$HOME/.ssh"
-  GH=deny ssh_tty cl2.log 1 "$ED_QUESTION" y clone "$SSHURL" --profile base -y --trust \
+  GH=deny TEST_Q2="$ED_PIN_QUESTION" TEST_A2=y ssh_tty cl2.log 1 "$ED_QUESTION" y clone "$SSHURL" --profile base -y --trust \
     || { cat "$R/cl2.log"; fail 'terminal case cl2.log'; }
-  [[ -f "$HOME/.ssh/id_ed25519" ]] && grep -q 'created ed25519 SSH key for profile base' "$R/cl2.log" && grep -q 'FAKEPUBLIC' "$R/cl2.log" \
+  [[ -f "$HOME/.ssh/id_ed25519_github" ]] && grep -q 'created ed25519 SSH key for GitHub' "$R/cl2.log" && grep -q 'FAKEPUBLIC' "$R/cl2.log" \
     && grep -q 'SSH access is not set up' "$R/cl2.log" && [[ ! -e "$HOME/gojo/ws" ]] \
     && ok '17 clone: a terminal yes creates the key and prints it; the clone then stops at the access check' || { cat "$R/cl2.log"; fail '17 clone yes'; }
 else
@@ -281,19 +295,19 @@ if command -v expect >/dev/null 2>&1; then
   ADODOMAIN='{"schemaVersion":1,"profile":"base","repositories":{"root":"repos","items":[{"path":"repos/a/ado","repo":"git@ssh.dev.azure.com:v3/acme/proj/ado"}]}}'
   write_domain "$ADODOMAIN"
   rm -rf "$HOME/.ssh"
-  ADO=deny ssh_tty ado-y.log 1 "$RSA_QUESTION" y setup --profile base --no-plugins --no-mcp \
+  ADO=deny TEST_Q2="$RSA_PIN_QUESTION" TEST_A2=y ssh_tty ado-y.log 1 "$RSA_QUESTION" y setup --profile base --no-plugins --no-mcp \
     || { cat "$R/ado-y.log"; fail 'terminal case ado-y.log'; }
-  [[ -f "$HOME/.ssh/id_rsa" && -f "$HOME/.ssh/id_rsa.pub" && ! -e "$HOME/.ssh/id_ed25519" ]] \
-    && grep -q 'created rsa-4096 SSH key for profile base' "$R/ado-y.log" && grep -q '^ssh-rsa ' "$HOME/.ssh/id_rsa.pub" \
+  [[ -f "$HOME/.ssh/id_rsa_azure_devops" && -f "$HOME/.ssh/id_rsa_azure_devops.pub" && ! -e "$HOME/.ssh/id_ed25519" && ! -e "$HOME/.ssh/id_rsa" ]] \
+    && grep -q 'created rsa-4096 SSH key for Azure DevOps' "$R/ado-y.log" && grep -q '^ssh-rsa ' "$HOME/.ssh/id_rsa_azure_devops.pub" \
     && grep -q 'Azure DevOps (ssh.dev.azure.com): SSH key is not accepted' "$R/ado-y.log" \
-    && ok '21 an Azure DevOps remote gets an ssh-rsa key from the host rule' || { cat "$R/ado-y.log"; fail '21 ado key'; }
+    && ok '21 an Azure DevOps remote gets an ssh-rsa key of its own from the host rule' || { cat "$R/ado-y.log"; fail '21 ado key'; }
 
   # 22. an existing ed25519 key does not stand in for the RSA key Azure DevOps needs
   rm -rf "$HOME/.ssh"; mkdir -p "$HOME/.ssh"; : > "$HOME/.ssh/id_ed25519"; printf 'ssh-ed25519 AAAA gh\n' > "$HOME/.ssh/id_ed25519.pub"
   before=$(cksum < "$HOME/.ssh/id_ed25519")
-  ADO=deny ssh_tty ado-mixed.log 1 "$RSA_QUESTION" y setup --profile base --no-plugins --no-mcp \
+  ADO=deny TEST_Q2="$RSA_PIN_QUESTION" TEST_A2=y ssh_tty ado-mixed.log 1 "$RSA_QUESTION" y setup --profile base --no-plugins --no-mcp \
     || { cat "$R/ado-mixed.log"; fail 'terminal case ado-mixed.log'; }
-  [[ -f "$HOME/.ssh/id_rsa" ]] && [[ "$before" == "$(cksum < "$HOME/.ssh/id_ed25519")" ]] && grep -q 'created rsa-4096' "$R/ado-mixed.log" \
+  [[ -f "$HOME/.ssh/id_rsa_azure_devops" ]] && [[ "$before" == "$(cksum < "$HOME/.ssh/id_ed25519")" ]] && grep -q 'created rsa-4096' "$R/ado-mixed.log" \
     && ok '22 an existing ed25519 key does not stand in for the RSA key Azure DevOps needs; both live side by side' || { cat "$R/ado-mixed.log"; fail '22 mixed keys'; }
 else
   echo 'skip - the RSA key prompts need expect(1)'
@@ -346,9 +360,10 @@ git -C "$R/shared" init -qb main && git -C "$R/shared" add -A && git -C "$R/shar
 git clone -q --bare "$R/shared" "$R/shared.git"
 rm -rf "$HOME/.ssh" "$HOME/gojo"; : > "$CALLS"
 if command -v expect >/dev/null 2>&1; then
-  GH=deny ssh_tty cl10.log 1 'create a new rsa-3072 SSH key at ~/.ssh/id_rsa? [y/N]' y clone "file://$R/shared.git" -y --trust \
+  GH=deny TEST_Q2='offer only ~/.ssh/id_rsa_github to github.com and ssh.github.com, by adding it to ~/.ssh/config? [y/N]' TEST_A2=y \
+    ssh_tty cl10.log 1 'create a new rsa-3072 SSH key for GitHub at ~/.ssh/id_rsa_github? [y/N]' y clone "file://$R/shared.git" -y --trust \
     || { cat "$R/cl10.log"; fail 'terminal case cl10.log'; }
-  [[ -f "$HOME/.ssh/id_rsa" && ! -e "$HOME/.ssh/id_ed25519" ]] && grep -q 'created rsa-3072 SSH key' "$R/cl10.log" \
+  [[ -f "$HOME/.ssh/id_rsa_github" && ! -e "$HOME/.ssh/id_ed25519" && ! -e "$HOME/.ssh/id_ed25519_github" ]] && grep -q 'created rsa-3072 SSH key for GitHub' "$R/cl10.log" \
     && grep -q 'GitHub (github.com): SSH key is not accepted' "$R/cl10.log" && grep -q '^ssh-rsa FAKEPUBLIC ' "$R/cl10.log" \
     && grep -q '^ssh-keygen -q -t rsa -b 3072 ' "$CALLS" \
     && ok '28 clone: the workspace profile overrides the GitHub default before the first plugin sync' || { cat "$R/cl10.log"; fail '28 workspace SSH policy'; }

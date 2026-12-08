@@ -168,15 +168,43 @@ it is the first workspace or you pass `--default`, and shared content it would
 run (checks, plugins, hooks, MCP routes) still asks for trust first.
 
 When the URL is an SSH remote, `gojo clone` prepares SSH before it fetches
-anything: the key type follows the `ssh` policy of the environment you name
-with `--profile` (else this machine's default environment), else the type the
-host wants (Azure DevOps: RSA; GitHub and others: ed25519). With no key of
-that type it asks on a terminal before creating one (`--create-ssh-key`
-answers yes; `-y` does not, and nothing is created without a terminal) and
-prints the public key to approve with your Git host; then it probes the host
+anything (see **One SSH key per Git provider** below), then probes the host
 and stops, with the fix named, if the key is missing or rejected. The
-workspace's own `domain.json` is not there yet, so the type comes from your
-environment or the URL, not from the clone.
+workspace's own `domain.json` is not there yet, so what it needs comes from
+your environment and the URL, not from the clone.
+
+**One SSH key per Git provider.** `gojo setup`, `gojo clone` and `gojo init`
+give GitHub and Azure DevOps a key each, because they register keys
+separately and want different types:
+
+| Provider | Key | Hosts it is offered to |
+|---|---|---|
+| GitHub | `~/.ssh/id_ed25519_github` | `github.com`, `ssh.github.com` |
+| Azure DevOps | `~/.ssh/id_rsa_azure_devops` (RSA-4096) | `ssh.dev.azure.com`, `vs-ssh.visualstudio.com` |
+
+A marked block per provider at the top of `~/.ssh/config` makes ssh offer each
+host only its key:
+
+```
+# >>> gojo ssh github >>>
+Host github.com ssh.github.com
+  IdentityFile ~/.ssh/id_ed25519_github
+  IdentitiesOnly yes
+Host *
+# <<< gojo ssh github <<<
+```
+
+Both the key and the config entry are asked for on a terminal (default no);
+`--create-ssh-key` answers both, `-y` does not, and without a terminal gojo
+creates no key (`ssh-keygen` asks for the passphrase there) but can add the
+entry for a key that exists. Your config below the blocks is kept as it was
+(backed up once as `~/.ssh/config.gojo-backup`; a symlinked file is followed),
+a block that exists is never rewritten, and a host your own config already
+gives a key is left alone. Keys you already have are never touched or reused.
+Register each public key with its provider, then run `gojo doctor`. Hosts that
+are neither GitHub nor Azure DevOps share `~/.ssh/id_<type>`, and an
+environment's `ssh` block (`{"keyType": "rsa", "bits": 4096}` in its
+`gojo.json`) sets the key type.
 
 **Where workspaces may live.** Anywhere. The registry stores each workspace's
 absolute path, and gojo finds the right one from your current directory, so

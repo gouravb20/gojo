@@ -27,11 +27,13 @@ terminal the repository name and the repository's own branch are used
 (unless --team is passed). The gojo home is ~/gojo; change it with
 gojo settings set defaultGojoHome. Registers the workspace, runs the first
 sync and reports the environment it detected there. For an SSH URL it first
-checks the key: the type follows the environment's ssh policy (--profile,
-else your default) or else the host (Azure DevOps: RSA, others: ed25519);
-with no key of that type it asks on a terminal before creating one
-(--create-ssh-key answers yes; -y does not, and nothing is created without a
-terminal) and prints the public key to register. A host that rejects your key
+checks the key: GitHub and Azure DevOps each get a key of their own
+(~/.ssh/id_ed25519_github, ~/.ssh/id_rsa_azure_devops) and a block in
+~/.ssh/config that offers each host only its key; the type follows the
+environment's ssh policy (--profile, else your default). It asks on a terminal
+before creating a key or editing ~/.ssh/config (--create-ssh-key answers yes;
+-y does not, and no key is created without a terminal) and prints the public
+key to register. A host that rejects your key
 stops the clone before anything is fetched. It becomes the default only when
 it is the first workspace or with
 --default. Refused before anything is cloned: a non-empty destination, a
@@ -89,9 +91,11 @@ else the single .gojo/profiles/<name>, else your default, else base. Git
 checkouts already in the directory are listed; --repos declares them
 (declared clones become read-only, and work moves to task worktrees). A
 directory that has a domain.json is registered as it is. When the declared
-remotes need an SSH key this machine lacks, it offers to create one on a
-terminal (--create-ssh-key answers yes; -y does not, and nothing is created
-without a terminal). Refuses your home directory and any place inside
+remotes need an SSH key this machine lacks, it offers on a terminal to create
+one per Git provider (GitHub: ~/.ssh/id_ed25519_github, Azure DevOps:
+~/.ssh/id_rsa_azure_devops) and to add ~/.ssh/config entries so each host is
+offered only its key (--create-ssh-key answers yes; -y does not, and no key is
+created without a terminal). Refuses your home directory and any place inside
 another workspace.
 
 Examples:
@@ -454,8 +458,9 @@ Prepares this machine for the workspace: selects and verifies the
 environment, installs the command-line tools its 'tools' list declares
 (one confirmation, default no; -y never installs; without a terminal only
 --install-tools installs), runs its declared checks, syncs mandatory plugins
-and registers MCP clients. Tools are part of the trust review. An SSH key it
-offers to create needs a terminal and a yes (--create-ssh-key answers it; -y
+and registers MCP clients. Tools are part of the trust review. The SSH keys it
+offers to create (one per Git provider, pinned to that provider's hosts in
+~/.ssh/config) need a terminal and a yes (--create-ssh-key answers it; -y
 does not). Optional compatibility tools are never prompted for.
 
 Examples:
