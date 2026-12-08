@@ -165,6 +165,7 @@ async function main(argv) {
     else if (a === '--replace') opts.replace = true;
     else if (a === '--overwrite') opts.overwrite = true;
     else if (a === '--from') opts.from = value('--from');
+    else if (a === '--out') opts.out = value('--out');
     else if (a === '--path') opts.path = value('--path');
     else if (a === '--in-domain') opts.inDomain = true;
     else if (a === '--env-from') opts.envFrom = value('--env-from', { noDash: true });

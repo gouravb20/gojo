@@ -12,7 +12,8 @@ import { gatewayLogDir } from '../mcp/gateway.mjs';
 import { spawnSync } from 'node:child_process';
 import { bundleEnvironment, bundleEnvVar, bundleFileName, inspectBundle, parseSets, pruneBundleFiles, syncDeclaredBundleSources, userConfigFromEnv } from '../mcp/bundles.mjs';
 import { ensureSshAccess } from '../ssh/access.mjs';
-import { readJson, readJsonStrict, withFileLock, writeJson } from '../core/files.mjs';
+import { buildMcpManifest, manifestText } from '../mcp/manifest.mjs';
+import { readJson, readJsonStrict, withFileLock, writeFileAtomic, writeJson } from '../core/files.mjs';
 import { updateDomain } from '../host/domain-config.mjs';
 export async function cmdMcpUse(opts) {
   const ws = opts.workspacePath || workspaceDir();
@@ -44,6 +45,23 @@ export async function cmdMcpUse(opts) {
   setLocalMcpSelection(ws, names);
   reportMcpSelection(ws, { machineOverride: true, promptFollows: true });
   await offerMissingMcpCredentials(ws);
+}
+
+/**
+ * The combined route manifest, on stdout or in a file. A description of the
+ * catalogs, not a live probe: it works with the gateway stopped and never
+ * starts one. Credential values are redacted; only variable names remain.
+ */
+export function cmdMcpManifest(opts) {
+  const ws = opts.workspacePath || workspaceDir();
+  const manifest = buildMcpManifest(ws, { target: mcpTarget(ws), all: Boolean(opts.all) });
+  const text = manifestText(manifest);
+  if (opts.out) {
+    writeFileAtomic(opts.out, text, { mode: 0o600 });
+    note(`wrote ${opts.out} (${manifest.servers.length} routes, credential values redacted)`);
+    return;
+  }
+  process.stdout.write(text);
 }
 
 export function cmdMcpImport(opts) {
@@ -82,6 +100,7 @@ export async function run(opts) {
     return;
   }
   if (sub === 'use') return cmdMcpUse(opts);
+  if (sub === 'manifest') return cmdMcpManifest(opts);
   if (sub === 'import') return cmdMcpImport(opts);
   if (sub === 'logs') {
     const file = path.join(gatewayLogDir(), 'custom-mcps.log');

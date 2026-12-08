@@ -816,19 +816,62 @@ way to prepare a machine and workspace around the profile:
 - Without a domain, `--profile NAME` (or an interactive choice, unless `-y`)
   stores `defaultProfile` in `~/.gojo/settings.json`.
 - The active environment drives the rest: its `gojo.json` `checks` list is run
-  and reported (gojo never installs or logs in for you), and mandatory plugins
-  come from its `plugins.json`:
+  and reported (gojo never logs in for you), its `tools` list is installed when
+  a tool is missing (one confirmation; `-y` accepts, including on a run without
+  a terminal so containers and CI get the tools, while a non-interactive run
+  without `-y` only prints the commands — `gojo sync` and `gojo init` never
+  install tools), and mandatory plugins come from its `plugins.json`:
 
   ```json
   {"checks": [{"name": "vpn", "command": ["vpnctl", "status"],
-               "missing": "install vpnctl", "failing": "run vpnctl up"}]}
+               "missing": "install vpnctl", "failing": "run vpnctl up"}],
+   "tools": [{"name": "claude", "check": ["claude", "--version"],
+              "install": ["bash", "-lc", "curl -fsSL https://claude.ai/install.sh | bash"],
+              "hint": "https://claude.com/claude-code"},
+             {"name": "az", "check": ["az", "--version"],
+              "install": {"darwin": ["brew", "install", "azure-cli"],
+                          "linux": ["bash", "-lc", "curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash"],
+                          "win32": ["winget", "install", "--id", "Microsoft.AzureCLI", "-e"]},
+              "hint": "https://learn.microsoft.com/cli/azure/install-azure-cli"}]}
   ```
+
+  `check` and `install` are argument arrays, not shell strings; `install` is
+  either one array for every platform or an object keyed by `darwin`, `linux`
+  and `win32`, and only this platform's command is ever run. A tool without an
+  install for this platform is only warned about (with its `hint`), and a
+  failed install warns and leaves the rest of setup alone.
+  `gojo profile validate` checks the shape of both lists.
 
 `settings.json` accepts `defaultProfile` (new-domain default), `workspace`
 (default workspace path), `workspaces` (the named workspace registry), and
 `username` (the personal branch prefix). An
 existing `domain.json` always wins for its workspace. The separate `~/.gojo.json`
 credential store is unchanged.
+
+## Creating an environment from a machine
+
+`gojo init-profile` turns what a working machine already has into a new
+environment, deterministically — a fixed catalog and a manifest file, no model
+and no guessing:
+
+- Without a name it only reports: which of the known CLIs (`git`, `gh`, `az`,
+  `claude`, `cursor`, `apm`) are installed here and their versions, the install
+  command for this platform for each missing one, and how many MCP routes the
+  gateway's combined manifest (`<state>/mcp/manifest.json`) lists. `--json`
+  prints the same inventory for scripts.
+- With a name it creates `.gojo/profiles/<name>` from the current environment
+  (`--from NAME` picks another), writes every tool with its per-platform
+  install commands into `gojo.json`, and merges the manifest's routes into
+  `mcp-catalog.json`.
+- Tools the source environment declares are carried over too, which is how an
+  organization's own internal CLIs get in: the engine's catalog only holds
+  vendor-public tools.
+- Only a route's shape is copied — `url`, `command`, `args` and the **names**
+  of the variables it needs. Credentials, headers and bundle-pinned routes are
+  never reproduced.
+- Nothing is installed and the workspace is not switched: `gojo profile use
+  <name>` selects the new environment, `gojo setup` offers the installs, and
+  the new directory is shared content to review and commit.
 
 ## Host MCP management
 
@@ -853,6 +896,19 @@ travel only in the launch environment (`--no-env-file`). No resolved route or up
 credential is ever written into the environment, the workspace or a client
 config. (The exception is the optional gateway Bearer token: user-level
 Cursor/Desktop client entries carry it when client auth is enabled.)
+
+**One combined manifest.** `gojo mcp manifest` prints every route the gateway
+serves as a single JSON document — name, kind, url/command, the **names** of
+the variables it needs, whether it is enabled on this machine and whether it is
+configured. `--all` covers the whole catalog instead of the selected routes,
+`--out FILE` writes it instead of printing. It is a description built from the
+catalogs, not a probe: it works with the gateway stopped and never starts one.
+The same document is written to `<state>/mcp/manifest.json` whenever clients
+are registered (every `gojo sync`, `gojo setup`, `gojo mcp up` and
+`gojo mcp clients`), so other tooling — `gojo init-profile` included — can
+detect the MCP servers from one file. Credential values are redacted
+throughout: URL userinfo and query tokens, argv credential flags, `KEY=VALUE`
+entries and every value in the local credential store are kept out of it.
 
 ```bash
 gojo mcps                      # every MCP: kind, needed?, bundle, configured/unavailable

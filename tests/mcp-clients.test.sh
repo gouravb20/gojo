@@ -320,4 +320,43 @@ G mcp use needy selected > "$R/cred-nontty.log" 2>&1 < /dev/null
 ! grep -Fq 'input hidden' "$R/cred-nontty.log" && grep -Fq 'missing credentials for needy' "$R/cred-nontty.log"
 echo 'ok 29 - without a terminal nothing is prompted; the add-mcp hint remains'
 
+# ── combined gateway manifest ────────────────────────────────────────────────
+# Routes that carry literal credentials must never leak them into the manifest.
+cat > "$P/mcp-catalog.json" <<'JSON'
+{"servers":{
+ "selected":{"url":"http://example.invalid/mcp","requiredEnv":["TEST_SECRET"]},
+ "extra":{"url":"http://example.invalid/mcp"},
+ "leakyurl":{"url":"https://user:manifest-secret-value@example.invalid/mcp?access_token=manifest-secret-value"},
+ "leakystdio":{"command":["node","server.js","--token","manifest-secret-value","PLAIN=manifest-secret-value","--api-key=manifest-secret-value"],"env":{"LEAK_TOKEN":"manifest-secret-value"},"requiredEnv":["NEEDY_SECRET","MISSING_SECRET"]}
+}}
+JSON
+printf '%s\n' '{"mcp":{"servers":["selected"]}}' > "$L"
+printf '%s\n' '{"TEST_SECRET":"marker-not-a-real-credential","NEEDY_SECRET":"manifest-secret-value"}' > "$GOJO_SECRETS_FILE"
+G mcp manifest --all > "$R/manifest.json" 2> "$R/manifest.err" || { cat "$R/manifest.err"; exit 1; }
+python3 -I - "$R/manifest.json" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+assert m['schemaVersion'] == 1 and m['fingerprint'], m.keys()
+by = {s['name']: s for s in m['servers']}
+assert set(by) == {'selected', 'extra', 'leakyurl', 'leakystdio'}, by.keys()
+assert by['selected']['enabled'] is True and by['extra']['enabled'] is False
+assert by['selected']['configured'] is True and by['selected']['requiredEnv'] == ['TEST_SECRET']
+assert by['leakystdio']['kind'] == 'stdio' and by['leakystdio']['source'] == 'profile'
+assert by['leakystdio']['requiredEnv'] == ['NEEDY_SECRET', 'MISSING_SECRET']
+assert by['leakystdio']['configured'] is False and by['leakystdio']['env'] == ['LEAK_TOKEN']
+assert by['leakystdio']['command'] == ['node', 'server.js', '--token', '<redacted>', 'PLAIN=<redacted>', '--api-key=<redacted>'], by['leakystdio']['command']
+assert 'manifest-secret-value' not in by['leakyurl']['url'] and 'redacted' in by['leakyurl']['url'], by['leakyurl']['url']
+PY
+echo 'ok 30 - mcp manifest --all lists every route with kind, required variable names, enabled and configured'
+! grep -Fq 'manifest-secret-value' "$R/manifest.json" && ! grep -Fq 'marker-not-a-real-credential' "$R/manifest.json"
+echo 'ok 31 - no credential value reaches the manifest (URL userinfo/query, argv flags, env literals, store values)'
+G mcp manifest --all --out "$R/out/manifest.json" > "$R/manifest-out.log" 2>&1 || { cat "$R/manifest-out.log"; exit 1; }
+[[ -f "$R/out/manifest.json" ]] && ! grep -Fq 'manifest-secret-value' "$R/out/manifest.json" && grep -Fq 'wrote ' "$R/manifest-out.log"
+echo 'ok 32 - --out writes the same scrubbed manifest to a file'
+trust_ws
+G mcp clients > "$R/manifest-clients.log" 2>&1 || { cat "$R/manifest-clients.log"; exit 1; }
+[[ -f "$R/state/mcp/manifest.json" ]] && ! grep -Fq 'manifest-secret-value' "$R/state/mcp/manifest.json"
+python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); assert [s["name"] for s in m["servers"]]==["selected"], m' "$R/state/mcp/manifest.json"
+echo 'ok 33 - registering clients writes <state>/mcp/manifest.json for the routes this machine serves'
+
 printf '%s\n' 'PASS: MCP client tests'

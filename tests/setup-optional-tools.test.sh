@@ -77,3 +77,121 @@ if G doctor --help 2>&1 | grep -q -- '--offline'; then
   fi
   echo 'ok 6 - failed and missing environment checks fail strict setup and GOJO_STRICT=1 after reporting guidance'
 fi
+
+# 7. a declared tool that is already present is never installed
+cat > "$P/gojo.json" <<JSON
+{"schemaVersion":1,"name":"test","tools":[
+ {"name":"present tool","check":["setup-check","status"],"install":["sh","-c","touch $R/present-install-ran"]}]}
+JSON
+G setup --trust --no-mcp > "$R/tools-present.log" 2>&1 || { cat "$R/tools-present.log"; exit 1; }
+[[ ! -e "$R/present-install-ran" ]]
+grep -Fq 'present tool: already installed' "$R/tools-present.log"
+echo 'ok 7 - a declared tool whose check command exists is reported, not installed'
+
+# 8. without a terminal nothing is installed unless -y asks for it; the command is printed
+cat > "$P/gojo.json" <<JSON
+{"schemaVersion":1,"name":"test","tools":[
+ {"name":"declared tool","check":["declared-tool","--version"],
+  "install":["sh","-c","echo '#!/bin/sh' > $R/bin/declared-tool; echo 'echo declared-tool 1.0' >> $R/bin/declared-tool; chmod +x $R/bin/declared-tool"],
+  "hint":"https://example.invalid/declared-tool"}]}
+JSON
+G setup --trust --no-mcp > "$R/tools-nontty.log" 2>&1 || { cat "$R/tools-nontty.log"; exit 1; }
+[[ ! -e "$R/bin/declared-tool" ]] || { cat "$R/tools-nontty.log"; exit 1; }
+grep -Fq 'missing tools (declared tool); install them with:' "$R/tools-nontty.log"
+grep -Fq "declared tool: sh -c echo '#!/bin/sh' > $R/bin/declared-tool" "$R/tools-nontty.log"
+echo 'ok 8 - a non-interactive setup prints the install command and installs nothing without -y'
+# ... but -y is an explicit request, so containers and CI do get the tools
+G setup --trust --no-mcp -y > "$R/tools-nontty-y.log" 2>&1 || { cat "$R/tools-nontty-y.log"; exit 1; }
+[[ -x "$R/bin/declared-tool" ]] || { cat "$R/tools-nontty-y.log"; exit 1; }
+grep -Fq 'declared tool: declared-tool 1.0' "$R/tools-nontty-y.log"
+echo 'ok 8b - with -y a non-interactive setup (a container, CI) installs the declared tools'
+
+if command -v expect >/dev/null 2>&1; then
+  export R B
+  # 9. under a terminal -y installs without asking, then re-checks the tool
+  rm -f "$R/bin/declared-tool"
+  expect <<'EXPECT'
+set timeout 30
+log_file -noappend $env(R)/tools-y.log
+spawn node $env(B)/gojo.mjs setup --trust --no-mcp -y
+expect {
+    -re {install them now} { exit 9 }
+    timeout { exit 8 }
+    eof { exit [lindex [wait] 3] }
+}
+EXPECT
+  [[ -x "$R/bin/declared-tool" ]] || { cat "$R/tools-y.log"; exit 1; }
+  grep -Fq 'installing declared tool: sh -c' "$R/tools-y.log"
+  grep -Fq 'declared tool: declared-tool 1.0' "$R/tools-y.log"
+  echo 'ok 9 - under a terminal -y installs the declared tool without asking and reports its check output'
+
+  # 10. without -y the same install is one confirmation
+  rm -f "$R/bin/declared-tool"
+  expect <<'EXPECT'
+set timeout 30
+log_file -noappend $env(R)/tools-ask.log
+spawn node $env(B)/gojo.mjs setup --trust --no-mcp
+expect {
+    -re {install them now} { send "y\r" }
+    timeout { exit 8 }
+    eof { exit [lindex [wait] 3] }
+}
+expect {
+    timeout { exit 8 }
+    eof { exit [lindex [wait] 3] }
+}
+EXPECT
+  [[ -x "$R/bin/declared-tool" ]] || { cat "$R/tools-ask.log"; exit 1; }
+  grep -Fq 'declared tool: declared-tool 1.0' "$R/tools-ask.log"
+  echo 'ok 10 - interactive setup asks once before installing the declared tools'
+
+  # 11. answering no leaves the tool uninstalled
+  rm -f "$R/bin/declared-tool"
+  expect <<'EXPECT'
+set timeout 30
+log_file -noappend $env(R)/tools-no.log
+spawn node $env(B)/gojo.mjs setup --trust --no-mcp
+expect {
+    -re {install them now} { send "n\r" }
+    timeout { exit 8 }
+    eof { exit [lindex [wait] 3] }
+}
+expect {
+    timeout { exit 8 }
+    eof { exit [lindex [wait] 3] }
+}
+EXPECT
+  [[ ! -e "$R/bin/declared-tool" ]] || { cat "$R/tools-no.log"; exit 1; }
+  echo 'ok 11 - declining the question installs nothing'
+else
+  echo 'skip - declared tool install tests need expect(1)'
+fi
+
+# 12. a malformed tools entry is rejected by profile validate and by setup
+printf '%s\n' '{"schemaVersion":1,"name":"test","tools":[{"name":"broken"}]}' > "$P/gojo.json"
+G profile validate "$P" > "$R/tools-validate.log" 2>&1 && { cat "$R/tools-validate.log"; exit 1; }
+grep -Fq 'tools[0] needs a non-empty check argument array' "$R/tools-validate.log"
+G setup --trust --no-mcp > "$R/tools-bad.log" 2>&1 && { cat "$R/tools-bad.log"; exit 1; }
+grep -Fq 'invalid profile at' "$R/tools-bad.log"
+grep -Fq 'tools[0] needs a non-empty check argument array' "$R/tools-bad.log"
+echo 'ok 12 - a tools entry without a check array is rejected by profile validate and by setup'
+
+# 13. an install for another platform is never run here; the hint is shown
+PNAME=$(node -p 'process.platform')
+OTHER=darwin; [[ $PNAME == darwin ]] && OTHER=linux
+cat > "$P/gojo.json" <<JSON
+{"schemaVersion":1,"name":"test","tools":[
+ {"name":"other platform","check":["other-platform-tool","--version"],
+  "install":{"$OTHER":["sh","-c","touch $R/other-platform-ran"]},
+  "hint":"https://example.invalid/other-platform"}]}
+JSON
+G setup --trust --no-mcp -y > "$R/tools-platform.log" 2>&1 || { cat "$R/tools-platform.log"; exit 1; }
+[[ ! -e "$R/other-platform-ran" ]] || { cat "$R/tools-platform.log"; exit 1; }
+grep -Fq 'other platform: other-platform-tool not found - https://example.invalid/other-platform' "$R/tools-platform.log"
+echo 'ok 13 - an install declared for another platform is not run; the hint is shown instead'
+
+# 14. an unknown install platform is rejected by profile validate
+printf '%s\n' '{"schemaVersion":1,"name":"test","tools":[{"name":"bad","check":["x","--version"],"install":{"plan9":["sh","-c","true"]}}]}' > "$P/gojo.json"
+G profile validate "$P" > "$R/tools-platform-bad.log" 2>&1 && { cat "$R/tools-platform-bad.log"; exit 1; }
+grep -Fq "install platform 'plan9' must be one of darwin, linux, win32" "$R/tools-platform-bad.log"
+echo 'ok 14 - an unknown install platform is rejected by profile validate'

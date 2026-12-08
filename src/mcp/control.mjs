@@ -13,6 +13,7 @@ import { activeProfileDir, activeProfileName } from '../domain/profiles.mjs';
 import { DOMAIN_LOCAL_FILE, readDomainLocal } from '../domain/store.mjs';
 import { cfg, ENV_NAME_RE, gatewayBase, hasCmd, secretsFile, stateDir, winNative } from '../core/env.mjs';
 import { engineSource, GATEWAY_SCRIPT, gatewayHome, gatewayLogDir, gatewayPidFile, gatewayRunDir, mcpPort } from './gateway.mjs';
+import { writeMcpManifest } from './manifest.mjs';
 import { claudeConfigDir } from '../plugins/stage.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { bundleCacheRoot, bundleSearchPath } from '../mcpb-sources.mjs';
@@ -521,6 +522,9 @@ export async function syncClients(ws, { nestedTrust = false } = {}) {
     return true;
   }
   const selected = [...new Set(manifestMcps(ws))].sort();
+  // The combined manifest describes what this workspace would serve; refresh it
+  // on every registration pass, even when no client config needs to change.
+  writeMcpManifest(ws, () => mcpTarget(ws));
   if (!selected.length) { note('client configs: no MCPs declared by the workspace'); return true; }
   const available = environmentCatalog(ws);
   const names = selected.filter((name) => Object.hasOwn(available, name) && !available[name]?.profile);

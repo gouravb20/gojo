@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { readJson } from '../core/files.mjs';
+import { installForPlatform, toolInstallProblem } from '../core/tools.mjs';
 import { activeProfileDir, activeProfileName, namedProfile, resolveProfile } from '../domain/profiles.mjs';
 import { assertWorkspaceStillTrusted } from './trust-gate.mjs';
 import { spawnSync } from 'node:child_process';
@@ -29,6 +30,64 @@ export function runEnvironmentChecks(ws) {
       continue;
     }
     note(`${c.name}: ${st.status === 0 ? ((st.stdout || '').trim().split('\n')[0] || 'ok') : (c.failing || `'${c.command.join(' ')}' failed`)}`);
+  }
+}
+
+/**
+ * Command-line tools an environment declares in its gojo.json, e.g.
+ *   "tools": [{"name": "claude", "check": ["claude", "--version"],
+ *              "install": ["bash", "-lc", "curl -fsSL https://claude.ai/install.sh | bash"],
+ *              "hint": "https://claude.com/claude-code"}]
+ * `gojo setup` installs the missing ones after a single confirmation (-y
+ * accepts); a run without a terminal only prints the commands, so automation
+ * never changes the machine silently. `gojo sync` and `gojo init` never
+ * install tools, and a tool without `install` stays an advisory warning.
+ */
+export async function setupDeclaredTools(ws, opts) {
+  const declared = readJson(path.join(activeProfileDir(ws), 'gojo.json'), {}).tools || [];
+  if (!Array.isArray(declared)) fail('environment tools must be an array of {name, check, install?, hint?}');
+  if (!declared.length) return;
+  const argv = (value, name, field) => {
+    if (!Array.isArray(value) || !value.length || value.some((part) => typeof part !== 'string' || !part)) {
+      fail(`environment tool ${name}: '${field}' must be a non-empty array of arguments, not a shell string`);
+    }
+    return value;
+  };
+  assertWorkspaceStillTrusted(ws);
+  const missing = [];
+  for (const [index, tool] of declared.entries()) {
+    const name = typeof tool?.name === 'string' && tool.name ? tool.name : fail(`environment tool #${index + 1}: 'name' is required`);
+    const check = argv(tool.check, name, 'check');
+    const installProblem = toolInstallProblem(tool.install);
+    if (installProblem) fail(`environment tool ${name}: ${installProblem}`);
+    // A per-platform install has no command on the platforms it does not name;
+    // those get the hint, never another platform's installer.
+    const install = installForPlatform(tool.install);
+    const hint = tool.hint ? ` - ${tool.hint}` : '';
+    const st = spawnSync(check[0], check.slice(1), { encoding: 'utf8', timeout: 20000 });
+    if (st.error?.code !== 'ENOENT') { note(`${name}: already installed`); continue; }
+    if (!install) { warn(`${name}: ${check[0]} not found${hint}`); continue; }
+    missing.push({ name, check, install, hint });
+  }
+  if (!missing.length) return;
+  const commands = () => { for (const t of missing) note(`    ${t.name}: ${t.install.join(' ')}`); };
+  if (!process.stdin.isTTY && !opts.yes) {
+    warn(`missing tools (${missing.map((t) => t.name).join(', ')}); install them with:`);
+    commands();
+    return;
+  }
+  if (!opts.yes) {
+    say(`this environment declares tools that are not installed: ${missing.map((t) => t.name).join(', ')}`);
+    commands();
+    if (!(await askYes('install them now?', true))) return;
+  }
+  for (const t of missing) {
+    say(`installing ${t.name}: ${t.install.join(' ')}`);
+    const r = spawnSync(t.install[0], t.install.slice(1), { stdio: 'inherit' });
+    if (r.error || r.status !== 0) { warn(`${t.name}: install failed${t.hint}`); continue; }
+    const st = spawnSync(t.check[0], t.check.slice(1), { encoding: 'utf8', timeout: 20000 });
+    if (st.error?.code === 'ENOENT') warn(`${t.name}: still not on PATH after the install${t.hint}`);
+    else note(`${t.name}: ${st.status === 0 ? ((st.stdout || '').trim().split('\n')[0] || 'installed') : 'installed, but its check command failed'}`);
   }
 }
 

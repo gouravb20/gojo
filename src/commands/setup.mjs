@@ -10,7 +10,7 @@ import { readGojoSettings, updateGojoSettings, usernameOverride } from '../core/
 import { ensureProfileSshKey, ensureSshAccess } from '../ssh/access.mjs';
 import { spawnSync } from 'node:child_process';
 import { assertGitSource } from '../core/git.mjs';
-import { setupProfile, offerUserScopeHooks, runEnvironmentChecks } from '../services/setup.mjs';
+import { setupProfile, offerUserScopeHooks, runEnvironmentChecks, setupDeclaredTools } from '../services/setup.mjs';
 import { pluginConfig } from '../domain/plugin-config.mjs';
 import { preparePlugins } from '../plugins/stage.mjs';
 import { gateWorkspaceTrust } from '../services/trust-gate.mjs';
@@ -90,6 +90,9 @@ export async function run(opts) {
   if (!opts.noMcp && !(await syncClients(ws, { nestedTrust: true }))) process.exitCode = 1;
   syncBundleSourcesForSetup(ws, opts);
 
+  // Tools the environment declares are installed here, in the machine-preparing
+  // command only; the checks below stay advisory.
+  await setupDeclaredTools(ws, opts);
   runEnvironmentChecks(ws);
 
   // The compatibility flags are explicit opt-ins; normal setup never probes or installs these tools.

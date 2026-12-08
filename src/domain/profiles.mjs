@@ -10,6 +10,7 @@ import { cfg, HERE, stateDir } from '../core/env.mjs';
 import { gojoConfigHome, readGojoSettings } from '../core/settings.mjs';
 import { fail, warn } from '../cli/output.mjs';
 import { isWithin, safeDomainPath, simpleName } from '../core/paths.mjs';
+import { toolInstallProblem } from '../core/tools.mjs';
 import { assertCommit, assertGitSource, gitRefProblem, maskTextUrls, repositoryHead } from '../core/git.mjs';
 import { spawnSync } from 'node:child_process';
 import { readJson } from '../core/files.mjs';
@@ -203,6 +204,18 @@ export function profilePackageProblems(dir) {
     else manifest.checks.forEach((c, i) => {
       if (!c || typeof c.name !== 'string' || !Array.isArray(c.command) || !c.command.length || !c.command.every((x) => typeof x === 'string')) {
         problems.push(`checks[${i}] needs a name and a non-empty command array`);
+      }
+    });
+  }
+  if (manifest.tools !== undefined) {
+    if (!Array.isArray(manifest.tools)) problems.push('tools must be an array');
+    else manifest.tools.forEach((t, i) => {
+      if (!t || typeof t.name !== 'string' || !t.name) problems.push(`tools[${i}] needs a name`);
+      else if (!Array.isArray(t.check) || !t.check.length || !t.check.every((x) => typeof x === 'string' && x)) {
+        problems.push(`tools[${i}] needs a non-empty check argument array`);
+      } else {
+        const problem = toolInstallProblem(t.install);
+        if (problem) problems.push(`tools[${i}] ${problem}`);
       }
     });
   }

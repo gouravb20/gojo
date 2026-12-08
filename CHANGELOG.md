@@ -2,6 +2,34 @@
 
 ## [Unreleased]
 
+### Added
+- An environment can now declare the command-line tools it needs in a `tools`
+  list in its `gojo.json` (`{name, check, install?, hint?}`). `gojo setup`
+  installs the missing ones after one confirmation; `-y` accepts, including on
+  a run without a terminal so containers and CI get the tools, while a
+  non-interactive run without `-y` only prints the install commands. `gojo
+  sync` and `gojo init` never install tools. `install` is one argument array
+  for every platform or an object keyed by `darwin`/`linux`/`win32`, and only
+  this platform's command runs. Tools without an install for this platform and
+  failed installs stay warnings. `gojo profile validate` checks the shape.
+- `gojo init-profile` detects this machine's CLIs (`git`, `gh`, `az`, `claude`,
+  `cursor`, `apm`, plus whatever the source environment declares, which is how
+  an organization's own internal tools get in) and the MCP routes in the
+  gateway's combined manifest. Without a name it only reports, with `--json`
+  for scripts; with a name it creates `.gojo/profiles/<name>` from the current
+  environment, writes the tools with their per-platform install commands and
+  merges the manifest's routes into the new `mcp-catalog.json`. Only route
+  shapes and variable names are copied, never credentials; nothing is
+  installed and the workspace's environment is not switched.
+- `gojo mcp manifest` prints one combined JSON description of the gateway's
+  routes (kind, required variable names, enabled on this machine, configured),
+  with `--all` for the whole catalog and `--out FILE` to write it. The same
+  manifest is written to `<state>/mcp/manifest.json` whenever clients are
+  registered, so other tooling can detect the MCP servers without starting the
+  gateway. Credential values are redacted everywhere: URL userinfo and query
+  tokens, argv credential flags, `KEY=VALUE` entries and any value held in the
+  local credential store never appear.
+
 ## [0.20.0] - 2026-12-08
 
 ### Changed
