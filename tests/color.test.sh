@@ -10,13 +10,18 @@ R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-color.XXXXXX")
 R=$(cd "$R" && pwd -P)
 trap 'rm -rf "$R"' EXIT
 NODE=$(command -v node)
+# A private bundle copy: the CLI reads a .env next to gojo.mjs, so running it
+# from a checkout that has one (GOJO_PROFILE and the like) would change results.
+B=$R/bundle
+mkdir -p "$B"
+(cd "$SOURCE" && cp gojo.mjs package.json domain.example.json domain.schema.json domain.lock.schema.json .env.example "$B/" && cp -R profiles mcp skills src "$B/")
 mkdir -p "$R/home" "$R/outside" "$R/profile"
 export HOME="$R/home" GOJO_STATE_DIR="$R/state" GOJO_CONFIG_HOME="$R/config" GOJO_WORKSPACE_HOME="$R/gojohome"
 export GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$R/home/.claude"
 unset GOJO_WORKSPACE GOJO_PROFILE NO_COLOR FORCE_COLOR
 esc=$'\x1b'
 
-G() { (cd "$R/outside" && "$NODE" "$SOURCE/gojo.mjs" "$@"); }
+G() { (cd "$R/outside" && "$NODE" "$B/gojo.mjs" "$@"); }
 pass=0
 ok() { pass=$((pass+1)); echo "ok $pass - $1"; }
 fail() { echo "not ok - $1" >&2; exit 1; }
@@ -37,7 +42,7 @@ FORCE_COLOR=1 G profile use > "$R/err.log" 2>&1 && fail 'profile use without a n
 
 # 3. NO_COLOR and FORCE_COLOR=0 win over a terminal; FORCE_COLOR wins over NO_COLOR
 for off in NO_COLOR=1 FORCE_COLOR=0; do
-  (cd "$R/outside" && env $off "$NODE" "$SOURCE/gojo.mjs" settings show) > "$R/off.log" 2>&1
+  (cd "$R/outside" && env $off "$NODE" "$B/gojo.mjs" settings show) > "$R/off.log" 2>&1
   ! grep -Fq "$esc" "$R/off.log" && ok "$off turns color off" || { cat "$R/off.log"; fail "$off"; }
 done
 FORCE_COLOR=1 NO_COLOR=1 G settings show > "$R/both.log" 2>&1 && grep -Fq "${esc}[1m${esc}[36m==>" "$R/both.log" && ok 'FORCE_COLOR wins over NO_COLOR' || { cat "$R/both.log"; fail 'precedence'; }
@@ -45,7 +50,7 @@ TERM=dumb FORCE_COLOR=1 G settings show > "$R/dumb.log" 2>&1 && ! grep -Fq "$esc
 
 # 4. a terminal gets color with no variable at all
 if command -v expect >/dev/null 2>&1; then
-  expect -c "set timeout 30; log_file -noappend $R/tty.log; spawn $NODE $SOURCE/gojo.mjs profile validate $R/profile; expect -timeout 30 eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/tty.log"; fail 'tty run'; }
+  expect -c "set timeout 30; log_file -noappend $R/tty.log; spawn $NODE $B/gojo.mjs profile validate $R/profile; expect -timeout 30 eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/tty.log"; fail 'tty run'; }
   grep -Fq "${esc}[32mok${esc}[0m" "$R/tty.log" && ok 'a terminal gets color without FORCE_COLOR' || { cat "$R/tty.log"; fail 'tty color'; }
 else
   ok 'tty color (expect not installed)'

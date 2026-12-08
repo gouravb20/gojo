@@ -7,6 +7,11 @@ R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-publish-json.XXXXXX")
 R=$(cd "$R" && pwd -P)
 trap 'rm -rf "$R"' EXIT
 mkdir -p "$R"/{home,missing}
+# A private bundle copy: the CLI reads a .env next to gojo.mjs, so running it
+# from a checkout that has one (GOJO_PROFILE and the like) would change results.
+B=$R/bundle
+mkdir -p "$B"
+(cd "$SOURCE" && cp gojo.mjs package.json domain.example.json domain.schema.json domain.lock.schema.json .env.example "$B/" && cp -R profiles mcp skills src "$B/")
 export HOME="$R/home" GOJO_CONFIG_HOME="$R/config" GOJO_STATE_DIR="$R/state"
 export GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$HOME/.claude" GOJO_WORKSPACE_HOME="$R/workspaces"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_COUNT=0
@@ -14,7 +19,7 @@ export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid
 unset GOJO_WORKSPACE GOJO_PROFILE GOJO_STRICT GOJO_GIT_SSH AGENT_WORKSPACE_GIT_SSH
 cd "$R"
-G() { node "$SOURCE/gojo.mjs" "$@"; }
+G() { node "$B/gojo.mjs" "$@"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 
 WS="$GOJO_WORKSPACE_HOME/project"
