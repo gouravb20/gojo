@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-08
+
 ### Changed
 - Git-sourced plugin repositories (and an APM marketplace repository) are now
   part of the SSH preflight, so a private GitHub plugin repo gets the same key
