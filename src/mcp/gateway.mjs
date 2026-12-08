@@ -8,7 +8,7 @@
 // Keeping runtime state out of the workspace means deleting a workspace can
 // never orphan the gateway, and `mcp down` can always find what it started.
 import path from 'node:path';
-import { cfg, HERE, stateDir } from '../core/env.mjs';
+import { cfg, gatewayBase, HERE, stateDir } from '../core/env.mjs';
 export const GATEWAY_SCRIPT = 'engine.py';
 
 export const mcpMode = () => 'host';
@@ -20,6 +20,10 @@ export const engineSource = () => path.join(HERE, 'mcp', GATEWAY_SCRIPT);
 export const gatewayHome = () => path.join(stateDir(), 'gateway');
 
 export const gatewayRunDir = () => path.join(stateDir(), 'mcp');
+
+/** Where a running gateway serves the combined MCP manifest (the engine also answers /.well-known/gojo-mcp-manifest.json). */
+export const MANIFEST_URL_PATH = '/manifest.json';
+export const gatewayManifestUrl = () => `${gatewayBase()}${MANIFEST_URL_PATH}`;
 
 export const gatewayLogDir = () => path.join(gatewayRunDir(), 'logs');
 

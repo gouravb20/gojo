@@ -39,12 +39,43 @@ export function installForPlatform(install, platform = process.platform) {
   return null;
 }
 
+/** Validation messages for a whole `tools` list (empty when it is valid). */
+export function toolsProblems(tools, label = 'tools') {
+  if (tools === undefined) return [];
+  if (!Array.isArray(tools)) return [`${label} must be an array`];
+  const problems = [];
+  tools.forEach((t, i) => {
+    if (!t || typeof t.name !== 'string' || !t.name) problems.push(`${label}[${i}] needs a name`);
+    else if (!isArgv(t.check)) problems.push(`${label}[${i}] needs a non-empty check argument array`);
+    else {
+      const problem = toolInstallProblem(t.install);
+      if (problem) problems.push(`${label}[${i}] ${problem}`);
+    }
+  });
+  return problems;
+}
+
+/**
+ * The tools `gojo setup` handles for a workspace: the environment's own list,
+ * then the workspace's (domain.json `tools`), which replaces an environment
+ * entry of the same name. The coding agent CLI is a team choice, so it
+ * belongs to the workspace; shared host tooling belongs to the environment.
+ */
+export function mergeTools(profileTools = [], workspaceTools = []) {
+  const merged = new Map();
+  for (const t of [...(profileTools || []), ...(workspaceTools || [])]) if (t?.name) merged.set(t.name, t);
+  return [...merged.values()];
+}
+
 /** The shell that runs a one-line installer on each platform. */
 const unix = (line) => ['bash', '-lc', line];
 const windows = (line) => ['powershell', '-NoProfile', '-Command', line];
 
 /**
- * The public CLIs `gojo init-profile` detects. `check` doubles as the presence
+ * The public CLIs `gojo init-profile` detects. `scope: 'workspace'` marks a
+ * tool that is a team's choice (the coding agent: one team uses Claude Code,
+ * another Cursor), so it is declared in domain.json `tools`, never in the
+ * environment every team on it shares. `check` doubles as the presence
  * probe and the version report; `install` is the vendor's own command per
  * platform (argv, never a shell string evaluated by gojo itself). A missing
  * platform means "no supported one-liner": the hint is shown instead.
@@ -82,6 +113,7 @@ export const KNOWN_TOOLS = [
   },
   {
     name: 'claude',
+    scope: 'workspace',
     check: ['claude', '--version'],
     install: {
       darwin: unix('curl -fsSL https://claude.ai/install.sh | bash'),
@@ -92,6 +124,7 @@ export const KNOWN_TOOLS = [
   },
   {
     name: 'cursor',
+    scope: 'workspace',
     check: ['cursor', '--version'],
     install: { darwin: ['brew', 'install', '--cask', 'cursor'] },
     hint: 'https://cursor.com/download (Linux and Windows have no supported one-line install)',

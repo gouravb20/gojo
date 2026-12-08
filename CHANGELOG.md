@@ -12,15 +12,37 @@
   for every platform or an object keyed by `darwin`/`linux`/`win32`, and only
   this platform's command runs. Tools without an install for this platform and
   failed installs stay warnings. `gojo profile validate` checks the shape.
-- `gojo init-profile` detects this machine's CLIs (`git`, `gh`, `az`, `claude`,
-  `cursor`, `apm`, plus whatever the source environment declares, which is how
-  an organization's own internal tools get in) and the MCP routes in the
-  gateway's combined manifest. Without a name it only reports, with `--json`
-  for scripts; with a name it creates `.gojo/profiles/<name>` from the current
-  environment, writes the tools with their per-platform install commands and
-  merges the manifest's routes into the new `mcp-catalog.json`. Only route
-  shapes and variable names are copied, never credentials; nothing is
-  installed and the workspace's environment is not switched.
+  A workspace can declare `tools` in `domain.json` as well (same shape); they
+  are installed with the environment's, and a workspace entry replaces the
+  environment's entry of the same name — the place for a team's coding agent
+  CLI. A `domain.json` with `tools` needs this gojo version or later.
+- `gojo init-profile` detects this machine's CLIs (`git`, `gh`, `az`, `apm`,
+  plus whatever the source environment declares, which is how an
+  organization's own internal tools get in; `claude` and `cursor` are reported
+  as workspace tools and never written into an environment) and the MCP
+  servers you configured yourself in your clients (user scope: Claude Code,
+  Cursor, Claude Desktop — never a workspace's). Without a name it only
+  reports, with `--json` for scripts; with a name it creates
+  `.gojo/profiles/<name>` from the current environment, writes the tools with
+  their per-platform install commands and asks which of your MCP servers move
+  into its catalog (`--mcp a,b|all|none` chooses without asking; `-y` alone
+  moves none). Nothing is installed and the workspace's environment is not
+  switched.
+- `gojo mcp move <name...>` moves an MCP server you configured directly in a
+  client into the active environment's catalog, where the gateway serves it:
+  the gateway belongs to the user and the environment, not to one workspace.
+  `--from user` (the default) reads your user-scope client configs, `--from
+  workspace` this workspace's own (`.mcp.json`, Cursor's project file, Claude
+  Code's per-project entries). Credential values — env values, an
+  Authorization or other header, URL userinfo, token query parameters and
+  credential argv flags — go to `~/.gojo.json` (mode 0600) and the catalog
+  keeps only `${VAR}` references. The route is enabled for you on this machine
+  (`domain.local.json`, not the shared `domain.json`), and the hand-made
+  client entries are removed after a timestamped backup of each file (asked on
+  a terminal, `-y` accepts, never without a terminal) so the gateway's route
+  replaces them. Bundled and Git-pinned environments are read-only and refused
+  with the command that copies one into the workspace. Bare, it lists what can
+  be moved.
 - `gojo mcp manifest` prints one combined JSON description of the gateway's
   routes (kind, required variable names, enabled on this machine, configured),
   with `--all` for the whole catalog and `--out FILE` to write it. The same
@@ -29,6 +51,12 @@
   gateway. Credential values are redacted everywhere: URL userinfo and query
   tokens, argv credential flags, `KEY=VALUE` entries and any value held in the
   local credential store never appear.
+- A running gateway serves that manifest at
+  `http://127.0.0.1:<port>/manifest.json` (alias
+  `/.well-known/gojo-mcp-manifest.json`), byte for byte from the file gojo
+  wrote, with `Cache-Control: no-store`; it is refreshed before every gateway
+  start and on each client registration, and needs the same bearer token as
+  the routes when client auth is on. `gojo mcp status` shows the URL.
 
 ## [0.20.0] - 2026-12-08
 

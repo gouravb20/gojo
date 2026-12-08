@@ -195,3 +195,24 @@ printf '%s\n' '{"schemaVersion":1,"name":"test","tools":[{"name":"bad","check":[
 G profile validate "$P" > "$R/tools-platform-bad.log" 2>&1 && { cat "$R/tools-platform-bad.log"; exit 1; }
 grep -Fq "install platform 'plan9' must be one of darwin, linux, win32" "$R/tools-platform-bad.log"
 echo 'ok 14 - an unknown install platform is rejected by profile validate'
+
+# 15. the workspace declares its own tools (the agent CLI); they merge over the environment's by name
+cat > "$P/gojo.json" <<JSON
+{"schemaVersion":1,"name":"test","tools":[
+ {"name":"env tool","check":["env-tool","--version"],"install":["sh","-c","touch $R/env-tool-ran"]},
+ {"name":"agent","check":["agent-from-env","--version"],"install":["sh","-c","touch $R/agent-env-ran"]}]}
+JSON
+cat > "$GOJO_WORKSPACE/domain.json" <<JSON
+{"profile":"test","tools":[
+ {"name":"agent","check":["agent-cli","--version"],"install":["sh","-c","touch $R/agent-ws-ran"]}]}
+JSON
+G setup --trust --no-mcp -y > "$R/tools-ws.log" 2>&1 || { cat "$R/tools-ws.log"; exit 1; }
+[[ -e "$R/env-tool-ran" && -e "$R/agent-ws-ran" && ! -e "$R/agent-env-ran" ]] || { cat "$R/tools-ws.log"; exit 1; }
+echo 'ok 15 - workspace tools are installed with the environment’s, and replace an environment tool of the same name'
+
+# 16. a malformed workspace tools entry is refused
+printf '%s\n' '{"profile":"test","tools":[{"name":"broken","check":"not-an-array"}]}' > "$GOJO_WORKSPACE/domain.json"
+G setup --trust --no-mcp -y > "$R/tools-ws-bad.log" 2>&1 && { cat "$R/tools-ws-bad.log"; exit 1; }
+grep -Fq 'domain.json: tools[0] needs a non-empty check argument array' "$R/tools-ws-bad.log" || { cat "$R/tools-ws-bad.log"; exit 1; }
+echo 'ok 16 - a malformed domain.json tools entry is refused'
+printf '%s\n' '{"profile":"test"}' > "$GOJO_WORKSPACE/domain.json"

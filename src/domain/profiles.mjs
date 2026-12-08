@@ -10,7 +10,7 @@ import { cfg, HERE, stateDir } from '../core/env.mjs';
 import { gojoConfigHome, readGojoSettings } from '../core/settings.mjs';
 import { fail, warn } from '../cli/output.mjs';
 import { isWithin, safeDomainPath, simpleName } from '../core/paths.mjs';
-import { toolInstallProblem } from '../core/tools.mjs';
+import { toolsProblems } from '../core/tools.mjs';
 import { assertCommit, assertGitSource, gitRefProblem, maskTextUrls, repositoryHead } from '../core/git.mjs';
 import { spawnSync } from 'node:child_process';
 import { readJson } from '../core/files.mjs';
@@ -207,18 +207,7 @@ export function profilePackageProblems(dir) {
       }
     });
   }
-  if (manifest.tools !== undefined) {
-    if (!Array.isArray(manifest.tools)) problems.push('tools must be an array');
-    else manifest.tools.forEach((t, i) => {
-      if (!t || typeof t.name !== 'string' || !t.name) problems.push(`tools[${i}] needs a name`);
-      else if (!Array.isArray(t.check) || !t.check.length || !t.check.every((x) => typeof x === 'string' && x)) {
-        problems.push(`tools[${i}] needs a non-empty check argument array`);
-      } else {
-        const problem = toolInstallProblem(t.install);
-        if (problem) problems.push(`tools[${i}] ${problem}`);
-      }
-    });
-  }
+  problems.push(...toolsProblems(manifest.tools));
   if (manifest.sync !== undefined) {
     if (!manifest.sync || typeof manifest.sync !== 'object' || Array.isArray(manifest.sync)) problems.push('sync must be an object');
     else for (const [key, value] of Object.entries(manifest.sync)) {

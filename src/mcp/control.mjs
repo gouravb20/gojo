@@ -12,8 +12,8 @@ import { fail, note, say, sleep, warn } from '../cli/output.mjs';
 import { activeProfileDir, activeProfileName } from '../domain/profiles.mjs';
 import { DOMAIN_LOCAL_FILE, readDomainLocal } from '../domain/store.mjs';
 import { cfg, ENV_NAME_RE, gatewayBase, hasCmd, secretsFile, stateDir, winNative } from '../core/env.mjs';
-import { engineSource, GATEWAY_SCRIPT, gatewayHome, gatewayLogDir, gatewayPidFile, gatewayRunDir, mcpPort } from './gateway.mjs';
-import { writeMcpManifest } from './manifest.mjs';
+import { engineSource, GATEWAY_SCRIPT, gatewayHome, gatewayLogDir, gatewayManifestUrl, gatewayPidFile, gatewayRunDir, mcpPort } from './gateway.mjs';
+import { mcpManifestFile, writeMcpManifest } from './manifest.mjs';
 import { claudeConfigDir } from '../plugins/stage.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { bundleCacheRoot, bundleSearchPath } from '../mcpb-sources.mjs';
@@ -317,7 +317,10 @@ export function mcpTarget(ws = workspaceDir()) {
   // these flags gets the legacy .env, rewritten with only the active set.
   const routeArgs = engineSupports('--routes') && names.length ? ['--routes', ...names] : [];
   const noEnvFile = engineSupports('--no-env-file');
-  const serveArgs = [...baseArgs, ...routeArgs, ...(noEnvFile ? ['--no-env-file'] : [])];
+  // The gateway serves the combined manifest gojo writes (already redacted) at
+  // /manifest.json; it only reads the file, never builds it.
+  const manifestArgs = engineSupports('--manifest') ? ['--manifest', mcpManifestFile()] : [];
+  const serveArgs = [...baseArgs, ...routeArgs, ...(noEnvFile ? ['--no-env-file'] : []), ...manifestArgs];
   // Control and describe calls are short-lived; they see the same scrubbed
   // environment, and a describe sees only the credentials of the routes it
   // describes (whether a required value is present decides "unavailable").
@@ -585,6 +588,8 @@ export async function mcpUp({ force = false, verify = false, ws = workspaceDir()
   }
   force = force || sync.changed;
   if (!was || force) {
+    // Fresh before the first request: the gateway serves this file as is.
+    writeMcpManifest(ws, t);
     if (was) await gwShutdown(t, 10);
     for (let i = 0; i < 20 && gwRunning(t); i++) sleep(500);
     const out = openGatewayLog(t.logDir);
@@ -724,6 +729,7 @@ export async function mcpStatus() {
   const info = running ? await gwInfo(t) : null;
   const owned = running && sameGateway(info, t);
   note(`gateway:  ${running ? (owned ? 'running (this profile)' : 'running (different catalog; gojo mcp up will restart it)') : 'stopped'} (${gatewayBase()})`);
+  note(`manifest: ${running ? gatewayManifestUrl() : `${mcpManifestFile()} (served at ${gatewayManifestUrl()} while the gateway runs)`}`);
   const node = nodeMajor();
   note(`node:     ${node.version}${node.major < 20 ? ' (too old for some stdio servers; install Node 20+)' : ''}`);
   const creds = t.credentials;

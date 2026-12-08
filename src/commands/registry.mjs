@@ -212,7 +212,7 @@ setup records trust for that run; -y never implies it.`,
     name: 'mcp', group: 'MCP servers',
     load: () => import('./mcp.mjs'),
     arity: {
-      up: 0, restart: 0, down: 0, status: 0, clients: 0, use: Infinity, import: 0, logs: 0, check: Infinity, manifest: 0,
+      up: 0, restart: 0, down: 0, status: 0, clients: 0, use: Infinity, import: 0, logs: 0, check: Infinity, manifest: 0, move: Infinity,
       bundle: { list: 0, sync: 0, inspect: 1, add: 1, remove: 1 },
     },
     summary: 'run the local gateway and register clients',
@@ -222,6 +222,7 @@ setup records trust for that run; -y never implies it.`,
       'mcp use [name...]|--all|--none|--reset',
       'mcp check [name...]',
       'mcp manifest [--all] [--out FILE]',
+      'mcp move [name...] [--from user|workspace] [--to profile] [--replace] [-y]',
       'mcp logs [-f]',
       'mcp bundle add <file.mcpb> [--name ROUTE] [--set key=value]... [--replace]',
       'mcp bundle list|inspect <file>|remove <route>|sync',
@@ -235,8 +236,17 @@ terminal to pick interactively). check runs an initialize handshake.
 manifest prints one combined JSON description of every route the gateway
 serves (kind, required variable names, enabled, configured) and is also
 written to <state>/mcp/manifest.json whenever clients are registered; it
-works with the gateway stopped and never contains credential values.
-bundle manages MCP Bundles (.mcpb) pinned by sha256.`,
+works with the gateway stopped and never contains credential values. A
+running gateway serves that file at http://127.0.0.1:<port>/manifest.json
+(same client auth as its routes). bundle manages MCP Bundles (.mcpb)
+pinned by sha256.
+move takes MCP servers you configured directly in a client (user scope by
+default; --from workspace for this workspace's own client configs) into the
+active environment's catalog: credential values go to ~/.gojo.json and the
+catalog keeps only \${VAR} references; the routes are enabled for you on
+this machine (domain.local.json), and the hand-made client entries are
+removed after a backup (asked on a terminal, -y to accept, never without a
+terminal) so the gateway's routes replace them. Bare, it lists them.`,
     examples: ['gojo mcp status', 'gojo mcp use github jira'],
   },
   {
@@ -366,18 +376,21 @@ use switches the workspace to another one.`,
     name: 'init-profile', group: 'Workspace and machine', topLevel: false,
     load: () => import('./init-profile.mjs'),
     arity: 1,
-    summary: 'detect tools and MCP routes into a new environment',
-    usage: ['init-profile [name] [--from NAME] [--json]'],
+    summary: 'detect tools and your MCP servers into a new environment',
+    usage: ['init-profile [name] [--from NAME] [--mcp NAMES|all|none] [--json] [-y]'],
     details: `Without a name it only reports: which of the known CLIs (git, gh,
 az, claude, cursor, apm, plus any the source environment declares) are
-installed here, with the install command for this platform, and how many MCP
-routes the gateway's combined manifest (<state>/mcp/manifest.json) lists.
+installed here, with the install command for this platform, and the MCP
+servers you configured yourself in your clients (user scope: Claude Code,
+Cursor, Claude Desktop; never a workspace's, never their values).
 With a name it creates .gojo/profiles/<name> from the current environment
 (--from picks another), writes those tools with their per-platform install
-commands into its gojo.json, and merges the manifest's routes into its
-mcp-catalog.json - variable names only, never credentials. Nothing is
-installed and the workspace's environment is not switched: gojo profile use
-<name> does that, and gojo setup offers the installs.`,
+commands into its gojo.json, and asks which of your MCP servers move into
+its mcp-catalog.json (--mcp chooses without asking; -y alone moves none).
+Credential values go to ~/.gojo.json, the catalog keeps \${VAR} references.
+Nothing is installed and the workspace's environment is not switched: gojo
+profile use <name> does that, gojo setup offers the installs and gojo mcp
+move <name> then enables a moved server and replaces its client entry.`,
     examples: ['gojo init-profile', 'gojo init-profile team --from base'],
   },
   {

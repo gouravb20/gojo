@@ -89,6 +89,12 @@ HOST = os.environ.get("GOJO_MCP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("GOJO_MCP_PORT", "3100"))
 MOUNT_PREFIX = "/mcp"
 SHUTDOWN_PATH = "/__shutdown"
+# The combined manifest gojo writes (already redacted) is served as is at these
+# paths. The engine never builds it: it only reads the file Node passed with
+# --manifest, so no route configuration can reach the response.
+MANIFEST_PATHS = {"/manifest.json", "/.well-known/gojo-mcp-manifest.json"}
+MANIFEST_FILE = os.environ.get("GOJO_MCP_MANIFEST", "")
+MANIFEST_MAX_BYTES = 4 * 1024 * 1024
 REQUEST_TIMEOUT = 300
 IDLE_TIMEOUT = 600
 REAP_INTERVAL = 60
@@ -1476,8 +1482,39 @@ class Handler(BaseHTTPRequestHandler):
         sid = self.headers.get("Mcp-Session-Id")
         return _lookup_session(sid, name) if sid else None
 
+    def _send_manifest(self) -> None:
+        """Serve the manifest file byte for byte; 404 (JSON) when there is none."""
+        missing = {"error": "no MCP manifest has been written yet",
+                   "hint": "run gojo mcp manifest --all --out <state>/mcp/manifest.json, or gojo mcp up"}
+        if not MANIFEST_FILE:
+            self._send_json(missing, 404)
+            return
+        try:
+            fd = os.open(MANIFEST_FILE, os.O_RDONLY | NO_FOLLOW | NONBLOCK)
+        except OSError:
+            self._send_json(missing, 404)
+            return
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MANIFEST_MAX_BYTES:
+                self._send_json({"error": "the MCP manifest is not a regular file of a sane size"}, 500)
+                return
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                body = handle.read(MANIFEST_MAX_BYTES + 1)
+        finally:
+            os.close(fd)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self) -> None:
         if not self._request_allowed():
+            return
+        if self.path.split("?", 1)[0].rstrip("/") in MANIFEST_PATHS:
+            self._send_manifest()
             return
         if self._send_unavailable():
             return
@@ -2002,7 +2039,8 @@ def launch_detached(args) -> None:
     for catalog in args.catalog:
         argv += ["--catalog", catalog]
     for flag, value in (("--package-dir", args.package_dir), ("--bundle-cache", BUNDLE_CACHE),
-                        ("--env-file", args.env_file), ("--token-file", TOKEN_FILE)):
+                        ("--env-file", args.env_file), ("--token-file", TOKEN_FILE),
+                        ("--manifest", MANIFEST_FILE)):
         if value:
             argv += [flag, value]
     for selection in args.routes or []:
@@ -2304,7 +2342,7 @@ def _check_routes(names: list[str]) -> int:
 
 
 def main() -> int:
-    global PORT, HOST, TOKEN_FILE, REQUIRE_TOKEN
+    global PORT, HOST, TOKEN_FILE, REQUIRE_TOKEN, MANIFEST_FILE
     ap = argparse.ArgumentParser(description="gojo MCP gateway engine")
     ap.add_argument("--serve", action="store_true")
     ap.add_argument("--status", action="store_true")
@@ -2322,6 +2360,8 @@ def main() -> int:
                     help="serve only these catalog routes; use spaces, repeats, or commas")
     ap.add_argument("--token-file", default=os.environ.get("GOJO_MCP_TOKEN_FILE", ""),
                     help="per-install gateway token (default: <state>/gateway/token)")
+    ap.add_argument("--manifest", default=os.environ.get("GOJO_MCP_MANIFEST", ""), metavar="FILE",
+                    help="combined MCP manifest gojo writes; served as is at /manifest.json")
     ap.add_argument("--bundle-cache", default="", help="where .mcpb bundles are unpacked")
     ap.add_argument("--describe", action="store_true")
     ap.add_argument("--inspect-bundle", default="", metavar="FILE")
@@ -2342,6 +2382,8 @@ def main() -> int:
         HOST = args.host
     if args.token_file:
         TOKEN_FILE = args.token_file
+    if args.manifest:
+        MANIFEST_FILE = os.path.abspath(args.manifest)
     if HOST.lower() not in LOOPBACK_HOSTS and ALLOW_REMOTE:
         REQUIRE_TOKEN = True
 

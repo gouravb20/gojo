@@ -875,6 +875,90 @@ class EnginePolicyTests(EngineBase):
             self.assertFalse(engine.allowed_call({}, {"method": "tools/call", "params": params}), params)
 
 
+class EngineManifestTests(EngineBase):
+    """GET /manifest.json serves the file gojo wrote, as is, under the gateway's own access rule."""
+
+    MANIFEST = {"schemaVersion": 1, "fingerprint": "abc", "servers": [
+        {"name": "alpha", "kind": "stdio", "command": ["server", "--stdio"], "requiredEnv": ["ROUTE_SECRET"]}]}
+
+    def setUp(self):
+        super().setUp()
+        self.manifest = self.root / "mcp" / "manifest.json"
+        self.manifest.parent.mkdir()
+        self.previous = engine.MANIFEST_FILE
+        engine.MANIFEST_FILE = str(self.manifest)
+
+    def tearDown(self):
+        engine.MANIFEST_FILE = self.previous
+        super().tearDown()
+
+    def write(self, doc=None):
+        self.manifest.write_text(json.dumps(doc or self.MANIFEST, indent=2) + "\n", encoding="utf-8")
+
+    def test_serves_the_file_byte_for_byte_as_json_without_caching(self):
+        self.write()
+        for path in ("/manifest.json", "/manifest.json?x=1", "/.well-known/gojo-mcp-manifest.json"):
+            with self.subTest(path=path):
+                status, headers, raw = self.request("GET", path)
+                self.assertEqual(200, status)
+                self.assertEqual("application/json", headers["content-type"])
+                self.assertEqual("no-store", headers["cache-control"])
+                self.assertEqual(self.manifest.read_bytes(), raw)
+
+    def test_a_rewritten_manifest_is_served_without_restarting(self):
+        self.write()
+        self.assertEqual(self.MANIFEST, rpc_body(self.request("GET", "/manifest.json")[2]))
+        self.write({"schemaVersion": 1, "servers": []})
+        self.assertEqual([], rpc_body(self.request("GET", "/manifest.json")[2])["servers"])
+
+    def test_a_missing_manifest_is_a_json_404_naming_the_command(self):
+        status, headers, raw = self.request("GET", "/manifest.json")
+        self.assertEqual(404, status)
+        self.assertEqual("application/json", headers["content-type"])
+        self.assertIn("gojo mcp manifest", rpc_body(raw)["hint"])
+        engine.MANIFEST_FILE = ""
+        self.assertEqual(404, self.request("GET", "/manifest.json")[0])
+
+    def test_a_symlinked_or_non_regular_manifest_is_not_followed(self):
+        target = self.root / "elsewhere.json"
+        target.write_text('{"secret": "outside-secret-marker"}', encoding="utf-8")
+        self.manifest.symlink_to(target)
+        status, _headers, raw = self.request("GET", "/manifest.json")
+        self.assertEqual(404, status)
+        self.assertNotIn(b"outside-secret-marker", raw)
+
+    def test_client_auth_applies_to_the_manifest_like_any_route(self):
+        self.write()
+        self.assertEqual(200, self.request("GET", "/manifest.json")[0])
+        engine.REQUIRE_TOKEN = True
+        self.assertEqual(401, self.request("GET", "/manifest.json")[0])
+        self.assertEqual(401, self.request("GET", "/manifest.json", headers={"Authorization": "Bearer wrong"})[0])
+        self.assertEqual(401, self.request("GET", "/.well-known/gojo-mcp-manifest.json")[0])
+        status, _headers, raw = self.request(
+            "GET", "/manifest.json", headers={"Authorization": f"Bearer {engine.GATEWAY_TOKEN}"})
+        self.assertEqual(200, status)
+        self.assertEqual(self.MANIFEST, rpc_body(raw))
+
+    def test_the_host_rule_still_applies(self):
+        self.write()
+        status, _headers, _raw = self.request("GET", "/manifest.json", headers={"Host": "attacker.example"})
+        self.assertEqual(403, status)
+
+    def test_route_configuration_never_reaches_the_response(self):
+        # The engine serves the file only: literals in the catalog (env, argv) are
+        # never merged into it.
+        self.write()
+        _status, _headers, raw = self.request("GET", "/manifest.json")
+        for marker in (b"literal-secret-marker", b"argv-secret-marker", b"required-secret-marker"):
+            self.assertNotIn(marker, raw)
+
+    def test_the_post_method_is_not_a_manifest_endpoint(self):
+        self.write()
+        status, _headers, raw = self.request("POST", "/manifest.json", {})
+        self.assertNotEqual(self.manifest.read_bytes(), raw)
+        self.assertNotEqual(200, status)
+
+
 class EngineHttpEdgeTests(EngineBase):
     def raw_post(self, headers, body=b""):
         head = "".join(f"{k}: {v}\r\n" for k, v in headers.items())
@@ -1708,7 +1792,7 @@ class EngineSubprocessTests(unittest.TestCase):
             sock.bind(("127.0.0.1", 0))
             return sock.getsockname()[1]
 
-    def start(self, extra_env=None, attempts=5):
+    def start(self, extra_env=None, attempts=5, extra_args=None):
         """Start the engine on an ephemeral loopback port; retry on the (rare) pick-then-bind race."""
         env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.root), "PYTHONDONTWRITEBYTECODE": "1",
                **(extra_env or {})}
@@ -1719,6 +1803,7 @@ class EngineSubprocessTests(unittest.TestCase):
                 sys.executable, "-I", str(ENGINE_PATH), "--serve", "--catalog", str(self.catalog),
                 "--host", "127.0.0.1", "--port", str(port), "--log-dir", str(self.logs),
                 "--token-file", str(self.token), "--bundle-cache", str(self.root / "bundles"),
+                *(extra_args or []),
             ], stdout=self.output, stderr=self.output, env=env)
             deadline = time.time() + 30
             while time.time() < deadline:
@@ -1768,6 +1853,30 @@ class EngineSubprocessTests(unittest.TestCase):
         self.assertEqual(0, self.process.returncode)
         self.assertFalse(pidfile.exists())
         self.assertNotIn(token, logfile.read_text(encoding="utf-8"))
+
+    def test_manifest_flag_serves_the_file_and_never_the_catalog(self):
+        manifest = self.root / "mcp" / "manifest.json"
+        manifest.parent.mkdir()
+        manifest.write_text('{"schemaVersion":1,"servers":[{"name":"alpha"}]}\n', encoding="utf-8")
+        self.catalog.write_text(json.dumps({"servers": {"alpha": {
+            "command": ["server", "--token=argv-secret-marker"], "env": {"LITERAL": "catalog-secret-marker"}}}}),
+            encoding="utf-8")
+        port = self.start(extra_args=["--manifest", str(manifest)])
+        status, headers, raw = request(port, "GET", "/manifest.json")
+        self.assertEqual(200, status)
+        self.assertEqual("application/json", headers["content-type"])
+        self.assertEqual(manifest.read_bytes(), raw)
+        self.assertEqual(200, request(port, "GET", "/.well-known/gojo-mcp-manifest.json")[0])
+        for marker in (b"argv-secret-marker", b"catalog-secret-marker"):
+            self.assertNotIn(marker, raw)
+        manifest.unlink()
+        status, _headers, raw = request(port, "GET", "/manifest.json")
+        self.assertEqual(404, status)
+        self.assertIn("gojo mcp manifest", json.loads(raw)["hint"])
+
+    def test_without_the_flag_there_is_no_manifest(self):
+        port = self.start()
+        self.assertEqual(404, request(port, "GET", "/manifest.json")[0])
 
     def test_non_loopback_bind_is_refused_without_explicit_opt_in(self):
         result = subprocess.run([

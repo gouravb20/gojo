@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { readJson } from '../core/files.mjs';
-import { installForPlatform, toolInstallProblem } from '../core/tools.mjs';
+import { installForPlatform, mergeTools, toolInstallProblem, toolsProblems } from '../core/tools.mjs';
 import { activeProfileDir, activeProfileName, namedProfile, resolveProfile } from '../domain/profiles.mjs';
 import { assertWorkspaceStillTrusted } from './trust-gate.mjs';
 import { spawnSync } from 'node:child_process';
@@ -44,8 +44,14 @@ export function runEnvironmentChecks(ws) {
  * install tools, and a tool without `install` stays an advisory warning.
  */
 export async function setupDeclaredTools(ws, opts) {
-  const declared = readJson(path.join(activeProfileDir(ws), 'gojo.json'), {}).tools || [];
-  if (!Array.isArray(declared)) fail('environment tools must be an array of {name, check, install?, hint?}');
+  const profileTools = readJson(path.join(activeProfileDir(ws), 'gojo.json'), {}).tools || [];
+  if (!Array.isArray(profileTools)) fail('environment tools must be an array of {name, check, install?, hint?}');
+  const workspaceTools = rawDomain(ws)?.tools || [];
+  const workspaceProblems = toolsProblems(workspaceTools);
+  if (workspaceProblems.length) fail(`domain.json: ${workspaceProblems.join('; ')}`);
+  // The environment's shared tooling plus the workspace's own (its agent CLI);
+  // a workspace entry replaces the environment's entry of the same name.
+  const declared = mergeTools(profileTools, workspaceTools);
   if (!declared.length) return;
   const argv = (value, name, field) => {
     if (!Array.isArray(value) || !value.length || value.some((part) => typeof part !== 'string' || !part)) {

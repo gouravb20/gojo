@@ -842,6 +842,21 @@ way to prepare a machine and workspace around the profile:
   failed install warns and leaves the rest of setup alone.
   `gojo profile validate` checks the shape of both lists.
 
+  The workspace can declare tools too, in `domain.json` `tools` (same shape),
+  and they are installed alongside the environment's; a workspace entry
+  replaces the environment's entry of the same name. Put shared host tooling
+  (`az`, `gh`, an organization's own CLIs) in the environment and the coding
+  agent CLI — Claude Code or Cursor, a team's own choice — in the workspace:
+
+  ```json
+  {"teamName": "platform",
+   "tools": [{"name": "claude", "check": ["claude", "--version"],
+              "install": {"darwin": ["bash", "-lc", "curl -fsSL https://claude.ai/install.sh | bash"],
+                          "linux": ["bash", "-lc", "curl -fsSL https://claude.ai/install.sh | bash"],
+                          "win32": ["powershell", "-NoProfile", "-Command", "irm https://claude.ai/install.ps1 | iex"]},
+              "hint": "https://claude.com/claude-code"}]}
+  ```
+
 `settings.json` accepts `defaultProfile` (new-domain default), `workspace`
 (default workspace path), `workspaces` (the named workspace registry), and
 `username` (the personal branch prefix). An
@@ -851,27 +866,32 @@ credential store is unchanged.
 ## Creating an environment from a machine
 
 `gojo init-profile` turns what a working machine already has into a new
-environment, deterministically — a fixed catalog and a manifest file, no model
-and no guessing:
+environment, deterministically — a fixed catalog and your own client configs,
+no model and no guessing:
 
 - Without a name it only reports: which of the known CLIs (`git`, `gh`, `az`,
-  `claude`, `cursor`, `apm`) are installed here and their versions, the install
-  command for this platform for each missing one, and how many MCP routes the
-  gateway's combined manifest (`<state>/mcp/manifest.json`) lists. `--json`
-  prints the same inventory for scripts.
+  `apm`, and the agent CLIs `claude` and `cursor`) are installed here and
+  their versions, the install command for this platform for each missing one,
+  and the MCP servers **you** configured in your clients (user scope: Claude
+  Code's `~/.claude.json`, Cursor's `~/.cursor/mcp.json`, Claude Desktop) —
+  never a workspace's, never their values. `--json` prints the same inventory
+  for scripts.
 - With a name it creates `.gojo/profiles/<name>` from the current environment
-  (`--from NAME` picks another), writes every tool with its per-platform
-  install commands into `gojo.json`, and merges the manifest's routes into
-  `mcp-catalog.json`.
+  (`--from NAME` picks another), writes the environment tools with their
+  per-platform install commands into `gojo.json`, and asks which of your MCP
+  servers move into its `mcp-catalog.json` (`--mcp a,b|all|none` answers
+  without asking; `-y` alone moves none). Credential values go to
+  `~/.gojo.json`; the catalog keeps `${VAR}` references.
+- The agent CLIs are reported but never written into the environment: which
+  one a team uses is the workspace's choice, declared in `domain.json` `tools`.
 - Tools the source environment declares are carried over too, which is how an
   organization's own internal CLIs get in: the engine's catalog only holds
   vendor-public tools.
-- Only a route's shape is copied — `url`, `command`, `args` and the **names**
-  of the variables it needs. Credentials, headers and bundle-pinned routes are
-  never reproduced.
-- Nothing is installed and the workspace is not switched: `gojo profile use
-  <name>` selects the new environment, `gojo setup` offers the installs, and
-  the new directory is shared content to review and commit.
+- Nothing is installed, no client config is edited and the workspace is not
+  switched: `gojo profile use <name>` selects the new environment, `gojo setup`
+  offers the installs, `gojo mcp move <name>` then enables a moved server and
+  replaces its client entry, and the new directory is shared content to review
+  and commit.
 
 ## Host MCP management
 
@@ -909,6 +929,30 @@ are registered (every `gojo sync`, `gojo setup`, `gojo mcp up` and
 detect the MCP servers from one file. Credential values are redacted
 throughout: URL userinfo and query tokens, argv credential flags, `KEY=VALUE`
 entries and every value in the local credential store are kept out of it.
+
+While the gateway runs it serves that same file at
+`http://127.0.0.1:3100/manifest.json` (or your `GOJO_MCP_PORT`; alias
+`/.well-known/gojo-mcp-manifest.json`) — read from disk on each request, never
+rebuilt by the gateway, so it carries nothing the file does not. Access
+follows the gateway's client auth: when the bearer token is required for the
+routes, it is required for the manifest too. With the gateway stopped, use
+`gojo mcp manifest` or the file itself; `gojo mcp status` prints both.
+
+**Moving a server into the environment.** The gateway belongs to the user and
+the environment, not to one workspace. An MCP server you set up by hand in a
+client can join it: `gojo mcp move` lists the servers configured directly in
+your user-scope clients (`--from workspace` lists this workspace's own client
+configs instead), and `gojo mcp move <name...>` moves them. The route is
+written into the active environment's `mcp-catalog.json` with every
+credential — env values, an Authorization or other header, URL userinfo,
+token query parameters, credential argv flags — replaced by a `${VAR}`
+reference whose value goes to `~/.gojo.json`. It is enabled for you on this
+machine (`domain.local.json`; `gojo add-mcp <name>` shares it with the team
+through `domain.json`), and the hand-made client entries are removed after a
+timestamped backup of each file — asked on a terminal, `-y` accepts, never
+done without a terminal — so the gateway's route takes over the name. A
+bundled or Git-pinned environment is read-only: copy it into the workspace
+first (`gojo profile create <name> --from <env> --in-domain`).
 
 ```bash
 gojo mcps                      # every MCP: kind, needed?, bundle, configured/unavailable

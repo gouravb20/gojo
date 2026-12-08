@@ -14,6 +14,8 @@ cp gojo.mjs package.json domain.example.json domain.schema.json domain.lock.sche
 cp -R profiles mcp skills src "$B/"
 export HOME="$R/home"
 export GOJO_STATE_DIR="$R/state" GOJO_CONFIG_HOME="$R/config" GOJO_WORKSPACE_HOME="$R/gojohome"
+# Never the real gateway port: a gateway these tests start must not collide with one.
+export GOJO_MCP_PORT=39931
 export GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$R/home/.claude"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file
 export GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.invalid
@@ -151,7 +153,7 @@ if command -v expect >/dev/null 2>&1; then
   mkdir -p "$R/mcpws/.gojo/profile"
   printf '%s\n' '{"schemaVersion":1,"name":"team","features":{},"sync":{"plugins":false,"mcp":false}}' > "$R/mcpws/.gojo/profile/gojo.json"
   printf '%s\n' '{"servers":{"needs-key":{"url":"http://example.invalid/mcp","requiredEnv":["CLONE_TEST_SECRET"]}}}' > "$R/mcpws/.gojo/profile/mcp-catalog.json"
-  printf '%s\n' '{"schemaVersion":1,"profile":{"name":"team","source":"workspace","path":".gojo/profile"},"repositories":{"root":"repos","items":[],"submodules":false},"mcp":{"enabled":true,"servers":["needs-key"]}}' > "$R/mcpws/domain.json"
+  printf '%s\n' '{"schemaVersion":1,"profile":{"name":"team","source":"workspace","path":".gojo/profile"},"repositories":{"root":"repos","items":[],"submodules":false},"mcp":{"enabled":false,"servers":["needs-key"]}}' > "$R/mcpws/domain.json"
   git -C "$R/mcpws" init -qb mcpteam && git -C "$R/mcpws" add -A && git -C "$R/mcpws" commit -qm mcp
   git clone -q --bare "$R/mcpws" "$R/remote/mcpws.git"
   cd "$R/cwd"
@@ -159,6 +161,7 @@ if command -v expect >/dev/null 2>&1; then
   node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.exit(d.CLONE_TEST_SECRET==="clone-secret-value"?0:1)' "$GOJO_SECRETS_FILE" \
     && ok 'clone asks a selected connector for its required variable and stores it in the local credential store' || { cat "$R/c12.log"; fail 'secret not stored'; }
   ! grep -Fq 'clone-secret-value' "$R/c12.log" && ! grep -Fq 'clone-secret-value' "$R/gojohome/mcpteam/domain.json" && ok 'the value is neither echoed nor written into the workspace' || fail 'secret leaked'
+  ! pgrep -f "$R/state/gateway/engine.py" > /dev/null && ok 'asking for credentials starts no gateway' || { pkill -f "$R/state/gateway/engine.py"; fail 'a gateway was left running'; }
   cd "$R"
 else
   ok 'clone connector credentials (expect not installed)'

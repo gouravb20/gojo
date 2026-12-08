@@ -268,6 +268,34 @@
       "type": "string",
       "pattern": "^[A-Za-z0-9._-]+$",
       "description": "Shared workspace branch. User branches are <username>/<mac|linux|windows>."
+    },
+    "tools": {
+      "type": "array",
+      "description": "Command-line tools this workspace's team uses (for example the coding agent CLI), merged over the environment's own tools by name. gojo setup installs the missing ones; see the environment manifest's tools.",
+      "items": {
+        "type": "object",
+        "required": ["name", "check"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "check": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "install": {
+            "anyOf": [
+              { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              {
+                "type": "object",
+                "properties": {
+                  "darwin": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+                  "linux": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+                  "win32": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+                },
+                "additionalProperties": false
+              }
+            ]
+          },
+          "hint": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
     }
   },
   "additionalProperties": false,

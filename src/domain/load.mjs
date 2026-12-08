@@ -10,6 +10,7 @@ import { activeProfileDir, deepMerge, profileDeclaration } from './profiles.mjs'
 import { workspaceDir } from '../core/workspace.mjs';
 import { domainSchemaProblems } from './schema.mjs';
 import { bundleSourceProblems } from '../mcpb-sources.mjs';
+import { toolsProblems } from '../core/tools.mjs';
 
 // Paths a declared repository/context/root may never occupy: gojo's own state
 // and the domain contract files.
@@ -86,6 +87,8 @@ export function validateDomainSemantics(ws, raw, local, domain) {
   for (const item of domain.skills || []) {
     if (item.source === 'apm' && String(item.package).startsWith('-')) fail(`APM package '${item.package}' must not start with '-'`);
   }
+  const toolProblems = toolsProblems(raw.tools);
+  if (toolProblems.length) fail(`${domainFile(ws)}: ${toolProblems.join('; ')}`);
 }
 
 export function validateDomainLocal(local) {

@@ -15,6 +15,9 @@ import { ensureSshAccess } from '../ssh/access.mjs';
 import { buildMcpManifest, manifestText } from '../mcp/manifest.mjs';
 import { readJson, readJsonStrict, withFileLock, writeFileAtomic, writeJson } from '../core/files.mjs';
 import { updateDomain } from '../host/domain-config.mjs';
+import { activeProfileName, namedProfile } from '../domain/profiles.mjs';
+import { USER, WORKSPACE, discoverClientServers } from '../mcp/client-servers.mjs';
+import { assertWritableProfile, moveClientServers } from '../mcp/move.mjs';
 export async function cmdMcpUse(opts) {
   const ws = opts.workspacePath || workspaceDir();
   if (!rawDomain(ws)) fail(`${domainFile(ws)} is missing; create the workspace first`);
@@ -124,7 +127,46 @@ export async function run(opts) {
     return mcpCheck(t, names);
   }
   if (sub === 'bundle') return cmdMcpBundle(opts);
-  return fail(`unknown mcp subcommand: ${sub} (up|down|restart|status|use|clients|check|logs|import|bundle)`);
+  if (sub === 'move') return cmdMcpMove(opts);
+  return fail(`unknown mcp subcommand: ${sub} (up|down|restart|status|use|clients|check|logs|import|bundle|move|manifest)`);
+}
+
+/**
+ * `gojo mcp move <name...>`: take MCP servers configured directly in a client
+ * (user scope by default, or this workspace's own client configs) into the
+ * active environment's catalog, enable them for this user on this machine and
+ * replace the hand-made client entries with the gateway's routes.
+ */
+export async function cmdMcpMove(opts) {
+  const ws = opts.workspacePath || workspaceDir();
+  if (!rawDomain(ws)) fail(`${domainFile(ws)} is missing; run this inside a workspace`);
+  const to = opts.to || 'profile';
+  if (to !== 'profile') fail(`--to ${to}: MCP servers can only move into the environment (--to profile)`);
+  const from = opts.from || USER;
+  if (![USER, WORKSPACE].includes(from)) fail(`--from ${from}: use user or workspace`);
+  const names = opts.positionals.slice(1);
+  const found = discoverClientServers(ws, from);
+  if (!names.length) {
+    say(`MCP servers configured directly in ${from === USER ? 'your clients' : 'this workspace\'s client configs'} (${found.length}):`);
+    for (const row of found) note(`${row.name.padEnd(24)} ${row.kind.padEnd(6)} ${row.clients.map((c) => c.client).join(', ')}`);
+    if (!found.length) note('none (gateway routes are already served by gojo)');
+    else note('move them with: gojo mcp move <name...>' + (from === WORKSPACE ? ' --from workspace' : ''));
+    return;
+  }
+  const rows = names.map((name) => found.find((r) => r.name === name)
+    || fail(`'${name}' is not configured directly in ${from === USER ? 'your user-scope clients' : 'this workspace\'s client configs'} (gojo mcp move${from === WORKSPACE ? ' --from workspace' : ''} lists them)`));
+  const profileName = activeProfileName(ws);
+  const profile = namedProfile(ws, profileName);
+  assertWritableProfile(profileName, profile);
+  const remove = opts.yes ? 'yes' : process.stdin.isTTY ? 'ask' : 'no';
+  const { removed } = await moveClientServers({ ws, rows, profileDir: profile.dir, profileName, enable: true, remove, replace: opts.replace });
+  // Only once the hand-made entries are gone can the gateway entry take the name.
+  if (!removed.length) return;
+  try {
+    if (!(await syncClients(ws))) warn('client registration reported problems; see above (gojo mcp clients retries)');
+  } catch (e) {
+    warn(`clients not registered yet: ${e.message}; run gojo mcp clients`);
+  }
 }
 
 export async function cmdMcpBundle(opts) {

@@ -1,7 +1,8 @@
 #!/bin/bash
 # gojo init-profile: deterministic CLI detection, per-platform install
-# commands, and the gateway manifest becoming the new profile's MCP catalog.
-# Stub binaries only; isolated HOME/state, no network, no gateway.
+# commands, and the user's own client MCP servers (never a workspace's) moved
+# into the new profile on request. Stub binaries only; isolated HOME/state,
+# no network, no gateway.
 set -uo pipefail
 
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -13,7 +14,7 @@ mkdir -p "$R/home" "$R/bin" "$R/ws/.gojo/profiles/p"
 export HOME="$R/home" GOJO_STATE_DIR="$R/state" GOJO_CONFIG_HOME="$R/config"
 export GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$R/home/.claude"
 export PATH="$R/bin:/usr/bin:/bin"
-unset GOJO_WORKSPACE GOJO_PROFILE
+unset GOJO_WORKSPACE GOJO_PROFILE XDG_CONFIG_HOME
 
 G() { "$NODE" "$SOURCE/gojo.mjs" "$@"; }
 pass=0
@@ -34,38 +35,60 @@ cat > "$W/domain.json" <<'EOF'
 {"schemaVersion":1,"profile":"p","teamName":"team","repositories":{"root":"repos","items":[],"submodules":false},"mcp":{"enabled":true,"servers":["route-http"]}}
 EOF
 
-# The gateway's combined manifest, as `gojo mcp manifest` writes it.
-mkdir -p "$GOJO_STATE_DIR/mcp"
-cat > "$GOJO_STATE_DIR/mcp/manifest.json" <<'EOF'
-{"schemaVersion":1,"fingerprint":"abc","servers":[
- {"name":"route-http","kind":"http","url":"http://example.invalid/mcp","requiredEnv":["ROUTE_TOKEN"],"configured":true,"enabled":true,"headers":{"Authorization":"Bearer secret-marker-value"}},
- {"name":"route-stdio","kind":"stdio","command":["route-server","--stdio"],"args":["--flag"],"requiredEnv":[],"configured":true,"enabled":false},
- {"name":"route-bundle","kind":"mcpb","configured":false,"enabled":false}]}
+# MCP servers configured directly in clients. User scope: Claude Code user
+# config and Cursor; a gojo gateway entry; and a workspace-scope entry
+# (<ws>/.mcp.json) that init-profile must never read.
+mkdir -p "$CLAUDE_CONFIG_DIR" "$HOME/.cursor"
+cat > "$CLAUDE_CONFIG_DIR/.claude.json" <<EOF
+{"mcpServers":{
+  "user-http":{"type":"http","url":"https://example.invalid/mcp","headers":{"Authorization":"Bearer header-secret-marker"}},
+  "user-stdio":{"command":"user-server","args":["--stdio"],"env":{"USER_API_TOKEN":"env-secret-marker"}},
+  "gateway-route":{"type":"http","url":"http://127.0.0.1:3100/gateway-route"}},
+ "projects":{"$R/ws":{"mcpServers":{"ws-local":{"command":"ws-local-server"}}}}}
 EOF
+printf '%s\n' '{"mcpServers":{"user-stdio":{"command":"user-server","args":["--stdio"],"env":{"USER_API_TOKEN":"env-secret-marker"}},"gw":{"url":"http://127.0.0.1:3100/mcp/gw"}}}' > "$HOME/.cursor/mcp.json"
+printf '%s\n' '{"mcpServers":{"ws-project":{"command":"ws-project-server"}}}' > "$W/.mcp.json"
 
 G init-profile --workspace "$W" > "$R/report.log" 2>&1 || { cat "$R/report.log"; fail 'detection report'; }
-grep -Fq '4 present, 3 missing (7 declared)' "$R/report.log" && ok 'the report counts present and missing tools, including the profile-declared one' || { cat "$R/report.log"; fail 'counts'; }
+grep -Fq '4 present, 3 missing (7 known)' "$R/report.log" && ok 'the report counts present and missing tools, including the profile-declared one' || { cat "$R/report.log"; fail 'counts'; }
 grep -Eq 'az +missing +-> +.+' "$R/report.log" && ok 'a missing tool shows this platform’s install command' || { cat "$R/report.log"; fail 'install hint'; }
-grep -Fq '3 MCP route(s)' "$R/report.log" && ok 'the gateway manifest is read for the report' || { cat "$R/report.log"; fail 'manifest count'; }
+grep -Fq 'MCP servers in your clients (user scope, not via the gateway): 2' "$R/report.log" && grep -Eq 'user-stdio +stdio +Claude Code, Cursor +needs USER_API_TOKEN' "$R/report.log" && ok 'the report lists the user-scope client MCP servers with their clients and variable names' || { cat "$R/report.log"; fail 'user servers'; }
+! grep -Eq 'gateway-route|ws-local|ws-project| gw ' "$R/report.log" && ok 'gateway routes and workspace-scope servers are not listed' || { cat "$R/report.log"; fail 'scope leak'; }
+! grep -Fq 'secret-marker' "$R/report.log" && ok 'no credential value is printed' || fail 'value printed'
 [[ -e $W/.gojo/profiles/team ]] && fail 'the report created a profile' || ok 'without a name nothing is written'
 
-G init-profile team --workspace "$W" > "$R/create.log" 2>&1 || { cat "$R/create.log"; fail 'init-profile team'; }
+G init-profile team --workspace "$W" --mcp user-http,user-stdio > "$R/create.log" 2>&1 || { cat "$R/create.log"; fail 'init-profile team'; }
 M="$W/.gojo/profiles/team/gojo.json"
-[[ -f $M ]] && json "$M" 'j.name==="team" && j.tools.length===7' && ok 'a new environment is created with every declared tool' || { cat "$R/create.log"; fail 'manifest'; }
+[[ -f $M ]] && json "$M" 'j.name==="team" && j.tools.length===5' && ok 'a new environment is created with every environment tool' || { cat "$R/create.log"; fail 'manifest'; }
+json "$M" '!j.tools.some(t=>t.name==="claude"||t.name==="cursor") && !j.tools.some(t=>"scope" in t)' && ok 'agent CLIs stay out of the environment (they are a workspace choice)' || fail 'agent CLIs in profile'
+grep -Fq 'declare the one your team uses in domain.json tools' "$R/create.log" && ok 'and the report says where they belong' || { cat "$R/create.log"; fail 'workspace hint'; }
 json "$M" 'const az=j.tools.find(t=>t.name==="az"); az.install.darwin[1]==="install" && az.install.linux[0]==="bash" && az.install.win32[0]==="winget"' && ok 'install commands are recorded per platform' || fail 'per-platform install'
-json "$M" 'const c=j.tools.find(t=>t.name==="cursor"); !c.install.linux && !c.install.win32 && c.install.darwin && c.hint' && ok 'a tool without a one-line install keeps only its hint' || fail 'cursor install'
 json "$M" 'const v=j.tools.find(t=>t.name==="valar"); v.install.linux[2]==="internal-installer"' && ok 'the source profile’s own (internal) tool is carried over' || fail 'internal tool'
 json "$W/domain.json" 'j.profile==="p"' && ok 'the workspace’s environment is not switched' || fail 'domain switched'
 
 C="$W/.gojo/profiles/team/mcp-catalog.json"
-json "$C" 'j.servers["route-http"].url==="http://example.invalid/mcp" && j.servers["route-http"].requiredEnv[0]==="ROUTE_TOKEN"' && ok 'manifest routes become catalog entries with variable names' || fail 'http route'
-json "$C" 'j.servers["route-stdio"].command[0]==="route-server" && j.servers["from-base"]' && ok 'stdio routes and the source profile’s own routes are kept' || fail 'stdio route'
-json "$C" '!j.servers["route-bundle"]' && ok 'bundle-pinned routes are not invented from a manifest' || fail 'bundle route'
-! grep -Fq 'secret-marker-value' "$C" && ! grep -Fq 'secret-marker-value' "$M" && ok 'no credential or header value is copied into the new profile' || fail 'secret copied'
+json "$C" 'const r=j.servers["user-http"]; r.url==="https://example.invalid/mcp" && r.headers.Authorization==="Bearer ${USER_HTTP_TOKEN}" && r.requiredEnv[0]==="USER_HTTP_TOKEN"' && ok '--mcp moves an http server: the Authorization value becomes a ${VAR} reference' || { cat "$C"; fail 'http route'; }
+json "$C" 'const r=j.servers["user-stdio"]; r.command.join(" ")==="user-server --stdio" && r.env.USER_API_TOKEN==="${USER_API_TOKEN}" && r.requiredEnv[0]==="USER_API_TOKEN"' && ok 'a stdio server keeps its argv; env values become ${VAR} references' || { cat "$C"; fail 'stdio route'; }
+json "$C" 'j.servers["from-base"] && !j.servers["ws-local"] && !j.servers["ws-project"] && !j.servers["gateway-route"]' && ok 'the source profile routes are kept and nothing workspace-scoped is imported' || { cat "$C"; fail 'catalog contents'; }
+json "$GOJO_SECRETS_FILE" 'j.USER_HTTP_TOKEN==="header-secret-marker" && j.USER_API_TOKEN==="env-secret-marker"' && ok 'the values go to the local credential store' || fail 'store'
+! grep -rFq 'secret-marker' "$W/.gojo/profiles/team" "$W/domain.json" "$R/create.log" && ok 'no credential value lands in the profile, domain.json or the output' || fail 'secret copied'
+json "$CLAUDE_CONFIG_DIR/.claude.json" 'j.mcpServers["user-http"] && j.mcpServers["user-stdio"]' && [[ ! -e $W/domain.local.json ]] && ok 'a profile this workspace does not use: client entries and the selection are untouched' || fail 'touched clients'
+grep -Fq 'gojo mcp move user-http user-stdio' "$R/create.log" && ok 'and it says how to finish the move once the profile is in use' || { cat "$R/create.log"; fail 'next step'; }
 G profile validate "$W/.gojo/profiles/team" --workspace "$W" > "$R/validate.log" 2>&1 && ok 'the generated environment validates' || { cat "$R/validate.log"; fail 'validate'; }
 
 G init-profile team --workspace "$W" > "$R/again.log" 2>&1 && fail 'an existing profile was overwritten' || grep -Fq 'not empty' "$R/again.log" && ok 'an existing profile directory is never overwritten' || { cat "$R/again.log"; fail 'overwrite'; }
 G init-profile --json --workspace "$W" > "$R/report.json" 2>&1 || { cat "$R/report.json"; fail 'json report'; }
-"$NODE" -e 'const fs=require("fs");const t=fs.readFileSync(process.argv[1],"utf8");const j=JSON.parse(t.slice(t.indexOf("{")));if(j.tools.length!==7||j.mcp.length!==3)process.exit(1)' "$R/report.json" && ok '--json emits the same inventory for scripts' || fail 'json output'
+"$NODE" -e 'const fs=require("fs");const t=fs.readFileSync(process.argv[1],"utf8");const j=JSON.parse(t.slice(t.indexOf("{")));if(j.tools.length!==7||j.mcp.length!==2||j.mcp[1].requiredEnv[0]!=="USER_API_TOKEN"||j.mcp[1].clients.length!==2||j.tools.find(t=>t.name==="claude").scope!=="workspace")process.exit(1)' "$R/report.json" && ! grep -Fq 'secret-marker' "$R/report.json" && ok '--json emits the same inventory for scripts, without values' || fail 'json output'
+G init-profile other --workspace "$W" -y > "$R/yes.log" 2>&1 || { cat "$R/yes.log"; fail 'init-profile -y'; }
+json "$W/.gojo/profiles/other/mcp-catalog.json" '!j.servers["user-http"] && !j.servers["user-stdio"]' && ok '-y without --mcp moves no server' || fail '-y moved'
+G init-profile third --workspace "$W" --mcp nope > "$R/bad.log" 2>&1 && fail 'unknown --mcp accepted' || grep -Fq 'not among your client MCP servers: nope' "$R/bad.log" && ok 'an unknown --mcp name is refused' || { cat "$R/bad.log"; fail 'bad mcp'; }
+
+# Under a terminal it asks which servers move (default none).
+if command -v expect >/dev/null 2>&1; then
+  expect -c "set timeout 30; log_file -noappend $R/tty.log; spawn $NODE $SOURCE/gojo.mjs init-profile ttyprof --workspace $W; expect -timeout 30 \"Move which of your MCP servers into ttyprof\" {send \"user-stdio\\r\"} timeout {exit 9}; expect -timeout 60 eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/tty.log"; fail 'tty prompt'; }
+  json "$W/.gojo/profiles/ttyprof/mcp-catalog.json" 'j.servers["user-stdio"] && !j.servers["user-http"]' && ok 'under a terminal it asks which servers move and moves only those' || { cat "$R/tty.log"; fail 'tty move'; }
+else
+  ok 'interactive server choice (expect not installed)'
+fi
 
 echo "PASS: $pass init-profile tests"
