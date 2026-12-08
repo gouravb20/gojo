@@ -1,7 +1,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { workspaceDir } from '../core/workspace.mjs';
-import { fail, note, paint, say, warn } from '../cli/output.mjs';
+import { fail, note, paint, say, softly, warn } from '../cli/output.mjs';
 import { askText } from '../cli/prompt.mjs';
 import { rawDomain } from '../domain/store.mjs';
 import { activeProfileName, copyProfileContents, namedProfile, profilePackageProblems, workspaceProfileDir } from '../domain/profiles.mjs';
@@ -9,6 +9,7 @@ import { readJson, readJsonStrict, writeJson } from '../core/files.mjs';
 import { KNOWN_TOOLS, installForPlatform, probeTool } from '../core/tools.mjs';
 import { USER, discoverClientServers, variableNamesOf } from '../mcp/client-servers.mjs';
 import { moveClientServers } from '../mcp/move.mjs';
+import { assertWorkspaceStillTrusted } from '../services/trust-gate.mjs';
 
 /**
  * `gojo init-profile`: a deterministic inventory of the machine's CLIs and of
@@ -18,7 +19,8 @@ import { moveClientServers } from '../mcp/move.mjs';
  * organization's own CLIs get in). MCP servers come from your user-scope
  * client configs only - never a workspace's - because the gateway serves the
  * environment for the user, not for one workspace; you choose which of them
- * move into the new environment. Nothing is installed here.
+ * move into the new environment. Nothing is installed here, and a shared
+ * environment's own check commands run only once the workspace is trusted.
  */
 
 /**
@@ -32,6 +34,11 @@ export function parseServerChoice(answer, available) {
   const names = [...new Set(text.split(/[\s,]+/).filter(Boolean))];
   const unknown = names.filter((n) => !available.includes(n));
   return unknown.length ? { error: `not among your client MCP servers: ${unknown.join(', ')}` } : { names };
+}
+
+/** True when the workspace's current trust record covers what it would run. */
+function workspaceTrusted(ws) {
+  try { softly(() => assertWorkspaceStillTrusted(ws)); return true; } catch { return false; }
 }
 
 export async function run(opts) {
@@ -56,22 +63,33 @@ export async function run(opts) {
   const tools = known.filter((t) => t.scope !== 'workspace').map(strip);
   const workspaceOnly = known.filter((t) => t.scope === 'workspace');
 
+  // A workspace environment is shared content: its own check commands run only
+  // when it is the active environment of a trusted workspace (the trust review
+  // lists them). Until then a catalog tool is probed with the catalog's own
+  // check and the environment's other tools are listed, not run.
+  const reviewed = source.info.kind !== 'workspace' || (from === activeProfileName(ws) && workspaceTrusted(ws));
   const report = [...tools, ...workspaceOnly].map((tool) => {
-    const probe = probeTool(tool);
-    return { ...probe, scope: tool.scope === 'workspace' ? 'workspace' : 'environment', install: installForPlatform(tool.install) || null, hint: tool.hint || '' };
+    const base = { scope: tool.scope === 'workspace' ? 'workspace' : 'environment', install: installForPlatform(tool.install) || null, hint: tool.hint || '' };
+    const catalog = KNOWN_TOOLS.find((t) => t.name === tool.name);
+    if (reviewed || !declared.has(tool.name)) return { ...probeTool(tool), ...base };
+    if (catalog) return { ...probeTool(catalog), ...base };
+    return { name: tool.name, present: null, version: '', unchecked: true, ...base };
   });
   const present = report.filter((r) => r.present);
-  const missing = report.filter((r) => !r.present);
+  const missing = report.filter((r) => r.present === false);
+  const unchecked = report.filter((r) => r.unchecked);
   // Only servers configured in your own (user-scope) clients: a workspace's
   // client entries belong to that workspace and are moved with gojo mcp move.
   const servers = discoverClientServers(ws, USER).map((row) => ({ ...row, requiredEnv: variableNamesOf(row.name, row.def) }));
 
-  say(`tools on this machine: ${present.length} present, ${missing.length} missing (${report.length} known)`);
+  say(`tools on this machine: ${present.length} present, ${missing.length} missing${unchecked.length ? `, ${unchecked.length} not checked` : ''} (${report.length} known)`);
   for (const r of report) {
     const where = r.scope === 'workspace' ? '  [workspace: declare in domain.json tools]' : '';
-    const status = r.present ? paint(process.stdout, 'green', r.version || 'present') : paint(process.stdout, ['bold', 'red'], 'missing');
+    const status = r.unchecked ? paint(process.stdout, 'yellow', 'not checked')
+      : r.present ? paint(process.stdout, 'green', r.version || 'present') : paint(process.stdout, ['bold', 'red'], 'missing');
     note(`${r.name.padEnd(10)} ${status}${!r.present && r.install ? `  ->  ${r.install.join(' ')}` : ''}${where}`);
   }
+  if (unchecked.length) note(`${unchecked.map((r) => r.name).join(', ')}: not checked - ${from} is a shared environment whose commands run only after review (gojo trust --show, then gojo trust)`);
   say(`MCP servers in your clients (user scope, not via the gateway): ${servers.length}`);
   for (const row of servers) {
     note(`${row.name.padEnd(24)} ${row.kind.padEnd(6)} ${row.clients.map((c) => c.client).join(', ')}${row.requiredEnv.length ? `  needs ${row.requiredEnv.join(', ')}` : ''}`);

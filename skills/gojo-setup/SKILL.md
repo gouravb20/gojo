@@ -69,7 +69,9 @@ project settings, hooks or MCP config that could leak into the new workspace.
    Requirements section. Orca and
    herdr are optional: mention `gojo orca install` and `gojo herdr` as
    available commands, but do not prompt for them, probe them, or install
-   them during setup.
+   them during setup. When setup lists missing declared tools, show the user
+   their install commands; run `gojo setup --install-tools` only after the
+   user agrees, since it changes the machine.
 5. **Verify.** `gojo doctor` exits 0 with no `WARN` or `FAIL` row. Include
    "no .claude-home shim" among the checks.
    Also run `gojo mcps` (available / needed / configured counts) and

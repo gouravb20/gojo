@@ -29,7 +29,9 @@ ok() { pass=$((pass+1)); echo "ok $pass - $1"; }
 fail() { echo "not ok - $1" >&2; exit 1; }
 json() { "$NODE" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const v=(function(){return eval(process.argv[2])})();if(!v){console.error("assertion failed: "+process.argv[2]);process.exit(1)}' "$1" "$2"; }
 stub() { printf '#!/bin/bash\necho "%s 1.2.3"\n' "$1" > "$R/bin/$1"; chmod +x "$R/bin/$1"; }
-for t in git gh claude valar; do stub "$t"; done
+for t in git gh claude; do stub "$t"; done
+# The profile's own tool records each run, to prove when its check executes.
+printf '#!/bin/bash\n: > "%s/valar-ran"\necho "valar 1.2.3"\n' "$R" > "$R/bin/valar"; chmod +x "$R/bin/valar"
 
 W="$R/ws"
 cat > "$W/.gojo/profiles/p/gojo.json" <<'EOF'
@@ -56,7 +58,19 @@ EOF
 printf '%s\n' '{"mcpServers":{"user-stdio":{"command":"user-server","args":["--stdio"],"env":{"USER_API_TOKEN":"env-secret-marker"}},"gw":{"url":"http://127.0.0.1:3100/mcp/gw"}}}' > "$HOME/.cursor/mcp.json"
 printf '%s\n' '{"mcpServers":{"ws-project":{"command":"ws-project-server"}}}' > "$W/.mcp.json"
 
+# The workspace is not trusted yet: its environment's own check command must
+# not run, and the report says so instead of guessing.
+G init-profile --workspace "$W" > "$R/untrusted.log" 2>&1 || { cat "$R/untrusted.log"; fail 'untrusted detection report'; }
+[[ ! -e $R/valar-ran ]] && ok "an untrusted shared environment's check command is not executed" || { cat "$R/untrusted.log"; fail 'untrusted check ran'; }
+grep -Fq '3 present, 3 missing, 1 not checked (7 known)' "$R/untrusted.log" && grep -Eq 'valar +not checked' "$R/untrusted.log" \
+  && grep -Fq 'gojo trust --show' "$R/untrusted.log" && ok 'the report lists it as not checked and points at the trust review' || { cat "$R/untrusted.log"; fail 'untrusted counts'; }
+G trust --show --workspace "$W" > "$R/show.log" 2>&1
+grep -Fq 'valar: check valar --version; install on linux: bash -lc internal-installer' "$R/show.log" \
+  && ok 'the trust review names the environment tool, its check and its install command' || { cat "$R/show.log"; fail 'trust lists tool'; }
+G trust --workspace "$W" > "$R/trust.log" 2>&1 || { cat "$R/trust.log"; fail 'gojo trust'; }
+
 G init-profile --workspace "$W" > "$R/report.log" 2>&1 || { cat "$R/report.log"; fail 'detection report'; }
+[[ -e $R/valar-ran ]] && ok 'once trusted, the environment check runs' || { cat "$R/report.log"; fail 'trusted check did not run'; }
 grep -Fq '4 present, 3 missing (7 known)' "$R/report.log" && ok 'the report counts present and missing tools, including the profile-declared one' || { cat "$R/report.log"; fail 'counts'; }
 grep -Eq 'az +missing +-> +.+' "$R/report.log" && ok 'a missing tool shows this platform’s install command' || { cat "$R/report.log"; fail 'install hint'; }
 grep -Fq 'MCP servers in your clients (user scope, not via the gateway): 2' "$R/report.log" && grep -Eq 'user-stdio +stdio +Claude Code, Cursor +needs USER_API_TOKEN' "$R/report.log" && ok 'the report lists the user-scope client MCP servers with their clients and variable names' || { cat "$R/report.log"; fail 'user servers'; }

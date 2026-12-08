@@ -38,9 +38,11 @@ export function runEnvironmentChecks(ws) {
  *   "tools": [{"name": "claude", "check": ["claude", "--version"],
  *              "install": ["bash", "-lc", "curl -fsSL https://claude.ai/install.sh | bash"],
  *              "hint": "https://claude.com/claude-code"}]
- * `gojo setup` installs the missing ones after a single confirmation (-y
- * accepts); a run without a terminal only prints the commands, so automation
- * never changes the machine silently. `gojo sync` and `gojo init` never
+ * `gojo setup` installs the missing ones after a single confirmation that
+ * defaults to no. -y never answers it: only an interactive yes or an explicit
+ * --install-tools installs, so automation never changes the machine silently.
+ * Tools are part of the trust surface, so an edited check or install command
+ * asks for trust again before anything runs. `gojo sync` and `gojo init` never
  * install tools, and a tool without `install` stays an advisory warning.
  */
 export async function setupDeclaredTools(ws, opts) {
@@ -77,15 +79,16 @@ export async function setupDeclaredTools(ws, opts) {
   }
   if (!missing.length) return;
   const commands = () => { for (const t of missing) note(`    ${t.name}: ${t.install.join(' ')}`); };
-  if (!process.stdin.isTTY && !opts.yes) {
-    warn(`missing tools (${missing.map((t) => t.name).join(', ')}); install them with:`);
-    commands();
-    return;
-  }
-  if (!opts.yes) {
+  if (!opts.installTools) {
+    if (!process.stdin.isTTY) {
+      warn(`missing tools (${missing.map((t) => t.name).join(', ')}); install them with:`);
+      commands();
+      note('or re-run gojo setup --install-tools');
+      return;
+    }
     say(`this environment declares tools that are not installed: ${missing.map((t) => t.name).join(', ')}`);
     commands();
-    if (!(await askYes('install them now?', true))) return;
+    if (!(await askYes('install them now?', false))) return;
   }
   for (const t of missing) {
     say(`installing ${t.name}: ${t.install.join(' ')}`);

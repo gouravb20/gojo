@@ -217,8 +217,8 @@ review shared commands, hooks and MCPs before they run
 Usage:
   gojo trust [--show|--revoke] [--json] [--workspace DIR]
 
-A shared workspace can make gojo run checks, plugins, hooks and MCP
-servers on your machine. gojo shows them and asks first; the answer is kept
+A shared workspace can make gojo run checks, tools, plugins, hooks and
+MCP servers on your machine. gojo shows them and asks first; the answer is kept
 per machine and asked again when something new arrives. --show lists what
 would run, bare trust records it, --revoke forgets it. Without a terminal an
 untrusted workspace fails closed. --trust on new, init, clone, sync and
@@ -413,7 +413,7 @@ run environment checks and required plugins
 
 ```
 Usage:
-  gojo setup [--profile NAME] [-y] [--no-mcp] [--trust]
+  gojo setup [--profile NAME] [-y] [--install-tools] [--no-mcp] [--trust]
 
 Internal:
   gojo setup --git-ssh URL
@@ -421,12 +421,14 @@ Internal:
 
 Prepares this machine for the workspace: selects and verifies the
 environment, installs the command-line tools its 'tools' list declares
-(one confirmation; -y accepts, a run without a terminal only prints the
-commands), runs its declared checks, syncs mandatory plugins and registers
-MCP clients. Optional compatibility tools are never prompted for.
+(one confirmation, default no; -y never installs; without a terminal only
+--install-tools installs), runs its declared checks, syncs mandatory plugins
+and registers MCP clients. Tools are part of the trust review. Optional
+compatibility tools are never prompted for.
 
 Examples:
-  gojo setup -y
+  gojo setup
+  gojo setup -y --install-tools
   gojo setup --no-mcp
 ```
 

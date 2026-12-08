@@ -234,8 +234,9 @@ points at a `.claude-home` or the workspace contains one.
 ## Trusting shared workspace content
 
 A workspace you clone can make gojo run things on your machine: environment
-`checks`, APM and marketplace installs, Git plugins, hooks and Claude assets,
-MCP routes and bundles. Before running any of that, gojo shows what the
+`checks`, declared `tools` (each tool's check command and install command), APM
+and marketplace installs, Git plugins, hooks and Claude assets, MCP routes and
+bundles. Before running any of that, gojo shows what the
 workspace would run and asks:
 
     Trust this workspace and run these? [y/N]
@@ -248,7 +249,8 @@ Trust is never shared through Git.
 - `gojo trust --show [--json]` lists what the workspace would run and whether
   this machine trusts it; `gojo trust` records it; `gojo trust --revoke` forgets it.
 - `--trust` on `new`, `init`, `sync` and `setup` records trust without
-  asking. `-y` never implies trust.
+  asking. `-y` never implies trust, and never installs anything: changing the
+  machine takes an interactive yes or a named flag (`--install-tools`).
 - Without a terminal, or with `--json`, an untrusted workspace fails closed:
   `<workspace> is not trusted: review with gojo trust --show, then run gojo trust
   (or pass --trust)`. Nothing from it has run at that point.
@@ -813,7 +815,7 @@ gojo settings set defaultProfile <name>
 into `.gojo/profiles/<name>/` and updates `domain.json` with `--in-domain`.
 Existing destinations are never overwritten.
 
-`gojo setup [--profile NAME] [-y]` is the one-step
+`gojo setup [--profile NAME] [-y] [--install-tools]` is the one-step
 way to prepare a machine and workspace around the profile:
 
 - With a `domain.json`, it reports the domain's profile (resolving and caching
@@ -824,10 +826,13 @@ way to prepare a machine and workspace around the profile:
   stores `defaultProfile` in `~/.gojo/settings.json`.
 - The active environment drives the rest: its `gojo.json` `checks` list is run
   and reported (gojo never logs in for you), its `tools` list is installed when
-  a tool is missing (one confirmation; `-y` accepts, including on a run without
-  a terminal so containers and CI get the tools, while a non-interactive run
-  without `-y` only prints the commands — `gojo sync` and `gojo init` never
-  install tools), and mandatory plugins come from its `plugins.json`:
+  a tool is missing (one confirmation that defaults to no; `-y` never answers
+  it; a run without a terminal only prints the commands unless you pass
+  `--install-tools`, which is how containers and CI get the tools — `gojo sync`
+  and `gojo init` never install tools), and mandatory plugins come from its
+  `plugins.json`. Each tool's `check` and `install` commands are part of the
+  [trust review](#trusting-shared-workspace-content), so an edited command asks
+  again before anything runs:
 
   ```json
   {"checks": [{"name": "vpn", "command": ["vpnctl", "status"],
@@ -1445,6 +1450,10 @@ domain you can copy into a fresh workspace.
 
 ## Deprecation policy
 
+gojo is pre-1.0: until 1.0, a minor release may rename or remove a command,
+flag or config key without a deprecation period; the [CHANGELOG](CHANGELOG.md)
+lists it under **Breaking** or **Removed**. From 1.0 on:
+
 - A command, flag or config key is deprecated for at least one minor release
   before it is removed.
 - While deprecated it keeps working and prints one warning to stderr naming
@@ -1454,7 +1463,7 @@ domain you can copy into a fresh workspace.
 - Experimental commands (the Experimental group of `gojo --help`) may change
   or go without this notice.
 
-Deprecated now: `gojo init <url>` (since 0.13.0; use `gojo clone <url>`),
+Deprecated now, and removed no later than 1.0: `gojo init <url>` (since 0.13.0; use `gojo clone <url>`),
 `GOJO_PROFILE` (since 0.16.1; use `gojo profile use` or `gojo settings set
 defaultProfile`), `gojo clone --home` (since 0.17.0; the gojo home is the default),
 `gojo setup --git-ssh` with the `GOJO_GIT_SSH` and `AGENT_WORKSPACE_GIT_SSH`
