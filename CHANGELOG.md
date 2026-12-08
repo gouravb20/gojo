@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.17.0] - 2026-12-08
 
 ### Changed
 - `gojo clone <url>` now clones into the **gojo home** by default
