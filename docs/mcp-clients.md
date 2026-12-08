@@ -26,9 +26,11 @@ workspace. To target one workspace without changing the default, run
 after the route choice, one hidden prompt per variable. A blank answer skips
 that variable, nothing is echoed, and entered values go to the mode-0600
 store. Without a terminal, or with `--yes`, nothing is prompted and the
-report names `gojo add-mcp <name>` for each missing credential. A route you
-cannot configure yet stays selected but unconfigured; leave it out of the
-selection for now with `gojo mcp use <names...>` (or `none`).
+report names `gojo add-mcp <name>` for each missing credential. When some
+routes are still unconfigured, gojo asks whether to leave them out of this
+workspace for now (default: keep them); that rewrites only the machine's
+`domain.local.json` selection, and `gojo mcp use <names...>` brings them
+back.
 
 `gojo setup` also registers clients without starting the gateway. To add
 another route and enter its credentials without starting the gateway, use

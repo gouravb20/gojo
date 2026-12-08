@@ -287,10 +287,11 @@ if command -v expect >/dev/null 2>&1; then
   echo 'ok 25 - init offers missing credentials, hides the value and stores it in the local credential store'
 
   cred_setup
-  expect -c "set timeout 30; log_file -noappend $R/cred2.log; spawn node $B/gojo.mjs init $GOJO_WORKSPACE --no-plugins --update-lock; expect -timeout 30 \"Enable on this machine\" {send \"needy,selected\\r\"} timeout {exit 9}; expect -timeout 30 \"NEEDY_SECRET\" {send \"\\r\"} timeout {exit 8}; expect -timeout 60 eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/cred2.log"; exit 1; }
+  expect -c "set timeout 30; log_file -noappend $R/cred2.log; spawn node $B/gojo.mjs init $GOJO_WORKSPACE --no-plugins --update-lock; expect -timeout 30 \"Enable on this machine\" {send \"needy,selected\\r\"} timeout {exit 9}; expect -timeout 30 \"NEEDY_SECRET\" {send \"\\r\"} timeout {exit 8}; expect -timeout 30 \"Leave the unconfigured\" {send \"y\\r\"} timeout {exit 7}; expect -timeout 60 eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/cred2.log"; exit 1; }
   python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert "NEEDY_SECRET" not in d, d' "$GOJO_SECRETS_FILE"
   grep -Fq 'no credentials entered' "$R/cred2.log"
-  echo 'ok 26 - a blank answer skips a credential and stores nothing'
+  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["mcp"]["servers"]==["selected"], d' "$L"
+  echo 'ok 26 - a blank answer skips the credential, and yes leaves the unconfigured route out of the workspace'
 
   cred_setup
   expect -c "set timeout 30; log_file -noappend $R/cred3.log; spawn node $B/gojo.mjs mcp use needy selected; expect -timeout 30 \"NEEDY_SECRET\" {send \"another-secret\\r\"} timeout {exit 8}; expect -timeout 30 eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/cred3.log"; exit 1; }
@@ -310,6 +311,11 @@ if command -v expect >/dev/null 2>&1; then
 else
   ok 'interactive credential entry (expect not installed)'
 fi
+  cred_setup
+  expect -c "set timeout 30; log_file -noappend $R/cred5.log; spawn node $B/gojo.mjs init $GOJO_WORKSPACE --no-plugins --update-lock; expect -timeout 30 \"Enable on this machine\" {send \"needy,selected\\r\"} timeout {exit 9}; expect -timeout 30 \"NEEDY_SECRET\" {send \"\\r\"} timeout {exit 8}; expect -timeout 30 \"Leave the unconfigured\" {send \"\\r\"} timeout {exit 7}; expect -timeout 60 eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/cred5.log"; exit 1; }
+  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["mcp"]["servers"]==["needy","selected"], d' "$L"
+  echo 'ok 29b - answering no keeps the unconfigured routes selected (the default)'
+
 G mcp use needy selected > "$R/cred-nontty.log" 2>&1 < /dev/null
 ! grep -Fq 'input hidden' "$R/cred-nontty.log" && grep -Fq 'missing credentials for needy' "$R/cred-nontty.log"
 echo 'ok 29 - without a terminal nothing is prompted; the add-mcp hint remains'

@@ -14,8 +14,10 @@
   credentials right after the route choice, instead of only printing
   `run gojo add-mcp <name>`. One hidden prompt per variable, blank to skip;
   values go to `~/.gojo.json` (mode 0600), never to `domain.json`. Without a
-  terminal or with `--yes` nothing is prompted. Secret entry now uses raw-mode
-  input, so values are not echoed by the terminal or by readline redraws.
+  terminal or with `--yes` nothing is prompted. Routes still unconfigured can
+  be left out of the workspace for now (a question, default keep), which only
+  changes the machine's own selection. Secret entry now uses raw-mode input,
+  so values are not echoed by the terminal or by readline redraws.
 
 ## [0.19.1] - 2026-12-08
 

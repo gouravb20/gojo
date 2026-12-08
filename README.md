@@ -872,7 +872,9 @@ Interactive `gojo clone`, `gojo new`, `gojo init`, `gojo setup` and
 `gojo mcp use` offer to fill the selected routes' missing credentials right
 after you choose them: one hidden prompt per variable, blank to skip. Values
 are stored in `~/.gojo.json` (mode 0600) and never echoed or written to
-`domain.json`. Non-interactive runs keep the `gojo add-mcp <name>` hints.
+`domain.json`. Routes still unconfigured afterwards can be left out of the
+workspace for now (a question, default keep), which only edits this machine's
+selection. Non-interactive runs keep the `gojo add-mcp <name>` hints.
 
 See the [MCP client setup guide](docs/mcp-clients.md) for config paths,
 existing entry handling, and managed Desktop restrictions.
