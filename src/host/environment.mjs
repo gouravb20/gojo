@@ -1,11 +1,11 @@
 // Every variable gojo reads, with its default; none is needed for a normal install.
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_WORKSPACE_NAME, readEnv, workspaceHome } from '../core/env.mjs';
+import { DEFAULT_WORKSPACE_NAME, readEnv } from '../core/env.mjs';
 
 const ENVIRONMENT_VARIABLES = [
-  ['GOJO_WORKSPACE', 'the workspace you stand in, else the registry default', () => path.join(workspaceHome(), DEFAULT_WORKSPACE_NAME)],
-  ['GOJO_WORKSPACE_HOME', '~/gojo', () => path.join(os.homedir(), DEFAULT_WORKSPACE_NAME)],
+  ['GOJO_WORKSPACE', 'the workspace you stand in, else the registry default', () => path.join(os.homedir(), DEFAULT_WORKSPACE_NAME, DEFAULT_WORKSPACE_NAME)],
+  ['GOJO_WORKSPACE_HOME', 'defaultGojoHome setting, else ~/gojo', () => path.join(os.homedir(), DEFAULT_WORKSPACE_NAME)],
   ['GOJO_CONFIG_HOME', '~/.gojo', () => path.join(os.homedir(), '.gojo')],
   ['GOJO_STATE_DIR', '~/.local/share/gojo', () => path.join(os.homedir(), '.local', 'share', 'gojo')],
   ['GOJO_SECRETS_FILE', '~/.gojo.json', () => path.join(os.homedir(), '.gojo.json')],

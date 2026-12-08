@@ -1,6 +1,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
-import { HERE, workspaceHome } from '../core/env.mjs';
+import { HERE } from '../core/env.mjs';
+import { workspaceHome } from '../core/home.mjs';
 import { claudeSkillsDir } from '../plugins/stage.mjs';
 import { workspaceDir } from '../core/workspace.mjs';
 import { domainFile } from '../domain/store.mjs';

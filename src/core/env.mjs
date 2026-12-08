@@ -68,17 +68,6 @@ export const stateDir = () => {
 
 export const DEFAULT_WORKSPACE_NAME = 'gojo';
 
-export const workspaceHome = () => posixPath(cfg('GOJO_WORKSPACE_HOME', path.join(os.homedir(), DEFAULT_WORKSPACE_NAME)));
-
-export const defaultWorkspaceDir = () => {
-  const home = workspaceHome();
-  const nested = path.join(home, DEFAULT_WORKSPACE_NAME);
-  // Keep pre-registry installations at ~/gojo working until they are moved or
-  // explicitly registered at another path. New installations use ~/gojo/gojo.
-  if (fs.existsSync(path.join(home, 'domain.json')) && !fs.existsSync(path.join(nested, 'domain.json'))) return home;
-  return nested;
-};
-
 // Layout in the workspace:
 //   .gojo/       shared through git: workspace assets, mcp/ gateway sources
 //   .claude/     local only (skills, plugins, state) - kept out of git

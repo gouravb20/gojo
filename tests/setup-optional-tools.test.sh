@@ -28,6 +28,8 @@ G setup --trust --no-mcp > "$R/setup.log" 2>&1 || { cat "$R/setup.log"; exit 1; 
 [[ $(cat "$CALLS") == 'setup-check status' ]]
 grep -Fq 'Orca (gojo orca install), herdr (gojo herdr)' "$R/setup.log"
 echo 'ok 1 - setup lists optional tools without probing them and runs only the declared environment check'
+node -e 'const p=require("path");const v=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).defaultGojoHome;process.exit(v&&p.resolve(v)===p.resolve(process.argv[2],"gojo")?0:1)' "$GOJO_CONFIG_HOME/settings.json" "$HOME" && grep -Fq 'gojo home: ' "$R/setup.log" \
+  && echo 'ok 1b - setup records the gojo home (~/gojo) in settings.json' || { cat "$R/setup.log"; ls -la "$GOJO_CONFIG_HOME"; cat "$GOJO_CONFIG_HOME/settings.json"; echo 'setup did not record defaultGojoHome' >&2; exit 1; }
 if command -v expect >/dev/null 2>&1; then
   export B
   expect <<'EXPECT'

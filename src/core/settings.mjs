@@ -35,12 +35,15 @@ export function readGojoSettings() {
   try { settings = JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (e) { fail(`${file} is invalid JSON: ${e.message}`); }
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) fail(`${file} must contain a JSON object`);
-  for (const key of Object.keys(settings)) if (!['defaultProfile', 'workspace', 'workspaces', 'username', 'trustMigrated', 'trustMigrationPending'].includes(key)) fail(`${file}: unsupported setting '${key}'`);
+  for (const key of Object.keys(settings)) if (!['defaultProfile', 'defaultGojoHome', 'workspace', 'workspaces', 'username', 'trustMigrated', 'trustMigrationPending'].includes(key)) fail(`${file}: unsupported setting '${key}'`);
   for (const problem of migrationSettingsProblems(settings)) fail(`${file}: ${problem}`);
   try { validateWorkspaceRegistry(settings.workspaces); }
   catch (e) { fail(`${file}: ${e.message}`); }
   if (settings.workspace !== undefined && (typeof settings.workspace !== 'string' || !path.isAbsolute(settings.workspace))) {
     fail(`${file}: workspace must be an absolute path`);
+  }
+  if (settings.defaultGojoHome !== undefined && (typeof settings.defaultGojoHome !== 'string' || !path.isAbsolute(settings.defaultGojoHome))) {
+    fail(`${file}: defaultGojoHome must be an absolute path`);
   }
   if (settings.defaultProfile !== undefined && !/^[A-Za-z0-9._-]+$/.test(settings.defaultProfile)) {
     fail(`${file}: defaultProfile must be a simple profile name`);

@@ -131,33 +131,35 @@ first sync. A new workspace becomes the registry default only when it is the
 first one, when the recorded default's `domain.json` no longer exists, or with
 `--default`; otherwise gojo registers it and prints
 `default stays <name>; run gojo workspaces use <name> (or pass --default)`.
-Set `GOJO_WORKSPACE_HOME` to use a different parent directory.
-Existing installations whose settings still point at `~/gojo` remain valid.
+The parent directory is the **gojo home**: `~/gojo` unless you change it with
+`gojo settings set defaultGojoHome <dir>` (`gojo setup` records `~/gojo` there
+once; `GOJO_WORKSPACE_HOME` overrides it for one shell). Existing installations
+whose settings still point at `~/gojo` remain valid.
 
 ### Clone a team workspace
 
 ```bash
-cd ~/work
-gojo clone git@host:team/workspace.git          # ./workspace  (the current directory)
-gojo clone git@host:team/workspace.git team-ws  # ./team-ws
-gojo clone git@host:team/workspace.git --home   # ~/gojo/workspace, wherever you are
+gojo clone git@host:team/workspace.git          # <gojo home>/workspace  (~/gojo/workspace)
+gojo clone git@host:team/workspace.git ~/gojo1  # exactly ~/gojo1
 ```
 
 `gojo clone <git-url> [dir]` clones a shared workspace repository, registers it
 and runs the first sync, so it is `git clone` plus `gojo init` plus
 `gojo workspaces add` in one step. (`gojo new` makes an empty workspace,
 `gojo init` turns the directory you are in into one, `gojo clone` fetches a
-team's.) The destination is `dir`, else
-`./<repository-name>` in the directory you run it from, else (`--home`)
-`<gojo directory>/<repository-name>`. `--branch NAME`, `--default` and
+team's.) The destination is `dir` when you give one, else
+`<gojo home>/<repository-name>` whatever directory you run it from. Since
+0.17.0 the current directory no longer matters; `--home` is deprecated (it is
+now the default). Afterwards gojo reports the environment (profile) it detected
+at that path, wherever it is. `--branch NAME`, `--default` and
 `--trust` work as for `new` and `init`: the clone becomes the default only when
 it is the first workspace or you pass `--default`, and shared content it would
 run (checks, plugins, hooks, MCP routes) still asks for trust first.
 
 **Where workspaces may live.** Anywhere. The registry stores each workspace's
 absolute path, and gojo finds the right one from your current directory, so
-`~/gojo` is only the default parent for `gojo new` and `--home`, not a
-requirement. Two rules keep this safe: a workspace never goes inside another
+the gojo home (`~/gojo`) is only the default parent for `gojo new` and
+`gojo clone`, not a requirement. Two rules keep this safe: a workspace never goes inside another
 workspace (commands there would resolve to the outer one), and its folder name
 is its registry name, so a name already registered for another path is refused
 before anything is cloned (pass a different `dir`). A non-empty destination is
@@ -1324,7 +1326,8 @@ domain you can copy into a fresh workspace.
 
 Deprecated now: `gojo init <url>` (since 0.13.0; use `gojo clone <url>`),
 `GOJO_PROFILE` (since 0.16.1; use `gojo profile use` or `gojo settings set
-defaultProfile`), `gojo setup --git-ssh` with the `GOJO_GIT_SSH` and `AGENT_WORKSPACE_GIT_SSH`
+defaultProfile`), `gojo clone --home` (since 0.17.0; the gojo home is the default),
+`gojo setup --git-ssh` with the `GOJO_GIT_SSH` and `AGENT_WORKSPACE_GIT_SSH`
 settings (since 0.16.1; use `gojo clone <url>`) and the `experimental` block
 in `domain.json` (ignored; remove it).
 

@@ -1,7 +1,8 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { fail, invocation, note, say } from '../cli/output.mjs';
-import { cfg, DEFAULT_WORKSPACE_NAME, HERE, posixPath, secretsFile, VERSION, workspaceHome } from '../core/env.mjs';
+import { cfg, DEFAULT_WORKSPACE_NAME, HERE, posixPath, secretsFile, VERSION } from '../core/env.mjs';
+import { workspaceHome } from '../core/home.mjs';
 import { armPendingRecovery, assertCopyTreeMissing, assertDomainMatchesIncompleteSetup, clearPendingRecovery, copyTreeMissing, physicalChildPath, readIncompleteSetup, removeIncompleteSetup, resolveResumeCreationOptions, resumeCommand, tryReadIncompleteSetup, writeIncompleteSetup } from '../new-setup.mjs';
 import { assertGitSource } from '../core/git.mjs';
 import { currentUsername, normalizeUsername, platformName, workspaceIdentity } from '../identity.mjs';

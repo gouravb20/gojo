@@ -44,40 +44,64 @@ git clone -q --bare "$R/team-a" "$R/remote/team-a.git"
 git clone -q --bare "$R/team-b" "$R/remote/team-b.git"
 A="file://$R/remote/team-a.git"; Bu="file://$R/remote/team-b.git"
 
-# 1. default destination: ./<repo-name> in the directory the command runs in
+# 1. default destination: <gojo home>/<repo-name>, whatever directory the command runs in
 cd "$R/cwd"
-G clone "$A" --trust > "$R/c1.log" 2>&1 < /dev/null || { cat "$R/c1.log"; fail 'clone into cwd'; }
-[[ -f "$R/cwd/team-a/domain.json" && -d "$R/cwd/team-a/.git" ]] && ok 'clones into ./<repo-name> of the current directory' || fail 'no clone in cwd'
-[[ $(registered team-a) == "$R/cwd/team-a" ]] && ok 'the clone is registered under its folder name, outside the gojo directory' || { cat "$R/c1.log"; fail "registry: $(registered team-a)"; }
-[[ $(default_ws) == "$R/cwd/team-a" ]] && ok 'the first workspace becomes the default' || fail "default: $(default_ws)"
+G clone "$A" --trust > "$R/c1.log" 2>&1 < /dev/null || { cat "$R/c1.log"; fail 'clone into the gojo home'; }
+[[ -f "$R/gojohome/team-a/domain.json" && -d "$R/gojohome/team-a/.git" && ! -e "$R/cwd/team-a" ]] && ok 'clones into <gojo home>/<repo-name>, not into the current directory' || { cat "$R/c1.log"; fail 'no clone in the gojo home'; }
+[[ $(registered team-a) == "$R/gojohome/team-a" ]] && ok 'the clone is registered under its folder name' || { cat "$R/c1.log"; fail "registry: $(registered team-a)"; }
+[[ $(default_ws) == "$R/gojohome/team-a" ]] && ok 'the first workspace becomes the default' || fail "default: $(default_ws)"
+grep -Fq "environment: team (workspace) at $R/gojohome/team-a/.gojo/profile" "$R/c1.log" && ok 'the report names the environment detected at the clone path' || { cat "$R/c1.log"; fail 'no environment line'; }
 
-# 2. explicit directory, relative to cwd; a second workspace does not steal the default
-G clone "$Bu" mine --trust > "$R/c2.log" 2>&1 < /dev/null || { cat "$R/c2.log"; fail 'clone into explicit dir'; }
-[[ -f "$R/cwd/mine/domain.json" && $(registered mine) == "$R/cwd/mine" ]] && ok 'an explicit directory names the clone and the registry entry' || fail 'explicit dir'
-[[ $(default_ws) == "$R/cwd/team-a" ]] && grep -Fq 'default stays' "$R/c2.log" && ok 'a later clone keeps the default unless --default is given' || { cat "$R/c2.log"; fail 'default stolen'; }
+# 2. a second argument clones exactly there (absolute or relative to cwd), and profiles are detected from that path
+G clone "$Bu" mine --trust > "$R/c2.log" 2>&1 < /dev/null || { cat "$R/c2.log"; fail 'clone into a relative dir'; }
+[[ -f "$R/cwd/mine/domain.json" && $(registered mine) == "$R/cwd/mine" && ! -e "$R/gojohome/mine" ]] && ok 'a relative directory is used as given and names the registry entry' || fail 'relative dir'
+[[ $(default_ws) == "$R/gojohome/team-a" ]] && grep -Fq 'default stays' "$R/c2.log" && ok 'a later clone keeps the default unless --default is given' || { cat "$R/c2.log"; fail 'default stolen'; }
+mkdir -p "$R/elsewhere"
+git clone -q --bare "$R/team-a" "$R/remote/abs.git"
+G clone "file://$R/remote/abs.git" "$R/elsewhere/abs-ws" --trust > "$R/c2b.log" 2>&1 < /dev/null || { cat "$R/c2b.log"; fail 'clone into an absolute dir'; }
+[[ -f "$R/elsewhere/abs-ws/domain.json" && $(registered abs-ws) == "$R/elsewhere/abs-ws" ]] && ok 'an absolute directory outside the gojo home works' || { cat "$R/c2b.log"; fail 'absolute dir'; }
+grep -Fq "environment: team (workspace) at $R/elsewhere/abs-ws/.gojo/profile" "$R/c2b.log" && ok 'the environment is detected from the custom path too' || { cat "$R/c2b.log"; fail 'custom path profile'; }
+(cd "$R/elsewhere/abs-ws" && G doctor > "$R/doc-abs.log" 2>&1 < /dev/null; true)
+grep -q 'profile team (workspace)' "$R/doc-abs.log" && ok 'doctor run from the custom path resolves the same environment' || { cat "$R/doc-abs.log"; fail 'doctor profile at custom path'; }
 
 # 3. a registry name clash is refused before anything is cloned
 cd "$R"
-expect_fail 'a folder name already registered for another path is refused up front' 'is already registered at' G clone "$A" --home --trust
-[[ ! -e "$R/gojohome/team-a" ]] && ok 'the refused clone left no directory behind' || fail 'stray clone after name clash'
+expect_fail 'a folder name already registered for another path is refused up front' 'is already registered at' G clone "$A" "$R/other/team-a" --trust
+[[ ! -e "$R/other/team-a" ]] && ok 'the refused clone left no directory behind' || fail 'stray clone after name clash'
 
-# 4. --home puts it under the gojo directory whatever the cwd is
+# 4. --home is deprecated: it warns and changes nothing, the gojo home is already the default
 git clone -q --bare "$R/team-a" "$R/remote/solo.git"
+cd "$R/cwd"
 G clone "file://$R/remote/solo.git" --home --default --trust > "$R/c4.log" 2>&1 < /dev/null || { cat "$R/c4.log"; fail 'clone --home'; }
-[[ -f "$R/gojohome/solo/domain.json" && $(default_ws) == "$R/gojohome/solo" ]] && ok '--home clones under the gojo directory and --default switches the default' || { cat "$R/c4.log"; fail '--home'; }
+[[ -f "$R/gojohome/solo/domain.json" && $(default_ws) == "$R/gojohome/solo" ]] && grep -Fq -- '--home is deprecated since 0.17.0' "$R/c4.log" && ok '--home still works, warns once and --default switches the default' || { cat "$R/c4.log"; fail '--home'; }
 
-# 5. refusals
-expect_fail 'refuses a non-empty destination' 'already exists and is not empty' G clone "$A" "$R/cwd/team-a" --trust
-expect_fail 'refuses to nest a workspace inside another one' 'would be inside the workspace' G clone "$Bu" "$R/cwd/team-a/inner" --trust
-cd "$R/cwd/team-a"
-expect_fail 'run from inside a workspace it refuses the default ./<name> too' 'would be inside the workspace' G clone "$Bu" --trust
-cd "$R"
-expect_fail '--home and a directory are mutually exclusive' 'mutually exclusive' G clone "$A" somewhere --home
+# 5. the gojo home is a setting
+git clone -q --bare "$R/team-a" "$R/remote/home2.git"
+G settings set defaultGojoHome "$R/home2" > "$R/s1.log" 2>&1 || { cat "$R/s1.log"; fail 'settings set defaultGojoHome'; }
+env -u GOJO_WORKSPACE_HOME node "$B/gojo.mjs" clone "file://$R/remote/home2.git" --trust > "$R/c5.log" 2>&1 < /dev/null || { cat "$R/c5.log"; fail 'clone with defaultGojoHome'; }
+[[ -f "$R/home2/home2/domain.json" ]] && ok 'defaultGojoHome decides where gojo clone puts the workspace' || { cat "$R/c5.log"; fail 'defaultGojoHome ignored'; }
+[[ $(GOJO_WORKSPACE_HOME= node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(s.defaultGojoHome||"")' "$GOJO_CONFIG_HOME/settings.json") == "$R/home2" ]] && ok 'the setting is stored as an absolute path in settings.json' || fail 'stored value'
+G settings set defaultGojoHome '~/gh-tilde' > "$R/s2.log" 2>&1 && grep -Fq "defaultGojoHome=$HOME/gh-tilde" "$R/s2.log" && ok '~ is expanded when the setting is set' || { cat "$R/s2.log"; fail 'tilde'; }
+G settings show 2>&1 | grep -Fq "defaultGojoHome: $HOME/gh-tilde" && ok 'settings show lists it' || fail 'settings show'
+expect_fail 'a missing value is a usage error' 'usage: gojo settings set defaultGojoHome' G settings set defaultGojoHome
+G settings set defaultGojoHome "$R/gojohome" > /dev/null 2>&1
+printf '%s\n' '{"defaultGojoHome":"relative/path"}' > "$R/badcfg.json"
+mkdir -p "$R/badcfg" && cp "$R/badcfg.json" "$R/badcfg/settings.json"
+expect_fail 'a relative defaultGojoHome in settings.json is rejected' 'defaultGojoHome must be an absolute path' env GOJO_CONFIG_HOME="$R/badcfg" node "$B/gojo.mjs" settings show
+
+# 6a. refusals
+expect_fail 'refuses a non-empty destination' 'already exists and is not empty' G clone "$A" "$R/gojohome/team-a" --trust
+expect_fail 'refuses to nest a workspace inside another one' 'would be inside the workspace' G clone "$Bu" "$R/gojohome/team-a/inner" --trust
 expect_fail '--home belongs to clone only' '--home is only valid with gojo clone' G sync --home
 expect_fail 'a missing URL is a usage error' 'usage: gojo clone' G clone
-[[ ! -e "$R/cwd/team-a/inner" ]] && ok 'a refused clone leaves nothing behind' || fail 'leftover dir'
+[[ ! -e "$R/gojohome/team-a/inner" ]] && ok 'a refused clone leaves nothing behind' || fail 'leftover dir'
+cd "$R/gojohome/team-a"
+git clone -q --bare "$R/team-b" "$R/remote/from-inside.git"
+G clone "file://$R/remote/from-inside.git" --trust > "$R/c6.log" 2>&1 < /dev/null || { cat "$R/c6.log"; fail 'clone run from inside a workspace'; }
+[[ -f "$R/gojohome/from-inside/domain.json" ]] && ok 'run from inside a workspace, the default destination is still the gojo home' || { cat "$R/c6.log"; fail 'from inside'; }
+cd "$R"
 
-# 6. untrusted clone fails closed without a terminal and without --trust (shared content)
+# 7. untrusted clone fails closed without a terminal and without --trust (shared content)
 mkshared "$R/team-c"
 printf '%s\n' '{"schemaVersion":1,"name":"team","features":{},"sync":{"plugins":false,"mcp":false},"checks":[{"name":"probe","command":["true"],"failing":"x"}]}' > "$R/team-c/.gojo/profile/gojo.json"
 git -C "$R/team-c" commit -qam checks; git clone -q --bare "$R/team-c" "$R/remote/team-c.git"

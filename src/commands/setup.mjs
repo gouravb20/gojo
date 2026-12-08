@@ -6,7 +6,7 @@ import { workspaceDir } from '../core/workspace.mjs';
 import { assertNoClaudeHomeShim } from '../host/guards.mjs';
 import { rawDomain } from '../domain/store.mjs';
 import { ensureDomainIgnores, ensureWorkspaceGit, syncSubmodules } from '../domain/workspace-git.mjs';
-import { usernameOverride } from '../core/settings.mjs';
+import { readGojoSettings, updateGojoSettings, usernameOverride } from '../core/settings.mjs';
 import { ensureProfileSshKey, ensureSshAccess } from '../ssh/access.mjs';
 import { spawnSync } from 'node:child_process';
 import { assertGitSource } from '../core/git.mjs';
@@ -18,6 +18,7 @@ import { syncClients } from '../mcp/control.mjs';
 import { syncBundleSourcesForSetup } from '../mcp/bundles.mjs';
 import { installHerdr, installOrca } from '../host/orca.mjs';
 import { syncPlugins } from '../services/sync.mjs';
+import { builtInGojoHome } from '../core/home.mjs';
 export async function run(opts) {
   if (inMsys) fail('Git Bash/MSYS is not supported; use WSL2 or PowerShell/cmd.');
   const ws = workspaceDir();
@@ -28,6 +29,12 @@ export async function run(opts) {
   const url = opts.gitSsh || cfg('GOJO_GIT_SSH') || cfg('AGENT_WORKSPACE_GIT_SSH');
   if (urlSource) warn(`${urlSource} is deprecated since 0.16.1 and will be removed in a later minor release; use gojo clone <url> to clone a workspace (gojo setup now prepares one that exists)`);
   say(`workspace: ${ws}`);
+  // The gojo home is where gojo clone and gojo new put workspaces. Record it
+  // once so it is a visible, changeable setting rather than an unwritten default.
+  if (!cfg('GOJO_WORKSPACE_HOME', '') && !readGojoSettings().defaultGojoHome) {
+    updateGojoSettings((settings) => ({ ...settings, defaultGojoHome: builtInGojoHome() }));
+    note(`gojo home: ${builtInGojoHome()} (change it with gojo settings set defaultGojoHome <dir>)`);
+  }
   const existingDomain = rawDomain(ws);
   if (existingDomain) ensureWorkspaceGit(ws, existingDomain, { username: usernameOverride(opts) });
   ensureProfileSshKey(ws, opts);

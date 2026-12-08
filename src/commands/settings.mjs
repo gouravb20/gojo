@@ -1,5 +1,7 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { gojoSettingsFile, readGojoSettings, rememberUsername } from '../core/settings.mjs';
+import { gojoSettingsFile, readGojoSettings, rememberUsername, updateGojoSettings } from '../core/settings.mjs';
 import { fail, note, say } from '../cli/output.mjs';
 import { resolveWorkspace, sourceLabel } from '../core/workspace.mjs';
 import { workspaceEntries } from '../workspaces.mjs';
@@ -10,6 +12,7 @@ export function run(opts) {
   if (sub === 'show') {
     const settings = readGojoSettings();
     say(`settings: ${gojoSettingsFile()}`);
+    note(`defaultGojoHome: ${settings.defaultGojoHome || '(not set; ~/gojo)'}  (where gojo clone and gojo new put workspaces)`);
     note(`defaultProfile: ${settings.defaultProfile || '(not set)'}`);
     note('defaultProfile is used only when scaffolding a new domain');
     const active = resolveWorkspace();
@@ -32,6 +35,15 @@ export function run(opts) {
     note(`username=${username} (${gojoSettingsFile()}); branches will use ${username}/${platformName()}`);
     return;
   }
+  if (sub === 'set' && opts.positionals[1] === 'defaultGojoHome') {
+    const raw = opts.positionals[2];
+    if (!raw) fail('usage: gojo settings set defaultGojoHome <dir>');
+    const dir = path.resolve(raw === '~' ? os.homedir() : raw.startsWith('~/') ? path.join(os.homedir(), raw.slice(2)) : raw);
+    if (fs.existsSync(dir) && !fs.statSync(dir).isDirectory()) fail(`${dir} exists and is not a directory`);
+    updateGojoSettings((settings) => ({ ...settings, defaultGojoHome: dir }));
+    note(`defaultGojoHome=${dir} (${gojoSettingsFile()}); gojo clone and gojo new put workspaces there`);
+    return;
+  }
   if (sub === 'set' && opts.positionals[1] === 'defaultProfile') {
     const name = opts.positionals[2];
     if (!name) fail('usage: gojo settings set defaultProfile <name>');
@@ -39,5 +51,5 @@ export function run(opts) {
     note(`defaultProfile=${name} (${gojoSettingsFile()})`);
     return;
   }
-  return fail('usage: gojo settings [show] | gojo settings set defaultProfile <name> | gojo settings set username <name> | gojo settings set workspace <path>');
+  return fail('usage: gojo settings [show] | gojo settings set defaultGojoHome <dir> | gojo settings set defaultProfile <name> | gojo settings set username <name> | gojo settings set workspace <path>');
 }

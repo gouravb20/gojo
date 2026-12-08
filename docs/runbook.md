@@ -103,8 +103,11 @@ gojo new team2 --team your-team --user your-username --env-from /path/to/environ
 
 The copied profile is named after the environment directory's basename; pass
 `--profile <name>` as well when the domain expects a specific profile name.
-`--path` overrides the destination for one command. `GOJO_WORKSPACE_HOME`
-changes the default parent directory. Existing legacy workspaces rooted
+`--path` overrides the destination for one command. The default parent is the
+gojo home, `defaultGojoHome` in `~/.gojo/settings.json` (`gojo setup` records
+`~/gojo`; change it with `gojo settings set defaultGojoHome <dir>`;
+`GOJO_WORKSPACE_HOME` overrides it for one shell). `gojo clone <url>` uses it
+too, unless you pass a directory as the second argument. Existing legacy workspaces rooted
 directly at `~/gojo` remain valid.
 
 ## 3. Create, list, and switch workspaces

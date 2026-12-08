@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { invocation, warn } from '../cli/output.mjs';
 import { findWorkspace, workspaceContaining, workspaceEntries } from '../workspaces.mjs';
-import { defaultWorkspaceDir, ENV_FILE, posixPath, readEnv } from './env.mjs';
+import { ENV_FILE, posixPath, readEnv } from './env.mjs';
+import { defaultWorkspaceDir } from './home.mjs';
 import { readGojoSettings } from './settings.mjs';
 
 let warnedEnvPin = false; // the removed-pin notice is printed once per invocation

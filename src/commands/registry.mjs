@@ -41,15 +41,17 @@ export const COMMANDS = [
     load: () => import('./clone.mjs'),
     arity: 2,
     summary: 'clone a team workspace and run the first sync',
-    usage: ['clone <git-url> [dir] [--home] [--branch NAME] [--default] [--trust]'],
-    details: `Clones into ./<repo-name> of the current directory, or into dir, or
-under the gojo directory (~/gojo) with --home. Registers the workspace and
-runs the first sync. It becomes the default only when it is the first
+    usage: ['clone <git-url> [dir] [--branch NAME] [--default] [--trust]'],
+    internal: ['clone --home   deprecated: the gojo home is now the default'],
+    details: `Clones into <gojo home>/<repo-name> (the gojo home is ~/gojo; change it
+with gojo settings set defaultGojoHome), or into dir when you give one.
+Registers the workspace, runs the first sync and reports the environment it
+detected there. It becomes the default only when it is the first
 workspace or with --default. Refused before anything is cloned: a non-empty
 destination, a place inside another workspace, and a folder name already
 registered for another path. Shared commands, hooks and MCPs it would run are
 shown for review first (see gojo trust).`,
-    examples: ['gojo clone git@host:team/workspace.git', 'gojo clone git@host:team/workspace.git --home'],
+    examples: ['gojo clone git@host:team/workspace.git', 'gojo clone git@host:team/workspace.git ~/gojo1'],
   },
   {
     name: 'new', group: 'Get started', label: 'new [name]',
@@ -348,10 +350,11 @@ use switches the workspace to another one.`,
     load: () => import('./settings.mjs'),
     arity: { show: 0, set: 2 },
     summary: 'show or set machine defaults',
-    usage: ['settings [show]', 'settings set defaultProfile|username|workspace <value>'],
-    details: `Machine defaults live in ~/.gojo/settings.json. username names your
-<user>/<os> branch and is never shared.`,
-    examples: ['gojo settings', 'gojo settings set username alice'],
+    usage: ['settings [show]', 'settings set defaultGojoHome|defaultProfile|username|workspace <value>'],
+    details: `Machine defaults live in ~/.gojo/settings.json. defaultGojoHome is the
+directory gojo clone and gojo new put workspaces in (gojo setup records
+~/gojo). username names your <user>/<os> branch and is never shared.`,
+    examples: ['gojo settings', 'gojo settings set defaultGojoHome ~/work/gojo'],
   },
   {
     name: 'branch', group: 'Workspace and machine',

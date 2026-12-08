@@ -13,11 +13,16 @@ clone a team workspace and run the first sync
 
 ```
 Usage:
-  gojo clone <git-url> [dir] [--home] [--branch NAME] [--default] [--trust]
+  gojo clone <git-url> [dir] [--branch NAME] [--default] [--trust]
 
-Clones into ./<repo-name> of the current directory, or into dir, or
-under the gojo directory (~/gojo) with --home. Registers the workspace and
-runs the first sync. It becomes the default only when it is the first
+Internal:
+  gojo clone --home
+      deprecated: the gojo home is now the default
+
+Clones into <gojo home>/<repo-name> (the gojo home is ~/gojo; change it
+with gojo settings set defaultGojoHome), or into dir when you give one.
+Registers the workspace, runs the first sync and reports the environment it
+detected there. It becomes the default only when it is the first
 workspace or with --default. Refused before anything is cloned: a non-empty
 destination, a place inside another workspace, and a folder name already
 registered for another path. Shared commands, hooks and MCPs it would run are
@@ -25,7 +30,7 @@ shown for review first (see gojo trust).
 
 Examples:
   gojo clone git@host:team/workspace.git
-  gojo clone git@host:team/workspace.git --home
+  gojo clone git@host:team/workspace.git ~/gojo1
 ```
 
 ### gojo new
@@ -436,14 +441,15 @@ show or set machine defaults
 ```
 Usage:
   gojo settings [show]
-  gojo settings set defaultProfile|username|workspace <value>
+  gojo settings set defaultGojoHome|defaultProfile|username|workspace <value>
 
-Machine defaults live in ~/.gojo/settings.json. username names your
-<user>/<os> branch and is never shared.
+Machine defaults live in ~/.gojo/settings.json. defaultGojoHome is the
+directory gojo clone and gojo new put workspaces in (gojo setup records
+~/gojo). username names your <user>/<os> branch and is never shared.
 
 Examples:
   gojo settings
-  gojo settings set username alice
+  gojo settings set defaultGojoHome ~/work/gojo
 ```
 
 ### gojo branch

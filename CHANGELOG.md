@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- `gojo clone <url>` now clones into the **gojo home** by default
+  (`<gojo home>/<repo-name>`, `~/gojo/<repo-name>`), wherever you run it. It
+  used to clone into the current directory. Pass a second argument to choose
+  the place: `gojo clone <url> ~/gojo1`; `gojo clone <url> .` keeps the old
+  behaviour for an empty current directory. After cloning, gojo reports the
+  environment it detected at the clone's path.
+- The gojo home is a setting: `defaultGojoHome` in `~/.gojo/settings.json`.
+  `gojo setup` records `~/gojo` there once; change it with `gojo settings set
+  defaultGojoHome <dir>`. `gojo new` and the user task folder follow it too.
+  `GOJO_WORKSPACE_HOME` still overrides it for one shell.
+
+### Deprecated
+- `gojo clone --home`: it is the default now, so the flag only warns.
+
 ## [0.16.1] - 2026-12-08
 
 ### Removed
