@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.18.0] - 2026-12-08
 
 ### Changed
 - `gojo clone` now prepares SSH before the first fetch. When the URL is an SSH
