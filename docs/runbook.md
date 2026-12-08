@@ -144,13 +144,12 @@ The effective workspace is selected in this order:
 3. the registered workspace that contains the current directory, including its
    `.worktrees/` and `repos/` trees; a directory containing a `domain.json`
    that is not registered also matches
-4. a `GOJO_WORKSPACE` persisted in gojo's `.env` (an older-install leftover;
-   nothing in gojo writes it). It applies only outside any workspace — when the
-   current directory is inside a different workspace, gojo uses that workspace
-   and warns once that the `.env` value is ignored there (silently for the
-   `worktree guard` hook)
-5. `workspace` in `~/.gojo/settings.json` (the registry default)
-6. `~/gojo/gojo` (or a legacy `~/gojo/domain.json` installation)
+4. `workspace` in `~/.gojo/settings.json` (the registry default)
+5. `~/gojo/gojo` (or a legacy `~/gojo/domain.json` installation)
+
+A `GOJO_WORKSPACE` line in gojo's `.env` (an older-install leftover) is no
+longer read since 0.16.1. gojo warns once that it is ignored (silently for the
+`worktree guard` hook); delete the line.
 
 When the effective workspace differs from the registry default, or the current
 directory sits inside a different workspace, commands print one
@@ -160,8 +159,7 @@ directory sits inside a different workspace, commands print one
 `worktree path|whoami|guard`) work and say `unregistered`, while mutating
 commands refuse and name the `gojo workspaces add <name> <dir>` command to run.
 `--workspace` and a process-environment `GOJO_WORKSPACE` are explicit and
-bypass that gate; a stale `.env` pin does not — standing in an unregistered
-checkout with one now hits the unregistered gate.
+bypass that gate.
 
 `gojo new` makes the new workspace the registry default only when it is the
 first one, when the recorded default's `domain.json` no longer exists, or with
@@ -171,9 +169,7 @@ notes when the current directory is inside another workspace. On an existing
 installation, `gojo clone` (or `gojo init` inside an existing directory) registers the
 workspace but does not switch the default unless it is the first; follow it with `gojo workspaces use <name>`.
 
-If `gojo workspaces use` reports an override, unset it for the current shell;
-a value persisted in the local `.env` (reported as such) applies only outside
-any workspace and is removed by deleting that line:
+If `gojo workspaces use` reports an override, unset it for the current shell:
 
 ```bash
 unset GOJO_WORKSPACE
@@ -578,7 +574,7 @@ workspace's `.claude/settings.json` is machine-local and not published — copy
 
 | Symptom | Action |
 |---|---|
-| Commands operate on the wrong workspace | Run `gojo workspaces`; the `==> workspace:` stderr line names the effective one and why. Inspect `GOJO_WORKSPACE` (the shell variable wins everywhere; a value persisted in `.env` applies only outside any workspace). |
+| Commands operate on the wrong workspace | Run `gojo workspaces`; the `==> workspace:` stderr line names the effective one and why. Inspect `GOJO_WORKSPACE` (the shell variable wins everywhere; a line in `.env` is no longer read). |
 | `error: unexpected argument ...` | The command takes no such positional argument; nothing ran. Check `gojo <command> --help` for the valid form (`gojo mcp status` is the read-only gateway check). |
 | `... has a domain.json but is not registered` | Reporting commands work here; to change anything, register it (`gojo workspaces add <name> <dir>`) or pass `--workspace <dir>` for one run. |
 | `gojo doctor` says the engine or domain changed | Run `gojo sync --update-lock`, review the lock diff, rerun doctor. |

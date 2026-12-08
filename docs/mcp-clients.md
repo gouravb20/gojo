@@ -19,9 +19,7 @@ gojo mcp check            # verify initialize handshakes for the declared routes
 
 If the shell sets `GOJO_WORKSPACE`, it takes precedence over the selected
 workspace. To target one workspace without changing the default, run
-`GOJO_WORKSPACE=/path/to/workspace gojo mcp clients`. A `GOJO_WORKSPACE`
-persisted in gojo's `.env` does not beat the workspace you stand in; it
-applies only outside any workspace.
+`gojo mcp clients --workspace /path/to/workspace`.
 
 `gojo setup` also registers clients without starting the gateway. To add
 another route and enter its credentials without starting the gateway, use

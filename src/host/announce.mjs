@@ -3,7 +3,6 @@ import { currentDirectory, resolveWorkspace, samePlace, workspaceLabel } from '.
 import { fail } from '../cli/output.mjs';
 import { readGojoSettings } from '../core/settings.mjs';
 import { workspaceContaining, workspaceEntries } from '../workspaces.mjs';
-import { ENV_FILE } from '../core/env.mjs';
 export const NO_ANNOUNCE = new Set([undefined, 'help', 'new', 'init', 'clone', 'trust', 'workspaces', 'workspace', 'settings', 'skills', 'identity', 'env', 'run', 'orca', 'shell-init', 'hook']);
 
 export const READ_ONLY_SUBCOMMANDS = {
@@ -59,7 +58,7 @@ export function announceWorkspace(cmd, opts) {
     const insideElsewhere = Boolean(inside) && !samePlace(inside.path, effective.dir);
     const why = {
       flag: '--workspace',
-      env: effective.origin === 'file' ? `GOJO_WORKSPACE in ${ENV_FILE}` : 'GOJO_WORKSPACE',
+      env: 'GOJO_WORKSPACE',
       cwd: 'current directory',
     }[effective.source];
     if (!((why && differsFromDefault) || insideElsewhere)) return;

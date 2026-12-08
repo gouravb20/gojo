@@ -104,43 +104,32 @@ G sync > "$R/unreg-sync.log" 2>&1; rc=$?
 [[ $(shasum "$R/unregistered/domain.json") == "$BEFORE_UNREG" && ! -e $R/unregistered/.git && ! -e $R/unregistered/wiki && ! -e $R/unregistered/artifacts && ! -e $R/unregistered/tasks ]] && ok 'the refused sync writes nothing' || { ls -la "$R/unregistered"; fail 'unregistered sync wrote'; }
 G doctor > "$R/unreg-doctor.out" 2> "$R/unreg-doctor.err"; true
 grep -q 'unregistered' "$R/unreg-doctor.out" "$R/unreg-doctor.err" && grep -q "^==> domain doctor: $UP$" "$R/unreg-doctor.out" && ok 'doctor still reports an unregistered workspace and marks it unregistered' || { cat "$R/unreg-doctor.out" "$R/unreg-doctor.err"; fail 'unregistered doctor'; }
-# ── P4: a persisted .env GOJO_WORKSPACE applies only outside any workspace ──
+# ── P4: a GOJO_WORKSPACE line in the install .env is no longer read ─────────
 G workspaces use one > /dev/null 2>&1 || fail 'default one for .env test'
-printf 'GOJO_WORKSPACE=%s\n' "$HOME/gojo/one" > "$B/.env"
-BENV_REAL="$(cd "$B" && pwd -P)/.env"
-cd "$HOME/gojo/two"
-G doctor > "$R/envfile.out" 2> "$R/envfile.err"; true
-[[ $(announce "$R/envfile.err") == "==> workspace: two (current directory)" ]] && ok 'a workspace you stand in beats the .env pin' || { cat "$R/envfile.err"; fail '.env below cwd'; }
-[[ $(grep -Fac "GOJO_WORKSPACE in $BENV_REAL is ignored here (the current directory is in two); it applies only outside any workspace" "$R/envfile.err") == 1 ]] && ok 'the ignored-here warning names the .env and the cwd workspace, exactly once' || { cat "$R/envfile.err"; fail '.env ignored-here warning'; }
-G task add 'pin does not hijack' > "$R/envtask.log" 2>&1 || { cat "$R/envtask.log"; fail 'task add under a .env pin'; }
-ETID=$(grep -o 't-[0-9a-z]\{6\}' "$R/envtask.log" | head -1)
-[[ -f $HOME/gojo/two/.gojo/tasks/mine/$ETID.md ]] && ok 'a .env pin does not redirect a mutating command inside a workspace' || fail '.env hijacked a write'
-cd "$HOME/gojo/one"
-G doctor > "$R/envsame.out" 2> "$R/envsame.err"; true
-[[ -z $(announce "$R/envsame.err") ]] && ! grep -q 'is ignored here' "$R/envsame.err" && grep -q "^==> domain doctor: $HOME/gojo/one$" "$R/envsame.out" && ok 'a .env pin equal to the workspace the cwd is in is silent' || { cat "$R/envsame.err" "$R/envsame.out"; fail '.env equal silent'; }
-cd "$HOME/gojo/two"
-G worktree guard g r status > "$R/envguard.out" 2> "$R/envguard.err"; true
-! grep -q 'is ignored here' "$R/envguard.err" && ok 'the guard hook never prints the ignored-here warning' || { cat "$R/envguard.err"; fail 'guard env warning'; }
-# outside every workspace the pin decides, with its own label and shadow warning
 printf 'GOJO_WORKSPACE=%s\n' "$HOME/gojo/two" > "$B/.env"
+BENV_REAL="$(cd "$B" && pwd -P)/.env"
+NOTICE="GOJO_WORKSPACE=$HOME/gojo/two in $BENV_REAL is no longer read (removed in 0.16.1); delete that line."
+# outside every workspace the registry default decides, not the old pin
 cd "$HOME"
 G doctor > "$R/envhome.out" 2> "$R/envhome.err"; true
-[[ $(announce "$R/envhome.err") == "==> workspace: two (GOJO_WORKSPACE in $BENV_REAL)" ]] && grep -q "^==> domain doctor: $HOME/gojo/two$" "$R/envhome.out" && ok 'outside every workspace the .env pin decides' || { cat "$R/envhome.err" "$R/envhome.out"; fail '.env applies outside'; }
-[[ $(grep -Fac "GOJO_WORKSPACE=$HOME/gojo/two in $BENV_REAL shadows the registry's workspace $HOME/gojo/one; remove that line to use the registry" "$R/envhome.err") == 1 ]] && ok 'a non-default .env pin warns once that it shadows the registry' || { cat "$R/envhome.err"; fail '.env shadow warning'; }
+grep -q "^==> domain doctor: $HOME/gojo/one$" "$R/envhome.out" && [[ -z $(announce "$R/envhome.err") ]] && ok 'outside every workspace the registry default decides; the .env pin does not' || { cat "$R/envhome.err" "$R/envhome.out"; fail '.env pin still decides'; }
+[[ $(grep -Fac "$NOTICE" "$R/envhome.err") == 1 ]] && ok 'the removed-pin notice names the line, the file and the replacement, exactly once' || { cat "$R/envhome.err"; fail '.env removed notice'; }
+grep -q 'gojo workspaces use' "$R/envhome.err" && grep -q -- '--workspace' "$R/envhome.err" || fail 'notice omits the replacements'
+# a workspace you stand in wins, as before, and the notice still appears
+cd "$HOME/gojo/two"
+G task add 'pin does not hijack' > "$R/envtask.log" 2>&1 || { cat "$R/envtask.log"; fail 'task add under a stale .env pin'; }
+ETID=$(grep -o 't-[0-9a-z]\{6\}' "$R/envtask.log" | head -1)
+[[ -f $HOME/gojo/two/.gojo/tasks/mine/$ETID.md ]] && grep -Fq "no longer read" "$R/envtask.log" && ok 'a stale .env pin neither redirects a write nor goes unmentioned' || fail '.env pin hijacked or hidden'
+G worktree guard g r status > "$R/envguard.out" 2> "$R/envguard.err"; true
+! grep -q 'no longer read' "$R/envguard.err" && ok 'the guard hook never prints the removed-pin notice' || { cat "$R/envguard.err"; fail 'guard env notice'; }
 G workspaces > "$R/envfooter.log" 2>&1
-grep -q "^ *effective: two (GOJO_WORKSPACE in .env)$" "$R/envfooter.log" && ok 'the workspaces footer labels the .env source' || { cat "$R/envfooter.log"; fail '.env footer label'; }
-grep -q "override: GOJO_WORKSPACE=$HOME/gojo/two ($BENV_REAL; applies only outside any workspace)" "$R/envfooter.log" && ok 'workspaces list marks the override as a .env pin' || { cat "$R/envfooter.log"; fail 'override line'; }
+grep -q "^ *effective: one (default)$\|^ *effective: two (cwd)$" "$R/envfooter.log" && ! grep -q 'override: GOJO_WORKSPACE' "$R/envfooter.log" && ok 'the workspaces footer no longer lists the .env pin as an override' || { cat "$R/envfooter.log"; fail '.env footer'; }
 G settings show > "$R/envsettings.log" 2>&1
-grep -q "^ *active: $HOME/gojo/two (GOJO_WORKSPACE in .env)$" "$R/envsettings.log" && ok 'settings show labels the .env source too' || { cat "$R/envsettings.log"; fail 'settings .env label'; }
-G workspaces use "$HOME/gojo/one" > "$R/envuse.log" 2>&1
-grep -qF "GOJO_WORKSPACE in $BENV_REAL still applies outside any workspace and shadows the registry default; remove that line to use $HOME/gojo/one there" "$R/envuse.log" && ok 'workspaces use says the .env pin still applies elsewhere' || { cat "$R/envuse.log"; fail 'use under .env pin'; }
-# a stale .env pin does not bypass the unregistered-cwd gate
+! grep -q 'GOJO_WORKSPACE in .env' "$R/envsettings.log" && ok 'settings show no longer labels a .env source' || { cat "$R/envsettings.log"; fail 'settings .env label'; }
+# a stale pin does not bypass the unregistered-cwd gate
 cd "$R/unregistered"
 G sync > "$R/envunreg.log" 2>&1; rc=$?
 [[ $rc -ne 0 ]] && grep -q 'has a domain.json but is not registered' "$R/envunreg.log" && ok 'a stale .env pin does not bypass the unregistered-workspace gate' || { cat "$R/envunreg.log"; fail '.env gate bypass'; }
-WARNLINE=$(grep -an 'is ignored here' "$R/envunreg.log" | head -1 | cut -d: -f1)
-ERRLINE=$(grep -an 'has a domain.json but is not registered' "$R/envunreg.log" | head -1 | cut -d: -f1)
-[[ -n $WARNLINE && -n $ERRLINE && $WARNLINE -lt $ERRLINE ]] && ok 'the ignored-here warning comes before the gate error' || { cat "$R/envunreg.log"; fail 'warning order'; }
 rm -f "$B/.env"
 G workspaces use two > /dev/null 2>&1 || fail 'default two restored'
 cd "$HOME/gojo/one"

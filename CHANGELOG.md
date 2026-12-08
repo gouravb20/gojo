@@ -2,7 +2,20 @@
 
 ## [Unreleased]
 
+### Removed
+- A `GOJO_WORKSPACE` line in gojo's `.env` is no longer read. It was a pin
+  from older installations that nothing wrote any more, and it silently
+  decided the workspace outside every workspace. gojo now ignores it and says
+  so once (naming the file and the replacements); the workspace comes from
+  `--workspace`, the `GOJO_WORKSPACE` environment variable, the workspace you
+  stand in, or the registry default (`gojo workspaces use`).
+
 ### Deprecated
+- `GOJO_PROFILE`. gojo keeps the environment itself: the workspace's
+  `domain.json` `profile` (`gojo profile use <name>`), and `defaultProfile`
+  in `~/.gojo/settings.json` for new workspaces (`gojo settings set
+  defaultProfile <name>`). Until it is removed in a later minor release the
+  variable still works, with one warning that names both commands.
 - `gojo setup --git-ssh URL` and the `GOJO_GIT_SSH` / `AGENT_WORKSPACE_GIT_SSH`
   settings. Cloning a workspace is `gojo clone <url>`'s job; `gojo setup`
   prepares a workspace that exists. Until they are removed in a later minor

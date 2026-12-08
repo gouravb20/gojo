@@ -7,7 +7,7 @@ import { fail, note, say } from '../cli/output.mjs';
 import { domainFile, rawDomain } from '../domain/store.mjs';
 import { rememberWorkspace, setDefaultWorkspace } from '../domain/workspaces.mjs';
 import { assertGitSource, gitRefProblem, gitText, maskTextUrls } from '../core/git.mjs';
-import { DEFAULT_PROFILE, namedProfile } from '../domain/profiles.mjs';
+import { DEFAULT_PROFILE, envProfile, namedProfile } from '../domain/profiles.mjs';
 import { readJson, writeJson } from '../core/files.mjs';
 import { cfg, HERE } from '../core/env.mjs';
 import { spawnSync } from 'node:child_process';
@@ -82,7 +82,7 @@ export function detectInitProfile(ws, opts) {
   } catch { /* none */ }
   if (own.length === 1) return { value: own[0], why: `found .gojo/profiles/${own[0]} in this directory` };
   if (own.length > 1) fail(`this directory carries several environments (${own.sort().join(', ')}); choose one: gojo init --profile NAME`);
-  const fallback = cfg('GOJO_PROFILE', '') || readGojoSettings().defaultProfile || '';
+  const fallback = envProfile() || readGojoSettings().defaultProfile || '';
   if (fallback) {
     if (!namedProfile(ws, fallback)) fail(`environment '${fallback}' (your default) is not available (gojo profile list)`);
     return { value: fallback, why: 'your default environment' };
@@ -122,7 +122,7 @@ export async function initDomain(opts) {
     fs.mkdirSync(ws, { recursive: true });
     const scaffold = readJson(path.join(HERE, 'domain.example.json'), null);
     if (!scaffold) fail('packaged domain.example.json is invalid');
-    scaffold.profile = opts.initProfile || cfg('GOJO_PROFILE', '') || readGojoSettings().defaultProfile || DEFAULT_PROFILE;
+    scaffold.profile = opts.initProfile || envProfile() || readGojoSettings().defaultProfile || DEFAULT_PROFILE;
     if (opts.initRepos?.length) scaffold.repositories.items = opts.initRepos;
     writeJson(domainFile(ws), scaffold, false);
     const schemaDest = path.join(ws, 'domain.schema.json');

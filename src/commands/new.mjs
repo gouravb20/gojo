@@ -8,7 +8,7 @@ import { currentUsername, normalizeUsername, platformName, workspaceIdentity } f
 import { domainFile, rawDomain } from '../domain/store.mjs';
 import { askText } from '../cli/prompt.mjs';
 import { readGojoSettings, rememberUsername, settingsUsername } from '../core/settings.mjs';
-import { DEFAULT_PROFILE, namedProfile } from '../domain/profiles.mjs';
+import { DEFAULT_PROFILE, envProfile, namedProfile } from '../domain/profiles.mjs';
 import { assertNoClaudeHomeShim } from '../host/guards.mjs';
 import { bundledSkillNames, bundledSkillsDir } from '../host/skills.mjs';
 import { readJson, writeJson } from '../core/files.mjs';
@@ -66,7 +66,7 @@ export async function run(opts) {
 
   const source = creation?.envFrom || (opts.envFrom ? physicalChildPath(opts.envFrom) : null);
   const profile = creation?.profile || opts.profile || (source ? path.basename(source) : '') ||
-    cfg('GOJO_PROFILE', '') || readGojoSettings().defaultProfile || DEFAULT_PROFILE;
+    envProfile() || readGojoSettings().defaultProfile || DEFAULT_PROFILE;
   if (!/^[A-Za-z0-9._-]+$/.test(profile) || profile === '.' || profile === '..') fail('environment name must be one simple path segment');
   const workspaceEnvironment = path.join(ws, '.gojo', 'profiles', profile, 'gojo.json');
   const sourceAvailable = Boolean(source && fs.existsSync(path.join(source, 'gojo.json')));

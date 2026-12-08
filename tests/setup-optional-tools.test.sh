@@ -4,13 +4,13 @@ R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-test.XXXXXX")
 trap 'rm -rf "$R"' EXIT
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 B=$R/bundle
-export HOME="$R/home" GOJO_WORKSPACE="$R/workspace" GOJO_CONFIG_HOME="$R/config" GOJO_PROFILE=test
+export HOME="$R/home" GOJO_WORKSPACE="$R/workspace" GOJO_CONFIG_HOME="$R/config"
 export CALLS="$R/calls" PATH="$R/bin:$PATH"
 P="$GOJO_WORKSPACE/.gojo/profiles/test"
 mkdir -p "$B" "$HOME" "$R/bin" "$P"
 cp "$SOURCE"/{gojo.mjs,package.json,.env.example} "$B/"
 cp -R "$SOURCE/src" "$B/"
-printf '%s\n' '{}' > "$GOJO_WORKSPACE/domain.json"
+printf '%s\n' '{"profile":"test"}' > "$GOJO_WORKSPACE/domain.json"
 cat > "$P/gojo.json" <<'JSON'
 {"schemaVersion":1,"name":"test","checks":[{"name":"test service","command":["setup-check","status"]}]}
 JSON

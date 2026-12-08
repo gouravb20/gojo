@@ -184,10 +184,9 @@ The effective workspace is resolved in this order: the `--workspace DIR` flag,
 then `GOJO_WORKSPACE` from the process environment, then the registered
 workspace that contains the current directory — including its `.worktrees/`
 and `repos/` trees; a directory whose `domain.json` is not registered also
-matches — then a `GOJO_WORKSPACE` persisted in gojo's `.env` (an
-older-install leftover that nothing in gojo writes; it applies only outside any
-workspace and is warned about when a workspace you stand in wins over it),
-then the registry default in `~/.gojo/settings.json`, then `~/gojo/gojo`.
+matches — then the registry default in `~/.gojo/settings.json`, then
+`~/gojo/gojo`. A `GOJO_WORKSPACE` line in gojo's `.env` (an older-install
+leftover) is no longer read since 0.16.1; gojo says so once and ignores it.
 When the effective workspace is not the registry default, or
 the current directory sits inside a different one, commands print one
 `==> workspace: <name> (<why>)` line on **stderr**; stdout stays parseable for
@@ -195,10 +194,9 @@ the current directory sits inside a different one, commands print one
 counts as unregistered: reporting commands (doctor, list, `worktree
 path|whoami|guard`) still work and say so, while mutating commands refuse with
 the `gojo workspaces add <name> <dir>` command to run (`--workspace` and
-process-environment `GOJO_WORKSPACE` bypass the gate as explicit choices; a
-stale `.env` pin no longer does, so it now hits the unregistered gate too).
+process-environment `GOJO_WORKSPACE` bypass the gate as explicit choices).
 A `GOJO_WORKSPACE` exported in the shell remains an explicit override, so
-switching the default cannot override it; a value persisted in `.env` does not.
+switching the default cannot override it.
 
 gojo ships the **`gojo-setup`** skill, which walks an agent through this whole
 flow from `$HOME`. `gojo skills install` puts it in the Claude config home
@@ -265,9 +263,11 @@ place inside another workspace. `gojo init <url>` still clones but is
 deprecated; use `gojo clone`.
 
 Scaffolding copies `domain.json`, `domain.schema.json`, and
-`domain.lock.schema.json`. `GOJO_PROFILE` selects the profile. When it is unset,
-gojo uses `~/.gojo/settings.json` `defaultProfile`, then the bundled default
-`base` (organization-neutral). Organization environments are installed next to
+`domain.lock.schema.json`. The profile is the workspace's `domain.json`
+`profile` (`gojo profile use <name>`); for a new workspace gojo uses
+`~/.gojo/settings.json` `defaultProfile` (`gojo settings set defaultProfile
+<name>`), then the bundled default `base` (organization-neutral). The
+`GOJO_PROFILE` variable is deprecated since 0.16.1. Organization environments are installed next to
 it (`profiles/<name>/`, `~/.gojo/profiles/<name>/`) or come from Git.
 `--no-plugins` and `--no-mcp` defer those reconcilers.
 
@@ -728,8 +728,7 @@ including submodules added by hand, which `sync` leaves alone — and
 - An organization environment (`profiles/<name>/`, a home profile, or a Git
   repository) owns its MCP routes, policies, bundles and mandatory APM
   packages; `profiles/<name>/gojo.json` is its manifest. Credentials and
-  runtime state never live in it. Select one with `GOJO_PROFILE=<name>` or
-  `gojo profile use <name>`.
+  runtime state never live in it. Select one with `gojo profile use <name>`.
 
 A profile is a reusable rulebook. `domain.json` selects exactly one active
 profile per domain; the profile supplies organization behavior and defaults but
@@ -1324,7 +1323,8 @@ domain you can copy into a fresh workspace.
   or go without this notice.
 
 Deprecated now: `gojo init <url>` (since 0.13.0; use `gojo clone <url>`),
-`gojo setup --git-ssh` with the `GOJO_GIT_SSH` and `AGENT_WORKSPACE_GIT_SSH`
+`GOJO_PROFILE` (since 0.16.1; use `gojo profile use` or `gojo settings set
+defaultProfile`), `gojo setup --git-ssh` with the `GOJO_GIT_SSH` and `AGENT_WORKSPACE_GIT_SSH`
 settings (since 0.16.1; use `gojo clone <url>`) and the `experimental` block
 in `domain.json` (ignored; remove it).
 

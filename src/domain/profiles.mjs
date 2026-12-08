@@ -24,8 +24,20 @@ export function profileDeclaration(ws) {
 
 export const DEFAULT_PROFILE = 'base';
 
+let warnedEnvProfile = false;
+/** GOJO_PROFILE, deprecated since 0.16.1: gojo keeps this state itself (the
+ * workspace's domain.json `profile`, else `gojo settings set defaultProfile`). */
+export function envProfile() {
+  const name = cfg('GOJO_PROFILE', '');
+  if (name && !warnedEnvProfile) {
+    warnedEnvProfile = true;
+    warn("GOJO_PROFILE is deprecated since 0.16.1 and will be removed in a later minor release; gojo keeps this itself: gojo profile use <name> for a workspace, gojo settings set defaultProfile <name> for new ones");
+  }
+  return name;
+}
+
 export const activeProfileName = (ws = workspaceDir()) =>
-  profileDeclaration(ws)?.name || cfg('GOJO_PROFILE', '') || readGojoSettings().defaultProfile || DEFAULT_PROFILE;
+  profileDeclaration(ws)?.name || envProfile() || readGojoSettings().defaultProfile || DEFAULT_PROFILE;
 
 export const bundledProfileDir = (name) => path.join(HERE, 'profiles', name);
 

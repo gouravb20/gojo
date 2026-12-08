@@ -4,7 +4,6 @@ import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, w
 import { fail, note, say } from '../cli/output.mjs';
 import { currentDirectory, resolveWorkspace, sourceLabel, warnWorkspaceOverride, workspaceDir, workspaceLabel } from '../core/workspace.mjs';
 import { rawDomain } from '../domain/store.mjs';
-import { ENV_FILE, readEnv } from '../core/env.mjs';
 export function run(opts) {
   const sub = opts.positionals[0] || 'list';
   const settings = readGojoSettings();
@@ -23,7 +22,6 @@ export function run(opts) {
     if (!entries.length) note('none registered; gojo new [name] creates and registers one');
     note(`registry: ${gojoSettingsFile()}`);
     if (process.env.GOJO_WORKSPACE) note(`override: GOJO_WORKSPACE=${process.env.GOJO_WORKSPACE} (environment)`);
-    else if (readEnv().GOJO_WORKSPACE) note(`override: GOJO_WORKSPACE=${readEnv().GOJO_WORKSPACE} (${ENV_FILE}; applies only outside any workspace)`);
     const effective = resolveWorkspace();
     note(`effective: ${workspaceLabel(effective.dir)} (${sourceLabel(effective)})`);
     return;

@@ -9,9 +9,9 @@ cp "$SOURCE"/{gojo.mjs,package.json,domain.example.json,domain.schema.json,domai
 cp -R "$SOURCE"/{profiles,mcp,skills,src} "$B/"
 export HOME="$R/home" GOJO_WORKSPACE="$R/workspace" GOJO_STATE_DIR="$R/state" GOJO_CONFIG_HOME="$R/config" GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$R/home/.claude"
 GOJO_MCP_PORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
-export GOJO_PROFILE=client-test GOJO_MCP_PORT GOJO_MCP_GATEWAY="http://127.0.0.1:$GOJO_MCP_PORT" XDG_CONFIG_HOME="$HOME/.config"
+PROFILE_NAME=client-test; export GOJO_MCP_PORT GOJO_MCP_GATEWAY="http://127.0.0.1:$GOJO_MCP_PORT" XDG_CONFIG_HOME="$HOME/.config"
 unset GOJO_MCP_SYNC_CLIENTS GOJO_MCP_PACKAGES
-P="$GOJO_WORKSPACE/.gojo/profiles/$GOJO_PROFILE"
+P="$GOJO_WORKSPACE/.gojo/profiles/$PROFILE_NAME"
 mkdir -p "$P" "$HOME/.cursor"
 case $(uname -s) in
   Darwin) D="$HOME/Library/Application Support/Claude/claude_desktop_config.json" ;;
@@ -25,7 +25,7 @@ JSON
 cat > "$P/mcp-catalog.json" <<'JSON'
 {"servers":{"selected":{"url":"http://example.invalid/mcp","requiredEnv":["TEST_SECRET"]},"extra":{"url":"http://example.invalid/mcp"},"disabled":{"profile":true}}}
 JSON
-printf '%s\n' '{"repositories":{"submodules":false},"mcp":{"enabled":false,"servers":["selected"]}}' > "$GOJO_WORKSPACE/domain.json"
+printf '%s\n' '{"profile":"client-test","repositories":{"submodules":false},"mcp":{"enabled":false,"servers":["selected"]}}' > "$GOJO_WORKSPACE/domain.json"
 printf '%s\n' '{"TEST_SECRET":"marker-not-a-real-credential"}' > "$GOJO_SECRETS_FILE"
 printf '%s\n' '{"unrelated":true,"mcpServers":{"manual":{"url":"https://example.invalid/manual"}}}' > "$C"
 git -C "$GOJO_WORKSPACE" init -q

@@ -190,7 +190,8 @@ GOJO_WORKSPACE="$WS" G setup -y --no-mcp > /dev/null 2>&1 || true
 G settings show --workspace "$WS" 2>&1 | grep -q "(active: $WS)" && ok '9: --workspace is a per-invocation override' || fail '--workspace override'
 G settings set workspace "$WS" > /dev/null 2>&1
 printf 'GOJO_WORKSPACE=%s\n' "$R/stale-ws" >> "$B/.env"
-G settings show 2>&1 | grep -q 'shadows the registry' && ok '9: a persisted .env GOJO_WORKSPACE that shadows the registry warns' || fail 'no shadow warning'
+G settings show > "$R/stale-pin.log" 2>&1
+grep -q 'no longer read' "$R/stale-pin.log" && grep -q "(active: $WS)\|active: $WS" "$R/stale-pin.log" && ok '9: a stale .env GOJO_WORKSPACE is reported and ignored; the registry decides' || { cat "$R/stale-pin.log"; fail 'stale pin not ignored'; }
 sed -i.bak '/^GOJO_WORKSPACE=/d' "$B/.env"
 
 # ── 13: main-clone guard is a per-subcommand allowlist ─────────────────────
