@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- `gojo clone` now prepares SSH before the first fetch. When the URL is an SSH
+  remote, it creates the key if the environment it uses (`--profile`, else this
+  machine's default environment) declares a key policy and none exists, prints
+  the public key, then probes the host. A missing or rejected key stops the
+  clone before anything is fetched, with the fix named.
+
 ## [0.17.0] - 2026-12-08
 
 ### Changed

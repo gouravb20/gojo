@@ -30,7 +30,7 @@ shows which executable you run.
 Join your team's workspace, or start an empty one:
 
 ```bash
-gojo clone <workspace-repo-url>    # clones the team workspace into ./<name> and runs the first sync
+gojo clone <workspace-repo-url>    # clones into <gojo home>/<name> and runs the first sync
 gojo new my-work                   # or: a fresh ~/gojo/my-work
 gojo init                          # or: make the current directory a workspace
 cd ~/gojo/<name>

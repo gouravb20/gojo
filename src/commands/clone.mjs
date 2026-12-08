@@ -6,6 +6,8 @@ import { assertWorkspaceDestination, finishRegistration, initDomain, repoNameFro
 import { posixPath } from '../core/env.mjs';
 import { workspaceHome } from '../core/home.mjs';
 import { activeProfileName, resolveProfile } from '../domain/profiles.mjs';
+import { ensureProfileSshKey, ensureSshAccess } from '../ssh/access.mjs';
+import { sshHostsOf } from '../ssh.mjs';
 import { readGojoSettings } from '../core/settings.mjs';
 /**
  * gojo clone <git-url> [dir]: clone a team workspace and run its first sync.
@@ -33,6 +35,13 @@ export async function run(opts) {
   }
   const before = readGojoSettings();
   assertWorkspaceDestination(dest, before);
+  // A private workspace repository needs a working key before the first byte is
+  // fetched. The cloned domain.json is not there yet, so the key policy comes
+  // from --profile, else the machine's default environment (see gojo setup).
+  if (sshHostsOf([url]).length) {
+    ensureProfileSshKey(dest, opts);
+    ensureSshAccess(dest, [url], { bundles: false });
+  }
   opts.workspacePath = dest;
   invocation.workspaceOverride = dest;
   await initDomain({ ...opts, positionals: [url], scaffold: false });

@@ -156,6 +156,14 @@ at that path, wherever it is. `--branch NAME`, `--default` and
 it is the first workspace or you pass `--default`, and shared content it would
 run (checks, plugins, hooks, MCP routes) still asks for trust first.
 
+When the URL is an SSH remote, `gojo clone` prepares SSH before it fetches
+anything: if the environment you name with `--profile` (else this machine's
+default environment) declares a key policy and no key exists yet, gojo creates
+one and prints the public key to approve with your Git host; then it probes the
+host and stops, with the fix named, if the key is missing or rejected. The
+workspace's own `domain.json` is not there yet, so the policy comes from you,
+not from the clone.
+
 **Where workspaces may live.** Anywhere. The registry stores each workspace's
 absolute path, and gojo finds the right one from your current directory, so
 the gojo home (`~/gojo`) is only the default parent for `gojo new` and

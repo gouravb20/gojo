@@ -117,3 +117,32 @@ G setup -y --profile payoneer --no-plugins --no-mcp > "$R/gen2.log" 2>&1 || true
 rm -rf "$HOME/.ssh"
 G setup -y --profile base --no-plugins --no-mcp > "$R/base.log" 2>&1 || true
 [[ ! -e "$HOME/.ssh/id_rsa" && ! -e "$HOME/.ssh/id_ed25519" ]] && ok '11 a profile with no key policy never generates a key' || fail '11 base generated'
+
+# ── gojo clone: key creation and the access check come before the first fetch ──
+SSHURL='git@github.com:acme/ws.git'
+rm -rf "$HOME/.ssh" "$HOME/gojo"; : > "$CALLS"
+GH=deny G clone "$SSHURL" --profile payoneer -y --trust > "$R/cl1.log" 2>&1 < /dev/null && fail '12 clone passed with a rejected key' || true
+[[ -f "$HOME/.ssh/id_rsa" ]] && grep -q 'created rsa-4096 SSH key for profile payoneer' "$R/cl1.log" && grep -qF "$(cut -d' ' -f1,2 "$HOME/.ssh/id_rsa.pub")" "$R/cl1.log" \
+  && ok '12 clone with no key and a profile that declares a policy creates the key and prints the public key' || { cat "$R/cl1.log"; fail '12 clone key'; }
+grep -q 'SSH access is not set up' "$R/cl1.log" && [[ ! -e "$HOME/gojo/ws" ]] && ok '12 the clone stopped at the access check; nothing was fetched' || { cat "$R/cl1.log"; fail '12 stop'; }
+[[ ! -e "$GOJO_CONFIG_HOME/settings.json" ]] || ! grep -q '"name": "ws"' "$GOJO_CONFIG_HOME/settings.json" && ok '12 and no workspace was registered' || fail '12 registered'
+
+before=$(cksum < "$HOME/.ssh/id_rsa")
+GH=deny G clone "$SSHURL" --profile payoneer -y --trust > "$R/cl2.log" 2>&1 < /dev/null || true
+[[ "$before" == "$(cksum < "$HOME/.ssh/id_rsa")" ]] && ! grep -q 'created rsa' "$R/cl2.log" && ok '13 clone never regenerates an existing key' || { cat "$R/cl2.log"; fail '13 overwrite'; }
+
+rm -rf "$HOME/.ssh"
+GH=deny G clone "$SSHURL" --profile base -y --trust > "$R/cl3.log" 2>&1 < /dev/null || true
+[[ ! -e "$HOME/.ssh/id_rsa" && ! -e "$HOME/.ssh/id_ed25519" ]] && grep -q 'GitHub (github.com): no SSH key is set up' "$R/cl3.log" && ok '14 a profile with no key policy: clone creates nothing and explains how to make a key' || { cat "$R/cl3.log"; fail '14 base clone'; }
+
+rm -rf "$HOME/.ssh"; : > "$CALLS"
+G clone 'https://example.invalid/ws.git' --profile payoneer -y --trust > "$R/cl4.log" 2>&1 < /dev/null || true
+[[ ! -e "$HOME/.ssh/id_rsa" && ! -s "$CALLS" ]] && ok '15 an https URL needs no key: nothing is created and no host is probed' || { cat "$R/cl4.log" "$CALLS"; fail '15 https'; }
+
+mkdir -p "$HOME/.ssh" && printf 'k\n' > "$HOME/.ssh/id_rsa" && printf 'ssh-rsa AAAA test\n' > "$HOME/.ssh/id_rsa.pub"
+GH=ok G clone "$SSHURL" --profile payoneer -y --trust > "$R/cl5.log" 2>&1 < /dev/null || true
+! grep -q 'SSH access is not set up' "$R/cl5.log" && grep -q 'workspace clone failed' "$R/cl5.log" && ok '16 with a working key the access check passes and the clone proceeds to git' || { cat "$R/cl5.log"; fail '16 proceed'; }
+
+rm -rf "$HOME/.ssh"; : > "$CALLS"
+G clone "$SSHURL" --profile nosuch -y --trust > "$R/cl6.log" 2>&1 < /dev/null || true
+[[ ! -e "$HOME/.ssh" && ! -s "$CALLS" ]] && grep -q "environment 'nosuch' is not available (gojo profile list)" "$R/cl6.log" && ok '17 an unknown --profile is reported as such; no key is made and no host is probed' || { cat "$R/cl6.log" "$CALLS"; fail '17 unknown profile'; }

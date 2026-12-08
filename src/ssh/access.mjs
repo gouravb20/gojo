@@ -80,10 +80,16 @@ export function ensureSshAccess(ws, extraUrls = [], options = {}) {
  */
 export function ensureProfileSshKey(ws, opts) {
   const profile = opts.profile || activeProfileName(ws);
-  const dir = namedProfile(ws, profile)?.dir;
+  const declaration = namedProfile(ws, profile);
+  const dir = declaration?.dir;
   let policy;
   try { policy = sshKeyPolicy(profile, dir ? readJson(path.join(dir, 'gojo.json'), {}).ssh : undefined); }
   catch (e) { fail(`profile ${profile}: ${e.message}`); }
+  // A name that resolves to no profile and declares no key policy is the
+  // caller's mistake, and saying so beats a keygen hint for an environment
+  // that does not exist. A policy may still name a profile that is not on this
+  // machine yet, because the workspace it comes from is not cloned.
+  if (opts.profile && !declaration && !policy) fail(`environment '${profile}' is not available (gojo profile list)`);
   if (!policy || hasLocalSshKey()) return;
   const comment = `${os.userInfo().username}@${os.hostname()} gojo:${profile}`;
   const r = generateSshKey({ policy, comment, interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY && !opts.yes) });

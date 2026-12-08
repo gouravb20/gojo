@@ -13,7 +13,8 @@ clone a team workspace and run the first sync
 
 ```
 Usage:
-  gojo clone <git-url> [dir] [--branch NAME] [--default] [--trust]
+  gojo clone <git-url> [dir] [--profile NAME] [--branch NAME] [--default]
+             [--trust]
 
 Internal:
   gojo clone --home
@@ -22,11 +23,14 @@ Internal:
 Clones into <gojo home>/<repo-name> (the gojo home is ~/gojo; change it
 with gojo settings set defaultGojoHome), or into dir when you give one.
 Registers the workspace, runs the first sync and reports the environment it
-detected there. It becomes the default only when it is the first
-workspace or with --default. Refused before anything is cloned: a non-empty
-destination, a place inside another workspace, and a folder name already
-registered for another path. Shared commands, hooks and MCPs it would run are
-shown for review first (see gojo trust).
+detected there. For an SSH URL it first checks the key: when the environment
+(--profile, else your default) declares a key policy and you have no key, it
+creates one and prints the public key to register; a host that rejects your
+key stops the clone before anything is fetched. It becomes the default only
+when it is the first workspace or with --default. Refused before anything is
+cloned: a non-empty destination, a place inside another workspace, and a
+folder name already registered for another path. Shared commands, hooks and
+MCPs it would run are shown for review first (see gojo trust).
 
 Examples:
   gojo clone git@host:team/workspace.git
