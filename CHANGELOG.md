@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.18.1] - 2026-12-08
 
 ### Changed
 - `gojo clone` and `gojo setup` choose the SSH key type from the Git host when
