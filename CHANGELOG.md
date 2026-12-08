@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-08
+
 ### Added
 - Colored terminal output: `==>`, `warning:` and `error:` prefixes and the
   doctor/profile `ok` / `FAIL` / `WARN` status rows are colored when the stream
