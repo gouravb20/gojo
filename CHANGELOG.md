@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-08
+
 ### Added
 - An environment can now declare the command-line tools it needs in a `tools`
   list in its `gojo.json` (`{name, check, install?, hint?}`). `gojo setup`
