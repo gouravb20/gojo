@@ -1,6 +1,9 @@
 # Changelog
 
-## [0.19.0] - 2026-12-08
+## [0.19.1] - 2026-12-08
+
+0.19.0 was never published: its publish run was stopped by a hanging test, so
+this release carries its changes.
 
 ### Changed
 - `gojo clone` asks for the team name first (`--team NAME` skips the
@@ -9,9 +12,10 @@
   (`git clone --branch <team> --single-branch`). An explicit directory still
   wins. Without a terminal and without `--team` it keeps using the repository
   name and the repository's default branch, so scripts do not break.
-- `gojo init` asks for the team name too when the directory has none (default:
-  the directory name), and `gojo new` without a name uses the team as the
-  directory name, so `new` and `clone` agree.
+- `gojo init` asks for the team name too when it creates a new `domain.json`
+  (default: the directory name; a directory that already has one is registered
+  as it is, and the deprecated `init <url>` never asks), and `gojo new` without
+  a name uses the team as the directory name, so `new` and `clone` agree.
 
 ## [0.18.1] - 2026-12-08
 
