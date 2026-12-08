@@ -139,18 +139,22 @@ whose settings still point at `~/gojo` remain valid.
 ### Clone a team workspace
 
 ```bash
-gojo clone git@host:team/workspace.git          # <gojo home>/workspace  (~/gojo/workspace)
-gojo clone git@host:team/workspace.git ~/gojo1  # exactly ~/gojo1
+gojo clone git@host:team/workspace.git              # asks the team, e.g. <gojo home>/enterprise
+gojo clone git@host:team/workspace.git --team enterprise
+gojo clone git@host:team/workspace.git ~/gojo1      # exactly ~/gojo1
 ```
 
 `gojo clone <git-url> [dir]` clones a shared workspace repository, registers it
 and runs the first sync, so it is `git clone` plus `gojo init` plus
 `gojo workspaces add` in one step. (`gojo new` makes an empty workspace,
 `gojo init` turns the directory you are in into one, `gojo clone` fetches a
-team's.) The destination is `dir` when you give one, else
-`<gojo home>/<repository-name>` whatever directory you run it from. Since
-0.17.0 the current directory no longer matters; `--home` is deprecated (it is
-now the default). Afterwards gojo reports the environment (profile) it detected
+team's.) `gojo clone` first asks for the team name (`--team NAME` skips the
+question). The team is the shared branch *and* the directory name: the
+destination is `dir` when you give one, else `<gojo home>/<team>`, and only the
+`<team>` branch is fetched. Without a terminal and without `--team` it falls
+back to the repository name and the repository's own branch. Since 0.17.0 the
+current directory no longer matters; `--home` is deprecated (it is now the
+default). Afterwards gojo reports the environment (profile) it detected
 at that path, wherever it is. `--branch NAME`, `--default` and
 `--trust` work as for `new` and `init`: the clone becomes the default only when
 it is the first workspace or you pass `--default`, and shared content it would
@@ -602,9 +606,11 @@ gojo new myws --team enterprise --user alice   # apply while creating ~/gojo/myw
 ```
 
 Without a remembered username gojo falls back to the logged-in OS account.
-Interactive `gojo new` asks for the team and then the username before creating
-anything; automation should pass `--team` and `--user` (or `--yes` to skip all
-prompts).
+Interactive `gojo new`, `gojo init` and `gojo clone` ask for the team first,
+before creating or fetching anything; `gojo new` and `gojo clone` then name the
+workspace directory after the team unless you give a name or directory
+(`gojo new` also asks for the username). Automation should pass `--team` (and
+`--user` for `new`), or `--yes` to skip all prompts.
 
 A new repository starts on `<teamName>`; the first commit materializes the
 currently selected branch. When `gojo clone <workspace-git-url>` clones a

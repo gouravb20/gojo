@@ -5,7 +5,7 @@ import { cfg, DEFAULT_WORKSPACE_NAME, HERE, posixPath, secretsFile, VERSION } fr
 import { workspaceHome } from '../core/home.mjs';
 import { armPendingRecovery, assertCopyTreeMissing, assertDomainMatchesIncompleteSetup, clearPendingRecovery, copyTreeMissing, physicalChildPath, readIncompleteSetup, removeIncompleteSetup, resolveResumeCreationOptions, resumeCommand, tryReadIncompleteSetup, writeIncompleteSetup } from '../new-setup.mjs';
 import { assertGitSource } from '../core/git.mjs';
-import { currentUsername, normalizeUsername, platformName, workspaceIdentity } from '../identity.mjs';
+import { branchSegment, currentUsername, normalizeUsername, platformName, workspaceIdentity } from '../identity.mjs';
 import { domainFile, rawDomain } from '../domain/store.mjs';
 import { askText } from '../cli/prompt.mjs';
 import { readGojoSettings, rememberUsername, settingsUsername } from '../core/settings.mjs';
@@ -45,6 +45,13 @@ export async function run(opts) {
     // Team comes first in interactive setup: it names the shared workspace branch.
     if (!opts.team && !opts.yes && process.stdin.isTTY) {
       opts.team = await askText('Team name (shared branch)', DEFAULT_WORKSPACE_NAME);
+    }
+    if (opts.team) opts.team = branchSegment(opts.team, 'team name');
+    // Without a name of your own the team names the workspace directory too,
+    // so creating a workspace for a team and cloning it land in the same place.
+    if (!opts.positionals[0]) {
+      name = opts.team || DEFAULT_WORKSPACE_NAME;
+      ws = posixPath(opts.path ? path.resolve(opts.path) : path.join(workspaceHome(), name));
     }
     if (opts.user) opts.user = normalizeUsername(opts.user);
     if (!opts.user && !opts.yes && process.stdin.isTTY) {

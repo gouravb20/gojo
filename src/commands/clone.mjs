@@ -6,6 +6,8 @@ import { assertWorkspaceDestination, finishRegistration, initDomain, repoNameFro
 import { posixPath } from '../core/env.mjs';
 import { workspaceHome } from '../core/home.mjs';
 import { activeProfileName, resolveProfile } from '../domain/profiles.mjs';
+import { branchSegment } from '../identity.mjs';
+import { askText } from '../cli/prompt.mjs';
 import { ensureProfileSshKey, ensureSshAccess } from '../ssh/access.mjs';
 import { sshHostsOf } from '../ssh.mjs';
 import { readGojoSettings } from '../core/settings.mjs';
@@ -18,14 +20,24 @@ import { readGojoSettings } from '../core/settings.mjs';
  * resolve to the outer one.
  */
 export async function run(opts) {
-  const url = opts.positionals[0] || fail('usage: gojo clone <git-url> [dir] [--branch NAME] [--default] [--trust]');
+  const url = opts.positionals[0] || fail('usage: gojo clone <git-url> [dir] [--team NAME] [--profile NAME] [--branch NAME] [--default] [--trust]');
   const dirArg = opts.positionals[1];
   if (opts.home) warn('--home is deprecated since 0.17.0 and will be removed in a later minor release; gojo clone now puts the workspace in the gojo home by default');
   assertGitSource(url, 'workspace repository');
+  const repoName = repoNameFromGitUrl(url);
+  // The team names the shared branch and, unless you give a directory, the
+  // workspace directory. Ask before anything is fetched; a terminal answer
+  // that is blank keeps the repository name and the repository's own branch.
+  if (opts.team) opts.team = branchSegment(opts.team, 'team name');
+  else if (!opts.yes && process.stdin.isTTY) {
+    const suggested = /^[A-Za-z0-9._-]+$/.test(repoName) ? repoName : '';
+    const answer = await askText('Team name (shared branch and directory)', suggested);
+    opts.team = answer ? branchSegment(answer, 'team name') : '';
+  }
   let dest;
   if (dirArg) dest = path.resolve(dirArg);
   else {
-    const name = repoNameFromGitUrl(url);
+    const name = opts.team || repoName;
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) fail(`cannot derive a directory name from the URL; pass one: gojo clone <git-url> <dir>`);
     dest = path.join(workspaceHome(), name);
   }

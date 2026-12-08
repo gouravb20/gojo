@@ -187,15 +187,16 @@ default. They differ when an override is present.
 Use a fresh destination and avoid unrelated local Git histories:
 
 ```bash
-gojo clone <workspace-git-url> "$HOME/gojo/team1"
+gojo clone <workspace-git-url> --team team1   # asks the team if omitted
 cd "$HOME/gojo/team1"
 gojo setup -y
 gojo doctor
 ```
 
-`clone` adopts the published common branch from `origin/<teamName>` when the
-local branch is missing, so the git link alone is enough even if the
-repository's default branch is something else. With declared MCP routes, an
+`clone` asks for the team first; the team names the directory and is the only
+branch fetched (`origin/<team>`), so the git link plus the team is enough even
+if the repository's default branch is something else. Without a terminal and
+without `--team` it uses the repository name and its default branch. With declared MCP routes, an
 interactive clone asks which connectors to enable on this machine (default:
 all) before the first sync; non-interactive flows keep the shared selection.
 Adjust later with `gojo mcp use` (interactive, `--all`, `--none`, `--reset`);

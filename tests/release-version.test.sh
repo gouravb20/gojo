@@ -91,7 +91,7 @@ ARCHIVE=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1],"u
 tar -xzf "$R/pack/$ARCHIVE" -C "$R/extract"
 PACKAGED="$R/extract/package"
 check_version "$PACKAGED"
-node "$PACKAGED/gojo.mjs" new --no-plugins --no-mcp --team acme --user alice --yes >"$R/new.log" 2>&1 || { cat "$R/new.log"; exit 1; }
+node "$PACKAGED/gojo.mjs" new gojo --no-plugins --no-mcp --team acme --user alice --yes >"$R/new.log" 2>&1 || { cat "$R/new.log"; exit 1; }
 node - "$PACKAGED/package.json" "$GOJO_WORKSPACE_HOME/gojo/domain.lock.json" <<'JS'
 const assert = require('node:assert/strict');
 const read = (file) => JSON.parse(require('node:fs').readFileSync(file, 'utf8'));

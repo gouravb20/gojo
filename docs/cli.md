@@ -13,25 +13,29 @@ clone a team workspace and run the first sync
 
 ```
 Usage:
-  gojo clone <git-url> [dir] [--profile NAME] [--branch NAME] [--default]
-             [--trust]
+  gojo clone <git-url> [dir] [--team NAME] [--profile NAME] [--branch NAME]
+             [--default] [--trust]
 
 Internal:
   gojo clone --home
       deprecated: the gojo home is now the default
 
-Clones into <gojo home>/<repo-name> (the gojo home is ~/gojo; change it
-with gojo settings set defaultGojoHome), or into dir when you give one.
-Registers the workspace, runs the first sync and reports the environment it
-detected there. For an SSH URL it first checks the key: with no key on this
-machine it creates one, of the type the environment (--profile, else your
-default) declares or else the one the host wants (Azure DevOps: RSA, others:
-ed25519), and prints the public key to register; a host that rejects your key
-stops the clone before anything is fetched. It becomes the default only
-when it is the first workspace or with --default. Refused before anything is
-cloned: a non-empty destination, a place inside another workspace, and a
-folder name already registered for another path. Shared commands, hooks and
-MCPs it would run are shown for review first (see gojo trust).
+Asks for the team name first (--team skips the question): the team is the
+shared branch and, unless you give a directory, the workspace directory, so
+<gojo home>/<team> is cloned and only that branch is fetched. Without a
+terminal the repository name and the repository's own branch are used
+(unless --team is passed). The gojo home is ~/gojo; change it with
+gojo settings set defaultGojoHome. Registers the workspace, runs the first
+sync and reports the environment it detected there. For an SSH URL it first
+checks the key: with no key on this machine it creates one, of the type the
+environment (--profile, else your default) declares or else the one the host
+wants (Azure DevOps: RSA, others: ed25519), and prints the public key to
+register; a host that rejects your key stops the clone before anything is
+fetched. It becomes the default only when it is the first workspace or with
+--default. Refused before anything is cloned: a non-empty destination, a
+place inside another workspace, and a folder name already registered for
+another path. Shared commands, hooks and MCPs it would run are shown for
+review first (see gojo trust).
 
 Examples:
   gojo clone git@host:team/workspace.git
@@ -75,7 +79,9 @@ Internal:
       deprecated: use gojo clone <url>
 
 Writes domain.json for the directory you are in, registers it and runs
-the first sync. The environment comes from --profile, else .gojo/profile,
+the first sync. Asks for the team name when the directory does not name one
+(--team skips the question): it is the shared branch gojo creates and
+selects. The environment comes from --profile, else .gojo/profile,
 else the single .gojo/profiles/<name>, else your default, else base. Git
 checkouts already in the directory are listed; --repos declares them
 (declared clones become read-only, and work moves to task worktrees). A

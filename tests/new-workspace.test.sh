@@ -143,3 +143,8 @@ grep -aq '; the workspace is usable, retry with gojo mcp bundle sync' $R/newbatc
 { G new --help; G sync --help; } > $R/help-no-mcp.log 2>&1
 [[ $(grep -c -- '--no-mcp' $R/help-no-mcp.log) -ge 2 ]] && grep -qi 'Git bundle sources' $R/help-no-mcp.log && grep -qi 'mcp bundle sync' $R/help-no-mcp.log && ok 'P1: new and sync --help document that --no-mcp skips bundle sources' || { cat $R/help-no-mcp.log; fail 'P1: --no-mcp help text'; }
 echo "PASS: $pass gojo-new tests"
+
+# The team names the directory when no name is given.
+G new -y --team teamdir --no-plugins > "$R/new-team.log" 2>&1 || { tail -5 "$R/new-team.log"; fail 'gojo new --team names the directory'; }
+[[ -f $HOME/gojo/teamdir/domain.json ]] && node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.exit(d.teamName==="teamdir"?0:1)' "$HOME/gojo/teamdir/domain.json" \
+  && ok 'gojo new --team names the directory and records the team' || { cat "$R/new-team.log"; fail 'team dir/teamName'; }

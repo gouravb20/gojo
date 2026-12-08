@@ -12,7 +12,7 @@ import { readJson, writeJson } from '../core/files.mjs';
 import { cfg, HERE } from '../core/env.mjs';
 import { spawnSync } from 'node:child_process';
 import { syncSubmodules } from '../domain/workspace-git.mjs';
-import { workspaceIdentity } from '../identity.mjs';
+import { branchSegment, workspaceIdentity } from '../identity.mjs';
 import { updateDomain } from '../host/domain-config.mjs';
 import { selectWorkspaceBranch } from '../branches.mjs';
 import { promptFirstMcpSelection } from '../mcp/control.mjs';
@@ -95,6 +95,9 @@ export async function initDomain(opts) {
   if (!repo && !opts.scaffold) fail('usage: gojo init <workspace-repository> | gojo init --scaffold [--team NAME]');
   const ws = opts.workspacePath || workspaceDir();
   if (repo) {
+    // The team branch is the only one fetched: the workspace is shared through
+    // <team>, and everything else comes from it locally.
+    const cloneBranch = opts.branch || (opts.team ? branchSegment(opts.team, 'teamName') : '');
     if (opts.branch) {
       const problem = gitRefProblem(opts.branch);
       if (problem) fail(`--branch ${problem}`);
@@ -104,10 +107,10 @@ export async function initDomain(opts) {
       note(`using existing workspace ${ws}`);
     } else {
       fs.mkdirSync(path.dirname(ws), { recursive: true });
-      say(`cloning workspace ${repo}${opts.branch ? ` (branch ${opts.branch})` : ''}`);
+      say(`cloning workspace ${repo}${cloneBranch ? ` (branch ${cloneBranch} only)` : ''}`);
       assertGitSource(repo, 'workspace repository');
       const args = ['clone'];
-      if (opts.branch) args.push('--branch', opts.branch);
+      if (cloneBranch) args.push('--branch', cloneBranch, '--single-branch');
       args.push('--', repo, ws);
       const r = spawnSync('git', args, { encoding: 'utf8' });
       if (r.status !== 0) fail(`workspace clone failed: ${maskTextUrls((r.stderr || '').trim().slice(-500))}`);

@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- `gojo clone` asks for the team name first (`--team NAME` skips the
+  question). The team is the shared branch and the workspace directory
+  (`<gojo home>/<team>`), and only that branch is fetched
+  (`git clone --branch <team> --single-branch`). An explicit directory still
+  wins. Without a terminal and without `--team` it keeps using the repository
+  name and the repository's default branch, so scripts do not break.
+- `gojo init` asks for the team name too when the directory has none (default:
+  the directory name), and `gojo new` without a name uses the team as the
+  directory name, so `new` and `clone` agree.
+
 ## [0.18.1] - 2026-12-08
 
 ### Changed

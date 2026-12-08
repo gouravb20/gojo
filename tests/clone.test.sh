@@ -107,4 +107,31 @@ printf '%s\n' '{"schemaVersion":1,"name":"team","features":{},"sync":{"plugins":
 git -C "$R/team-c" commit -qam checks; git clone -q --bare "$R/team-c" "$R/remote/team-c.git"
 cd "$R/cwd"
 expect_fail 'without a terminal and without --trust, shared commands are not run' 'is not trusted' G clone "file://$R/remote/team-c.git"
+# 8. --team: the team names the directory and the only branch fetched
+git clone -q "$R/remote/team-a.git" "$R/team-scout"
+git -C "$R/team-scout" switch -qc scout
+git -C "$R/team-scout" commit -q --allow-empty -m scout
+git -C "$R/team-scout" push -q origin scout
+git clone -q --bare "$R/team-scout" "$R/remote/scout.git"
+cd "$R/cwd"
+G clone "file://$R/remote/scout.git" --team scout --trust > "$R/c8.log" 2>&1 < /dev/null || { cat "$R/c8.log"; fail 'clone --team'; }
+[[ -f "$R/gojohome/scout/domain.json" && $(registered scout) == "$R/gojohome/scout" ]] && ok '--team names the directory and the registry entry' || { cat "$R/c8.log"; fail 'team dir'; }
+node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.exit(d.teamName==="scout"?0:1)' "$R/gojohome/scout/domain.json" && ok 'the team is recorded in domain.json' || fail 'teamName not recorded'
+git -C "$R/gojohome/scout" branch -r > "$R/c8.branches"
+grep -q 'origin/scout' "$R/c8.branches" && ! grep -q 'origin/main' "$R/c8.branches" && ok 'only the team branch is fetched' || { cat "$R/c8.branches"; fail 'branch scope'; }
+
+# 9. an explicit directory still wins; the team still picks the branch
+G clone "file://$R/remote/scout.git" "$R/cwd/elsewhere" --team scout --trust > "$R/c9.log" 2>&1 < /dev/null || { cat "$R/c9.log"; fail 'clone --team into a dir'; }
+[[ -f "$R/cwd/elsewhere/domain.json" && ! -e "$R/gojohome/elsewhere" ]] && ok 'an explicit directory overrides the team name' || { cat "$R/c9.log"; fail 'explicit dir'; }
+
+# 10. a team that contradicts the workspace is refused
+git clone -q "$R/remote/team-a.git" "$R/team-alpha"
+git -C "$R/team-alpha" switch -qc alpha
+git -C "$R/team-alpha" commit -q --allow-empty -m alpha
+node -e 'const fs=require("fs");const f=process.argv[1];const d=JSON.parse(fs.readFileSync(f,"utf8"));d.teamName="alpha";fs.writeFileSync(f,JSON.stringify(d,null,2)+"\n")' "$R/team-alpha/domain.json"
+git -C "$R/team-alpha" commit -qam 'team alpha'
+git -C "$R/team-alpha" branch beta
+git clone -q --bare "$R/team-alpha" "$R/remote/alpha.git"
+expect_fail 'a team that contradicts the workspace teamName is refused' "teamName is already 'alpha'" G clone "file://$R/remote/alpha.git" --team beta --trust
+
 printf 'PASS: %s clone tests\n' "$pass"

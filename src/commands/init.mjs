@@ -6,6 +6,16 @@ import { posixPath } from '../core/env.mjs';
 import { currentDirectory, samePlace } from '../core/workspace.mjs';
 import { readGojoSettings } from '../core/settings.mjs';
 import { rawDomain } from '../domain/store.mjs';
+import { branchSegment } from '../identity.mjs';
+import { askText } from '../cli/prompt.mjs';
+
+/** The team names the shared branch; ask before anything is written or fetched. */
+async function askTeam(opts, suggested) {
+  if (opts.team) { opts.team = branchSegment(opts.team, 'team name'); return; }
+  if (opts.yes || !process.stdin.isTTY) return;
+  const answer = await askText('Team name (shared branch)', suggested);
+  opts.team = answer ? branchSegment(answer, 'team name') : '';
+}
 /**
  * gojo init: treat the current directory (or --workspace DIR) as a workspace.
  * Writes domain.json with the environment it finds, registers the directory and
@@ -17,6 +27,7 @@ export async function run(opts) {
   if (opts.positionals[0]) {
     // Deprecation policy (README): keeps working, one stderr warning naming the replacement.
     warn('gojo init <url> is deprecated since 0.13.0 and will be removed in a later minor release; use gojo clone <url> instead (gojo init now turns the current directory into a workspace)');
+    await askTeam(opts, '');
     return initDomain(opts);
   }
   const ws = posixPath(path.resolve(opts.workspacePath || currentDirectory() || '.'));
@@ -25,8 +36,11 @@ export async function run(opts) {
   assertWorkspaceDestination(ws, before);
   opts.workspacePath = ws;
   invocation.workspaceOverride = ws;
+  const domain = rawDomain(ws);
+  // The directory is already named; its name is the natural team default.
+  if (!domain?.teamName) await askTeam(opts, path.basename(ws));
   const repos = detectLocalRepos(ws);
-  if (rawDomain(ws)) {
+  if (domain) {
     note(`${ws} already has a domain.json; registering it and syncing`);
   } else {
     const env = detectInitProfile(ws, opts);
