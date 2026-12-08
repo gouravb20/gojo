@@ -8,6 +8,8 @@ SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 B=$R/bundle
 export HOME="$R/home" GOJO_WORKSPACE="$R/ws" GOJO_CONFIG_HOME="$R/cfg" GOJO_STATE_DIR="$R/state" GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$R/home/.claude"
 unset GOJO_PROFILE SSH_AUTH_SOCK
+# All actual Git fetches stay local; the fake ssh only answers preflight probes.
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file
 export CALLS="$R/calls" PATH="$R/bin:$PATH"
 mkdir -p "$B" "$HOME" "$R/bin" "$GOJO_WORKSPACE"
 cp "$SOURCE"/{gojo.mjs,package.json,.env.example} "$B/"
@@ -87,86 +89,215 @@ write_domain '{"schemaVersion":1,"profile":"base","repositories":{"root":"repos"
 : > "$CALLS"
 GH=deny ADO=deny G sync --no-plugins --no-mcp > "$R/https.log" 2>&1 || true
 [[ ! -s "$CALLS" ]] && ok '7 https remotes never invoke ssh' || { cat "$CALLS"; fail '7 https'; }
-
-# --- key generation for a profile that declares a key policy ---------------
+# --- key policy: the environment's ssh block, else the host -----------------
 node --input-type=module -e "
 import assert from 'node:assert/strict';
 import { sshHostsOf, sshKeyPolicy } from '$B/src/ssh.mjs';
-assert.deepEqual(sshKeyPolicy('payoneer'), { keyType: 'rsa', bits: 4096 });
-assert.equal(sshKeyPolicy('base'), null);
-assert.deepEqual(sshKeyPolicy('acme', { keyType: 'ed25519' }), { keyType: 'ed25519' });
-assert.throws(() => sshKeyPolicy('acme', { keyType: 'dsa' }));
-assert.throws(() => sshKeyPolicy('acme', { keyType: 'rsa', bits: 1024 }));
+assert.equal(sshKeyPolicy(), null);
+assert.deepEqual(sshKeyPolicy({ keyType: 'ed25519' }), { keyType: 'ed25519' });
+assert.throws(() => sshKeyPolicy({ keyType: 'dsa' }));
+assert.throws(() => sshKeyPolicy({ keyType: 'rsa', bits: 1024 }));
 const hosts = (urls) => sshHostsOf(urls);
-assert.deepEqual(sshKeyPolicy('base', undefined, hosts(['git@ssh.dev.azure.com:v3/a/p/r'])), { keyType: 'rsa', bits: 4096 });
-assert.deepEqual(sshKeyPolicy('base', undefined, hosts(['git@github.com:a/b'])), { keyType: 'ed25519' });
-assert.deepEqual(sshKeyPolicy('base', undefined, hosts(['git@gitlab.example.com:a/b'])), { keyType: 'ed25519' });
-assert.deepEqual(sshKeyPolicy('base', undefined, hosts(['git@github.com:a/b', 'git@ssh.dev.azure.com:v3/a/p/r'])), { keyType: 'rsa', bits: 4096 });
-assert.deepEqual(sshKeyPolicy('payoneer', undefined, hosts(['git@github.com:a/b'])), { keyType: 'rsa', bits: 4096 });
+assert.deepEqual(sshKeyPolicy(undefined, hosts(['git@ssh.dev.azure.com:v3/a/p/r'])), { keyType: 'rsa', bits: 4096 });
+assert.deepEqual(sshKeyPolicy(undefined, hosts(['git@github.com:a/b'])), { keyType: 'ed25519' });
+assert.deepEqual(sshKeyPolicy(undefined, hosts(['git@gitlab.example.com:a/b'])), { keyType: 'ed25519' });
+assert.deepEqual(sshKeyPolicy(undefined, hosts(['git@github.com:a/b', 'git@ssh.dev.azure.com:v3/a/p/r'])), { keyType: 'rsa', bits: 4096 });
+assert.deepEqual(sshKeyPolicy({ keyType: 'ed25519' }, hosts(['git@ssh.dev.azure.com:v3/a/p/r'])), { keyType: 'ed25519' });
 "
-ok '8 key policy: a profile names one, else the host decides (Azure DevOps rsa-4096, others ed25519), bad values are rejected'
+ok '8 key policy: the environment ssh block wins, else the host decides (Azure DevOps rsa-4096, others ed25519), bad values are rejected'
 
-rm -rf "$HOME/.ssh" "$GOJO_WORKSPACE" && mkdir -p "$GOJO_WORKSPACE" && git -C "$GOJO_WORKSPACE" init -q .
-G setup -y --profile payoneer --no-plugins --no-mcp > "$R/gen.log" 2>&1 || true
-[[ -f "$HOME/.ssh/id_rsa" && -f "$HOME/.ssh/id_rsa.pub" ]] && grep -q 'created rsa-4096 SSH key for profile payoneer' "$R/gen.log" \
-  && grep -qF "$(cut -d' ' -f1,2 "$HOME/.ssh/id_rsa.pub")" "$R/gen.log" \
-  && ok '9 payoneer with no key: an RSA key is created and its public key is printed' || { cat "$R/gen.log"; fail '9 generate'; }
-# GNU stat first: BSD `stat -f` prints filesystem details before failing on Linux.
-file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
-[[ "$(file_mode "$HOME/.ssh/id_rsa")" == 600 ]] && ok '9 private key is mode 600' || fail '9 mode'
+# ssh-keygen runs on the terminal: an empty passphrase is never passed with -N
+node --input-type=module -e "
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { generateSshKey } from '$B/src/ssh.mjs';
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gojo-key-'));
+let seen;
+const run = (cmd, args, opts) => {
+  seen = { cmd, args, opts };
+  const file = args[args.indexOf('-f') + 1];
+  fs.writeFileSync(file, 'FAKEPRIVATE\n');
+  fs.writeFileSync(file + '.pub', 'ssh-ed25519 FAKEPUBLIC x\n');
+  return { status: 0 };
+};
+const r = generateSshKey({ policy: { keyType: 'ed25519' }, comment: 'x', home, run });
+assert.equal(r.status, 'created');
+assert.equal(seen.cmd, 'ssh-keygen');
+assert.ok(!seen.args.includes('-N'), 'ssh-keygen must never be given an empty passphrase');
+assert.equal(seen.opts.stdio, 'inherit');
+assert.equal(r.publicKey, 'ssh-ed25519 FAKEPUBLIC x');
+fs.rmSync(home, { recursive: true, force: true });
+"
+ok '9 ssh-keygen always runs on the terminal; no -N argument is passed'
 
-before=$(cksum < "$HOME/.ssh/id_rsa")
-G setup -y --profile payoneer --no-plugins --no-mcp > "$R/gen2.log" 2>&1 || true
-[[ "$before" == "$(cksum < "$HOME/.ssh/id_rsa")" ]] && ! grep -q 'created rsa' "$R/gen2.log" \
-  && ok '10 an existing key is never regenerated or overwritten' || { cat "$R/gen2.log"; fail '10 overwrite'; }
+cat > "$R/bin/ssh-keygen" <<'SCRIPT'
+#!/bin/sh
+echo "ssh-keygen $*" >> "$CALLS"
+type=ed25519; file=; comment=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -t) type=$2; shift 2;;
+    -b) shift 2;;
+    -C) comment=$2; shift 2;;
+    -f) file=$2; shift 2;;
+    *) shift;;
+  esac
+done
+[ -n "$file" ] || exit 1
+printf 'FAKEPRIVATE\n' > "$file"
+printf 'ssh-%s FAKEPUBLIC %s\n' "$type" "$comment" > "$file.pub"
+chmod 600 "$file"
+SCRIPT
+chmod +x "$R/bin/ssh-keygen"
+ssh_tty() { # LOG EXPECTED_EXIT QUESTION ANSWER GOJO_ARGS...
+  local log=$1 status=$2 question=$3 answer=$4
+  shift 4
+  TEST_BIN="$B/gojo.mjs" TEST_LOG="$R/$log" TEST_EXIT="$status" TEST_QUESTION="$question" TEST_ANSWER="$answer" \
+    expect -f - "$@" <<'EXPECT'
+set timeout 30
+log_user 0
+log_file -a -noappend $env(TEST_LOG)
+spawn node $env(TEST_BIN) {*}$argv
+if {$env(TEST_QUESTION) ne ""} {
+    expect {
+        -exact $env(TEST_QUESTION) { send -- "$env(TEST_ANSWER)\r" }
+        timeout { exit 8 }
+        eof { exit 9 }
+    }
+}
+expect {
+    timeout { exit 8 }
+    eof {}
+}
+set result [wait]
+if {[llength $result] != 4 || [lindex $result 2] != 0 || [lindex $result 3] != $env(TEST_EXIT)} { exit 10 }
+EXPECT
+}
+ED_QUESTION='create a new ed25519 SSH key at ~/.ssh/id_ed25519? [y/N]'
+RSA_QUESTION='create a new rsa-4096 SSH key at ~/.ssh/id_rsa? [y/N]'
+GHONLY='{"schemaVersion":1,"profile":"base","repositories":{"root":"repos","items":[{"path":"repos/a/gh","repo":"git@github.com:acme/gh.git"}]}}'
 
+# 10. without a terminal nothing is created, not even with -y; the fix is named
+rm -rf "$HOME/.ssh"; write_domain "$GHONLY"
+GH=deny G setup --profile base -y --no-plugins --no-mcp > "$R/gen-nontty.log" 2>&1 < /dev/null && fail '10 setup passed without a key' || true
+[[ ! -e "$HOME/.ssh/id_ed25519" ]] && grep -q 'GitHub (github.com): no SSH key is set up' "$R/gen-nontty.log" && grep -q 'ssh-keygen -t ed25519' "$R/gen-nontty.log" \
+  && ok '10 without a terminal -y creates no key; the access check names the command' || { cat "$R/gen-nontty.log"; fail '10 non-tty'; }
+
+# 10b. --create-ssh-key is the explicit yes, but ssh-keygen needs a terminal
 rm -rf "$HOME/.ssh"
-G setup -y --profile base --no-plugins --no-mcp > "$R/base.log" 2>&1 || true
-[[ ! -e "$HOME/.ssh/id_rsa" && ! -e "$HOME/.ssh/id_ed25519" ]] && ok '11 a profile with no key policy never generates a key' || fail '11 base generated'
+G setup --profile base --create-ssh-key --no-plugins --no-mcp > "$R/gen-flag-nontty.log" 2>&1 < /dev/null && fail '10b setup --create-ssh-key passed without a terminal' || true
+[[ ! -e "$HOME/.ssh/id_ed25519" ]] && grep -Fq -- '--create-ssh-key needs a terminal' "$R/gen-flag-nontty.log" && grep -q 'ssh-keygen -t ed25519' "$R/gen-flag-nontty.log" \
+  && ok '10b --create-ssh-key without a terminal refuses and names the manual command' || { cat "$R/gen-flag-nontty.log"; fail '10b flag non-tty'; }
 
-# ── gojo clone: key creation and the access check come before the first fetch ──
+# 10c. the flag is refused outside the commands that can create a key
+G sync --create-ssh-key > "$R/flag-elsewhere.log" 2>&1 && fail '10c sync accepted --create-ssh-key' || true
+grep -Fq -- '--create-ssh-key is only valid with gojo setup, clone or init' "$R/flag-elsewhere.log" \
+  && ok '10c --create-ssh-key is refused outside setup, clone and init' || { cat "$R/flag-elsewhere.log"; fail '10c flag elsewhere'; }
+
+if command -v expect >/dev/null 2>&1; then
+  # 11. under a terminal -y still asks; a blank answer means no
+  rm -rf "$HOME/.ssh"
+  GH=deny ssh_tty ssh-n.log 1 "$ED_QUESTION" '' setup --profile base -y --no-plugins --no-mcp \
+    || { cat "$R/ssh-n.log"; fail 'terminal case ssh-n.log'; }
+  [[ ! -e "$HOME/.ssh/id_ed25519" ]] && ! grep -q 'created ed25519' "$R/ssh-n.log" \
+    && ok '11 under a terminal -y does not answer the key question, and a blank answer creates nothing' || { cat "$R/ssh-n.log"; fail '11 decline'; }
+
+  # 12. answering yes creates the key, prints it, and the access check then reports it is not registered
+  GH=deny ssh_tty ssh-y.log 1 "$ED_QUESTION" y setup --profile base --no-plugins --no-mcp \
+    || { cat "$R/ssh-y.log"; fail 'terminal case ssh-y.log'; }
+  [[ -f "$HOME/.ssh/id_ed25519" && -f "$HOME/.ssh/id_ed25519.pub" ]] \
+    && grep -q 'created ed25519 SSH key for profile base' "$R/ssh-y.log" && grep -q 'FAKEPUBLIC' "$R/ssh-y.log" \
+    && grep -q 'GitHub (github.com): SSH key is not accepted' "$R/ssh-y.log" \
+    && ok '12 a terminal yes creates the key, prints the public key, then reports it is not registered yet' || { cat "$R/ssh-y.log"; fail '12 yes'; }
+
+  # 13. --create-ssh-key answers the question without asking
+  rm -rf "$HOME/.ssh"
+  GH=deny ssh_tty ssh-flag.log 1 '' '' setup --profile base --create-ssh-key --no-plugins --no-mcp \
+    || { cat "$R/ssh-flag.log"; fail 'terminal case ssh-flag.log'; }
+  [[ -f "$HOME/.ssh/id_ed25519" ]] && grep -q 'created ed25519 SSH key for profile base' "$R/ssh-flag.log" \
+    && ! grep -Fq "$ED_QUESTION" "$R/ssh-flag.log" \
+    && ok '13 --create-ssh-key skips the question and creates the key' || { cat "$R/ssh-flag.log"; fail '13 flag'; }
+
+  # 14. an existing key is never regenerated or overwritten
+  before=$(cksum "$HOME/.ssh/id_ed25519" "$HOME/.ssh/id_ed25519.pub")
+  : > "$CALLS"
+  GH=ok ssh_tty gen2.log 0 '' '' setup --profile base -y --create-ssh-key --no-plugins --no-mcp \
+    || { cat "$R/gen2.log"; fail '14 setup'; }
+  [[ "$before" == "$(cksum "$HOME/.ssh/id_ed25519" "$HOME/.ssh/id_ed25519.pub")" ]] && ! grep -q '^ssh-keygen ' "$CALLS" \
+    && ok '14 an existing key is never regenerated or overwritten' || { cat "$R/gen2.log"; fail '14 overwrite'; }
+else
+  echo 'skip - SSH key prompts need expect(1)'
+fi
+
+# 15. a workspace whose remotes need no SSH key never generates one
+write_domain '{"schemaVersion":1,"profile":"base","repositories":{"root":"repos","items":[],"submodules":false}}'
+rm -rf "$HOME/.ssh"
+G setup --profile base -y --no-plugins --no-mcp > "$R/base.log" 2>&1 || { cat "$R/base.log"; fail '15 setup'; }
+[[ ! -e "$HOME/.ssh/id_rsa" && ! -e "$HOME/.ssh/id_ed25519" ]] && ok '15 a workspace whose remotes need no SSH key never generates one' || fail '15 base generated'
+
+# ── gojo clone: no key is created without a terminal -------------------------
 SSHURL='git@github.com:acme/ws.git'
 rm -rf "$HOME/.ssh" "$HOME/gojo"; : > "$CALLS"
-GH=deny G clone "$SSHURL" --profile payoneer -y --trust > "$R/cl1.log" 2>&1 < /dev/null && fail '12 clone passed with a rejected key' || true
-[[ -f "$HOME/.ssh/id_rsa" ]] && grep -q 'created rsa-4096 SSH key for profile payoneer' "$R/cl1.log" && grep -qF "$(cut -d' ' -f1,2 "$HOME/.ssh/id_rsa.pub")" "$R/cl1.log" \
-  && ok '12 clone with no key and a profile that declares a policy creates the key and prints the public key' || { cat "$R/cl1.log"; fail '12 clone key'; }
-grep -q 'SSH access is not set up' "$R/cl1.log" && [[ ! -e "$HOME/gojo/ws" ]] && ok '12 the clone stopped at the access check; nothing was fetched' || { cat "$R/cl1.log"; fail '12 stop'; }
-[[ ! -e "$GOJO_CONFIG_HOME/settings.json" ]] || ! grep -q '"name": "ws"' "$GOJO_CONFIG_HOME/settings.json" && ok '12 and no workspace was registered' || fail '12 registered'
-
-before=$(cksum < "$HOME/.ssh/id_rsa")
-GH=deny G clone "$SSHURL" --profile payoneer -y --trust > "$R/cl2.log" 2>&1 < /dev/null || true
-[[ "$before" == "$(cksum < "$HOME/.ssh/id_rsa")" ]] && ! grep -q 'created rsa' "$R/cl2.log" && ok '13 clone never regenerates an existing key' || { cat "$R/cl2.log"; fail '13 overwrite'; }
+GH=deny G clone "$SSHURL" --profile base -y --trust > "$R/cl1.log" 2>&1 < /dev/null && fail '16 clone passed with a rejected key' || true
+[[ ! -e "$HOME/.ssh/id_ed25519" ]] && grep -q 'GitHub (github.com): no SSH key is set up' "$R/cl1.log" && grep -q 'ssh-keygen -t ed25519' "$R/cl1.log" \
+  && ok '16 a non-interactive clone with -y creates no key and stops at the access check' || { cat "$R/cl1.log"; fail '16 clone non-tty'; }
+[[ ! -e "$HOME/gojo/ws" ]] && ok '16 nothing was fetched' || fail '16 fetched'
+[[ ! -e "$GOJO_CONFIG_HOME/settings.json" ]] || ! grep -q '"name": "ws"' "$GOJO_CONFIG_HOME/settings.json" && ok '16 and no workspace was registered' || fail '16 registered'
 
 rm -rf "$HOME/.ssh"
-GH=deny G clone "$SSHURL" --profile base -y --trust > "$R/cl3.log" 2>&1 < /dev/null || true
-[[ ! -e "$HOME/.ssh/id_rsa" && -f "$HOME/.ssh/id_ed25519" ]] && grep -q 'created ed25519 SSH key for profile base' "$R/cl3.log" && grep -q 'GitHub (github.com): SSH key is not accepted' "$R/cl3.log" \
-  && ok '14 a profile with no key policy and a GitHub remote: clone creates an ed25519 key, then reports it is not registered yet' || { cat "$R/cl3.log"; fail '14 base clone'; }
+G clone "$SSHURL" --profile base --create-ssh-key -y --trust > "$R/cl1b.log" 2>&1 < /dev/null && fail '16b clone --create-ssh-key passed without a terminal' || true
+[[ ! -e "$HOME/.ssh/id_ed25519" && ! -e "$HOME/gojo/ws" ]] && grep -Fq -- '--create-ssh-key needs a terminal' "$R/cl1b.log" \
+  && ok '16b a non-interactive clone --create-ssh-key refuses before anything is fetched' || { cat "$R/cl1b.log"; fail '16b clone flag non-tty'; }
 
+if command -v expect >/dev/null 2>&1; then
+  # 17. a terminal yes creates the key before the first fetch, which then stops at the access check
+  rm -rf "$HOME/.ssh"
+  GH=deny ssh_tty cl2.log 1 "$ED_QUESTION" y clone "$SSHURL" --profile base -y --trust \
+    || { cat "$R/cl2.log"; fail 'terminal case cl2.log'; }
+  [[ -f "$HOME/.ssh/id_ed25519" ]] && grep -q 'created ed25519 SSH key for profile base' "$R/cl2.log" && grep -q 'FAKEPUBLIC' "$R/cl2.log" \
+    && grep -q 'SSH access is not set up' "$R/cl2.log" && [[ ! -e "$HOME/gojo/ws" ]] \
+    && ok '17 clone: a terminal yes creates the key and prints it; the clone then stops at the access check' || { cat "$R/cl2.log"; fail '17 clone yes'; }
+else
+  echo 'skip - the clone key prompt needs expect(1)'
+fi
+
+# 18. https and unknown environments never touch ~/.ssh
 rm -rf "$HOME/.ssh"; : > "$CALLS"
-G clone 'https://example.invalid/ws.git' --profile payoneer -y --trust > "$R/cl4.log" 2>&1 < /dev/null || true
-[[ ! -e "$HOME/.ssh/id_rsa" && ! -s "$CALLS" ]] && ok '15 an https URL needs no key: nothing is created and no host is probed' || { cat "$R/cl4.log" "$CALLS"; fail '15 https'; }
-
-mkdir -p "$HOME/.ssh" && printf 'k\n' > "$HOME/.ssh/id_rsa" && printf 'ssh-rsa AAAA test\n' > "$HOME/.ssh/id_rsa.pub"
-GH=ok G clone "$SSHURL" --profile payoneer -y --trust > "$R/cl5.log" 2>&1 < /dev/null || true
-! grep -q 'SSH access is not set up' "$R/cl5.log" && grep -q 'workspace clone failed' "$R/cl5.log" && ok '16 with a working key the access check passes and the clone proceeds to git' || { cat "$R/cl5.log"; fail '16 proceed'; }
+G clone 'https://example.invalid/ws.git' --profile base -y --trust > "$R/cl4.log" 2>&1 < /dev/null || true
+[[ ! -e "$HOME/.ssh" && ! -s "$CALLS" ]] && ok '18 an https URL needs no key: nothing is created and no host is probed' || { cat "$R/cl4.log" "$CALLS"; fail '18 https'; }
 
 rm -rf "$HOME/.ssh"; : > "$CALLS"
 G clone "$SSHURL" --profile nosuch -y --trust > "$R/cl6.log" 2>&1 < /dev/null || true
-[[ ! -e "$HOME/.ssh" && ! -s "$CALLS" ]] && grep -q "environment 'nosuch' is not available (gojo profile list)" "$R/cl6.log" && ok '17 an unknown --profile is reported as such; no key is made and no host is probed' || { cat "$R/cl6.log" "$CALLS"; fail '17 unknown profile'; }
+[[ ! -e "$HOME/.ssh" && ! -s "$CALLS" ]] && grep -q "environment 'nosuch' is not available (gojo profile list)" "$R/cl6.log" && ok '19 an unknown --profile is reported as such; no key is made and no host is probed' || { cat "$R/cl6.log" "$CALLS"; fail '19 unknown profile'; }
 
-rm -rf "$HOME/.ssh" "$HOME/gojo"; : > "$CALLS"
-ADOURL='git@ssh.dev.azure.com:v3/acme/proj/ws'
-ADO=deny G clone "$ADOURL" --profile base -y --trust > "$R/cl7.log" 2>&1 < /dev/null || true
-[[ -f "$HOME/.ssh/id_rsa" && -f "$HOME/.ssh/id_rsa.pub" && ! -e "$HOME/.ssh/id_ed25519" ]] \
-  && grep -q 'created rsa-4096 SSH key for profile base' "$R/cl7.log" && grep -q '^ssh-rsa ' "$HOME/.ssh/id_rsa.pub" \
-  && grep -q 'Azure DevOps (ssh.dev.azure.com): SSH key is not accepted' "$R/cl7.log" \
-  && ok '18 an Azure DevOps remote gets an ssh-rsa key even with a profile that names no policy' || { cat "$R/cl7.log"; fail '18 ado key'; }
+mkdir -p "$HOME/.ssh" && printf 'k\n' > "$HOME/.ssh/id_rsa" && printf 'ssh-rsa AAAA test\n' > "$HOME/.ssh/id_rsa.pub"
+GH=ok G clone "$SSHURL" --profile base -y --trust > "$R/cl5.log" 2>&1 < /dev/null || true
+! grep -q 'SSH access is not set up' "$R/cl5.log" && grep -q 'workspace clone failed' "$R/cl5.log" && ok '20 with a working key the access check passes and the clone proceeds to git' || { cat "$R/cl5.log"; fail '20 proceed'; }
 
-rm -rf "$HOME/.ssh" "$HOME/gojo"; mkdir -p "$HOME/.ssh"; : > "$HOME/.ssh/id_ed25519"; printf 'ssh-ed25519 AAAA gh\n' > "$HOME/.ssh/id_ed25519.pub"
-before=$(cksum < "$HOME/.ssh/id_ed25519")
-ADO=deny G clone "$ADOURL" --profile base -y --trust > "$R/cl8.log" 2>&1 < /dev/null || true
-[[ -f "$HOME/.ssh/id_rsa" ]] && [[ "$before" == "$(cksum < "$HOME/.ssh/id_ed25519")" ]] && grep -q 'created rsa-4096 SSH key for profile base' "$R/cl8.log" \
-  && ok '19 an existing ed25519 key does not stand in for the RSA key Azure DevOps needs; both live side by side' || { cat "$R/cl8.log"; fail '19 mixed keys'; }
+if command -v expect >/dev/null 2>&1; then
+  # 21. an Azure DevOps remote asks for an RSA key, not an ed25519 one
+  ADODOMAIN='{"schemaVersion":1,"profile":"base","repositories":{"root":"repos","items":[{"path":"repos/a/ado","repo":"git@ssh.dev.azure.com:v3/acme/proj/ado"}]}}'
+  write_domain "$ADODOMAIN"
+  rm -rf "$HOME/.ssh"
+  ADO=deny ssh_tty ado-y.log 1 "$RSA_QUESTION" y setup --profile base --no-plugins --no-mcp \
+    || { cat "$R/ado-y.log"; fail 'terminal case ado-y.log'; }
+  [[ -f "$HOME/.ssh/id_rsa" && -f "$HOME/.ssh/id_rsa.pub" && ! -e "$HOME/.ssh/id_ed25519" ]] \
+    && grep -q 'created rsa-4096 SSH key for profile base' "$R/ado-y.log" && grep -q '^ssh-rsa ' "$HOME/.ssh/id_rsa.pub" \
+    && grep -q 'Azure DevOps (ssh.dev.azure.com): SSH key is not accepted' "$R/ado-y.log" \
+    && ok '21 an Azure DevOps remote gets an ssh-rsa key from the host rule' || { cat "$R/ado-y.log"; fail '21 ado key'; }
+
+  # 22. an existing ed25519 key does not stand in for the RSA key Azure DevOps needs
+  rm -rf "$HOME/.ssh"; mkdir -p "$HOME/.ssh"; : > "$HOME/.ssh/id_ed25519"; printf 'ssh-ed25519 AAAA gh\n' > "$HOME/.ssh/id_ed25519.pub"
+  before=$(cksum < "$HOME/.ssh/id_ed25519")
+  ADO=deny ssh_tty ado-mixed.log 1 "$RSA_QUESTION" y setup --profile base --no-plugins --no-mcp \
+    || { cat "$R/ado-mixed.log"; fail 'terminal case ado-mixed.log'; }
+  [[ -f "$HOME/.ssh/id_rsa" ]] && [[ "$before" == "$(cksum < "$HOME/.ssh/id_ed25519")" ]] && grep -q 'created rsa-4096' "$R/ado-mixed.log" \
+    && ok '22 an existing ed25519 key does not stand in for the RSA key Azure DevOps needs; both live side by side' || { cat "$R/ado-mixed.log"; fail '22 mixed keys'; }
+else
+  echo 'skip - the RSA key prompts need expect(1)'
+fi
 
 # ── Git-sourced plugins are cloned by the same sync: their hosts need keys too ──
 PD="$GOJO_WORKSPACE/.gojo/profiles/base"
@@ -175,18 +306,18 @@ printf '%s\n' '{"schemaVersion":1,"name":"base","features":{},"sync":{"plugins":
 printf '%s\n' '{"plugins":[{"name":"plug","kind":"git-subdir","repo":"git@github.com:acme/plug.git","ref":"main","path":"."}]}' > "$PD/plugins.json"
 write_domain '{"schemaVersion":1,"profile":"base","repositories":{"root":"repos","items":[],"submodules":false}}'
 rm -rf "$HOME/.ssh"; : > "$CALLS"
-GH=deny G sync --no-mcp > "$R/plug1.log" 2>&1 && fail '20 sync passed without a key for the plugin host' || true
+GH=deny G sync --no-mcp > "$R/plug1.log" 2>&1 && fail '23 sync passed without a key for the plugin host' || true
 grep -q 'GitHub (github.com): no SSH key is set up' "$R/plug1.log" && grep -q 'ssh-keygen -t ed25519' "$R/plug1.log" \
-  && ok '20 a GitHub SSH plugin repository is included in the preflight: the missing key is explained before any fetch' || { cat "$R/plug1.log"; fail '20 plugin host'; }
+  && ok '23 a GitHub SSH plugin repository is included in the preflight: the missing key is explained before any fetch' || { cat "$R/plug1.log"; fail '23 plugin host'; }
 
 : > "$CALLS"
 GH=deny G sync --no-plugins --no-mcp > "$R/plug2.log" 2>&1 || true
-! grep -q 'no SSH key is set up' "$R/plug2.log" && [[ ! -s "$CALLS" ]] && ok '21 --no-plugins does not probe plugin hosts' || { cat "$R/plug2.log" "$CALLS"; fail '21 no-plugins'; }
+! grep -q 'no SSH key is set up' "$R/plug2.log" && [[ ! -s "$CALLS" ]] && ok '24 --no-plugins does not probe plugin hosts' || { cat "$R/plug2.log" "$CALLS"; fail '24 no-plugins'; }
 
 mkdir -p "$HOME/.ssh" && : > "$HOME/.ssh/id_ed25519"
 GH=ok G sync --no-mcp > "$R/plug3.log" 2>&1 || true
 ! grep -q 'no SSH key is set up' "$R/plug3.log" && grep -q 'could not fetch plug' "$R/plug3.log" \
-  && ok '22 with a key the preflight passes and the plugin fetch itself is what runs (and here fails on the network)' || { cat "$R/plug3.log"; fail '22 plugin fetch'; }
+  && ok '25 with a key the preflight passes and the plugin fetch itself is what runs (and here is blocked by the test harness)' || { cat "$R/plug3.log"; fail '25 plugin fetch'; }
 
 # ── Azure DevOps reports a successful login as 'shell request failed' (exit 255) ──
 node --input-type=module -e "
@@ -198,23 +329,29 @@ assert.equal(probeSshHost(ado, { run: run(255, 'shell request failed on channel 
 assert.equal(probeSshHost(ado, { run: run(255, 'git@ssh.dev.azure.com: Permission denied (publickey).'), keys: () => true }).status, 'denied');
 assert.equal(probeSshHost(ado, { run: run(255, 'ssh: connect to host: Connection timed out') }).status, 'network');
 "
-ok '23 an Azure DevOps shell-request failure counts as authenticated, not as a network error'
+ok '26 an Azure DevOps shell-request failure counts as authenticated, not as a network error'
 
 # ── a host that rejects your key: the public key is shown so it can be registered ──
 rm -rf "$HOME/.ssh" "$HOME/gojo"; mkdir -p "$HOME/.ssh"; : > "$HOME/.ssh/id_rsa"; printf 'ssh-rsa AAAAPUBLICMARKER you@host\n' > "$HOME/.ssh/id_rsa.pub"
-GH=deny G clone "$SSHURL" --profile payoneer -y --trust > "$R/cl9.log" 2>&1 < /dev/null || true
+GH=deny G clone "$SSHURL" --profile base -y --trust > "$R/cl9.log" 2>&1 < /dev/null || true
 grep -q 'public key(s) to register' "$R/cl9.log" && grep -q 'AAAAPUBLICMARKER' "$R/cl9.log" && ! grep -q 'created' "$R/cl9.log" \
-  && ok '24 a rejected key is not regenerated; its public key is printed for registration' || { cat "$R/cl9.log"; fail '24 show public key'; }
+  && ok '27 a rejected key is not regenerated; its public key is printed for registration' || { cat "$R/cl9.log"; fail '27 show public key'; }
 
-# ── a host only the cloned workspace names (a GitHub plugin repo) gets its key before the sync ──
+# ── a cloned workspace can choose a different key type for its declared hosts ──
 mkdir -p "$R/shared/.gojo/profile"
-printf '%s\n' '{"schemaVersion":1,"name":"team","features":{},"sync":{"plugins":false,"mcp":false}}' > "$R/shared/.gojo/profile/gojo.json"
+printf '%s\n' '{"schemaVersion":1,"name":"team","features":{},"sync":{"plugins":false,"mcp":false},"ssh":{"keyType":"rsa","bits":3072}}' > "$R/shared/.gojo/profile/gojo.json"
 printf '%s\n' '{"plugins":[{"name":"plug","kind":"git-subdir","repo":"git@github.com:acme/plug.git","ref":"main","path":"."}]}' > "$R/shared/.gojo/profile/plugins.json"
 printf '%s\n' '{"schemaVersion":1,"profile":{"name":"team","source":"workspace","path":".gojo/profile"},"repositories":{"root":"repos","items":[],"submodules":false},"mcp":{"enabled":false,"servers":[]}}' > "$R/shared/domain.json"
 git -C "$R/shared" init -qb main && git -C "$R/shared" add -A && git -C "$R/shared" -c user.name=T -c user.email=t@example.invalid commit -qm shared
 git clone -q --bare "$R/shared" "$R/shared.git"
 rm -rf "$HOME/.ssh" "$HOME/gojo"; : > "$CALLS"
-GH=deny GIT_ALLOW_PROTOCOL=file G clone "file://$R/shared.git" -y --trust > "$R/cl10.log" 2>&1 < /dev/null || true
-[[ -f "$HOME/.ssh/id_ed25519" ]] && grep -q 'created ed25519 SSH key' "$R/cl10.log" && grep -q 'GitHub (github.com): SSH key is not accepted' "$R/cl10.log" \
-  && grep -q 'ssh-ed25519' "$R/cl10.log" \
-  && ok '25 clone: a GitHub plugin host discovered in the cloned workspace gets an ed25519 key and the access check before the sync' || { cat "$R/cl10.log"; fail '25 plugin host key after clone'; }
+if command -v expect >/dev/null 2>&1; then
+  GH=deny ssh_tty cl10.log 1 'create a new rsa-3072 SSH key at ~/.ssh/id_rsa? [y/N]' y clone "file://$R/shared.git" -y --trust \
+    || { cat "$R/cl10.log"; fail 'terminal case cl10.log'; }
+  [[ -f "$HOME/.ssh/id_rsa" && ! -e "$HOME/.ssh/id_ed25519" ]] && grep -q 'created rsa-3072 SSH key' "$R/cl10.log" \
+    && grep -q 'GitHub (github.com): SSH key is not accepted' "$R/cl10.log" && grep -q '^ssh-rsa FAKEPUBLIC ' "$R/cl10.log" \
+    && grep -q '^ssh-keygen -q -t rsa -b 3072 ' "$CALLS" \
+    && ok '28 clone: the workspace profile overrides the GitHub default before the first plugin sync' || { cat "$R/cl10.log"; fail '28 workspace SSH policy'; }
+else
+  echo 'skip - the post-clone key prompt needs expect(1)'
+fi

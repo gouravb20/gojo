@@ -37,7 +37,7 @@ export async function run(opts) {
   }
   const existingDomain = rawDomain(ws);
   if (existingDomain) ensureWorkspaceGit(ws, existingDomain, { username: usernameOverride(opts) });
-  ensureProfileSshKey(ws, opts, url ? [url] : []);
+  await ensureProfileSshKey(ws, opts, url ? [url] : []);
   ensureSshAccess(ws, url ? [url] : [], { bundles: false, plugins: !opts.noPlugins });
 
   if (fs.existsSync(path.join(ws, '.git')) && rawDomain(ws)?.repositories?.submodules === false) {

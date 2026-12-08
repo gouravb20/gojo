@@ -168,13 +168,15 @@ it is the first workspace or you pass `--default`, and shared content it would
 run (checks, plugins, hooks, MCP routes) still asks for trust first.
 
 When the URL is an SSH remote, `gojo clone` prepares SSH before it fetches
-anything: with no key on this machine it creates one — the type the
-environment you name with `--profile` (else this machine's default
-environment) declares, else the type the host wants (Azure DevOps: RSA;
-GitHub and others: ed25519) — and prints the public key to approve with your
-Git host; then it probes the host and stops, with the fix named, if the key
-is missing or rejected. The workspace's own `domain.json` is not there yet,
-so the type comes from you or the URL, not from the clone.
+anything: the key type follows the `ssh` policy of the environment you name
+with `--profile` (else this machine's default environment), else the type the
+host wants (Azure DevOps: RSA; GitHub and others: ed25519). With no key of
+that type it asks on a terminal before creating one (`--create-ssh-key`
+answers yes; `-y` does not, and nothing is created without a terminal) and
+prints the public key to approve with your Git host; then it probes the host
+and stops, with the fix named, if the key is missing or rejected. The
+workspace's own `domain.json` is not there yet, so the type comes from your
+environment or the URL, not from the clone.
 
 **Where workspaces may live.** Anywhere. The registry stores each workspace's
 absolute path, and gojo finds the right one from your current directory, so
@@ -248,9 +250,10 @@ Trust is never shared through Git.
 
 - `gojo trust --show [--json]` lists what the workspace would run and whether
   this machine trusts it; `gojo trust` records it; `gojo trust --revoke` forgets it.
-- `--trust` on `new`, `init`, `sync` and `setup` records trust without
-  asking. `-y` never implies trust, and never installs anything: changing the
-  machine takes an interactive yes or a named flag (`--install-tools`).
+- `--trust` on `new`, `init`, `clone`, `sync` and `setup` records trust without
+  asking. `-y` does not grant trust, install declared tools, or create SSH
+  keys. Those actions need an interactive yes or their own flag (`--trust`,
+  `--install-tools`, or `--create-ssh-key`).
 - Without a terminal, or with `--json`, an untrusted workspace fails closed:
   `<workspace> is not trusted: review with gojo trust --show, then run gojo trust
   (or pass --trust)`. Nothing from it has run at that point.

@@ -146,6 +146,7 @@ async function main(argv) {
     else if (a === '--no-mcp') opts.noMcp = true;
     else if (a === '--no-agents') opts.noAgents = true;
     else if (a === '--install-tools') opts.installTools = true;
+    else if (a === '--create-ssh-key') opts.createSshKey = true;
     else if (a === '--resume') opts.resume = true;
     else if (a === '--worktrees') opts.worktrees = true;
     else if (a === '--merged') opts.merged = true;
@@ -201,6 +202,9 @@ async function main(argv) {
   if (opts.home && cmd !== 'clone') fail('--home is only valid with gojo clone');
   if (opts.repos && cmd !== 'init') fail('--repos is only valid with gojo init');
   if (opts.installTools && cmd !== 'setup') fail('--install-tools is only valid with gojo setup');
+  if (opts.createSshKey && !['setup', 'clone', 'init'].includes(cmd)) {
+    fail('--create-ssh-key is only valid with gojo setup, clone or init');
+  }
   if (opts.trust && !['new', 'init', 'clone', 'sync', 'setup'].includes(cmd)) {
     fail('--trust is only valid with gojo new, init, clone, sync or setup');
   }
