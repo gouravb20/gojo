@@ -46,10 +46,11 @@ export const COMMANDS = [
     details: `Clones into <gojo home>/<repo-name> (the gojo home is ~/gojo; change it
 with gojo settings set defaultGojoHome), or into dir when you give one.
 Registers the workspace, runs the first sync and reports the environment it
-detected there. For an SSH URL it first checks the key: when the environment
-(--profile, else your default) declares a key policy and you have no key, it
-creates one and prints the public key to register; a host that rejects your
-key stops the clone before anything is fetched. It becomes the default only
+detected there. For an SSH URL it first checks the key: with no key on this
+machine it creates one, of the type the environment (--profile, else your
+default) declares or else the one the host wants (Azure DevOps: RSA, others:
+ed25519), and prints the public key to register; a host that rejects your key
+stops the clone before anything is fetched. It becomes the default only
 when it is the first workspace or with --default. Refused before anything is
 cloned: a non-empty destination, a place inside another workspace, and a
 folder name already registered for another path. Shared commands, hooks and

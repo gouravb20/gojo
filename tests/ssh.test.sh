@@ -50,7 +50,7 @@ write_domain "$BOTH"
 : > "$CALLS"
 GH=deny ADO=deny G sync --no-plugins --no-mcp > "$R/both.log" 2>&1 && fail '2 sync passed without any SSH key' || true
 grep -q 'GitHub (github.com): no SSH key is set up' "$R/both.log" && grep -q 'Azure DevOps (ssh.dev.azure.com): no SSH key is set up' "$R/both.log" \
-  && grep -q 'ssh-keygen -t ed25519' "$R/both.log" && grep -q 'github.com/settings/ssh/new' "$R/both.log" && grep -q '_usersSettings/keys' "$R/both.log" \
+  && grep -q 'ssh-keygen -t rsa -b 4096' "$R/both.log" && grep -q 'ssh-keygen -t ed25519' "$R/both.log" && grep -q 'github.com/settings/ssh/new' "$R/both.log" && grep -q '_usersSettings/keys' "$R/both.log" \
   && ok '2 a profile using GitHub and Azure DevOps needs both keys: both are reported with install steps' || { cat "$R/both.log"; fail '2 report'; }
 [[ ! -e "$GOJO_WORKSPACE/repos/a/gh" ]] && ok '2 nothing was cloned before the failure' || fail '2 cloned'
 
@@ -91,14 +91,20 @@ GH=deny ADO=deny G sync --no-plugins --no-mcp > "$R/https.log" 2>&1 || true
 # --- key generation for a profile that declares a key policy ---------------
 node --input-type=module -e "
 import assert from 'node:assert/strict';
-import { sshKeyPolicy } from '$B/src/ssh.mjs';
+import { sshHostsOf, sshKeyPolicy } from '$B/src/ssh.mjs';
 assert.deepEqual(sshKeyPolicy('payoneer'), { keyType: 'rsa', bits: 4096 });
 assert.equal(sshKeyPolicy('base'), null);
 assert.deepEqual(sshKeyPolicy('acme', { keyType: 'ed25519' }), { keyType: 'ed25519' });
 assert.throws(() => sshKeyPolicy('acme', { keyType: 'dsa' }));
 assert.throws(() => sshKeyPolicy('acme', { keyType: 'rsa', bits: 1024 }));
+const hosts = (urls) => sshHostsOf(urls);
+assert.deepEqual(sshKeyPolicy('base', undefined, hosts(['git@ssh.dev.azure.com:v3/a/p/r'])), { keyType: 'rsa', bits: 4096 });
+assert.deepEqual(sshKeyPolicy('base', undefined, hosts(['git@github.com:a/b'])), { keyType: 'ed25519' });
+assert.deepEqual(sshKeyPolicy('base', undefined, hosts(['git@gitlab.example.com:a/b'])), { keyType: 'ed25519' });
+assert.deepEqual(sshKeyPolicy('base', undefined, hosts(['git@github.com:a/b', 'git@ssh.dev.azure.com:v3/a/p/r'])), { keyType: 'rsa', bits: 4096 });
+assert.deepEqual(sshKeyPolicy('payoneer', undefined, hosts(['git@github.com:a/b'])), { keyType: 'rsa', bits: 4096 });
 "
-ok '8 key policy: payoneer is rsa-4096, base declares none, bad values are rejected'
+ok '8 key policy: a profile names one, else the host decides (Azure DevOps rsa-4096, others ed25519), bad values are rejected'
 
 rm -rf "$HOME/.ssh" "$GOJO_WORKSPACE" && mkdir -p "$GOJO_WORKSPACE" && git -C "$GOJO_WORKSPACE" init -q .
 G setup -y --profile payoneer --no-plugins --no-mcp > "$R/gen.log" 2>&1 || true
@@ -133,7 +139,8 @@ GH=deny G clone "$SSHURL" --profile payoneer -y --trust > "$R/cl2.log" 2>&1 < /d
 
 rm -rf "$HOME/.ssh"
 GH=deny G clone "$SSHURL" --profile base -y --trust > "$R/cl3.log" 2>&1 < /dev/null || true
-[[ ! -e "$HOME/.ssh/id_rsa" && ! -e "$HOME/.ssh/id_ed25519" ]] && grep -q 'GitHub (github.com): no SSH key is set up' "$R/cl3.log" && ok '14 a profile with no key policy: clone creates nothing and explains how to make a key' || { cat "$R/cl3.log"; fail '14 base clone'; }
+[[ ! -e "$HOME/.ssh/id_rsa" && -f "$HOME/.ssh/id_ed25519" ]] && grep -q 'created ed25519 SSH key for profile base' "$R/cl3.log" && grep -q 'GitHub (github.com): SSH key is not accepted' "$R/cl3.log" \
+  && ok '14 a profile with no key policy and a GitHub remote: clone creates an ed25519 key, then reports it is not registered yet' || { cat "$R/cl3.log"; fail '14 base clone'; }
 
 rm -rf "$HOME/.ssh"; : > "$CALLS"
 G clone 'https://example.invalid/ws.git' --profile payoneer -y --trust > "$R/cl4.log" 2>&1 < /dev/null || true
@@ -146,3 +153,17 @@ GH=ok G clone "$SSHURL" --profile payoneer -y --trust > "$R/cl5.log" 2>&1 < /dev
 rm -rf "$HOME/.ssh"; : > "$CALLS"
 G clone "$SSHURL" --profile nosuch -y --trust > "$R/cl6.log" 2>&1 < /dev/null || true
 [[ ! -e "$HOME/.ssh" && ! -s "$CALLS" ]] && grep -q "environment 'nosuch' is not available (gojo profile list)" "$R/cl6.log" && ok '17 an unknown --profile is reported as such; no key is made and no host is probed' || { cat "$R/cl6.log" "$CALLS"; fail '17 unknown profile'; }
+
+rm -rf "$HOME/.ssh" "$HOME/gojo"; : > "$CALLS"
+ADOURL='git@ssh.dev.azure.com:v3/acme/proj/ws'
+ADO=deny G clone "$ADOURL" --profile base -y --trust > "$R/cl7.log" 2>&1 < /dev/null || true
+[[ -f "$HOME/.ssh/id_rsa" && -f "$HOME/.ssh/id_rsa.pub" && ! -e "$HOME/.ssh/id_ed25519" ]] \
+  && grep -q 'created rsa-4096 SSH key for profile base' "$R/cl7.log" && grep -q '^ssh-rsa ' "$HOME/.ssh/id_rsa.pub" \
+  && grep -q 'Azure DevOps (ssh.dev.azure.com): SSH key is not accepted' "$R/cl7.log" \
+  && ok '18 an Azure DevOps remote gets an ssh-rsa key even with a profile that names no policy' || { cat "$R/cl7.log"; fail '18 ado key'; }
+
+rm -rf "$HOME/.ssh" "$HOME/gojo"; mkdir -p "$HOME/.ssh"; : > "$HOME/.ssh/id_ed25519"; printf 'ssh-ed25519 AAAA gh\n' > "$HOME/.ssh/id_ed25519.pub"
+before=$(cksum < "$HOME/.ssh/id_ed25519")
+ADO=deny G clone "$ADOURL" --profile base -y --trust > "$R/cl8.log" 2>&1 < /dev/null || true
+[[ -f "$HOME/.ssh/id_rsa" ]] && [[ "$before" == "$(cksum < "$HOME/.ssh/id_ed25519")" ]] && grep -q 'created rsa-4096 SSH key for profile base' "$R/cl8.log" \
+  && ok '19 an existing ed25519 key does not stand in for the RSA key Azure DevOps needs; both live side by side' || { cat "$R/cl8.log"; fail '19 mixed keys'; }

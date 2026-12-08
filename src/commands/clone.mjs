@@ -36,10 +36,11 @@ export async function run(opts) {
   const before = readGojoSettings();
   assertWorkspaceDestination(dest, before);
   // A private workspace repository needs a working key before the first byte is
-  // fetched. The cloned domain.json is not there yet, so the key policy comes
-  // from --profile, else the machine's default environment (see gojo setup).
+  // fetched. The cloned domain.json is not there yet, so the key type comes
+  // from --profile (else the machine's default environment), else the host:
+  // Azure DevOps wants RSA, GitHub and others ed25519.
   if (sshHostsOf([url]).length) {
-    ensureProfileSshKey(dest, opts);
+    ensureProfileSshKey(dest, opts, [url]);
     ensureSshAccess(dest, [url], { bundles: false });
   }
   opts.workspacePath = dest;

@@ -96,6 +96,10 @@ export function sshProblemText(remote, result) {
   const name = remote.provider ? `${remote.provider.label} (${remote.host})` : remote.host;
   const verify = `ssh -T ${result.target}${remote.port ? ` -p ${remote.port}` : ''}`;
   const where = remote.provider?.addKey || `your Git host's SSH keys page for ${remote.host}`;
+  // Azure DevOps still wants RSA; every other host takes ed25519.
+  const key = remote.provider?.id === 'azure-devops'
+    ? { args: '-t rsa -b 4096', file: '~/.ssh/id_rsa.pub', note: 'Azure DevOps wants an ssh-rsa key' }
+    : { args: '-t ed25519', file: '~/.ssh/id_ed25519.pub', note: 'ed25519 is the usual type' };
   if (result.status === 'no-ssh') {
     return `${name}: no ssh client found. Install OpenSSH (macOS/Linux: your package manager; Windows: Settings > Optional features > OpenSSH Client).`;
   }
@@ -107,14 +111,14 @@ export function sshProblemText(remote, result) {
   if (result.status === 'no-key') {
     return [
       `${name}: no SSH key is set up on this machine.`,
-      `    create one:  ssh-keygen -t ed25519 -C "you@example.com"`,
-      `    add the public key (~/.ssh/id_ed25519.pub) at ${where}`,
+      `    create one:  ssh-keygen ${key.args} -C "you@example.com"`,
+      `    add the public key (${key.file}) at ${where}`,
       `    verify:      ${verify}`,
     ].join('\n');
   }
   return [
     `${name}: SSH key is not accepted.`,
-    `    add your public key (e.g. ~/.ssh/id_ed25519.pub) at ${where}`,
+    `    add your public key at ${where} (${key.note})`,
     `    if you use a separate key for this host, point ~/.ssh/config IdentityFile at it`,
     `    verify:      ${verify}`,
   ].join('\n');
@@ -133,16 +137,32 @@ export const PROFILE_SSH_DEFAULTS = {
   payoneer: { keyType: 'rsa', bits: 4096 },
 };
 
+/**
+ * Key type each Git host expects, used when the profile names no policy of its
+ * own. Azure DevOps still wants an ssh-rsa key; GitHub and the other hosts take
+ * ed25519, so an unknown host gets ed25519 too. With several hosts one key must
+ * serve all of them, and RSA is accepted everywhere.
+ */
+export const PROVIDER_SSH_DEFAULTS = {
+  'azure-devops': { keyType: 'rsa', bits: 4096 },
+  github: { keyType: 'ed25519' },
+};
+
 const KEY_FILES = { ed25519: 'id_ed25519', rsa: 'id_rsa' };
 
 /**
  * Validate and normalise a policy: `{ keyType, bits? }`, or null when neither
- * the engine table nor the manifest names one (gojo then only explains how to
- * create a key; it never generates one unasked). Throws on a bad value.
+ * the profile, the SSH hosts nor the manifest asks for one (gojo then only
+ * explains how to create a key). The profile's own policy wins; without one,
+ * the hosts decide (remotes are `sshHostsOf` rows). Throws on a bad value.
  */
-export function sshKeyPolicy(profile, manifestSsh) {
-  if (!Object.hasOwn(PROFILE_SSH_DEFAULTS, profile) && !manifestSsh) return null;
-  const raw = { keyType: 'ed25519', ...(PROFILE_SSH_DEFAULTS[profile] || {}), ...(manifestSsh || {}) };
+export function sshKeyPolicy(profile, manifestSsh, remotes = []) {
+  const byProfile = PROFILE_SSH_DEFAULTS[profile] || null;
+  const byHost = byProfile || !remotes.length ? null
+    : remotes.some((r) => PROVIDER_SSH_DEFAULTS[r.provider?.id]?.keyType === 'rsa')
+      ? { keyType: 'rsa', bits: 4096 } : { keyType: 'ed25519' };
+  if (!byProfile && !byHost && !manifestSsh) return null;
+  const raw = { keyType: 'ed25519', ...(byProfile || {}), ...(byHost || {}), ...(manifestSsh || {}) };
   if (!Object.hasOwn(KEY_FILES, raw.keyType)) {
     throw new Error(`ssh.keyType must be one of ${Object.keys(KEY_FILES).join(', ')} (got ${JSON.stringify(raw.keyType)})`);
   }
@@ -150,6 +170,16 @@ export function sshKeyPolicy(profile, manifestSsh) {
   const bits = raw.bits ?? 4096;
   if (!Number.isInteger(bits) || bits < 3072 || bits > 16384) throw new Error('ssh.bits for rsa must be an integer from 3072 to 16384');
   return { keyType: 'rsa', bits };
+}
+
+/**
+ * True when ~/.ssh already holds a key of this policy's type. Other key types
+ * do not count: a GitHub ed25519 key does not open an Azure DevOps remote, so
+ * the missing RSA key is still created next to it (never overwriting).
+ */
+export function hasSshKeyOfType(policy, { home = os.homedir() } = {}) {
+  const file = path.join(home, '.ssh', KEY_FILES[policy.keyType]);
+  return fs.existsSync(file) || fs.existsSync(`${file}.pub`);
 }
 
 /**

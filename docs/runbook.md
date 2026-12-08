@@ -214,10 +214,11 @@ gojo clones over SSH and probes every SSH Git host before the first clone
 (BatchMode, no prompts, no automatic `known_hosts` edits) and explains what is
 missing. Prepare a fresh machine once:
 
-1. Install an OpenSSH client and create a key:
-   `ssh-keygen -t ed25519`. `gojo clone` does this step for you when the
-   environment it uses (`--profile`, else your default environment) declares a
-   key policy; it prints the public key to approve.
+1. Install an OpenSSH client and create a key: `ssh-keygen -t ed25519`.
+   Azure DevOps needs an RSA key instead: `ssh-keygen -t rsa -b 4096`.
+   `gojo clone` does this step for you, choosing the type the environment
+   (`--profile`, else your default) declares, else the one the host wants; it
+   prints the public key to approve.
 2. Approve the public key with your Git host — for Azure DevOps, under
    *User settings > SSH public keys*.
 3. Trust the host key and verify authentication before the first gojo run:

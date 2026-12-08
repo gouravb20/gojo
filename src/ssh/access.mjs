@@ -7,7 +7,7 @@ import { rawDomain } from '../domain/store.mjs';
 import { SHARED_FOLDERS } from '../domain/load.mjs';
 import { activeProfileDir, activeProfileName, namedProfile, profileDeclaration } from '../domain/profiles.mjs';
 import { readJson } from '../core/files.mjs';
-import { generateSshKey, hasLocalSshKey, probeSshHost, sshHostsOf, sshKeyPolicy, sshProblemText } from '../ssh.mjs';
+import { PROFILE_SSH_DEFAULTS, generateSshKey, hasSshKeyOfType, probeSshHost, sshHostsOf, sshKeyPolicy, sshProblemText } from '../ssh.mjs';
 import { fail, note, say, warn } from '../cli/output.mjs';
 export const sshProbes = new Map();
 
@@ -72,25 +72,28 @@ export function ensureSshAccess(ws, extraUrls = [], options = {}) {
 }
 
 /**
- * When the profile declares an SSH key policy and this machine has no key,
- * create one and print the public key to register. Runs before the SSH probe,
- * which then reports the host as not accepting the (new) key until it is added.
- * The policy comes from the profile name alone: on a fresh machine the
- * workspace, and so the profile's gojo.json, is not cloned yet.
+ * When the profile or the Git host asks for a key and this machine has no key
+ * of that type, create one and print the public key to register. The key type
+ * follows the profile's policy when it has one, else the hosts the workspace
+ * will use (Azure DevOps: RSA; GitHub and others: ed25519). A key of another
+ * type does not stop this: an ed25519 key for GitHub does not open Azure
+ * DevOps. Runs before the SSH probe, which then reports the host as not
+ * accepting the (new) key until it is added. On a fresh machine the workspace,
+ * and so its domain.json, may not be cloned yet: `urls` names what is known.
  */
-export function ensureProfileSshKey(ws, opts) {
+export function ensureProfileSshKey(ws, opts, urls = []) {
   const profile = opts.profile || activeProfileName(ws);
   const declaration = namedProfile(ws, profile);
   const dir = declaration?.dir;
+  const remotes = sshHostsOf([...urls, ...(rawDomain(ws) ? declaredRemoteUrls(ws, { bundles: false }) : [])]);
   let policy;
-  try { policy = sshKeyPolicy(profile, dir ? readJson(path.join(dir, 'gojo.json'), {}).ssh : undefined); }
+  try { policy = sshKeyPolicy(profile, dir ? readJson(path.join(dir, 'gojo.json'), {}).ssh : undefined, remotes); }
   catch (e) { fail(`profile ${profile}: ${e.message}`); }
-  // A name that resolves to no profile and declares no key policy is the
-  // caller's mistake, and saying so beats a keygen hint for an environment
-  // that does not exist. A policy may still name a profile that is not on this
-  // machine yet, because the workspace it comes from is not cloned.
-  if (opts.profile && !declaration && !policy) fail(`environment '${profile}' is not available (gojo profile list)`);
-  if (!policy || hasLocalSshKey()) return;
+  // An explicit name that resolves to no profile and declares no key policy is
+  // the caller's mistake, and saying so beats a keygen hint for an environment
+  // that does not exist.
+  if (opts.profile && !declaration && !Object.hasOwn(PROFILE_SSH_DEFAULTS, profile)) fail(`environment '${profile}' is not available (gojo profile list)`);
+  if (!policy || hasSshKeyOfType(policy)) return;
   const comment = `${os.userInfo().username}@${os.hostname()} gojo:${profile}`;
   const r = generateSshKey({ policy, comment, interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY && !opts.yes) });
   if (r.status === 'no-keygen') fail('ssh-keygen not found. Install OpenSSH, then re-run.');

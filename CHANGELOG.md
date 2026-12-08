@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- `gojo clone` and `gojo setup` choose the SSH key type from the Git host when
+  the environment names no policy: Azure DevOps gets an RSA key
+  (`ssh-keygen -t rsa -b 4096`, `ssh-rsa`), GitHub and other hosts ed25519.
+  The failure advice follows the same rule.
+
 ## [0.18.0] - 2026-12-08
 
 ### Changed
