@@ -19,14 +19,55 @@ export const invocation = {
   workspaceOverride: '', resolvedWorkspace: null,
 };
 
-export const say = (m) => process.stdout.write(`==> ${m}\n`);
-export const note = (m) => process.stdout.write(`  ${m}\n`);
-export const warn = (m) => { if (!invocation.quietWarnings) process.stderr.write(`warning: ${m}\n`); };
+// ANSI escapes for the few things gojo colors. Color is decoration only: it
+// never changes a message, so every consumer of gojo's output sees the same
+// text whether color is on or off.
+const ESC = '\x1b[';
+const CODES = { bold: '1', red: '31', green: '32', yellow: '33', cyan: '36' };
+
+/**
+ * Whether to color a stream. Off by default unless the stream is a terminal,
+ * so redirected output, pipes and tests stay plain text.
+ *   TERM=dumb        never color
+ *   FORCE_COLOR=0    never color (any other non-empty value colors even a pipe)
+ *   NO_COLOR         never color when set to a non-empty value (no-color.org)
+ * FORCE_COLOR wins over NO_COLOR: it is the explicit opt-in for CI logs.
+ */
+export function useColor(stream = process.stdout) {
+  if (process.env.TERM === 'dumb') return false;
+  const force = process.env.FORCE_COLOR;
+  if (force) return !['0', 'false'].includes(force);
+  const noColor = process.env.NO_COLOR;
+  if (noColor) return false;
+  return Boolean(stream && stream.isTTY);
+}
+
+/** Wrap text in ANSI codes for stream (one name or an array), or return it unchanged. */
+export function paint(stream, codes, text) {
+  if (!useColor(stream)) return text;
+  const open = [].concat(codes).map((c) => `${ESC}${CODES[c] || c}m`).join('');
+  return `${open}${text}${ESC}0m`;
+}
+
+// A note line may start with a status row: doctor and profile validate print
+// `ok  ` / `FAIL` / `WARN`. Only that first token is colored; the message after
+// it always stays as written.
+const STATUS = { ok: 'green', FAIL: ['bold', 'red'], WARN: ['bold', 'yellow'] };
+
+export const say = (m) => process.stdout.write(`${paint(process.stdout, ['bold', 'cyan'], '==>')} ${m}\n`);
+export const note = (m) => {
+  const match = /^(ok|FAIL|WARN)(?=\s|$)/.exec(m);
+  const first = match ? paint(process.stdout, STATUS[match[1]], match[1]) : '';
+  process.stdout.write(`  ${first}${match ? m.slice(match[1].length) : m}\n`);
+};
+export const warn = (m) => {
+  if (!invocation.quietWarnings) process.stderr.write(`${paint(process.stderr, ['bold', 'yellow'], 'warning:')} ${m}\n`);
+};
 
 /** Print the error and exit with code, or throw a UserError while invocation.softErrors is set. */
 export const fail = (m, code = 1) => {
   if (invocation.softErrors) throw new UserError(m, { exitCode: code });
-  process.stderr.write(`error: ${m}\n`);
+  process.stderr.write(`${paint(process.stderr, ['bold', 'red'], 'error:')} ${m}\n`);
   process.exit(code);
 };
 

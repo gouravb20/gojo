@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+- Colored terminal output: `==>`, `warning:` and `error:` prefixes and the
+  doctor/profile `ok` / `FAIL` / `WARN` status rows are colored when the stream
+  is a terminal, and stay plain text in a pipe or a redirected log. `NO_COLOR`
+  (any non-empty value) turns it off, `FORCE_COLOR=1` turns it on for a pipe
+  and `0` off; both are listed in `gojo help --all`.
+
 ## [0.21.0] - 2026-12-08
 
 ### Added

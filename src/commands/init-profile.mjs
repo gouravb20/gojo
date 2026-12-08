@@ -1,7 +1,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { workspaceDir } from '../core/workspace.mjs';
-import { fail, note, say, warn } from '../cli/output.mjs';
+import { fail, note, paint, say, warn } from '../cli/output.mjs';
 import { askText } from '../cli/prompt.mjs';
 import { rawDomain } from '../domain/store.mjs';
 import { activeProfileName, copyProfileContents, namedProfile, profilePackageProblems, workspaceProfileDir } from '../domain/profiles.mjs';
@@ -69,7 +69,8 @@ export async function run(opts) {
   say(`tools on this machine: ${present.length} present, ${missing.length} missing (${report.length} known)`);
   for (const r of report) {
     const where = r.scope === 'workspace' ? '  [workspace: declare in domain.json tools]' : '';
-    note(`${r.name.padEnd(10)} ${r.present ? (r.version || 'present') : 'missing'}${!r.present && r.install ? `  ->  ${r.install.join(' ')}` : ''}${where}`);
+    const status = r.present ? paint(process.stdout, 'green', r.version || 'present') : paint(process.stdout, ['bold', 'red'], 'missing');
+    note(`${r.name.padEnd(10)} ${status}${!r.present && r.install ? `  ->  ${r.install.join(' ')}` : ''}${where}`);
   }
   say(`MCP servers in your clients (user scope, not via the gateway): ${servers.length}`);
   for (const row of servers) {

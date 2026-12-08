@@ -108,6 +108,13 @@ registry as the help (`node tools/cli-docs.mjs`).
 Unknown or stray positional arguments are rejected with
 `error: unexpected argument ...` before any side effect.
 
+Output is colored only when the stream is a terminal, so redirected output,
+pipes and logs stay plain text: the `==>` prefix is cyan, `warning:` yellow,
+`error:` red, and doctor/profile status rows green `ok`, red `FAIL` and yellow
+`WARN`. `NO_COLOR` (any non-empty value, [no-color.org](https://no-color.org))
+turns color off; `FORCE_COLOR=1` turns it on for a pipe and `FORCE_COLOR=0`
+off. `gojo help --all` lists both.
+
 `.env` contains only local, non-secret settings; `.env.example` documents the
 supported variables. Credentials live outside this folder and outside the
 workspace in a mode-0600 store (default `~/.gojo.json`).
