@@ -64,7 +64,7 @@ export function markerPath(sourceGitDir, destination) {
   return path.join(sourceGitDir, 'gojo-worktrees', `${digest}.json`);
 }
 
-export function createLifecycleWorktree({ ws, source, sourceGitDir, group, repoName, branch, destination, baseOverride, lockedCommit, policy, useLockedBase = false, topLevel = false, now = new Date() }) {
+export function createLifecycleWorktree({ ws, source, sourceGitDir, group, repoName, branch, destination, baseOverride, lockedCommit, policy, useLockedBase = false, topLevel = false, taskId = '', now = new Date() }) {
   // The wiki and artifacts repositories sit outside the organization's repository groups.
   if (!topLevel && policy.repositoryGroups.length && !policy.repositoryGroups.includes(group)) {
     fail(`${group}/${repoName}: group is not allowed by worktree policy (${policy.repositoryGroups.join(', ')})`);
@@ -113,6 +113,7 @@ export function createLifecycleWorktree({ ws, source, sourceGitDir, group, repoN
     path: path.resolve(destination), branch, base: selected.base, base_ref: selected.baseRef, base_commit: commit,
     group, repo: repoName, task: taskDir, agent: `${repoName}/${taskDir}`, remote,
     created_by: 'gojo', created_at: now.toISOString(),
+    ...(taskId ? { task_id: taskId } : {}),
   }, null, 2)}\n`);
   const context = ensureActiveContext(ws, policy.contextRoot, group, repoName, taskDir);
   return { destination, branch, base: selected.base, baseRef: selected.baseRef, commit, marker, context };

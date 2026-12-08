@@ -13,6 +13,8 @@ import { findWorktreeMarker } from './identity.mjs';
 import { spawnSync } from 'node:child_process';
 import { readJson } from '../core/files.mjs';
 import { taskContext } from '../tasks/state.mjs';
+import { readTaskRecord } from '../tasks/record.mjs';
+import { workspaceDir } from '../core/workspace.mjs';
 /** Where a task's local notes live (the directory exists once the worktree was created). */
 export function ensureActiveContextPath(ws, policy, group, repo, taskDir) {
   return path.resolve(resolveContextRoot(ws, policy.contextRoot), group, repo, taskDir);
@@ -63,8 +65,8 @@ export function worktreeSource(ws, domain, group, repo) {
   return safeDomainPath(ws, `${domain.repositories.root}/${group}/${repo}`, 'worktree source');
 }
 
-/** Create one task worktree (`gojo worktree create` and `gojo task start --worktrees`). */
-export function createTaskWorktree(ws, domain, policy, topLevel, group, repo, task, { base = '', lockedBase = false } = {}) {
+/** Create one task worktree (`gojo worktree create`, `gojo task start --worktrees` and `gojo start`). */
+export function createTaskWorktree(ws, domain, policy, topLevel, group, repo, task, { base = '', lockedBase = false, taskId = '' } = {}) {
   const source = worktreeSource(ws, domain, group, repo);
   if (!fs.existsSync(path.join(source, '.git'))) fail(`worktree source is not a Git repository: ${source}`);
   const lock = readDomainLock(ws, false);
@@ -81,7 +83,7 @@ export function createTaskWorktree(ws, domain, policy, topLevel, group, repo, ta
   return createLifecycleWorktree({
     ws, source, sourceGitDir, group, repoName: repo, branch: task, destination: dest,
     baseOverride: base || '', lockedCommit: lockedCommit || '', useLockedBase: Boolean(lockedBase), policy,
-    topLevel: topLevel.has(`${group}/${repo}`) });
+    topLevel: topLevel.has(`${group}/${repo}`), taskId });
 }
 
 /** Remove one task worktree; refuses unmanaged, dirty or unpushed work unless forced. Keeps the notes. */
@@ -158,8 +160,10 @@ export function mainCloneDirs(ws, domain) {
   return found;
 }
 
-/** The branch a task works on: --task may be a task id or a plain branch name. */
+/** The branch a task works on: --task may be a task record id, a legacy task id or a plain branch name. */
 export async function resolveTaskBranch(opts, ref) {
+  const record = readTaskRecord(opts.workspacePath || workspaceDir(), String(ref));
+  if (record) return { branch: record.branch, task: record };
   if (/^t-[0-9a-z]{6}$/.test(ref)) {
     const T = await import('../tasks.mjs');
     const ctx = taskContext(opts);

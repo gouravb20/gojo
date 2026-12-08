@@ -21,7 +21,7 @@ export const DOMAIN_LOCK_SCHEMA_FILE = 'domain.lock.schema.json';
 // 2: lockFormat + engine.version, engine content no longer pinned.
 export const LOCK_FORMAT = 2;
 
-export const DOMAIN_IGNORES = ['/.claude/', '/.worktrees/', '/domain.local.json', '/.gojo/context/active/'];
+export const DOMAIN_IGNORES = ['/.claude/', '/.worktrees/', '/domain.local.json', '/.gojo/context/active/', '/.gojo/context/tasks/'];
 
 export const domainFile = (ws) => path.join(ws, DOMAIN_FILE);
 

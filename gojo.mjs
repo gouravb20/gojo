@@ -120,7 +120,10 @@ async function main(argv) {
     }
     else if (a === '--default') opts.makeDefault = true;
     else if (a === '--home') opts.home = true;
-    else if (a === '--repos') opts.repos = true;
+    else if (a === '--repos') {
+      if (cmd === 'start') for (const name of String(value('--repos', { noDash: true })).split(',')) (opts.repoFlags ||= []).push(name.trim());
+      else opts.repos = true;
+    }
     else if (a === '--orca') opts.orca = true;
     else if (a === '--herdr') opts.herdr = true;
     else if (a === '--origin') opts.origin = value('--origin');
@@ -154,6 +157,7 @@ async function main(argv) {
     else if (a === '--ff-only') opts.ffOnly = true;
     else if (a === '--check') opts.check = true;
     else if (a === '--task') opts.task = value('--task');
+    else if (a === '--order') opts.order = value('--order', { noDash: true });
     else if (a === '--update-lock') opts.updateLock = true;
     else if (a === '--frozen') opts.frozen = true;
     else if (a === '--base') opts.base = value('--base');
@@ -200,7 +204,8 @@ async function main(argv) {
   checkArity(cmd, opts, rest);
   if (opts.resume && cmd !== 'new') fail('--resume is only valid with gojo new');
   if (opts.home && cmd !== 'clone') fail('--home is only valid with gojo clone');
-  if (opts.repos && cmd !== 'init') fail('--repos is only valid with gojo init');
+  if (opts.repos && !['init', 'start'].includes(cmd)) fail('--repos is only valid with gojo init or gojo start');
+  if (opts.order && cmd !== 'start') fail('--order is only valid with gojo start');
   if (opts.installTools && cmd !== 'setup') fail('--install-tools is only valid with gojo setup');
   if (opts.createSshKey && !['setup', 'clone', 'init'].includes(cmd)) {
     fail('--create-ssh-key is only valid with gojo setup, clone or init');

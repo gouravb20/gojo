@@ -114,7 +114,7 @@ export function worktreeIdentity(ws, domain, dir = process.cwd()) {
   const task = marker?.task && AGENT_NAME_RE.test(marker.task) ? marker.task : path.basename(top);
   return {
     kind: 'worktree', group, repo, task, agent: `${repo}/${task}`, path: top, branch,
-    managed: marker?.created_by === 'gojo' };
+    managed: marker?.created_by === 'gojo', taskId: marker?.task_id || null };
 }
 
 /** Linked worktrees of every main clone, grouped by the real repository. */
