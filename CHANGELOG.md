@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Interactive `gojo clone`, `gojo new`, `gojo init`, `gojo setup` and
+  `gojo mcp use` now offer to enter each selected connector's missing
+  credentials right after the route choice, instead of only printing
+  `run gojo add-mcp <name>`. One hidden prompt per variable, blank to skip;
+  values go to `~/.gojo.json` (mode 0600), never to `domain.json`. Without a
+  terminal or with `--yes` nothing is prompted. Secret entry now uses raw-mode
+  input, so values are not echoed by the terminal or by readline redraws.
+
 ## [0.19.1] - 2026-12-08
 
 0.19.0 was never published: its publish run was stopped by a hanging test, so

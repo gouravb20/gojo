@@ -6,7 +6,7 @@ import os from 'node:os';
 import { workspaceDir } from '../core/workspace.mjs';
 import { catalog, catalogFiles, environmentCatalog, routeKind } from './catalog.mjs';
 import { declaredMcpServers, manifestMcps, neededVars, setLocalMcpSelection, updateDomainLocal } from './selection.mjs';
-import { readSecrets } from '../core/secrets.mjs';
+import { readSecrets, updateSecrets } from '../core/secrets.mjs';
 import { readJson, tryChmod, writeFileAtomic, writeJson } from '../core/files.mjs';
 import { fail, note, say, sleep, warn } from '../cli/output.mjs';
 import { activeProfileDir, activeProfileName } from '../domain/profiles.mjs';
@@ -133,7 +133,40 @@ export async function promptFirstMcpSelection(ws, { interactive = true } = {}) {
   const names = await askMcpSelection(ws, { defaults: known, declared: known });
   setLocalMcpSelection(ws, names);
   reportMcpSelection(ws, { machineOverride: true });
+  await offerMissingMcpCredentials(ws);
   return true;
+}
+
+/**
+ * After routes are chosen, offer to fill their missing credentials right away
+ * instead of only printing 'run gojo add-mcp <name>'. TTY only: automation
+ * keeps the advisory report. Blank skips a variable, input is never echoed,
+ * and entered values go to the local credential store (mode 0600), never to
+ * domain.json. Returns the number of values stored.
+ */
+export async function offerMissingMcpCredentials(ws, { interactive = true } = {}) {
+  if (!interactive || !process.stdin.isTTY) return 0;
+  const cat = catalog(ws);
+  const store = readSecrets();
+  const wanted = [];
+  for (const name of [...new Set(manifestMcps(ws))].sort()) {
+    for (const v of cat[name]?.requiredEnv || []) {
+      if (!store[v] && !process.env[v]) wanted.push({ name, v });
+    }
+  }
+  if (!wanted.length) return 0;
+  say(`Credentials for the selected connectors (blank skips a value; input is hidden):`);
+  const entered = {};
+  for (const { name, v } of wanted) {
+    const value = await promptOptionalSecret(`${name} ${v}`);
+    if (value) entered[v] = value;
+  }
+  const count = Object.keys(entered).length;
+  if (count) updateSecrets((current) => { Object.assign(current, entered); });
+  note(count
+    ? `stored ${count} credential${count === 1 ? '' : 's'} in ${secretsFile()} (mode 0600, outside the workspace)`
+    : `no credentials entered; set them later with gojo add-mcp <name>`);
+  return count;
 }
 
 export function hostPython() {
@@ -692,15 +725,55 @@ export async function mcpStatus() {
   }
 }
 
+// Secrets are read in raw mode: the terminal echoes nothing, and readline's
+// line redraws cannot print the value either. Leftover pasted lines are kept
+// for the next prompt, so pasting several answers at once still works.
+let pendingSecretInput = '';
+function hiddenLine(prompt) {
+  process.stdout.write(prompt);
+  return new Promise((resolve) => {
+    const input = process.stdin;
+    const finish = (value) => {
+      input.removeListener('data', onData);
+      input.removeListener('end', onEnd);
+      if (input.isTTY) input.setRawMode(false);
+      input.pause();
+      process.stdout.write('\n');
+      resolve(value.trim());
+    };
+    // A closed stdin must not leave a prompt pending forever.
+    const onEnd = () => { const line = pendingSecretInput; pendingSecretInput = ''; finish(line); };
+    const take = () => {
+      const m = /[\r\n]/.exec(pendingSecretInput);
+      if (!m) return false;
+      const line = pendingSecretInput.slice(0, m.index);
+      pendingSecretInput = pendingSecretInput.slice(m.index + 1);
+      finish(line);
+      return true;
+    };
+    const onData = (chunk) => {
+      // Raw mode delivers Ctrl-C as data; treat it as cancelling the prompt.
+      if (chunk.toString('utf8').includes('\u0003')) { pendingSecretInput = ''; finish(''); return; }
+      pendingSecretInput += chunk.toString('utf8');
+      take();
+    };
+    if (take()) return;
+    if (input.isTTY) input.setRawMode(true);
+    input.once('end', onEnd);
+    input.resume();
+    input.on('data', onData);
+  });
+}
+
+/** Like promptSecret, but optional: a blank answer skips the variable. */
+export async function promptOptionalSecret(label) {
+  return hiddenLine(`  ${label} (input hidden, blank to skip): `);
+}
+
 export async function promptSecret(varName) {
   if (process.env[varName]) return process.env[varName]; // supplied, never echoed
   if (!process.stdin.isTTY) fail(`${varName} is required; set it in the environment or run interactively`);
-  process.stdout.write(`  ${varName} (input hidden): `);
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-  if (rl._writeToOutput) rl._writeToOutput = () => {}; // do not echo the secret
-  const value = (await rl.question('')).trim();
-  rl.close();
-  process.stdout.write('\n');
+  const value = await hiddenLine(`  ${varName} (input hidden): `);
   if (!value) fail(`${varName} cannot be empty`);
   return value;
 }

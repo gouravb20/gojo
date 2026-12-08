@@ -868,6 +868,12 @@ gojo env                       # credential NAMES only
 gojo run <command>             # inject stored credentials into a child
 ```
 
+Interactive `gojo clone`, `gojo new`, `gojo init`, `gojo setup` and
+`gojo mcp use` offer to fill the selected routes' missing credentials right
+after you choose them: one hidden prompt per variable, blank to skip. Values
+are stored in `~/.gojo.json` (mode 0600) and never echoed or written to
+`domain.json`. Non-interactive runs keep the `gojo add-mcp <name>` hints.
+
 See the [MCP client setup guide](docs/mcp-clients.md) for config paths,
 existing entry handling, and managed Desktop restrictions.
 

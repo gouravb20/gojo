@@ -4,7 +4,7 @@ import { workspaceDir } from '../core/workspace.mjs';
 import { domainFile, rawDomain, readDomainLocal } from '../domain/store.mjs';
 import { fail, note, say, warn } from '../cli/output.mjs';
 import { declaredMcpServers, manifestMcps, setLocalMcpSelection } from '../mcp/selection.mjs';
-import { askMcpSelection, clearLocalMcpSelection, gatewayControl, gwRunning, mcpCheck, mcpDown, mcpStatus, mcpTarget, mcpUp, parseMcpSelection, reportMcpSelection, syncClients } from '../mcp/control.mjs';
+import { askMcpSelection, clearLocalMcpSelection, gatewayControl, gwRunning, mcpCheck, mcpDown, mcpStatus, mcpTarget, mcpUp, parseMcpSelection, offerMissingMcpCredentials, reportMcpSelection, syncClients } from '../mcp/control.mjs';
 import { catalog, catalogServers, resolveMcp, routeKind } from '../mcp/catalog.mjs';
 import { updateSecrets } from '../core/secrets.mjs';
 import { HERE, secretsFile, winNative } from '../core/env.mjs';
@@ -43,6 +43,7 @@ export async function cmdMcpUse(opts) {
   }
   setLocalMcpSelection(ws, names);
   reportMcpSelection(ws, { machineOverride: true });
+  await offerMissingMcpCredentials(ws);
 }
 
 export function cmdMcpImport(opts) {

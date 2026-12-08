@@ -21,6 +21,13 @@ If the shell sets `GOJO_WORKSPACE`, it takes precedence over the selected
 workspace. To target one workspace without changing the default, run
 `gojo mcp clients --workspace /path/to/workspace`.
 
+`gojo clone`, `gojo new` and `gojo init` (first run), `gojo setup` and
+`gojo mcp use` offer to enter the selected routes' missing credentials right
+after the route choice, one hidden prompt per variable. A blank answer skips
+that variable, nothing is echoed, and entered values go to the mode-0600
+store. Without a terminal, or with `--yes`, nothing is prompted and the
+report names `gojo add-mcp <name>` for each missing credential.
+
 `gojo setup` also registers clients without starting the gateway. To add
 another route and enter its credentials without starting the gateway, use
 `gojo add-mcp <name> --no-start`. To do the same non-interactively, pass the

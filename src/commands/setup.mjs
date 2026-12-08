@@ -14,7 +14,7 @@ import { setupProfile, offerUserScopeHooks, runEnvironmentChecks } from '../serv
 import { pluginConfig } from '../domain/plugin-config.mjs';
 import { preparePlugins } from '../plugins/stage.mjs';
 import { gateWorkspaceTrust } from '../services/trust-gate.mjs';
-import { syncClients } from '../mcp/control.mjs';
+import { offerMissingMcpCredentials, syncClients } from '../mcp/control.mjs';
 import { syncBundleSourcesForSetup } from '../mcp/bundles.mjs';
 import { installHerdr, installOrca } from '../host/orca.mjs';
 import { syncPlugins } from '../services/sync.mjs';
@@ -84,6 +84,9 @@ export async function run(opts) {
   await setupProfile(ws, opts);
   const preparedPlugins = !opts.noPlugins && pluginConfig(ws).plugins?.length ? preparePlugins({ ws }) : null;
   await gateWorkspaceTrust(ws, opts);
+  // Offer to fill missing credentials before clients/gateway start (TTY only;
+  // -y and non-interactive runs keep the 'gojo add-mcp' hint).
+  if (!opts.noMcp) await offerMissingMcpCredentials(ws, { interactive: !opts.yes });
   if (!opts.noMcp && !(await syncClients(ws, { nestedTrust: true }))) process.exitCode = 1;
   syncBundleSourcesForSetup(ws, opts);
 

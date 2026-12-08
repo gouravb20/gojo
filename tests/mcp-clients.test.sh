@@ -269,4 +269,49 @@ if G doctor --help 2>&1 | grep -q -- '--offline'; then
   [[ ! -e "$R/state/mcp/logs/custom-mcps.pid" ]]
   echo 'ok 24 - selected mcp-servers stdio retains MISSING/remedy and status never writes clients or starts a gateway'
 fi
+# ── interactive credential entry for the selected routes ──────────────────────
+# Every expect below has its own timeout: a surprise prompt must fail the test,
+# never hang the suite.
+if command -v expect >/dev/null 2>&1; then
+  cred_setup() {
+    printf '%s\n' '{"TEST_SECRET":"marker-not-a-real-credential"}' > "$GOJO_SECRETS_FILE"
+    reset_clients
+    printf '%s\n' '{"schemaVersion":1,"profile":"client-test","repositories":{"submodules":false},"mcp":{"enabled":true,"servers":["selected","extra","needy"]}}' > "$DJ"
+    trust_ws; started=1
+  }
+  cred_setup
+  expect -c "set timeout 30; log_file -noappend $R/cred1.log; spawn node $B/gojo.mjs init $GOJO_WORKSPACE --no-plugins --update-lock; expect -timeout 30 \"Enable on this machine\" {send \"needy,selected\\r\"} timeout {exit 9}; expect -timeout 30 \"NEEDY_SECRET\" {send \"topsecret-value\\r\"} timeout {exit 8}; expect -timeout 60 eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/cred1.log"; exit 1; }
+  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["NEEDY_SECRET"]=="topsecret-value", d' "$GOJO_SECRETS_FILE"
+  ! grep -Fq 'topsecret-value' "$R/cred1.log"
+  grep -Fq 'stored 1 credential' "$R/cred1.log"
+  echo 'ok 25 - init offers missing credentials, hides the value and stores it in the local credential store'
+
+  cred_setup
+  expect -c "set timeout 30; log_file -noappend $R/cred2.log; spawn node $B/gojo.mjs init $GOJO_WORKSPACE --no-plugins --update-lock; expect -timeout 30 \"Enable on this machine\" {send \"needy,selected\\r\"} timeout {exit 9}; expect -timeout 30 \"NEEDY_SECRET\" {send \"\\r\"} timeout {exit 8}; expect -timeout 60 eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/cred2.log"; exit 1; }
+  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert "NEEDY_SECRET" not in d, d' "$GOJO_SECRETS_FILE"
+  grep -Fq 'no credentials entered' "$R/cred2.log"
+  echo 'ok 26 - a blank answer skips a credential and stores nothing'
+
+  cred_setup
+  expect -c "set timeout 30; log_file -noappend $R/cred3.log; spawn node $B/gojo.mjs mcp use needy selected; expect -timeout 30 \"NEEDY_SECRET\" {send \"another-secret\\r\"} timeout {exit 8}; expect -timeout 30 eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/cred3.log"; exit 1; }
+  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["NEEDY_SECRET"]=="another-secret", d' "$GOJO_SECRETS_FILE"
+  ! grep -Fq 'another-secret' "$R/cred3.log"
+  echo 'ok 27 - mcp use offers the same hidden credential entry'
+
+  printf '%s\n' '{"TEST_SECRET":"marker-not-a-real-credential"}' > "$GOJO_SECRETS_FILE"
+  reset_clients
+  printf '%s\n' '{"mcp":{"servers":["needy","selected"]}}' > "$L"
+  trust_ws; started=1
+  expect -c "set timeout 60; log_file -noappend $R/cred4.log; spawn node $B/gojo.mjs setup --trust; expect -timeout 60 \"NEEDY_SECRET\" {send \"setup-secret\\r\"} timeout {exit 8}; expect -timeout 90 eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/cred4.log"; exit 1; }
+  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["NEEDY_SECRET"]=="setup-secret", d' "$GOJO_SECRETS_FILE"
+  echo 'ok 28 - gojo setup offers missing credentials before registering clients'
+
+  printf '%s\n' '{"TEST_SECRET":"marker-not-a-real-credential"}' > "$GOJO_SECRETS_FILE"
+else
+  ok 'interactive credential entry (expect not installed)'
+fi
+G mcp use needy selected > "$R/cred-nontty.log" 2>&1 < /dev/null
+! grep -Fq 'input hidden' "$R/cred-nontty.log" && grep -Fq 'missing credentials for needy' "$R/cred-nontty.log"
+echo 'ok 29 - without a terminal nothing is prompted; the add-mcp hint remains'
+
 printf '%s\n' 'PASS: MCP client tests'
