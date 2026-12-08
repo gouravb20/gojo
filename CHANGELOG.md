@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.16.1] - 2026-12-08
 
 ### Removed
 - A `GOJO_WORKSPACE` line in gojo's `.env` is no longer read. It was a pin
