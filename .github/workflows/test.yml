@@ -11,12 +11,9 @@ permissions:
 
 jobs:
   shell-suites:
-    name: suites (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # Ubuntu only: the macOS suite runs locally (bash tests/run.sh on a Mac).
+    name: suites
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -31,8 +28,7 @@ jobs:
           git config --global user.email "gojo-ci@example.invalid"
           git config --global protocol.file.allow always
       - name: Install expect
-        run: |
-          if [ "$RUNNER_OS" = "macOS" ]; then brew install expect; else sudo apt-get update && sudo apt-get install -y expect; fi
+        run: sudo apt-get update && sudo apt-get install -y expect
       - name: Suites
         shell: bash
         env:
