@@ -2,9 +2,9 @@
  * Trust boundary for shared executable workspace content (P1-1).
  *
  * A shared workspace (and its profile) can make gojo run or install code on
- * this machine: profile checks, APM installs, Git plugins, hooks and Claude
- * settings copied into `.claude/`, MCP routes, the gateway hooks module and
- * `.mcpb` bundles. This module turns all of that into one canonical, redacted
+ * this machine: profile checks, declared tools (their check and install
+ * commands), APM installs, Git plugins, hooks and Claude settings copied into
+ * `.claude/`, MCP routes, the gateway hooks module and `.mcpb` bundles. This module turns all of that into one canonical, redacted
  * list of entries (the "surface"), hashes it, and compares it with a
  * machine-local record of what the user last accepted.
  *
@@ -52,7 +52,7 @@ export const TRUST_FILE = 'trust.json';
 export const TRUSTED_BY = Object.freeze(['migration', 'new', 'prompt', 'flag', 'command']);
 /** Entry kinds in display order. `skill-instructions` is informational only. */
 export const KINDS = Object.freeze([
-  'profile-source', 'profile-check', 'apm-install', 'git-plugin', 'hook-asset',
+  'profile-source', 'profile-check', 'tool', 'apm-install', 'git-plugin', 'hook-asset',
   'claude-asset', 'mcp-route', 'mcp-hook', 'mcp-bundle', 'skill-instructions',
 ]);
 export const INFORMATIONAL_KINDS = Object.freeze(['skill-instructions']);
@@ -343,6 +343,7 @@ export function collectTrustSurface(context = {}) {
     });
     collectChecks(manifest, add);
   }
+  collectTools(manifest, domain, add);
 
   if (!options.noPlugins) collectApm(domain, profileDir, context, add, reasons);
   collectAssets(workspace, domain, add);
@@ -382,6 +383,44 @@ function collectChecks(manifest, add) {
       remedy: (c.missing || c.failing) ? { missing: c.missing || undefined, failing: c.failing || undefined } : undefined,
     });
   });
+}
+
+const TOOL_PLATFORMS = ['darwin', 'linux', 'win32'];
+
+/**
+ * Declared tools: `gojo setup` runs each tool's `check` and, after a yes,
+ * its `install`. Same merge as setup (src/core/tools.mjs mergeTools): the
+ * environment's list, then the workspace's, a workspace entry replacing the
+ * environment entry of the same name. The whole declared `install` (every
+ * platform) is hashed, so an edit for any platform asks again.
+ */
+function collectTools(manifest, domain, add) {
+  // Messages match src/core/tools.mjs toolsProblems, which setup also reports.
+  const isArgv = (v) => Array.isArray(v) && v.length > 0 && v.every((a) => typeof a === 'string' && a);
+  const read = (list, file, source) => {
+    if (list === undefined) return [];
+    if (!Array.isArray(list)) throw inputError(`${file}: tools must be an array`);
+    return list.map((t, i) => {
+      const at = `${file}: tools[${i}]`;
+      if (!isObject(t) || !nonEmptyString(t.name)) throw inputError(`${at} needs a name`);
+      if (!isArgv(t.check)) throw inputError(`${at} needs a non-empty check argument array`);
+      let install;
+      if (t.install === undefined) install = undefined;
+      else if (isArgv(t.install)) install = t.install.slice();
+      else if (isObject(t.install) && Object.keys(t.install).length) {
+        install = {};
+        for (const key of Object.keys(t.install)) {
+          if (!TOOL_PLATFORMS.includes(key)) throw inputError(`${at} install platform '${key}' must be one of ${TOOL_PLATFORMS.join(', ')}`);
+          if (!isArgv(t.install[key])) throw inputError(`${at} install.${key} must be a non-empty argument array`);
+          install[key] = t.install[key].slice();
+        }
+      } else throw inputError(`${at} install must be an argument array, or an object of argument arrays keyed by platform (${TOOL_PLATFORMS.join(', ')})`);
+      return { name: t.name, check: t.check.slice(), install, source };
+    });
+  };
+  const merged = new Map();
+  for (const t of [...read(manifest.tools, 'profile gojo.json', 'profile/gojo.json'), ...read(domain.tools, 'domain.json', 'workspace/domain.json')]) merged.set(t.name, t);
+  for (const t of merged.values()) add({ kind: 'tool', id: t.name, source: t.source, check: t.check, install: t.install });
 }
 
 function collectApm(domain, profileDir, context, add, reasons) {
@@ -583,6 +622,7 @@ const fullDiff = (surface) => ({ ...emptyDiff(), added: surface.entries.filter(i
 const GROUPS = {
   'profile-source': 'Profile (where the rest comes from)',
   'profile-check': 'Checks - commands gojo setup runs on this machine',
+  tool: 'Tools - gojo setup runs each check, and the install command after you say yes',
   'apm-install': 'APM installs - installed user-global into Claude Code by gojo sync',
   'git-plugin': 'Git plugins - fetched by gojo, then installed user-global into Claude Code by APM',
   'hook-asset': 'Hooks - copied into <ws>/.claude/hooks; Claude Code runs them',
@@ -599,6 +639,13 @@ function entryDetail(e) {
     case 'profile-source':
       return `${e.profileKind}${e.url ? ` ${e.url}` : ''}${e.ref ? ` ref ${e.ref}` : ''}${e.commit ? ` commit ${short(e.commit)}` : ''}`;
     case 'profile-check': return `${e.argv.map(shellWord).join(' ')}`;
+    case 'tool': {
+      const cmd = (argv) => argv.map(shellWord).join(' ');
+      const install = !e.install ? 'no install command'
+        : Array.isArray(e.install) ? `install ${cmd(e.install)}`
+          : Object.keys(e.install).sort().map((p) => `install on ${p}: ${cmd(e.install[p])}`).join('; ');
+      return `check ${cmd(e.check)}; ${install}`;
+    }
     case 'apm-install': return e.spec ? `apm install ${e.spec} -g -t claude${e.aliasOf ? ` (alias of ${e.aliasOf})` : ''}` : `apm marketplace add ${e.repository}${e.ref ? ` --ref ${e.ref}` : ''}`;
     case 'git-plugin': return `${e.repository} ref ${e.ref}${e.path ? ` path ${e.path}` : ''}${e.commit ? ` commit ${short(e.commit)}` : ' (not staged)'}`;
     case 'hook-asset':

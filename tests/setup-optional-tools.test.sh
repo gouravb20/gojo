@@ -88,7 +88,7 @@ G setup --trust --no-mcp > "$R/tools-present.log" 2>&1 || { cat "$R/tools-presen
 grep -Fq 'present tool: already installed' "$R/tools-present.log"
 echo 'ok 7 - a declared tool whose check command exists is reported, not installed'
 
-# 8. without a terminal nothing is installed unless -y asks for it; the command is printed
+# 8. without a terminal nothing is installed unless --install-tools asks for it; the command is printed
 cat > "$P/gojo.json" <<JSON
 {"schemaVersion":1,"name":"test","tools":[
  {"name":"declared tool","check":["declared-tool","--version"],
@@ -99,31 +99,58 @@ G setup --trust --no-mcp > "$R/tools-nontty.log" 2>&1 || { cat "$R/tools-nontty.
 [[ ! -e "$R/bin/declared-tool" ]] || { cat "$R/tools-nontty.log"; exit 1; }
 grep -Fq 'missing tools (declared tool); install them with:' "$R/tools-nontty.log"
 grep -Fq "declared tool: sh -c echo '#!/bin/sh' > $R/bin/declared-tool" "$R/tools-nontty.log"
-echo 'ok 8 - a non-interactive setup prints the install command and installs nothing without -y'
-# ... but -y is an explicit request, so containers and CI do get the tools
+echo 'ok 8 - a non-interactive setup prints the install command and installs nothing'
+# -y answers routine questions; it never changes the machine.
 G setup --trust --no-mcp -y > "$R/tools-nontty-y.log" 2>&1 || { cat "$R/tools-nontty-y.log"; exit 1; }
-[[ -x "$R/bin/declared-tool" ]] || { cat "$R/tools-nontty-y.log"; exit 1; }
-grep -Fq 'declared tool: declared-tool 1.0' "$R/tools-nontty-y.log"
-echo 'ok 8b - with -y a non-interactive setup (a container, CI) installs the declared tools'
+[[ ! -e "$R/bin/declared-tool" ]] || { cat "$R/tools-nontty-y.log"; exit 1; }
+grep -Fq 'or re-run gojo setup --install-tools' "$R/tools-nontty-y.log"
+echo 'ok 8b - -y alone installs nothing and names the explicit flag'
+# --install-tools is the explicit request, so containers and CI do get the tools
+G setup --trust --no-mcp -y --install-tools > "$R/tools-nontty-flag.log" 2>&1 || { cat "$R/tools-nontty-flag.log"; exit 1; }
+[[ -x "$R/bin/declared-tool" ]] || { cat "$R/tools-nontty-flag.log"; exit 1; }
+grep -Fq 'declared tool: declared-tool 1.0' "$R/tools-nontty-flag.log"
+echo 'ok 8c - with --install-tools a non-interactive setup (a container, CI) installs the declared tools'
+G sync --install-tools > "$R/flag-elsewhere.log" 2>&1 && { cat "$R/flag-elsewhere.log"; exit 1; }
+grep -Fq -- '--install-tools is only valid with gojo setup' "$R/flag-elsewhere.log"
+echo 'ok 8d - --install-tools is refused outside gojo setup'
 
 if command -v expect >/dev/null 2>&1; then
   export R B
-  # 9. under a terminal -y installs without asking, then re-checks the tool
+  # 9. under a terminal -y still asks, and a blank answer means no
   rm -f "$R/bin/declared-tool"
   expect <<'EXPECT'
 set timeout 30
 log_file -noappend $env(R)/tools-y.log
 spawn node $env(B)/gojo.mjs setup --trust --no-mcp -y
 expect {
+    -re {install them now\? \[y/N\]} { send "\r" }
+    timeout { exit 8 }
+    eof { exit 9 }
+}
+expect {
+    timeout { exit 8 }
+    eof { exit [lindex [wait] 3] }
+}
+EXPECT
+  [[ ! -e "$R/bin/declared-tool" ]] || { cat "$R/tools-y.log"; exit 1; }
+  ! grep -Fq 'installing declared tool' "$R/tools-y.log" || { cat "$R/tools-y.log"; exit 1; }
+  echo 'ok 9 - under a terminal -y does not answer the install question, and a blank answer installs nothing'
+
+  # 9b. --install-tools under a terminal installs without asking, then re-checks the tool
+  expect <<'EXPECT'
+set timeout 30
+log_file -noappend $env(R)/tools-flag.log
+spawn node $env(B)/gojo.mjs setup --trust --no-mcp --install-tools
+expect {
     -re {install them now} { exit 9 }
     timeout { exit 8 }
     eof { exit [lindex [wait] 3] }
 }
 EXPECT
-  [[ -x "$R/bin/declared-tool" ]] || { cat "$R/tools-y.log"; exit 1; }
-  grep -Fq 'installing declared tool: sh -c' "$R/tools-y.log"
-  grep -Fq 'declared tool: declared-tool 1.0' "$R/tools-y.log"
-  echo 'ok 9 - under a terminal -y installs the declared tool without asking and reports its check output'
+  [[ -x "$R/bin/declared-tool" ]] || { cat "$R/tools-flag.log"; exit 1; }
+  grep -Fq 'installing declared tool: sh -c' "$R/tools-flag.log"
+  grep -Fq 'declared tool: declared-tool 1.0' "$R/tools-flag.log"
+  echo 'ok 9b - --install-tools installs without asking and reports the check output'
 
   # 10. without -y the same install is one confirmation
   rm -f "$R/bin/declared-tool"
@@ -206,7 +233,7 @@ cat > "$GOJO_WORKSPACE/domain.json" <<JSON
 {"profile":"test","tools":[
  {"name":"agent","check":["agent-cli","--version"],"install":["sh","-c","touch $R/agent-ws-ran"]}]}
 JSON
-G setup --trust --no-mcp -y > "$R/tools-ws.log" 2>&1 || { cat "$R/tools-ws.log"; exit 1; }
+G setup --trust --no-mcp -y --install-tools > "$R/tools-ws.log" 2>&1 || { cat "$R/tools-ws.log"; exit 1; }
 [[ -e "$R/env-tool-ran" && -e "$R/agent-ws-ran" && ! -e "$R/agent-env-ran" ]] || { cat "$R/tools-ws.log"; exit 1; }
 echo 'ok 15 - workspace tools are installed with the environment’s, and replace an environment tool of the same name'
 

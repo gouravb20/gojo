@@ -203,6 +203,11 @@ Adjust later with `gojo mcp use` (interactive, `--all`, `--none`, `--reset`);
 enter any missing credentials with `gojo add-mcp <name>`, then rerun
 `gojo doctor`.
 
+`gojo setup -y` never installs anything: it lists the environment's missing
+`tools` with their install commands. Install them yourself, answer yes when an
+interactive `gojo setup` asks (the default is no), or pass `--install-tools` in
+a container or CI. The tools' commands are part of the trust review.
+
 To make a directory you already have into a workspace, `cd` into it and run
 `gojo init`, then review the resulting `domain.json`. It picks the environment
 the directory carries (else your default, else `base`), lists existing Git

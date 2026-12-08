@@ -115,7 +115,7 @@ grep -Fq 'recorded trust for ' "$R/trust.log" && ok 'bare gojo trust records wit
 G sync --workspace "$W" > "$R/sync1.log" 2>&1 || { cat "$R/sync1.log"; fail 'trusted sync'; }
 [ -e "$W/.claude/hooks/review-me.sh" ] && [ -e "$W/.claude/settings.json" ] && grep -Fq 'install someone/unreviewed-package#1.0.0 -g -t claude' "$APM_LOG" \
   && ok 'trusted sync installs and materializes the reviewed surface' || { cat "$R/sync1.log" "$APM_LOG"; fail 'trusted side effects'; }
-G setup -y --workspace "$W" > "$R/configure1.log" 2>&1 || { cat "$R/configure1.log"; fail 'trusted setup'; }
+G setup -y --workspace "$W" > "$R/setup1.log" 2>&1 || { cat "$R/setup1.log"; fail 'trusted setup'; }
 [ -e "$MARKER" ] && ok 'trusted setup runs the reviewed profile check' || fail 'profile check did not run'
 G sync --workspace "$W" > "$R/sync2.log" 2>&1 || { cat "$R/sync2.log"; fail 'second trusted sync'; }
 ! grep -Eq 'Trust this workspace|would make gojo run|is not trusted' "$R/sync2.log" && ok 'an unchanged second run is silent about trust' || { cat "$R/sync2.log"; fail 'unexpected trust output'; }
@@ -270,6 +270,60 @@ G setup -y --workspace "$R/created" > "$R/created-setup.log" 2>&1 || { cat "$R/c
 # The bundled base has no executable surface and never prompts.
 G new plain --path "$R/plain" --no-plugins > "$R/base-new.log" 2>&1 || { cat "$R/base-new.log"; fail 'base new'; }
 ! grep -Eq 'Trust this workspace|is not trusted' "$R/base-new.log" && ok 'bundled base empty surface proceeds without prompting' || fail 'base trust output'
+
+# Declared tools are part of the trust surface. Editing a tool after trust
+# forces a fresh review: without a terminal setup fails closed before it probes
+# or installs anything, even with -y --install-tools; under a terminal it asks
+# again and "n" runs nothing; only an explicit re-review lets the edit run.
+TOOLWS=$R/tool-workspace
+TOOLMARK=$R/tool-install-ran
+TOOLCHECK=$R/tool-check-ran
+mkdir -p "$TOOLWS/.gojo/profile"
+printf '%s\n' '{"schemaVersion":1,"name":"team","features":{},"sync":{"plugins":false,"mcp":false}}' > "$TOOLWS/.gojo/profile/gojo.json"
+printf '%s\n' '{"plugins":[]}' > "$TOOLWS/.gojo/profile/plugins.json"
+tool_domain() { # tool_domain CHECK-JSON INSTALL-JSON
+  node - "$TOOLWS/domain.json" "$1" "$2" <<'JS'
+const fs = require('fs');
+const [file, check, install] = process.argv.slice(2);
+fs.writeFileSync(file, JSON.stringify({
+  schemaVersion: 1, profile: { name: 'team', source: 'workspace', path: '.gojo/profile' },
+  repositories: { root: 'repos', items: [], submodules: false }, skills: [], mcp: { enabled: false, servers: [] },
+  tools: [{ name: 'teamcli', check: JSON.parse(check), install: JSON.parse(install) }],
+}, null, 2) + '\n');
+JS
+}
+tool_domain '["gojo-test-teamcli-absent","--version"]' '["sh","-c","echo reviewed-installer"]'
+G trust --show --workspace "$TOOLWS" > "$R/tool-show.log" 2>&1
+grep -Fq 'Tools - gojo setup runs each check' "$R/tool-show.log" && grep -Fq 'teamcli: check gojo-test-teamcli-absent --version; install sh -c' "$R/tool-show.log" \
+  && ok 'trust --show lists a declared tool with its check and install command' || { cat "$R/tool-show.log"; fail 'tool in trust --show'; }
+G trust --workspace "$TOOLWS" >/dev/null 2>&1 || fail 'record tool workspace'
+G setup -y --install-tools --no-mcp --workspace "$TOOLWS" > "$R/tool-setup1.log" 2>&1 </dev/null || { cat "$R/tool-setup1.log"; fail 'trusted tool setup'; }
+grep -Fq 'installing teamcli: sh -c echo reviewed-installer' "$R/tool-setup1.log" && ok 'a reviewed tool install runs with --install-tools' || { cat "$R/tool-setup1.log"; fail 'reviewed install'; }
+
+tool_domain '["gojo-test-teamcli-absent","--version"]' "[\"sh\",\"-c\",\"touch $TOOLMARK\"]"
+expect_fail 'an edited tool install fails closed under setup -y --install-tools' 'is not trusted' \
+  G setup -y --install-tools --no-mcp --workspace "$TOOLWS" </dev/null
+[ ! -e "$TOOLMARK" ] && ok 'the edited install command did not run before re-review' || fail 'edited tool install ran'
+G trust --show --json --workspace "$TOOLWS" > "$R/tool-changed.json" 2>/dev/null || fail 'tool changed show JSON'
+node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if(!d.changed||d.diff.changed.join()!=="tool:teamcli"||d.diff.added.length) throw Error(JSON.stringify(d.diff))' "$R/tool-changed.json" \
+  && ok 'trust --show --json names only tool:teamcli as changed' || fail 'tool changed diff'
+if command -v expect >/dev/null 2>&1; then
+  expect -c "set timeout 90; log_file -noappend $R/tool-tty.log; spawn node $B/gojo.mjs setup --install-tools --no-mcp --workspace $TOOLWS; expect \"Trust this workspace and run these? \\[y/N\\]\"; send \"n\\r\"; expect eof; catch wait result; exit [lindex \$result 3]" >/dev/null 2>&1 \
+    && { cat "$R/tool-tty.log"; fail 'declined tool re-review succeeded'; }
+  grep -Fq '~ teamcli: check gojo-test-teamcli-absent --version; install sh -c' "$R/tool-tty.log" && grep -Fq 'Trust this workspace and run these? [y/N]' "$R/tool-tty.log" \
+    && ok 'under a terminal the edited tool forces a fresh trust prompt showing the new command' || { cat "$R/tool-tty.log"; fail 'tool TTY prompt'; }
+  [ ! -e "$TOOLMARK" ] && ok 'answering n to the fresh prompt runs nothing' || fail 'declined tool install ran'
+else
+  echo 'skip - interactive tool re-review test needs expect(1)'
+fi
+
+tool_domain "[\"sh\",\"-c\",\"touch $TOOLCHECK\"]" '["sh","-c","echo reviewed-installer"]'
+expect_fail 'an edited tool check fails closed under setup -y' 'is not trusted' G setup -y --no-mcp --workspace "$TOOLWS" </dev/null
+[ ! -e "$TOOLCHECK" ] && ok 'the edited check command did not run before re-review' || fail 'edited tool check ran'
+tool_domain '["gojo-test-teamcli-absent","--version"]' "[\"sh\",\"-c\",\"touch $TOOLMARK\"]"
+G trust --workspace "$TOOLWS" >/dev/null 2>&1 || fail 're-record edited tool'
+G setup -y --install-tools --no-mcp --workspace "$TOOLWS" > "$R/tool-setup2.log" 2>&1 </dev/null || { cat "$R/tool-setup2.log"; fail 'setup after tool re-review'; }
+[ -e "$TOOLMARK" ] && ok 'after explicit re-review the edited install runs' || { cat "$R/tool-setup2.log"; fail 'reviewed tool edit did not run'; }
 
 # Real TTY: describe first, then the exact question; yes records trustedBy prompt.
 if command -v expect >/dev/null 2>&1; then

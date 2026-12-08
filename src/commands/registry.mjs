@@ -198,8 +198,8 @@ plugins; --no-agents skips CLAUDE.md and hooks.`,
     arity: 0,
     summary: 'review shared commands, hooks and MCPs before they run',
     usage: ['trust [--show|--revoke] [--json] [--workspace DIR]'],
-    details: `A shared workspace can make gojo run checks, plugins, hooks and MCP
-servers on your machine. gojo shows them and asks first; the answer is kept
+    details: `A shared workspace can make gojo run checks, tools, plugins, hooks and
+MCP servers on your machine. gojo shows them and asks first; the answer is kept
 per machine and asked again when something new arrives. --show lists what
 would run, bare trust records it, --revoke forgets it. Without a terminal an
 untrusted workspace fails closed. --trust on new, init, clone, sync and
@@ -344,14 +344,15 @@ default.`,
     load: () => import('./setup.mjs'),
     arity: 0,
     summary: 'run environment checks and required plugins',
-    usage: ['setup [--profile NAME] [-y] [--no-mcp] [--trust]'],
+    usage: ['setup [--profile NAME] [-y] [--install-tools] [--no-mcp] [--trust]'],
     internal: ['setup --git-ssh URL   deprecated: use gojo clone <url>'],
     details: `Prepares this machine for the workspace: selects and verifies the
 environment, installs the command-line tools its 'tools' list declares
-(one confirmation; -y accepts, a run without a terminal only prints the
-commands), runs its declared checks, syncs mandatory plugins and registers
-MCP clients. Optional compatibility tools are never prompted for.`,
-    examples: ['gojo setup -y', 'gojo setup --no-mcp'],
+(one confirmation, default no; -y never installs; without a terminal only
+--install-tools installs), runs its declared checks, syncs mandatory plugins
+and registers MCP clients. Tools are part of the trust review. Optional
+compatibility tools are never prompted for.`,
+    examples: ['gojo setup', 'gojo setup -y --install-tools', 'gojo setup --no-mcp'],
   },
   {
     name: 'plugins', group: 'Workspace and machine', topLevel: false,

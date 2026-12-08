@@ -1,6 +1,33 @@
 # Changelog
 
-## [Unreleased]
+## [0.22.0] - 2026-12-09
+
+### Security
+- Declared `tools` are part of the trust review. Each tool's `check` and
+  `install` commands, from the environment's `gojo.json` and the workspace's
+  `domain.json` (the workspace entry replacing an environment entry of the
+  same name), are listed by `gojo trust --show` and hashed into the trust
+  record, so an edited command asks again before `gojo setup` runs or installs
+  anything. Before, a tool edit after trust was installed without a review,
+  and a workspace that declared only tools was never asked about. Workspaces
+  and environments that declare tools ask for one review after upgrading.
+- `gojo init-profile` no longer runs a shared (workspace) environment's own
+  `check` commands until that workspace is trusted; such tools are reported
+  as `not checked`, and catalog tools are probed with the catalog's own check.
+
+### Changed
+- Installing declared tools asks a question that defaults to no, and `-y`
+  never answers it: a run without a terminal only prints the install commands.
+  `-y` stays the way to skip routine questions; it no longer changes the
+  machine.
+- The README deprecation policy applies from 1.0; until then a minor release
+  may rename or remove a command, flag or config key (listed under
+  **Breaking** or **Removed**).
+
+### Added
+- `gojo setup --install-tools`: install the missing declared tools without
+  asking, with or without a terminal (containers, CI). It is still behind the
+  trust review and is only valid with `gojo setup`.
 
 ## [0.21.1] - 2026-12-08
 
