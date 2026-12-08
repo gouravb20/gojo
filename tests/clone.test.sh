@@ -146,4 +146,21 @@ if command -v expect >/dev/null 2>&1; then
 else
   ok 'clone team prompt (expect not installed)'
 fi
+# 12. clone asks, per selected connector, for the variables it needs (hidden, stored locally)
+if command -v expect >/dev/null 2>&1; then
+  mkdir -p "$R/mcpws/.gojo/profile"
+  printf '%s\n' '{"schemaVersion":1,"name":"team","features":{},"sync":{"plugins":false,"mcp":false}}' > "$R/mcpws/.gojo/profile/gojo.json"
+  printf '%s\n' '{"servers":{"needs-key":{"url":"http://example.invalid/mcp","requiredEnv":["CLONE_TEST_SECRET"]}}}' > "$R/mcpws/.gojo/profile/mcp-catalog.json"
+  printf '%s\n' '{"schemaVersion":1,"profile":{"name":"team","source":"workspace","path":".gojo/profile"},"repositories":{"root":"repos","items":[],"submodules":false},"mcp":{"enabled":true,"servers":["needs-key"]}}' > "$R/mcpws/domain.json"
+  git -C "$R/mcpws" init -qb mcpteam && git -C "$R/mcpws" add -A && git -C "$R/mcpws" commit -qm mcp
+  git clone -q --bare "$R/mcpws" "$R/remote/mcpws.git"
+  cd "$R/cwd"
+  expect -c "set timeout 30; log_file -noappend $R/c12.log; spawn node $B/gojo.mjs clone file://$R/remote/mcpws.git --team mcpteam --trust; expect -timeout 30 \"Enable on this machine\" {send \"all\\r\"} timeout {exit 9}; expect -timeout 30 \"needs-key CLONE_TEST_SECRET (input hidden\" {send \"clone-secret-value\\r\"} timeout {exit 8}; expect -timeout 90 eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/c12.log"; fail 'clone did not ask the connector credential'; }
+  node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.exit(d.CLONE_TEST_SECRET==="clone-secret-value"?0:1)' "$GOJO_SECRETS_FILE" \
+    && ok 'clone asks a selected connector for its required variable and stores it in the local credential store' || { cat "$R/c12.log"; fail 'secret not stored'; }
+  ! grep -Fq 'clone-secret-value' "$R/c12.log" && ! grep -Fq 'clone-secret-value' "$R/gojohome/mcpteam/domain.json" && ok 'the value is neither echoed nor written into the workspace' || fail 'secret leaked'
+  cd "$R"
+else
+  ok 'clone connector credentials (expect not installed)'
+fi
 printf 'PASS: %s clone tests\n' "$pass"

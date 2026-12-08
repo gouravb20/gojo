@@ -82,6 +82,9 @@ export function probeSshHost(remote, { run = spawnSync, keys = hasLocalSshKey } 
   // answered after authenticating (GitHub and Azure DevOps both exit 1 because
   // they refuse to open a shell).
   if (r.status !== 255 && !r.error) return { status: 'ok', target };
+  // Azure DevOps authenticates, then fails the shell request and exits 255: that
+  // is a successful login, not a network error.
+  if (/shell request failed on channel/i.test(text)) return { status: 'ok', target };
   if (/Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(text)) {
     return { status: 'hostkey', target, detail: /CHANGED/i.test(text) ? 'changed' : 'unknown' };
   }
@@ -89,6 +92,14 @@ export function probeSshHost(remote, { run = spawnSync, keys = hasLocalSshKey } 
     return { status: keys() ? 'denied' : 'no-key', target };
   }
   return { status: 'network', target, detail: text.trim().split('\n').filter(Boolean).pop() || r.error?.message || '' };
+}
+
+/** Public keys in ~/.ssh (id_*.pub only; private keys are never read), one per line. */
+export function localPublicKeys({ home = os.homedir() } = {}) {
+  try {
+    return fs.readdirSync(path.join(home, '.ssh')).filter((n) => /^id_[A-Za-z0-9_]+\.pub$/.test(n)).sort()
+      .map((n) => ({ file: n, key: fs.readFileSync(path.join(home, '.ssh', n), 'utf8').trim() })).filter((k) => k.key);
+  } catch { return []; }
 }
 
 /** Human instructions for one failed probe. */

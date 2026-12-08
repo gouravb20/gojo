@@ -16,6 +16,7 @@ import { branchSegment, workspaceIdentity } from '../identity.mjs';
 import { updateDomain } from '../host/domain-config.mjs';
 import { selectWorkspaceBranch } from '../branches.mjs';
 import { promptFirstMcpSelection } from '../mcp/control.mjs';
+import { ensureProfileSshKey } from '../ssh/access.mjs';
 import { syncDomain } from './sync.mjs';
 /** Refuse a destination inside another workspace or a name another path already owns. */
 export function assertWorkspaceDestination(dest, before = readGojoSettings()) {
@@ -147,6 +148,10 @@ export async function initDomain(opts) {
     const state = selectWorkspaceBranch(ws, domain, { username: settingsUsername() });
     note(`branches: common ${state.commonBranch}, user ${state.userBranch}; now on ${state.target}`);
   }
+  // The cloned domain and its environment may name hosts the clone URL did not
+  // (a GitHub plugin or marketplace repository, other Git hosts): make sure a
+  // key of the type each needs exists before the sync fetches from them.
+  ensureProfileSshKey(ws, opts);
   await promptFirstMcpSelection(ws, { interactive: !opts.yes });
   await syncDomain(opts);
   rememberWorkspace(ws, { activate: false });

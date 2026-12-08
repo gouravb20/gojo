@@ -42,7 +42,7 @@ export async function cmdMcpUse(opts) {
     fail('usage: gojo mcp use <name...>|--all|--none|--reset (interactive selection needs a TTY)');
   }
   setLocalMcpSelection(ws, names);
-  reportMcpSelection(ws, { machineOverride: true });
+  reportMcpSelection(ws, { machineOverride: true, promptFollows: true });
   await offerMissingMcpCredentials(ws);
 }
 

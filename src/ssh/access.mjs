@@ -8,7 +8,7 @@ import { SHARED_FOLDERS } from '../domain/load.mjs';
 import { activeProfileDir, activeProfileName, namedProfile, profileDeclaration } from '../domain/profiles.mjs';
 import { readJson } from '../core/files.mjs';
 import { pluginConfig } from '../domain/plugin-config.mjs';
-import { PROFILE_SSH_DEFAULTS, generateSshKey, hasSshKeyOfType, probeSshHost, sshHostsOf, sshKeyPolicy, sshProblemText } from '../ssh.mjs';
+import { PROFILE_SSH_DEFAULTS, generateSshKey, hasSshKeyOfType, localPublicKeys, probeSshHost, sshHostsOf, sshKeyPolicy, sshProblemText } from '../ssh.mjs';
 import { fail, note, say, warn } from '../cli/output.mjs';
 export const sshProbes = new Map();
 
@@ -78,6 +78,14 @@ export function ensureSshAccess(ws, extraUrls = [], options = {}) {
   const rows = sshAccessRows(ws, extraUrls, options);
   for (const row of rows.filter((r) => r.status === 'network')) warn(row.text);
   const bad = rows.filter((r) => !['ok', 'network'].includes(r.status));
+  // A host that rejects the key you have needs that key registered: show it so
+  // it can be copied, instead of only saying where to paste it.
+  const keys = bad.some((r) => r.status === 'denied') ? localPublicKeys() : [];
+  if (keys.length) {
+    note('public key(s) to register with the host above:');
+    for (const k of keys) process.stdout.write(`\n  ${k.file}\n  ${k.key}\n`);
+    process.stdout.write('\n');
+  }
   if (bad.length) fail(`SSH access is not set up:\n  ${bad.map((r) => r.text).join('\n  ')}`);
 }
 

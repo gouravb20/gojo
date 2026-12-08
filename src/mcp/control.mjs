@@ -98,7 +98,7 @@ export async function askMcpSelection(ws, { defaults, declared = declaredMcpServ
   } finally { rl.close(); }
 }
 
-export function reportMcpSelection(ws, { machineOverride }) {
+export function reportMcpSelection(ws, { machineOverride, promptFollows = false }) {
   const cat = catalog();
   const effective = [...new Set(manifestMcps(ws))].sort();
   const declared = declaredMcpServers(ws);
@@ -109,9 +109,14 @@ export function reportMcpSelection(ws, { machineOverride }) {
   // Advisory report only: a corrupt credential store must not fail a
   // selection that has already been written.
   const store = readJson(secretsFile(), {});
+  // When the credential prompt runs right after this report, pointing at
+  // `gojo add-mcp` would contradict the question being asked.
+  const willPrompt = promptFollows && process.stdin.isTTY;
   for (const name of effective) {
     const missing = (cat[name]?.requiredEnv || []).filter((v) => !store[v] && !process.env[v]);
-    if (missing.length) note(`missing credentials for ${name}: ${missing.join(', ')} (run gojo add-mcp ${name})`);
+    if (missing.length) note(willPrompt
+      ? `missing credentials for ${name}: ${missing.join(', ')} (asked below)`
+      : `missing credentials for ${name}: ${missing.join(', ')} (run gojo add-mcp ${name})`);
   }
   note('client registration follows on the next gojo sync or with gojo mcp clients');
   note('previously registered client entries are not removed when the selection narrows');
@@ -133,7 +138,7 @@ export async function promptFirstMcpSelection(ws, { interactive = true } = {}) {
   say(`This workspace declares ${known.length} MCP connector${known.length === 1 ? '' : 's'}: ${known.join(', ')}`);
   const names = await askMcpSelection(ws, { defaults: known, declared: known });
   setLocalMcpSelection(ws, names);
-  reportMcpSelection(ws, { machineOverride: true });
+  reportMcpSelection(ws, { machineOverride: true, promptFollows: true });
   await offerMissingMcpCredentials(ws);
   return true;
 }
@@ -741,9 +746,8 @@ export async function mcpStatus() {
 // for the next prompt, so pasting several answers at once still works.
 let pendingSecretInput = '';
 function hiddenLine(prompt) {
-  process.stdout.write(prompt);
+  const input = process.stdin;
   return new Promise((resolve) => {
-    const input = process.stdin;
     const finish = (value) => {
       input.removeListener('data', onData);
       input.removeListener('end', onEnd);
@@ -768,8 +772,11 @@ function hiddenLine(prompt) {
       pendingSecretInput += chunk.toString('utf8');
       take();
     };
-    if (take()) return;
+    // Raw mode comes first: the terminal must stop echoing before the prompt
+    // is visible, because the answer can arrive the moment it is on screen.
     if (input.isTTY) input.setRawMode(true);
+    process.stdout.write(prompt);
+    if (take()) return;
     input.once('end', onEnd);
     input.resume();
     input.on('data', onData);

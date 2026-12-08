@@ -18,6 +18,21 @@
   be left out of the workspace for now (a question, default keep), which only
   changes the machine's own selection. Secret entry now uses raw-mode input,
   so values are not echoed by the terminal or by readline redraws.
+- When a Git host rejects the SSH key that exists, the preflight now prints the
+  public keys in `~/.ssh` (`id_*.pub` only) so they can be copied to the host's
+  keys page, instead of only saying where to paste one.
+
+### Fixed
+- The SSH preflight no longer reports Azure DevOps as unreachable. Azure DevOps
+  authenticates and then refuses the shell request, exiting 255 with
+  `shell request failed on channel 0`; that is a successful login, not a
+  network error.
+- `gojo clone` and `gojo init` create the SSH key the cloned workspace's
+  environment needs before the sync runs, so hosts the workspace adds (a GitHub
+  plugin or marketplace repository) get a key instead of failing the fetch.
+- The hidden credential prompt switches the terminal to raw mode before the
+  prompt is printed, so a value typed (or pasted) the moment the prompt appears
+  is not echoed to the terminal, the scrollback or a recorded session.
 
 ## [0.19.1] - 2026-12-08
 

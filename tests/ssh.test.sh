@@ -187,3 +187,34 @@ mkdir -p "$HOME/.ssh" && : > "$HOME/.ssh/id_ed25519"
 GH=ok G sync --no-mcp > "$R/plug3.log" 2>&1 || true
 ! grep -q 'no SSH key is set up' "$R/plug3.log" && grep -q 'could not fetch plug' "$R/plug3.log" \
   && ok '22 with a key the preflight passes and the plugin fetch itself is what runs (and here fails on the network)' || { cat "$R/plug3.log"; fail '22 plugin fetch'; }
+
+# ── Azure DevOps reports a successful login as 'shell request failed' (exit 255) ──
+node --input-type=module -e "
+import assert from 'node:assert/strict';
+import { probeSshHost } from '$B/src/ssh.mjs';
+const ado = { user: 'git', host: 'ssh.dev.azure.com', port: '' };
+const run = (status, stderr) => () => ({ status, stderr });
+assert.equal(probeSshHost(ado, { run: run(255, 'shell request failed on channel 0') }).status, 'ok');
+assert.equal(probeSshHost(ado, { run: run(255, 'git@ssh.dev.azure.com: Permission denied (publickey).'), keys: () => true }).status, 'denied');
+assert.equal(probeSshHost(ado, { run: run(255, 'ssh: connect to host: Connection timed out') }).status, 'network');
+"
+ok '23 an Azure DevOps shell-request failure counts as authenticated, not as a network error'
+
+# ── a host that rejects your key: the public key is shown so it can be registered ──
+rm -rf "$HOME/.ssh" "$HOME/gojo"; mkdir -p "$HOME/.ssh"; : > "$HOME/.ssh/id_rsa"; printf 'ssh-rsa AAAAPUBLICMARKER you@host\n' > "$HOME/.ssh/id_rsa.pub"
+GH=deny G clone "$SSHURL" --profile payoneer -y --trust > "$R/cl9.log" 2>&1 < /dev/null || true
+grep -q 'public key(s) to register' "$R/cl9.log" && grep -q 'AAAAPUBLICMARKER' "$R/cl9.log" && ! grep -q 'created' "$R/cl9.log" \
+  && ok '24 a rejected key is not regenerated; its public key is printed for registration' || { cat "$R/cl9.log"; fail '24 show public key'; }
+
+# ── a host only the cloned workspace names (a GitHub plugin repo) gets its key before the sync ──
+mkdir -p "$R/shared/.gojo/profile"
+printf '%s\n' '{"schemaVersion":1,"name":"team","features":{},"sync":{"plugins":false,"mcp":false}}' > "$R/shared/.gojo/profile/gojo.json"
+printf '%s\n' '{"plugins":[{"name":"plug","kind":"git-subdir","repo":"git@github.com:acme/plug.git","ref":"main","path":"."}]}' > "$R/shared/.gojo/profile/plugins.json"
+printf '%s\n' '{"schemaVersion":1,"profile":{"name":"team","source":"workspace","path":".gojo/profile"},"repositories":{"root":"repos","items":[],"submodules":false},"mcp":{"enabled":false,"servers":[]}}' > "$R/shared/domain.json"
+git -C "$R/shared" init -qb main && git -C "$R/shared" add -A && git -C "$R/shared" -c user.name=T -c user.email=t@example.invalid commit -qm shared
+git clone -q --bare "$R/shared" "$R/shared.git"
+rm -rf "$HOME/.ssh" "$HOME/gojo"; : > "$CALLS"
+GH=deny GIT_ALLOW_PROTOCOL=file G clone "file://$R/shared.git" -y --trust > "$R/cl10.log" 2>&1 < /dev/null || true
+[[ -f "$HOME/.ssh/id_ed25519" ]] && grep -q 'created ed25519 SSH key' "$R/cl10.log" && grep -q 'GitHub (github.com): SSH key is not accepted' "$R/cl10.log" \
+  && grep -q 'ssh-ed25519' "$R/cl10.log" \
+  && ok '25 clone: a GitHub plugin host discovered in the cloned workspace gets an ed25519 key and the access check before the sync' || { cat "$R/cl10.log"; fail '25 plugin host key after clone'; }
