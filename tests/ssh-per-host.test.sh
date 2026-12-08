@@ -65,7 +65,8 @@ GHONLY='{"schemaVersion":1,"profile":"base","repositories":{"root":"repos","item
 GITLAB='{"schemaVersion":1,"profile":"base","repositories":{"root":"repos","items":[{"path":"repos/a/gl","repo":"git@gitlab.example.com:acme/gl.git"}]}}'
 SSHDIR="$HOME/.ssh"
 CONFIG="$SSHDIR/config"
-mode_of() { stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1"; }
+# GNU stat first: BSD stat rejects -c, but GNU stat accepts -f (filesystem status) and prints something else
+mode_of() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
 
 # Run gojo on a terminal, answering the questions it asks in order:
 #   ssh_tty LOG EXPECTED_EXIT "Q1|A1" "Q2|A2" ... -- GOJO_ARGS...   (no pairs: no questions are expected)
