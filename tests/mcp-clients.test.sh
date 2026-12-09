@@ -359,4 +359,37 @@ G mcp clients > "$R/manifest-clients.log" 2>&1 || { cat "$R/manifest-clients.log
 python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); assert [s["name"] for s in m["servers"]]==["selected"], m' "$R/state/mcp/manifest.json"
 echo 'ok 33 - registering clients writes <state>/mcp/manifest.json for the routes this machine serves'
 
+# The macOS Node 24 auto-pick must hand the gateway a binary that runs: a
+# Homebrew node@24 left broken by a formula upgrade (dyld: Library not loaded)
+# would otherwise become GOJO_MCP_NODE, which the gateway treats as
+# authoritative, so every route with a Node range would fail as "0.0.0".
+node --input-type=module -e "
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { workingNode24 } from '$B/src/mcp/control.mjs';
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gojo-node24-'));
+const good = path.join(dir, 'good');
+const bad = path.join(dir, 'bad');
+const other = path.join(dir, 'other');
+for (const f of [good, bad, other]) fs.writeFileSync(f, '');
+const run = (file) => {
+  if (file === good) return { status: 0, stdout: 'v24.24.0\n' };
+  if (file === other) return { status: 0, stdout: 'v26.14.0\n' };
+  return { status: 134, stdout: '', stderr: 'dyld: Library not loaded: /opt/homebrew/opt/simdjson/lib/libsimdjson.38.dylib\n' };
+};
+// a broken binary is skipped, never chosen, and reported with its own error
+assert.deepEqual(workingNode24([bad, good], { run }), { file: good, broken: [bad + ' (dyld: Library not loaded: /opt/homebrew/opt/simdjson/lib/libsimdjson.38.dylib)'] });
+assert.deepEqual(workingNode24([bad], { run }), { file: null, broken: [bad + ' (dyld: Library not loaded: /opt/homebrew/opt/simdjson/lib/libsimdjson.38.dylib)'] });
+// only Node 24 counts: a newer Homebrew node is not a substitute
+assert.deepEqual(workingNode24([other], { run }), { file: null, broken: [other + ' (v26.14.0)'] });
+// an absent path is not reported as broken
+assert.deepEqual(workingNode24([path.join(dir, 'missing')], { run }), { file: null, broken: [] });
+// a probe that cannot start at all is skipped too
+assert.equal(workingNode24([good], { run: () => ({ error: Object.assign(new Error('spawn failed'), { code: 'ENOEXEC' }), status: null }) }).file, null);
+fs.rmSync(dir, { recursive: true, force: true });
+"
+echo 'ok 34 - the macOS node@24 auto-pick only uses a binary that runs and reports 24.x, and names one that does not'
+
 printf '%s\n' 'PASS: MCP client tests'

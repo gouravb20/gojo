@@ -288,6 +288,30 @@ export const engineSupports = (() => {
   };
 })();
 
+/** Homebrew Node 24 installs, in the order the gateway would prefer them. */
+export const MAC_NODE24_CANDIDATES = ['/opt/homebrew/opt/node@24/bin/node', '/usr/local/opt/node@24/bin/node'];
+
+/**
+ * The first candidate that actually runs and reports Node 24:
+ * `{ file, broken }`. `broken` names the candidates that exist but cannot
+ * start, so the caller can say why. Handing the gateway a path that exists but
+ * crashes is worse than picking nothing: there an explicit GOJO_MCP_NODE is
+ * authoritative, so every route with a Node range fails with `0.0.0` instead
+ * of falling back to the Node on PATH. A Homebrew node@N left behind by a
+ * formula upgrade is exactly that case.
+ */
+export function workingNode24(candidates = MAC_NODE24_CANDIDATES, { run = spawnSync } = {}) {
+  const broken = [];
+  for (const file of candidates) {
+    if (!fs.existsSync(file)) continue;
+    const r = run(file, ['--version'], { encoding: 'utf8', timeout: 10000 });
+    const text = `${r.stdout || ''}${r.stderr || ''}`.trim();
+    if (!r.error && r.status === 0 && /^v24\./.test(text)) return { file, broken };
+    broken.push(`${file} (${text.split('\n')[0] || r.error?.message || `exit ${r.status}`})`);
+  }
+  return { file: null, broken };
+}
+
 /** The gateway with its catalogs, credentials and expected identity. */
 export function mcpTarget(ws = workspaceDir()) {
   const control = gatewayControl();
@@ -300,8 +324,9 @@ export function mcpTarget(ws = workspaceDir()) {
   // Kafka's Mac native addon is built for Node 24. The gateway accepts a
   // per-route runtime override, so other host tools can keep a newer Node.
   if (!env.GOJO_MCP_NODE && process.platform === 'darwin') {
-    const node24 = ['/opt/homebrew/opt/node@24/bin/node', '/usr/local/opt/node@24/bin/node'].find((p) => fs.existsSync(p));
-    if (node24) env.GOJO_MCP_NODE = node24;
+    const { file, broken } = workingNode24();
+    if (file) env.GOJO_MCP_NODE = file;
+    else if (broken.length) warn(`Homebrew node@24 does not run here (${broken.join('; ')}); leaving the Node choice to the gateway`);
   }
   const pkgs = packagesDir();
   if (pkgs) env.GOJO_MCP_PACKAGES = pkgs;

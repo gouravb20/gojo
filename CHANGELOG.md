@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- On macOS gojo no longer hands the gateway a Homebrew `node@24` that cannot
+  run. It picked the path just because the file existed, and a `node@24` left
+  behind by a formula upgrade crashes with `dyld: Library not loaded`; the
+  gateway treats an explicit `GOJO_MCP_NODE` as authoritative, so every MCP
+  route with a Node range was refused with "GOJO_MCP_NODE is 0.0.0" instead of
+  falling back to the working Node on `PATH`. The path is now used only when
+  it runs and reports 24.x; otherwise gojo says why and leaves the choice to
+  the gateway.
+
 ## [0.25.0] - 2026-12-09
 
 ### Changed
