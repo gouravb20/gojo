@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { workspaceDir, workspaceLabel } from '../core/workspace.mjs';
 import { domainFile, rawDomain, readDomainLock } from '../domain/store.mjs';
-import { fail } from '../cli/output.mjs';
+import { fail, softly } from '../cli/output.mjs';
 import { loadDomain, normalizeRepo, slashTrim } from '../domain/load.mjs';
 import { workspaceIdentity } from '../identity.mjs';
 import { settingsUsername } from '../core/settings.mjs';
@@ -14,6 +14,7 @@ import { groupedWorktrees, worktreeIdentity } from '../worktrees/identity.mjs';
 import { lockedRepositoryProblems, lockIdentityProblems } from '../domain/lock.mjs';
 import { safeDomainPath } from '../core/paths.mjs';
 import { taskContext } from '../tasks/state.mjs';
+import { listTaskRecords, readTaskRecord, taskRecordsDir } from '../tasks/record.mjs';
 import { gwRunning, mcpInventory, mcpTarget } from '../mcp/control.mjs';
 import { haveCmd } from '../plugins/stage.mjs';
 import { agentsMdState } from '../agent-files.mjs';
@@ -22,6 +23,19 @@ export function requireWorkspace(opts) {
   const ws = opts.workspacePath || workspaceDir();
   if (!fs.existsSync(domainFile(ws))) fail(`${ws} is not a gojo workspace (no domain.json); run gojo from inside one or pass --workspace`);
   return ws;
+}
+
+/** What a worktree session needs from its task record: position, merge order, siblings. */
+function currentTask(ws, record, here) {
+  const order = record.mergeOrder?.length ? record.mergeOrder : record.repos.map((r) => r.ref);
+  const repos = record.repos.map((r) => ({ ref: r.ref, path: path.resolve(ws, r.path) }));
+  const mine = repos.find((r) => r.ref === `${here.group}/${here.repo}`) || repos.find((r) => path.resolve(r.path) === path.resolve(here.path)) || null;
+  const at = mine ? order.indexOf(mine.ref) : -1;
+  return {
+    id: record.id, title: record.title || '', url: record.workItem?.url || null,
+    ref: mine?.ref || `${here.group}/${here.repo}`, position: at >= 0 ? at + 1 : null, total: order.length,
+    mergeOrder: order, siblings: repos.filter((r) => r !== mine && fs.existsSync(r.path)),
+  };
 }
 
 /** One object describing the workspace, the current directory, drift, tasks and MCP health. */
@@ -56,15 +70,32 @@ export async function buildStatus(ws, { cwd = process.cwd(), light = false } = {
   status.worktrees = groupedWorktrees(ws, domain).map((g) => ({
     group: g.group, repo: g.repo, declared: g.declared,
     worktrees: g.worktrees.map((w) => ({ ...w, dirty: light ? undefined : Boolean(gitText(path.resolve(ws, w.path), ['status', '--porcelain'])) })) }));
-  status.tasks = { active: [], open: 0 };
+  // Cross-repo task records (gojo start) are the current model; the older
+  // task tiers stay readable under `legacy` for workspaces that still use them.
+  status.tasks = { active: [], legacy: [], invalid: 0, open: 0 };
+  let all = [];
+  try { all = softly(() => listTaskRecords(ws, { strict: false })); } catch { all = []; }
+  const recordDir = taskRecordsDir(ws);
+  const recordFiles = fs.existsSync(recordDir) ? fs.readdirSync(recordDir).filter((n) => n.endsWith('.json')).length : 0;
+  status.tasks.invalid = Math.max(0, recordFiles - all.length);
+  const records = all.filter((r) => r.status !== 'merged');
+  status.tasks.active = records.map((r) => ({
+    id: r.id, title: r.title || '', branch: r.branch, status: r.status, url: r.workItem?.url || null,
+    repos: r.repos.map((x) => x.ref), mergeOrder: r.mergeOrder?.length ? r.mergeOrder : r.repos.map((x) => x.ref) }));
+  status.tasks.open = records.length;
   try {
     const T = await import('../tasks.mjs');
     const ctx = taskContext({ workspacePath: ws });
     const mine = T.loadTasks(ctx.roots).tasks.filter((t) => t.assignee === ctx.username && T.OPEN_STATES.includes(t.state));
-    status.tasks = {
-      open: mine.length,
-      active: mine.filter((t) => t.state === 'working').map((t) => ({ id: t.id, title: t.title, scope: t.scope, repos: t.repos || [], branch: t.branch || t.id })) };
+    status.tasks.legacy = mine.filter((t) => t.state === 'working').map((t) => ({ id: t.id, title: t.title, scope: t.scope, repos: t.repos || [], branch: t.branch || t.id }));
+    status.tasks.open += status.tasks.legacy.length;
   } catch { /* no task tiers here */ }
+  status.task = null;
+  if (status.here?.kind === 'worktree' && status.here.taskId) {
+    let record = null;
+    try { record = softly(() => readTaskRecord(ws, String(status.here.taskId))); } catch { record = null; }
+    if (record) status.task = currentTask(ws, record, status.here);
+  }
   if (domain.mcp.enabled) {
     let rows = []; let unknown = [];
     try { ({ rows, unknown } = mcpInventory(ws)); } catch { /* inventory unavailable */ }
@@ -85,7 +116,18 @@ export async function buildStatus(ws, { cwd = process.cwd(), light = false } = {
 export function statusLines(s) {
   const lines = [`gojo ${s.gojo} workspace ${s.workspace.name} (${s.workspace.path})${s.workspace.team ? `, team ${s.workspace.team}` : ''}${s.workspace.branch ? `, branch ${s.workspace.branch}` : ''}`];
   const h = s.here;
-  if (!h) lines.push('here: outside any known repository of this workspace');
+  if (s.task) {
+    const t = s.task;
+    lines.push(`task ${t.id}${t.title ? ` "${t.title}"` : ''}${t.url ? ` - ${t.url}` : ''}`);
+    const order = t.mergeOrder.length ? `merge order ${t.mergeOrder.join(' -> ')}` : 'no merge order recorded';
+    lines.push(`here: ${t.ref} (${t.position ? `${t.position} of ${t.total}; ` : ''}${order})`);
+    if (t.siblings.length) {
+      const width = Math.max(...t.siblings.map((r) => r.ref.length));
+      lines.push('sibling worktrees (you may edit these; never edit repos/):');
+      for (const r of t.siblings) lines.push(`  ${r.ref.padEnd(width)}  ${r.path}`);
+    }
+    lines.push(`ship with: gojo finish ${t.id}`);
+  } else if (!h) lines.push('here: outside any known repository of this workspace');
   else if (h.kind === 'main') lines.push(`here: ${h.agent} - READ-ONLY main clone. Do not edit or commit here; run: gojo worktree create ${h.group} ${h.repo} <task>`);
   else if (h.kind === 'worktree') lines.push(`here: ${h.agent} (task worktree, branch ${h.branch || 'detached'})`);
   else lines.push(`here: ${h.agent} (workspace root)`);
@@ -93,7 +135,9 @@ export function statusLines(s) {
   if (s.setup && !s.setup.complete) lines.push(`setup: INCOMPLETE - run ${s.setup.resume}`);
   const trees = s.worktrees.reduce((n, g) => n + g.worktrees.length, 0);
   lines.push(`repositories: ${s.repositories.length} declared, ${s.repositories.filter((r) => !r.cloned).length} not cloned; task worktrees: ${trees}`);
-  if (s.tasks.active.length) lines.push(`active tasks: ${s.tasks.active.map((t) => `${t.id} "${t.title}"${t.repos.length ? ` [${t.repos.join(', ')}]` : ''}`).join('; ')}`);
+  if (s.tasks.active.length) lines.push(`active tasks: ${s.tasks.active.map((t) => `${t.id}${t.title ? ` "${t.title}"` : ''}${t.repos.length ? ` [${t.repos.join(', ')}]` : ''}`).join('; ')}`);
+  if (s.tasks.legacy?.length) lines.push(`legacy tasks: ${s.tasks.legacy.map((t) => `${t.id} "${t.title}"${t.repos.length ? ` [${t.repos.join(', ')}]` : ''}`).join('; ')}`);
+  if (s.tasks.invalid) lines.push(`task records: ${s.tasks.invalid} unreadable - fix or remove .gojo/context/tasks/*.json`);
   if (s.mcp.enabled) lines.push(`mcp: ${s.mcp.needed.length} needed${s.mcp.missing.length ? `, MISSING ${s.mcp.missing.join(', ')} (gojo mcps missing; the user enters credentials)` : ', none missing'}${s.mcp.gateway === null ? '' : `, gateway ${s.mcp.gateway ? 'up' : 'down'}`}`);
   return lines;
 }

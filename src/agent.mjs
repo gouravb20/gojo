@@ -21,6 +21,7 @@ export function renderManagedBlock({ repositories = [], docs = 'docs', wiki = 'w
     '## Workspace rules',
     `- \`${root}/<group>/<repo>\` are read-only reference clones. Never edit, commit or run git writes there.`,
     '- Work only in task worktrees: `gojo worktree create <group> <repo> <task>` (one per repository; use the same task name across repositories for a cross-repo change).',
+    '- Start work with `gojo start <work-item> --repos a,b`; sibling task worktrees are yours to edit, `repos/` never is; ship with `gojo finish <id>`.',
     '- Know where you are: `gojo worktree whoami --json`. Orient yourself with `gojo status --json`.',
     '- Never edit `domain.lock.json` by hand; run `gojo sync --update-lock` only when the user asks.',
     '- Never read `~/.gojo.json`, print credentials, or run `gojo env --export`.',

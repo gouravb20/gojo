@@ -211,7 +211,7 @@ echo x >> "$W/.claude/skills/gojo-workspace/SKILL.md"; G skills install gojo-wor
 # Every bundled skill has valid front matter that names its folder and a description.
 for d in "$SOURCE"/skills/*/; do n=$(basename "$d"); head -1 "$d/SKILL.md" | grep -qx -- '---' && grep -q "^name: $n$" "$d/SKILL.md" && grep -q '^description: .\{40,\}' "$d/SKILL.md" || fail "front matter of $n"; done
 ok 'every bundled skill has front matter with a matching name and a description'
-for d in "$SOURCE"/skills/gojo-*/; do n=$(basename "$d"); [[ $n == gojo-setup ]] && continue; grep -q '^  gojo-scope: workspace$' "$d/SKILL.md" && grep -q 'gojo status --json' "$d/SKILL.md" && grep -q '0.11.0' "$d/SKILL.md" || fail "workspace guard in $n"; done
+for d in "$SOURCE"/skills/gojo-*/; do n=$(basename "$d"); [[ $n == gojo-setup ]] && continue; grep -q '^  gojo-scope: workspace$' "$d/SKILL.md" && grep -q 'gojo status --json' "$d/SKILL.md" && grep -Eq '^  min-gojo: "[0-9]+\.[0-9]+\.[0-9]+"$' "$d/SKILL.md" || fail "workspace guard in $n"; done
 ok 'every workspace skill checks it is inside a workspace and states the minimum gojo version'
 
 # The deprecated domain.json "experimental" block is still accepted, with one warning.

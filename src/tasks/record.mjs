@@ -47,13 +47,18 @@ export function writeTaskRecord(ws, record) {
   });
 }
 
-export function listTaskRecords(ws) {
+/** Every readable task record. `strict: false` skips a damaged file instead of failing the caller. */
+export function listTaskRecords(ws, { strict = true } = {}) {
   const dir = taskRecordsDir(ws);
   const found = [];
   for (const name of fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []) {
     if (!name.endsWith('.json')) continue;
     const file = path.join(dir, name);
-    found.push(validateTaskRecord(readJsonStrict(file, null), file));
+    try {
+      found.push(validateTaskRecord(readJsonStrict(file, null), file));
+    } catch (e) {
+      if (strict) throw e;
+    }
   }
   return found;
 }
