@@ -50,10 +50,12 @@ terminal the repository name and the repository's own branch are used
 (unless --team is passed). The gojo home is ~/gojo; change it with
 gojo settings set defaultGojoHome. Registers the workspace, runs the first
 sync and reports the environment it detected there. For an SSH URL it first
-checks the key: GitHub and Azure DevOps each get a key of their own
-(~/.ssh/id_ed25519_github, ~/.ssh/id_rsa_azure_devops) and a block in
-~/.ssh/config that offers each host only its key; the type follows the
-environment's ssh policy (--profile, else your default). It asks on a terminal
+checks the key: GitHub and Azure DevOps each get a block in ~/.ssh/config that
+offers each host only its own key. An existing key is reused (the provider's
+own ~/.ssh/id_ed25519_github or ~/.ssh/id_rsa_azure_devops, a key your config
+already names, or ~/.ssh/id_ed25519 / ~/.ssh/id_rsa); only when none fits is a
+new key created, of the type the environment's ssh policy asks for
+(--profile, else your default). It asks on a terminal
 before creating a key or editing ~/.ssh/config (--create-ssh-key answers yes;
 -y does not, and no key is created without a terminal) and prints the public
 key to register. A host that rejects your key
@@ -102,10 +104,10 @@ checkouts already in the directory are listed; --repos declares them
 directory that has a domain.json is registered as it is. When the declared
 remotes need an SSH key this machine lacks, it offers on a terminal to create
 one per Git provider (GitHub: ~/.ssh/id_ed25519_github, Azure DevOps:
-~/.ssh/id_rsa_azure_devops) and to add ~/.ssh/config entries so each host is
-offered only its key (--create-ssh-key answers yes; -y does not, and no key is
-created without a terminal). Refuses your home directory and any place inside
-another workspace.`,
+~/.ssh/id_rsa_azure_devops) - or to reuse a key you already have - and to add
+~/.ssh/config entries so each host is offered only its key
+(--create-ssh-key answers yes; -y does not, and no key is created without a
+terminal). Refuses your home directory and any place inside another workspace.`,
     examples: ['cd ~/projects/shop && gojo init', 'gojo init --profile team --repos'],
   },
   {
@@ -376,10 +378,11 @@ default.`,
 environment, installs the command-line tools its 'tools' list declares
 (one confirmation, default no; -y never installs; without a terminal only
 --install-tools installs), runs its declared checks, syncs mandatory plugins
-and registers MCP clients. Tools are part of the trust review. The SSH keys it
-offers to create (one per Git provider, pinned to that provider's hosts in
-~/.ssh/config) need a terminal and a yes (--create-ssh-key answers it; -y
-does not). Optional compatibility tools are never prompted for.`,
+and registers MCP clients. Tools are part of the trust review. Each Git
+provider's hosts are pinned to one key in ~/.ssh/config, reusing a key you
+already have when there is one; creating a key or editing your ssh config
+needs a terminal and a yes (--create-ssh-key answers it; -y does not).
+Optional compatibility tools are never prompted for.`,
     examples: ['gojo setup', 'gojo setup -y --install-tools', 'gojo setup --no-mcp'],
   },
   {

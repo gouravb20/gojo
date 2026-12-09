@@ -3,6 +3,16 @@
 ## [0.27.0] - 2026-12-10
 
 ### Added
+- A pin is now made exclusive instead of only warning about it. `IdentityFile`
+  lines accumulate across every matching entry, so `IdentitiesOnly yes` alone
+  still let a `Host *` entry offer its key to a pinned host. gojo finds the
+  entry responsible, including in `Include`d files, shows the exact lines, and
+  after a yes edits only that entry: the line is commented out and the key is
+  re-offered to the hosts that still need it (`Host *` becomes
+  `Host * !github.com !ssh.github.com`), leaving every other option in place.
+  Each edited file keeps its mode and gets a `.gojo-backup` first; `Match`
+  blocks and `Host` lines that already negate patterns are reported, never
+  edited, and without a terminal or a yes nothing changes.
 - `gojo setup` finds tools that installers put in `~/.local/bin` or
   `/usr/local/bin` when the shell's `PATH` lacks those directories (root in a
   fresh container), both for the check and for the plugin installs after it.
@@ -22,6 +32,15 @@
   needs.
 
 ### Changed
+- `gojo setup`, `gojo clone` and `gojo init` no longer create a new SSH key
+  when you already have one a provider can use. Each provider keeps its own
+  pin, but the key it names is now the first that exists: the dedicated key
+  (`~/.ssh/id_ed25519_github`, `~/.ssh/id_rsa_azure_devops`), a key your ssh
+  config already names for the host, the usual `~/.ssh/id_ed25519` (GitHub) or
+  `~/.ssh/id_rsa` (Azure DevOps), or another local key of the right type -
+  with a choice when several fit. Only a machine with no suitable key is
+  offered a new one, so a container that already has `id_ed25519` and `id_rsa`
+  gets both providers pinned without generating anything.
 - `gojo setup` exits 1 when an install it attempted failed or left the tool
   missing, and when the mandatory plugins did not all install. The rest of
   setup still runs first, so one bad tool no longer hides the others.
