@@ -760,6 +760,29 @@ PY
 # No trust recorded here: the invalid marketplace ref must remain the reported error.
 if PATH="$APMDIR:$PATH" G plugins sync > "$R/mp3.log" 2>&1; then cat "$R/mp3.log"; fail 'P2: a ref-less marketplace was accepted'; fi
 grep -q 'marketplace.ref must be a non-empty string' "$R/mp3.log" && ok 'P2: a ref-less marketplace config is rejected by validation' || { cat "$R/mp3.log"; fail 'P2: ref-less marketplace'; }
+# ── P3: one failing plugin does not stop the others; every failure is reported ──
+FAILAPM=$R/apm-fail-bin; mkdir -p "$FAILAPM"
+cat > "$FAILAPM/apm" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" >> "$(dirname "$0")/../apm-fail-argv"
+[[ $1 == install && $2 == acme/needs-login* ]] && { echo 'No registry configured' >&2; exit 1; }
+exit 0
+SH
+chmod +x "$FAILAPM/apm"
+python3 -I - "$PROFP/plugins.json" <<'PY'
+import json, sys
+json.dump({'plugins': [
+  {'name': 'gated', 'kind': 'apm', 'package': 'acme/needs-login#1.0.0', 'hint': 'run jf setup apm first'},
+  {'name': 'open', 'kind': 'apm', 'package': 'acme/open#1.0.0'}]}, open(sys.argv[1], 'w'))
+PY
+G trust --workspace "$WSP" > "$R/p3-trust.log" 2>&1 || { cat "$R/p3-trust.log"; fail 'trust for the P3 fixture'; }
+if PATH="$FAILAPM:$PATH" G plugins sync > "$R/p3.log" 2>&1; then cat "$R/p3.log"; fail 'P3: a failed plugin install exited 0'; fi
+grep -q '^install acme/open#1.0.0 ' "$R/apm-fail-argv" && ok 'P3: the plugin after a failed one is still installed' || { cat "$R/apm-fail-argv" "$R/p3.log"; fail 'P3: stopped at the first failure'; }
+grep -Fq 'APM install failed for acme/needs-login#1.0.0 - run jf setup apm first' "$R/p3.log" && grep -Fq 'mandatory plugins not installed: gated' "$R/p3.log" \
+  && ok 'P3: the failure names the plugin and prints its hint' || { cat "$R/p3.log"; fail 'P3: failure report'; }
+printf '%s\n' '{"plugins":[{"name":"x","kind":"apm","package":"acme/x#1","hint":42}]}' > "$PROFP/plugins.json"
+if G plugins sync > "$R/p3b.log" 2>&1; then cat "$R/p3b.log"; fail 'P3: a non-text hint was accepted'; fi
+grep -Fq 'plugins[0].hint must be a short text' "$R/p3b.log" && ok 'P3: a hint must be text' || { cat "$R/p3b.log"; fail 'P3: hint validation'; }
 unset GOJO_WORKSPACE
 
 echo "PASS: $pass security tests"

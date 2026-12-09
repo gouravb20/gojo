@@ -17,7 +17,8 @@ import { activeProfileDir, activeProfileInfo, activeProfileName } from '../domai
 import { domainIgnoreRules } from '../domain/layout.mjs';
 import { IGNORED_SUBMODULES_TEXT, ignoredRepositorySubmodules, sharedUntrackedText, trackedIgnoredPaths, undeclaredRepositoryGitlinks } from '../domain/workspace-git.mjs';
 import { spawnSync } from 'node:child_process';
-import { readDomainLock } from '../domain/store.mjs';
+import { rawDomain, readDomainLock } from '../domain/store.mjs';
+import { findOnPath, installForPlatform, mergeTools, pathWith, userToolDirs } from '../core/tools.mjs';
 import { schemaDoctorRows } from '../domain/schema-files.mjs';
 import { lockedRepositoryProblems, lockIdentityProblems } from '../domain/lock.mjs';
 import { existingRepositoryOriginProblems, repositoryOriginProblem } from '../domain/repositories.mjs';
@@ -153,6 +154,19 @@ export function run(opts = {}) {
       report(fs.existsSync(path.join(claudeSkillsDir(), p.name, 'SKILL.md')), `mandatory plugin ${p.name}`);
     }
   }
+  // Declared tools: a PATH lookup only (doctor never runs a declared command).
+  // Advisory, like the setup step that installs them.
+  try {
+    const declared = mergeTools(Array.isArray(profile.tools) ? profile.tools : [], rawDomain(ws)?.tools || []);
+    const searchPath = pathWith(process.env.PATH || '', userToolDirs());
+    for (const tool of declared) {
+      const cmd = Array.isArray(tool?.check) && typeof tool.check[0] === 'string' ? tool.check[0] : '';
+      if (!cmd || !tool.name) continue;
+      const found = findOnPath(cmd, searchPath);
+      if (found) report(true, `tool ${tool.name}: ${found}`);
+      else warnRow(`tool ${tool.name}: ${cmd} not found; ${installForPlatform(tool.install) ? 'gojo setup --install-tools installs it' : tool.hint || 'install it'}`);
+    }
+  } catch { /* an invalid tools declaration is reported by gojo setup */ }
   for (const row of sshAccessRows(ws)) {
     if (row.status === 'network') warnRow(row.text);
     else report(row.status === 'ok', row.text);

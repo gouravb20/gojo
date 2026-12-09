@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { cfg, inMsys } from '../core/env.mjs';
-import { fail, invocation, note, say, warn } from '../cli/output.mjs';
+import { fail, invocation, note, say, softly, warn } from '../cli/output.mjs';
 import { workspaceDir } from '../core/workspace.mjs';
 import { assertNoClaudeHomeShim } from '../host/guards.mjs';
-import { rawDomain } from '../domain/store.mjs';
+import { rawDomain, readDomainLock } from '../domain/store.mjs';
 import { ensureDomainIgnores, ensureWorkspaceGit, syncSubmodules } from '../domain/workspace-git.mjs';
 import { readGojoSettings, updateGojoSettings, usernameOverride } from '../core/settings.mjs';
 import { ensureProfileSshKey, ensureSshAccess } from '../ssh/access.mjs';
@@ -82,7 +82,7 @@ export async function run(opts) {
   }
 
   await setupProfile(ws, opts);
-  const preparedPlugins = !opts.noPlugins && pluginConfig(ws).plugins?.length ? preparePlugins({ ws }) : null;
+  const preparedPlugins = !opts.noPlugins && pluginConfig(ws).plugins?.length ? prepareSetupPlugins(ws) : null;
   await gateWorkspaceTrust(ws, opts);
   // Offer to fill missing credentials before clients/gateway start (TTY only;
   // -y and non-interactive runs keep the 'gojo add-mcp' hint).
@@ -103,7 +103,7 @@ export async function run(opts) {
   if (preparedPlugins) {
     const previousSoftErrors = invocation.softErrors;
     invocation.softErrors = true;
-    try { syncPlugins({ ws, prepared: preparedPlugins }); } catch (e) { warn(`mandatory plugins not synced: ${e.message}`); } finally { invocation.softErrors = previousSoftErrors; }
+    try { syncPlugins({ ws, prepared: preparedPlugins }); } catch (e) { warn(`mandatory plugins not synced: ${e.message}`); process.exitCode = 1; } finally { invocation.softErrors = previousSoftErrors; }
   }
 
   await offerUserScopeHooks(ws, opts);
@@ -112,4 +112,19 @@ export async function run(opts) {
 Done. Workspace: ${ws}
   Optional tools (not required): Orca (gojo orca install), herdr (gojo herdr)
 `);
+}
+
+/**
+ * Stage the mandatory plugins at the commits domain.lock.json pins, as gojo
+ * sync does, so setup on a fresh machine installs what the team locked. A
+ * lock that no longer matches plugins.json (being edited) falls back to the
+ * declared refs with a warning instead of stopping setup.
+ */
+function prepareSetupPlugins(ws) {
+  const lock = rawDomain(ws) ? readDomainLock(ws, false) : null;
+  if (!lock) return preparePlugins({ ws });
+  try { return softly(() => preparePlugins({ ws, lock })); } catch (e) {
+    warn(`${e.message}; installing the declared plugin refs instead (gojo sync --update-lock pins them)`);
+    return preparePlugins({ ws });
+  }
 }

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
-import { readGojoSettings, settingsUsername } from '../core/settings.mjs';
+import { readGojoSettings, usernameOverride } from '../core/settings.mjs';
 import { workspaceContaining, workspaceEntries } from '../workspaces.mjs';
 import { samePlace, workspaceDir } from '../core/workspace.mjs';
 import { fail, note, say } from '../cli/output.mjs';
@@ -145,7 +145,7 @@ export async function initDomain(opts) {
         return current;
       });
     }
-    const state = selectWorkspaceBranch(ws, domain, { username: settingsUsername() });
+    const state = selectWorkspaceBranch(ws, domain, { username: usernameOverride(opts) });
     note(`branches: common ${state.commonBranch}, user ${state.userBranch}; now on ${state.target}`);
   }
   // The cloned domain and its environment may name hosts the clone URL did not
@@ -153,6 +153,6 @@ export async function initDomain(opts) {
   // key of the type each needs exists before the sync fetches from them.
   await ensureProfileSshKey(ws, opts);
   await promptFirstMcpSelection(ws, { interactive: !opts.yes });
-  await syncDomain(opts);
+  await syncDomain({ ...opts, deferPluginsWithoutApm: true });
   rememberWorkspace(ws, { activate: false });
 }

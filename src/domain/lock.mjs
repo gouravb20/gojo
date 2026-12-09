@@ -39,11 +39,19 @@ export function lockIdentityProblems(ws, domain, lock) {
   if (lock.profile?.name !== activeProfileName(ws) || lock.profile?.source !== activeProfileInfo(ws).kind ||
     lock.profile?.commit !== activeProfileInfo(ws).commit || lock.profile?.ref !== (activeProfileInfo(ws).ref || null) ||
     lock.profile?.assetsSha256 !== profileHash) {
-    problems.push('profile assets changed (run gojo sync --update-lock)');
+    const onlyFiles = lock.profile?.name === activeProfileName(ws) && lock.profile?.commit === activeProfileInfo(ws).commit;
+    problems.push(`profile assets changed${onlyFiles ? ` in ${activeProfileDir(ws)} (untracked, non-ignored files there count too)` : ''} (run gojo sync --update-lock)`);
   }
   const actualAssets = domainAssetLocks(ws, domain);
   if (JSON.stringify(lock.assets || []) !== JSON.stringify(actualAssets)) {
-    problems.push('local context/skill/hook/MCP sources changed (run gojo sync --update-lock)');
+    // Name what changed: the hash covers untracked, non-ignored files too, so a
+    // folder nobody edited in Git can still be the cause.
+    const key = (item) => `${item.path}\0${item.target}`;
+    const locked = new Map((lock.assets || []).map((item) => [key(item), item.sha256]));
+    const current = new Map(actualAssets.map((item) => [key(item), item.sha256]));
+    const changed = [...new Set([...locked.keys(), ...current.keys()])]
+      .filter((k) => locked.get(k) !== current.get(k)).map((k) => k.split('\0')[0]);
+    problems.push(`local context/skill/hook/MCP sources changed${changed.length ? `: ${changed.join(', ')} (untracked, non-ignored files there count too)` : ''} (run gojo sync --update-lock)`);
   }
   return problems;
 }

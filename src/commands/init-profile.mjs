@@ -83,11 +83,12 @@ export async function run(opts) {
   const servers = discoverClientServers(ws, USER).map((row) => ({ ...row, requiredEnv: variableNamesOf(row.name, row.def) }));
 
   say(`tools on this machine: ${present.length} present, ${missing.length} missing${unchecked.length ? `, ${unchecked.length} not checked` : ''} (${report.length} known)`);
+  const width = Math.max(10, ...report.map((r) => r.name.length));
   for (const r of report) {
     const where = r.scope === 'workspace' ? '  [workspace: declare in domain.json tools]' : '';
     const status = r.unchecked ? paint(process.stdout, 'yellow', 'not checked')
       : r.present ? paint(process.stdout, 'green', r.version || 'present') : paint(process.stdout, ['bold', 'red'], 'missing');
-    note(`${r.name.padEnd(10)} ${status}${!r.present && r.install ? `  ->  ${r.install.join(' ')}` : ''}${where}`);
+    note(`${r.name.padEnd(width)} ${status}${!r.present && r.install ? `  ->  ${r.install.join(' ')}` : ''}${where}`);
   }
   if (unchecked.length) note(`${unchecked.map((r) => r.name).join(', ')}: not checked - ${from} is a shared environment whose commands run only after review (gojo trust --show, then gojo trust)`);
   say(`MCP servers in your clients (user scope, not via the gateway): ${servers.length}`);

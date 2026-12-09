@@ -1,5 +1,59 @@
 # Changelog
 
+## [0.27.0] - 2026-12-10
+
+### Added
+- `gojo setup` finds tools that installers put in `~/.local/bin` or
+  `/usr/local/bin` when the shell's `PATH` lacks those directories (root in a
+  fresh container), both for the check and for the plugin installs after it.
+  On Linux, after you agreed to installs, it adds a marked block to
+  `~/.profile` and `~/.bashrc` that puts `~/.local/bin` on `PATH`. Without
+  that agreement it prints the line to add.
+- Running as root without `sudo` (a bare container), the `sudo` in a declared
+  install command is passed through, so vendor one-liners work unchanged. A
+  run without a terminal sets `DEBIAN_FRONTEND=noninteractive` for installers.
+- `cursor-agent` (the Cursor CLI, macOS and Linux) joins the known tool
+  catalog that `gojo init-profile` reports, as a workspace tool.
+- `gojo doctor` lists each declared tool, with its path or a warning when it
+  is missing. It only looks the tool up on `PATH` and never runs a declared
+  command.
+- A mandatory plugin can carry a `hint` in `plugins.json`. gojo prints it when
+  that plugin fails to install, for example to say which registry login it
+  needs.
+
+### Changed
+- `gojo setup` exits 1 when an install it attempted failed or left the tool
+  missing, and when the mandatory plugins did not all install. The rest of
+  setup still runs first, so one bad tool no longer hides the others.
+- One mandatory plugin failing no longer stops the rest. gojo tries every
+  plugin and the marketplace registration, reports each failure, then fails
+  once at the end.
+- The first sync of `gojo clone` (and `gojo init`) stages and trusts the
+  mandatory plugins but leaves their install to `gojo setup` when APM is not
+  installed yet. Before, a fresh machine's clone stopped half way. A later
+  `gojo sync` still requires APM.
+- `gojo setup` installs the plugin commits that `domain.lock.json` pins, as
+  `gojo sync` does. When the lock no longer matches `plugins.json` it warns
+  and installs the declared refs.
+- On Linux the catalog installs `gh` with `curl` (base images often lack
+  `wget`) and `apm` with `pipx install apm-cli`. APM's own installer refuses
+  root and downloads GitHub release assets, which proxies often block.
+  Catalog one-liners run with `pipefail`, so a failed download fails the
+  install.
+- A stale lock names what changed: the local source paths whose content hash
+  moved, or the profile directory. It also notes that untracked, non-ignored
+  files count.
+
+### Fixed
+- With more than one Git (`git-subdir`) mandatory plugin, each install no
+  longer uninstalls the ones before it. Before, cleanup removed every other
+  staged plugin from APM, so only the last one stayed in `~/.claude/skills`
+  and `gojo doctor` failed the others. Now only stage entries that no current
+  plugin uses are removed.
+- `gojo clone --user NAME` (and `gojo init --user NAME`) selects
+  `NAME/<os>` as the user branch. Before, the first branch selection ignored
+  `--user` and used the stored username.
+
 ## [0.26.0] - 2026-12-09
 
 ### Added

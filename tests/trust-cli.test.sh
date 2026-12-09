@@ -249,6 +249,42 @@ if (d.status !== 'trusted' || !e?.commit || !e?.contentSha256) throw Error(JSON.
 JS
 ok 'Git plugin surface carries immutable commit and staged tree hash across processes'
 
+# Several git-subdir plugins: installing each must not uninstall the ones before it.
+# This APM stub keeps ~/.apm/apm.yml like the real one, and uninstall removes the skill.
+mkdir -p "$PLUGINREPO/plugin2/.apm/skills/second"
+printf '# second plugin\n' > "$PLUGINREPO/plugin2/.apm/skills/second/SKILL.md"
+git -C "$PLUGINREPO" add . && git -C "$PLUGINREPO" commit -qm plugin2
+YMLAPM=$R/yml-apm-bin; mkdir -p "$YMLAPM"
+cat > "$YMLAPM/apm" <<'STUB'
+#!/bin/bash
+yml="$HOME/.apm/apm.yml"; mkdir -p "$HOME/.apm"; touch "$yml"
+printf '%s\n' "$*" >> "$APM_LOG"
+if [ "${1:-}" = install ] && [ -d "${2:-}" ]; then
+  name=$(basename "$2")
+  mkdir -p "$CLAUDE_CONFIG_DIR/skills/$name" && printf '# staged plugin\n' > "$CLAUDE_CONFIG_DIR/skills/$name/SKILL.md"
+  grep -Fxq "    - $2" "$yml" || printf '    - %s\n' "$2" >> "$yml"
+elif [ "${1:-}" = uninstall ]; then
+  rm -rf "$CLAUDE_CONFIG_DIR/skills/$(basename "$2")"
+  grep -Fxv "    - $2" "$yml" > "$yml.new"; mv "$yml.new" "$yml"
+fi
+exit 0
+STUB
+chmod +x "$YMLAPM/apm"
+# A stale entry from an older stage directory is still removed.
+mkdir -p "$HOME/.apm" && printf '    - %s\n' "$GOJO_STATE_DIR/plugins/staged/retired" >> "$HOME/.apm/apm.yml"
+node - "$GPWS/.gojo/profile/plugins.json" "$PLUGINREPO" <<'JS'
+const fs = require('fs');
+const [file, repo] = process.argv.slice(2);
+fs.writeFileSync(file, JSON.stringify({ plugins: [
+  { name: 'demo', kind: 'git-subdir', repo, ref: 'main', path: 'plugin' },
+  { name: 'second', kind: 'git-subdir', repo, ref: 'main', path: 'plugin2' }] }, null, 2) + '\n');
+JS
+PATH="$YMLAPM:$PATH" G sync --update-lock --trust --workspace "$GPWS" > "$R/git-plugins-two.log" 2>&1 || { cat "$R/git-plugins-two.log"; fail 'sync with two Git plugins'; }
+[ -e "$CLAUDE_CONFIG_DIR/skills/demo/SKILL.md" ] && [ -e "$CLAUDE_CONFIG_DIR/skills/second/SKILL.md" ] \
+  && ok 'installing a second Git plugin keeps the first installed' || { cat "$R/git-plugins-two.log"; ls "$CLAUDE_CONFIG_DIR/skills"; fail 'a Git plugin uninstalled another'; }
+grep -Fq 'removing stale local APM entry: retired' "$R/git-plugins-two.log" && ! grep -Fq 'removing stale local APM entry: demo' "$R/git-plugins-two.log" \
+  && ok 'only stale stage entries are removed from APM' || { cat "$R/git-plugins-two.log"; fail 'stale entry handling'; }
+
 # Fresh local creation follows the PLAN/module contract: record its selected
 # creation surface as trustedBy new (unlike cloning a shared workspace).
 NEWENV=$R/new-env
@@ -297,8 +333,10 @@ G trust --show --workspace "$TOOLWS" > "$R/tool-show.log" 2>&1
 grep -Fq 'Tools - gojo setup runs each check' "$R/tool-show.log" && grep -Fq 'teamcli: check gojo-test-teamcli-absent --version; install sh -c' "$R/tool-show.log" \
   && ok 'trust --show lists a declared tool with its check and install command' || { cat "$R/tool-show.log"; fail 'tool in trust --show'; }
 G trust --workspace "$TOOLWS" >/dev/null 2>&1 || fail 'record tool workspace'
-G setup -y --install-tools --no-mcp --workspace "$TOOLWS" > "$R/tool-setup1.log" 2>&1 </dev/null || { cat "$R/tool-setup1.log"; fail 'trusted tool setup'; }
-grep -Fq 'installing teamcli: sh -c echo reviewed-installer' "$R/tool-setup1.log" && ok 'a reviewed tool install runs with --install-tools' || { cat "$R/tool-setup1.log"; fail 'reviewed install'; }
+# The installer runs but leaves teamcli missing, so setup reports it and exits 1.
+G setup -y --install-tools --no-mcp --workspace "$TOOLWS" > "$R/tool-setup1.log" 2>&1 </dev/null && { cat "$R/tool-setup1.log"; fail 'setup exited 0 with a tool still missing'; }
+grep -Fq 'installing teamcli: sh -c echo reviewed-installer' "$R/tool-setup1.log" && grep -Fq 'not installed: teamcli' "$R/tool-setup1.log" \
+  && ok 'a reviewed tool install runs with --install-tools; a tool still missing after it fails setup' || { cat "$R/tool-setup1.log"; fail 'reviewed install'; }
 
 tool_domain '["gojo-test-teamcli-absent","--version"]' "[\"sh\",\"-c\",\"touch $TOOLMARK\"]"
 expect_fail 'an edited tool install fails closed under setup -y --install-tools' 'is not trusted' \
@@ -322,7 +360,8 @@ expect_fail 'an edited tool check fails closed under setup -y' 'is not trusted' 
 [ ! -e "$TOOLCHECK" ] && ok 'the edited check command did not run before re-review' || fail 'edited tool check ran'
 tool_domain '["gojo-test-teamcli-absent","--version"]' "[\"sh\",\"-c\",\"touch $TOOLMARK\"]"
 G trust --workspace "$TOOLWS" >/dev/null 2>&1 || fail 're-record edited tool'
-G setup -y --install-tools --no-mcp --workspace "$TOOLWS" > "$R/tool-setup2.log" 2>&1 </dev/null || { cat "$R/tool-setup2.log"; fail 'setup after tool re-review'; }
+G setup -y --install-tools --no-mcp --workspace "$TOOLWS" > "$R/tool-setup2.log" 2>&1 </dev/null && { cat "$R/tool-setup2.log"; fail 'setup after tool re-review exited 0 with teamcli missing'; }
+grep -Fq 'not installed: teamcli' "$R/tool-setup2.log" || { cat "$R/tool-setup2.log"; fail 'setup after tool re-review'; }
 [ -e "$TOOLMARK" ] && ok 'after explicit re-review the edited install runs' || { cat "$R/tool-setup2.log"; fail 'reviewed tool edit did not run'; }
 
 # Real TTY: describe first, then the exact question; yes records trustedBy prompt.

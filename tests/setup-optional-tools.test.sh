@@ -8,7 +8,7 @@ export HOME="$R/home" GOJO_WORKSPACE="$R/workspace" GOJO_CONFIG_HOME="$R/config"
 export CALLS="$R/calls" PATH="$R/bin:$PATH"
 P="$GOJO_WORKSPACE/.gojo/profiles/test"
 mkdir -p "$B" "$HOME" "$R/bin" "$P"
-cp "$SOURCE"/{gojo.mjs,package.json,.env.example} "$B/"
+cp "$SOURCE"/{gojo.mjs,package.json,.env.example,domain.schema.json,domain.lock.schema.json} "$B/"
 cp -R "$SOURCE/src" "$B/"
 printf '%s\n' '{"profile":"test"}' > "$GOJO_WORKSPACE/domain.json"
 cat > "$P/gojo.json" <<'JSON'
@@ -233,8 +233,10 @@ cat > "$GOJO_WORKSPACE/domain.json" <<JSON
 {"profile":"test","tools":[
  {"name":"agent","check":["agent-cli","--version"],"install":["sh","-c","touch $R/agent-ws-ran"]}]}
 JSON
-G setup --trust --no-mcp -y --install-tools > "$R/tools-ws.log" 2>&1 || { cat "$R/tools-ws.log"; exit 1; }
+# The fake installers only leave a mark, so both tools stay missing: setup says so and exits 1.
+G setup --trust --no-mcp -y --install-tools > "$R/tools-ws.log" 2>&1 && { cat "$R/tools-ws.log"; exit 1; }
 [[ -e "$R/env-tool-ran" && -e "$R/agent-ws-ran" && ! -e "$R/agent-env-ran" ]] || { cat "$R/tools-ws.log"; exit 1; }
+grep -Fq 'not installed: env tool, agent' "$R/tools-ws.log" || { cat "$R/tools-ws.log"; exit 1; }
 echo 'ok 15 - workspace tools are installed with the environment’s, and replace an environment tool of the same name'
 
 # 16. a malformed workspace tools entry is refused
@@ -243,3 +245,90 @@ G setup --trust --no-mcp -y > "$R/tools-ws-bad.log" 2>&1 && { cat "$R/tools-ws-b
 grep -Fq 'domain.json: tools[0] needs a non-empty check argument array' "$R/tools-ws-bad.log" || { cat "$R/tools-ws-bad.log"; exit 1; }
 echo 'ok 16 - a malformed domain.json tools entry is refused'
 printf '%s\n' '{"profile":"test"}' > "$GOJO_WORKSPACE/domain.json"
+
+# 17. the PATH, lookup, sudo-shim and shell-block helpers (pure; nothing is installed)
+node --input-type=module - "$B/src/core/tools.mjs" "$R/helpers" <<'JS' || { echo 'helper checks failed' >&2; exit 1; }
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+const [, , mod, dir] = process.argv;
+const t = await import(mod);
+const assert = (cond, msg) => { if (!cond) { console.error(msg); process.exit(1); } };
+fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
+assert(t.pathWith('/a:/b', ['/b', '/c']) === '/a:/b:/c', 'pathWith appends only what is missing');
+assert(t.pathWith('', ['/c']) === '/c', 'pathWith on an empty PATH');
+assert(JSON.stringify(t.userToolDirs({ home: '/h', platform: 'linux' })) === JSON.stringify(['/h/.local/bin', '/usr/local/bin']), 'userToolDirs on Linux');
+assert(t.userToolDirs({ home: '/h', platform: 'win32' }).length === 0, 'no user tool dirs on Windows');
+const tool = path.join(dir, 'bin', 'probe-me');
+fs.writeFileSync(tool, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+fs.writeFileSync(path.join(dir, 'bin', 'not-exec'), 'x', { mode: 0o644 });
+assert(t.findOnPath('probe-me', `/nonexistent:${path.join(dir, 'bin')}`) === tool, 'findOnPath finds an executable');
+assert(t.findOnPath('not-exec', path.join(dir, 'bin')) === null, 'findOnPath skips a file without the execute bit');
+assert(t.findOnPath('', path.join(dir, 'bin')) === null, 'findOnPath ignores an empty name');
+// The shim exists only as root, without sudo, off Windows.
+const shim = path.join(dir, 'shims');
+assert(t.installShimDirs({ dir: shim, uid: 1000, envPath: '/nonexistent', platform: 'linux' }).length === 0, 'no shim for a normal user');
+assert(t.installShimDirs({ dir: shim, uid: 0, envPath: path.join(dir, 'bin'), platform: 'win32' }).length === 0, 'no shim on Windows');
+fs.writeFileSync(path.join(dir, 'bin', 'sudo'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+assert(t.installShimDirs({ dir: shim, uid: 0, envPath: path.join(dir, 'bin'), platform: 'linux' }).length === 0, 'no shim when sudo exists');
+assert(!fs.existsSync(shim), 'nothing written when no shim is needed');
+fs.rmSync(path.join(dir, 'bin', 'sudo'));
+const dirs = t.installShimDirs({ dir: shim, uid: 0, envPath: path.join(dir, 'bin'), platform: 'linux' });
+assert(dirs.length === 1 && dirs[0] === shim && fs.statSync(path.join(shim, 'sudo')).mode & 0o111, 'root without sudo gets an executable shim');
+const run = (...args) => spawnSync(path.join(shim, 'sudo'), args, { encoding: 'utf8' });
+assert(run('-E', 'sh', '-c', 'echo "$0:$1"', 'a', 'b').stdout === 'a:b\n', 'the shim drops flags and runs the command with its arguments');
+assert(run('-u', 'root', 'echo', 'hi').stdout === 'hi\n', 'the shim drops an option and its value');
+assert(run('-n', '--', 'echo', 'after').stdout === 'after\n', 'the shim stops reading options at --');
+assert(run('-v').status === 0, 'sudo with only options does nothing and succeeds');
+assert(run('sh', '-c', 'exit 7').status === 7, 'the shim passes the exit code through');
+// The shell block: appended once, idempotent, and it puts ~/.local/bin on PATH.
+const home = path.join(dir, 'home');
+fs.mkdirSync(home, { recursive: true });
+fs.writeFileSync(path.join(home, '.profile'), 'echo existing');
+const changed = t.ensureShellPathBlock({ home });
+assert(changed.length === 2, 'both rc files changed the first time');
+assert(t.ensureShellPathBlock({ home }).length === 0, 'the second run changes nothing');
+const profile = fs.readFileSync(path.join(home, '.profile'), 'utf8');
+assert(profile.startsWith('echo existing\n\n# >>> gojo') && profile.split(t.PATH_BLOCK_BEGIN).length === 2, 'the block is appended after existing content, once');
+const sh = spawnSync('sh', ['-c', `${t.shellPathBlock()}\n${t.shellPathBlock()}\nprintf %s "$PATH"`], { encoding: 'utf8', env: { HOME: home, PATH: '/usr/bin:/bin' } });
+assert(sh.stdout === `${home}/.local/bin:/usr/bin:/bin`, `the block adds ~/.local/bin once: ${sh.stdout}`);
+JS
+echo 'ok 17 - PATH, lookup, root sudo shim and shell PATH block helpers'
+
+# 18. a tool installed into ~/.local/bin is found there even though PATH lacks it
+LOCALBIN="$HOME/.local/bin"
+cat > "$P/gojo.json" <<JSON
+{"schemaVersion":1,"name":"test","tools":[
+ {"name":"user tool","check":["gojo-user-tool","--version"],
+  "install":["sh","-c","mkdir -p $LOCALBIN && printf '#!/bin/sh\\\\necho user-tool 2.0\\\\n' > $LOCALBIN/gojo-user-tool && chmod +x $LOCALBIN/gojo-user-tool"]}]}
+JSON
+rm -f "$HOME/.profile" "$HOME/.bashrc"
+G setup --trust --no-mcp -y --install-tools > "$R/tools-local.log" 2>&1 || { cat "$R/tools-local.log"; exit 1; }
+grep -Fq 'user tool: user-tool 2.0' "$R/tools-local.log" || { cat "$R/tools-local.log"; exit 1; }
+if [[ $(node -p process.platform) == linux ]]; then
+  grep -Fq '# >>> gojo: tools in ~/.local/bin >>>' "$HOME/.profile" && grep -Fq '# >>> gojo: tools in ~/.local/bin >>>' "$HOME/.bashrc" \
+    || { cat "$R/tools-local.log"; echo 'the PATH block was not added on Linux' >&2; exit 1; }
+  G setup --trust --no-mcp -y > "$R/tools-local2.log" 2>&1 || { cat "$R/tools-local2.log"; exit 1; }
+  grep -Fq 'user tool: already installed' "$R/tools-local2.log" && ! grep -Fq 'which a new shell does not have on PATH' "$R/tools-local2.log" \
+    || { cat "$R/tools-local2.log"; echo 'the second run did not see the PATH block' >&2; exit 1; }
+else
+  [[ ! -e "$HOME/.profile" && ! -e "$HOME/.bashrc" ]] || { echo 'rc files changed off Linux' >&2; exit 1; }
+fi
+echo 'ok 18 - a tool the installer puts in ~/.local/bin is found, and (Linux) put on the login PATH under consent'
+
+# 19. doctor lists declared tools by PATH lookup and never runs their checks
+cat > "$P/gojo.json" <<JSON
+{"schemaVersion":1,"name":"test","tools":[
+ {"name":"user tool","check":["gojo-user-tool","--version"]},
+ {"name":"absent","check":["sh","-c","touch $R/doctor-ran-check"],"install":["sh","-c","true"]},
+ {"name":"gone","check":["gojo-absent-tool-xyz","--version"],"hint":"see the team wiki"}]}
+JSON
+cp "$GOJO_WORKSPACE/domain.json" "$R/domain.saved"
+printf '%s\n' '{"schemaVersion":1,"profile":{"name":"test","source":"workspace","path":".gojo/profiles/test"},"repositories":{"root":"repos","items":[],"submodules":false},"skills":[],"mcp":{"enabled":false,"servers":[]}}' > "$GOJO_WORKSPACE/domain.json"
+G doctor > "$R/tools-doctor.log" 2>&1 || true
+cp "$R/domain.saved" "$GOJO_WORKSPACE/domain.json"
+grep -q 'ok   tool user tool: .*/home/\.local/bin/gojo-user-tool$' "$R/tools-doctor.log" \
+  && grep -Fq 'WARN tool gone: gojo-absent-tool-xyz not found; see the team wiki' "$R/tools-doctor.log" \
+  && [[ ! -e "$R/doctor-ran-check" ]] || { cat "$R/tools-doctor.log"; echo 'doctor tool rows' >&2; exit 1; }
+echo 'ok 19 - doctor reports declared tools by PATH lookup without running them'
+printf '%s\n' '{"schemaVersion":1,"name":"test"}' > "$P/gojo.json"

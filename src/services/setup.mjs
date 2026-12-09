@@ -1,6 +1,11 @@
+import os from 'node:os';
 import path from 'node:path';
 import { readJson } from '../core/files.mjs';
-import { installForPlatform, mergeTools, toolInstallProblem, toolsProblems } from '../core/tools.mjs';
+import { stateDir } from '../core/env.mjs';
+import {
+  ensureShellPathBlock, findOnPath, installForPlatform, installShimDirs, loginShellHasDir, mergeTools, pathWith,
+  toolInstallProblem, toolsProblems, userToolDirs,
+} from '../core/tools.mjs';
 import { activeProfileDir, activeProfileName, namedProfile, resolveProfile } from '../domain/profiles.mjs';
 import { assertWorkspaceStillTrusted } from './trust-gate.mjs';
 import { spawnSync } from 'node:child_process';
@@ -62,6 +67,11 @@ export async function setupDeclaredTools(ws, opts) {
     return value;
   };
   assertWorkspaceStillTrusted(ws);
+  // Installers put user tools in ~/.local/bin, which a fresh shell - root's in
+  // a container above all - may not have on PATH. gojo looks there too, for
+  // this run and for the plugin installs that follow (they need apm).
+  const inheritedPath = process.env.PATH || '';
+  process.env.PATH = pathWith(inheritedPath, userToolDirs());
   const missing = [];
   for (const [index, tool] of declared.entries()) {
     const name = typeof tool?.name === 'string' && tool.name ? tool.name : fail(`environment tool #${index + 1}: 'name' is required`);
@@ -77,27 +87,67 @@ export async function setupDeclaredTools(ws, opts) {
     if (!install) { warn(`${name}: ${check[0]} not found${hint}`); continue; }
     missing.push({ name, check, install, hint });
   }
-  if (!missing.length) return;
-  const commands = () => { for (const t of missing) note(`    ${t.name}: ${t.install.join(' ')}`); };
-  if (!opts.installTools) {
-    if (!process.stdin.isTTY) {
-      warn(`missing tools (${missing.map((t) => t.name).join(', ')}); install them with:`);
-      commands();
-      note('or re-run gojo setup --install-tools');
-      return;
+  const consented = missing.length ? await installConsent(missing, opts) : false;
+  const failed = [];
+  if (consented) {
+    // As root without sudo (a bare container) the sudo in vendor one-liners
+    // would fail; as root it changes nothing, so a pass-through sudo stands in.
+    const shims = installShimDirs({ dir: path.join(stateDir(), 'shims') });
+    if (shims.length) note('running as root without sudo: the sudo in install commands is a no-op');
+    const env = { ...process.env, PATH: [...shims, process.env.PATH].join(path.delimiter) };
+    // apt-get and friends must not stop for questions nobody can answer.
+    if (!process.stdin.isTTY && !env.DEBIAN_FRONTEND) env.DEBIAN_FRONTEND = 'noninteractive';
+    for (const t of missing) {
+      say(`installing ${t.name}: ${t.install.join(' ')}`);
+      const r = spawnSync(t.install[0], t.install.slice(1), { stdio: 'inherit', env });
+      if (r.error || r.status !== 0) { warn(`${t.name}: install failed${t.hint}`); failed.push(t.name); continue; }
+      const st = spawnSync(t.check[0], t.check.slice(1), { encoding: 'utf8', timeout: 20000 });
+      if (st.error?.code === 'ENOENT') { warn(`${t.name}: still not on PATH after the install${t.hint}`); failed.push(t.name); }
+      else note(`${t.name}: ${st.status === 0 ? ((st.stdout || '').trim().split('\n')[0] || 'installed') : 'installed, but its check command failed'}`);
     }
-    say(`this environment declares tools that are not installed: ${missing.map((t) => t.name).join(', ')}`);
+  }
+  shellPathAdvice(declared, inheritedPath, consented);
+  if (failed.length) {
+    warn(`not installed: ${failed.join(', ')}`);
+    process.exitCode = 1;
+  }
+}
+
+/** Whether to install the missing tools: --install-tools, or a yes on a terminal (never -y). */
+async function installConsent(missing, opts) {
+  const commands = () => { for (const t of missing) note(`    ${t.name}: ${t.install.join(' ')}`); };
+  if (opts.installTools) return true;
+  if (!process.stdin.isTTY) {
+    warn(`missing tools (${missing.map((t) => t.name).join(', ')}); install them with:`);
     commands();
-    if (!(await askYes('install them now?', false))) return;
+    note('or re-run gojo setup --install-tools');
+    return false;
   }
-  for (const t of missing) {
-    say(`installing ${t.name}: ${t.install.join(' ')}`);
-    const r = spawnSync(t.install[0], t.install.slice(1), { stdio: 'inherit' });
-    if (r.error || r.status !== 0) { warn(`${t.name}: install failed${t.hint}`); continue; }
-    const st = spawnSync(t.check[0], t.check.slice(1), { encoding: 'utf8', timeout: 20000 });
-    if (st.error?.code === 'ENOENT') warn(`${t.name}: still not on PATH after the install${t.hint}`);
-    else note(`${t.name}: ${st.status === 0 ? ((st.stdout || '').trim().split('\n')[0] || 'installed') : 'installed, but its check command failed'}`);
+  say(`this environment declares tools that are not installed: ${missing.map((t) => t.name).join(', ')}`);
+  commands();
+  return askYes('install them now?', false);
+}
+
+/**
+ * A declared tool found only in ~/.local/bin works for gojo but not in a new
+ * terminal whose login shell lacks that directory (root's ~/.profile in a
+ * container). On Linux, with install consent, gojo adds a marked block to
+ * ~/.profile and ~/.bashrc; otherwise it prints the line to add.
+ */
+function shellPathAdvice(declared, inheritedPath, consented) {
+  if (process.platform !== 'linux') return;
+  const localBin = path.join(os.homedir(), '.local', 'bin');
+  const onlyThere = declared
+    .map((t) => ({ name: t?.name, file: Array.isArray(t?.check) ? findOnPath(t.check[0]) : null }))
+    .filter((t) => t.file && path.dirname(t.file) === localBin && !findOnPath(path.basename(t.file), inheritedPath));
+  if (!onlyThere.length || loginShellHasDir(localBin)) return;
+  const names = onlyThere.map((t) => t.name).join(', ');
+  if (consented) {
+    const changed = ensureShellPathBlock();
+    if (changed.length) note(`${names} live in ${localBin}: added it to PATH in ${changed.join(', ')} (open a new shell)`);
+    return;
   }
+  warn(`${names} live in ${localBin}, which a new shell does not have on PATH; add it in ~/.profile: export PATH="$HOME/.local/bin:$PATH"`);
 }
 
 /** Select (when asked) and verify the one profile this domain or machine uses. */

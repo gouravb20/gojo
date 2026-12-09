@@ -166,4 +166,22 @@ if command -v expect >/dev/null 2>&1; then
 else
   ok 'clone connector credentials (expect not installed)'
 fi
+# 13. a fresh machine has no APM yet: the first sync stages the mandatory
+# plugins and leaves their install to gojo setup instead of failing the clone
+mkdir -p "$R/plugws/.gojo/profile" "$R/noapm"
+printf '%s\n' '{"schemaVersion":1,"name":"team","features":{},"sync":{"plugins":true,"mcp":false}}' > "$R/plugws/.gojo/profile/gojo.json"
+printf '%s\n' '{"plugins":[{"name":"team-skill","kind":"apm","package":"acme/team-skill#1.0.0"}]}' > "$R/plugws/.gojo/profile/plugins.json"
+printf '%s\n' '{"schemaVersion":1,"profile":{"name":"team","source":"workspace","path":".gojo/profile"},"repositories":{"root":"repos","items":[],"submodules":false},"mcp":{"enabled":false,"servers":[]}}' > "$R/plugws/domain.json"
+git -C "$R/plugws" init -qb plugteam && git -C "$R/plugws" add -A && git -C "$R/plugws" commit -qm plugins
+git clone -q --bare "$R/plugws" "$R/remote/plugws.git"
+# PATH with node and git but certainly no apm
+ln -s "$(command -v node)" "$R/noapm/node"; ln -s "$(command -v git)" "$R/noapm/git"
+cd "$R/cwd"
+PATH="$R/noapm:/usr/bin:/bin" G clone "file://$R/remote/plugws.git" --team plugteam --user alice --trust > "$R/c13.log" 2>&1 < /dev/null || { cat "$R/c13.log"; fail 'clone without APM'; }
+grep -Fq 'APM is not installed yet, so the mandatory plugins wait' "$R/c13.log" && [[ -f "$R/gojohome/plugteam/domain.json" ]] \
+  && ok 'without APM the first sync defers the mandatory plugins to gojo setup and the clone completes' || { cat "$R/c13.log"; fail 'plugins not deferred'; }
+[[ $(git -C "$R/gojohome/plugteam" branch --show-current) == alice/* ]] && ok '--user names the user branch the clone selects' || { git -C "$R/gojohome/plugteam" branch -a; fail 'user branch ignored --user'; }
+PATH="$R/noapm:/usr/bin:/bin" G sync --workspace "$R/gojohome/plugteam" > "$R/c13b.log" 2>&1 < /dev/null && { cat "$R/c13b.log"; fail 'plain sync without APM succeeded'; }
+grep -Fq 'apm CLI not found' "$R/c13b.log" && ok 'a later gojo sync still requires APM for the plugins' || { cat "$R/c13b.log"; fail 'sync without APM'; }
+cd "$R"
 printf 'PASS: %s clone tests\n' "$pass"

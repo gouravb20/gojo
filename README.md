@@ -261,6 +261,34 @@ gojo never uses a per-workspace Claude config home. `gojo setup` and
 `gojo skills install` refuse, and `gojo doctor` fails, when `CLAUDE_CONFIG_DIR`
 points at a `.claude-home` or the workspace contains one.
 
+## Fresh Linux machine or container
+
+These commands set up a shared workspace on a new Ubuntu machine or container
+(tested with `ubuntu:24.04`, as root, where `sudo` is not needed):
+
+```bash
+apt-get update && apt-get install -y ca-certificates curl git openssh-client python3
+curl -fsSL https://deb.nodesource.com/setup_24.x | bash - && apt-get install -y nodejs
+npm install -g @gouravb20/gojo
+# Put your credentials in place first: SSH keys and known_hosts in ~/.ssh,
+# the APM registry configuration (~/.apm/config.json), MCP credentials.
+gojo clone <workspace-ssh-url> --team <team> --trust
+cd ~/gojo/<team>
+gojo setup --install-tools        # the tools the environment and workspace declare, then the plugins
+gojo hooks install --scope user
+gojo doctor
+```
+
+- `gojo clone` checks out every repository at its locked commit. When APM is
+  not installed yet, it stages the mandatory plugins and leaves their install
+  to `gojo setup`.
+- `gojo setup --install-tools` installs each missing declared tool, then the
+  plugins. It exits 1 when a tool is still missing or a plugin failed.
+- Open a new shell afterwards so it picks up the `~/.local/bin` PATH block.
+- Behind a TLS-inspecting proxy, add its root CA to
+  `/usr/local/share/ca-certificates/` and run `update-ca-certificates` before
+  anything else. Node-based tools also need `NODE_EXTRA_CA_CERTS`.
+
 ## Trusting shared workspace content
 
 A workspace you clone can make gojo run things on your machine: environment
@@ -890,9 +918,22 @@ way to prepare a machine and workspace around the profile:
   `check` and `install` are argument arrays, not shell strings; `install` is
   either one array for every platform or an object keyed by `darwin`, `linux`
   and `win32`, and only this platform's command is ever run. A tool without an
-  install for this platform is only warned about (with its `hint`), and a
-  failed install warns and leaves the rest of setup alone.
+  install for this platform is only warned about (with its `hint`). A failed
+  install, or one after which the tool is still not found, does not stop the
+  rest of setup, but setup lists it at the end and exits 1.
   `gojo profile validate` checks the shape of both lists.
+
+  Vendor installers often put tools in `~/.local/bin` (Claude Code, the Cursor
+  CLI, pipx), which a fresh shell may not have on `PATH`. Root's shell in a
+  container is the usual case. gojo looks in `~/.local/bin` and
+  `/usr/local/bin` too, both for the check and for the steps after it (the
+  plugin installs need `apm`). On Linux, when you agreed to installs and a
+  declared tool is found only in `~/.local/bin`, setup appends a marked block to
+  `~/.profile` and `~/.bashrc` that puts the directory on `PATH`. Without that
+  agreement it prints the line to add. Running as root on a machine without
+  `sudo` (a bare container), the `sudo` inside install commands is passed
+  through, since root needs no elevation. A run without a terminal sets
+  `DEBIAN_FRONTEND=noninteractive` so apt does not stop to ask.
 
   The workspace can declare tools too, in `domain.json` `tools` (same shape),
   and they are installed alongside the environment's; a workspace entry
@@ -1241,7 +1282,10 @@ gojo plugins status
 gojo plugins sync              # respects domain.lock.json when one exists
 ```
 
-Existing unmanaged skills are backed up before replacement.
+Existing unmanaged skills are backed up before replacement. When a plugin fails
+to install, gojo still tries the rest, reports every failure, then exits
+non-zero. A plugin can carry a `hint`, for example `"hint": "run jf setup apm
+--repo=<repo> first"`. gojo prints it when that plugin's install fails.
 
 ## Publish a hand-built workspace as a superproject
 

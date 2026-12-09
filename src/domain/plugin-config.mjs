@@ -35,6 +35,7 @@ export function pluginConfigProblems(doc) {
     else names.add(p.name);
     if (!['git-subdir', 'apm'].includes(p.kind)) problems.push(`${at}.kind must be git-subdir or apm`);
     if (p.aliasOf !== undefined && (!simpleName(p.aliasOf) || p.aliasOf === p.name)) problems.push(`${at}.aliasOf must be another simple skill name`);
+    if (p.hint !== undefined && (typeof p.hint !== 'string' || !p.hint.trim() || p.hint.length > 300)) problems.push(`${at}.hint must be a short text (what to do when the install fails)`);
     if (p.kind === 'git-subdir') {
       const source = gitSourceProblem(p.repo);
       if (source && source !== 'file') problems.push(`${at}.repo ${source}`);

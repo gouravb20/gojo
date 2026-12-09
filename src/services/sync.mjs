@@ -105,8 +105,14 @@ export async function syncDomain(opts = {}) {
   }
   materializeDomainAssets(ws, domain);
   if (!opts.noAgents) syncAgentFiles(ws, domain);
-  if (!opts.noPlugins) syncDomainApmPackages(domain, ws);
-  const resolutions = preparedPlugins ? syncPlugins({ ws, prepared: preparedPlugins }) : {};
+  // A fresh machine's first sync (gojo clone) runs before gojo setup has
+  // installed APM: the plugins are staged and trusted above, and their install
+  // waits for setup instead of stopping the clone half way.
+  const needsApm = Boolean(preparedPlugins?.config?.plugins?.length) || (domain.skills || []).some((item) => item.source === 'apm');
+  const deferPlugins = Boolean(opts.deferPluginsWithoutApm && !opts.noPlugins && needsApm && !haveCmd('apm'));
+  if (deferPlugins) warn('APM is not installed yet, so the mandatory plugins wait; gojo setup --install-tools installs APM and then them');
+  if (!opts.noPlugins && !deferPlugins) syncDomainApmPackages(domain, ws);
+  const resolutions = !preparedPlugins ? {} : deferPlugins ? preparedPlugins.resolutions : syncPlugins({ ws, prepared: preparedPlugins });
   if (domain.mcp.enabled && !opts.noMcp) await mcpUp({ ws, nestedTrust: true });
 
   if (updateLock) {
