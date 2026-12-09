@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.25.1] - 2026-12-09
 
 ### Fixed
 - On macOS gojo no longer hands the gateway a Homebrew `node@24` that cannot
