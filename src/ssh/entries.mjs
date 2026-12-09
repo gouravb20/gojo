@@ -12,17 +12,46 @@
 // The original line is commented out and the key is re-offered to the hosts
 // that still need it in a block appended to the same file (IdentityFile
 // accumulates, so its position does not matter). Everything else in the entry
-// keeps applying to the pinned hosts. Match blocks and Host lines that already
-// negate patterns are reported instead of edited.
+// keeps applying to the pinned hosts. Match blocks, conditionally Included
+// entries and Host lines that already negate patterns are reported, not edited.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { stateDir } from '../core/env.mjs';
 import { sshConfigFile } from './config.mjs';
 
 const OPEN = /^\s*# >>> gojo ssh [a-z-]+ >>>/;
 const CLOSE = /^\s*# <<< gojo ssh [a-z-]+ <<</;
 const unquote = (v) => v.replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1').trim();
 const wildcard = (p) => /[*?]/.test(p);
+
+/**
+ * Split Host/Include arguments without losing quotes or introducing comment
+ * text as an argument. A # at the start of an unquoted word begins a comment.
+ * Quotes and escapes stay in each token: IdentityFile needs its original token
+ * when it is written back, especially when its path contains spaces.
+ */
+function configTokens(value) {
+  const tokens = [];
+  let token = '';
+  let quote = '';
+  let escaped = false;
+  for (const ch of value) {
+    if (escaped) { token += ch; escaped = false; continue; }
+    if (ch === '\\') { token += ch; escaped = true; continue; }
+    if (quote) { token += ch; if (ch === quote) quote = ''; continue; }
+    if (ch === '"' || ch === "'") { token += ch; quote = ch; continue; }
+    if (ch === '#' && !token) break;
+    if (/\s/.test(ch)) {
+      if (token) { tokens.push(token); token = ''; }
+      continue;
+    }
+    token += ch;
+  }
+  if (token) tokens.push(token);
+  return tokens;
+}
 
 function patternRegExp(pattern) {
   return new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
@@ -72,40 +101,70 @@ function includeFiles(arg, home) {
 
 /**
  * Parse ~/.ssh/config and its Include files. Each entry is one IdentityFile
- * line: { file, line, text, value, path, patterns, kind, gojo }, where `kind`
- * is 'host' or 'match' and `patterns` are the Host patterns ([] for a Match).
+ * line: { file, line, text, value, path, patterns, kind, gojo, conditional,
+ * conditions }, where `kind` is 'host' or 'match', `patterns` are the local
+ * Host patterns ([] for a Match), and `value` retains the original quoting.
+ * `conditions` carries every enclosing Host/Include condition; `conditional`
+ * marks an entry below an Include inside a Host or Match block.
  */
 export function readConfigTree({ home = os.homedir(), host = '' } = {}) {
   const files = [];
   const seen = new Set();
-  const visit = (file, depth) => {
+  const visit = (file, depth, inherited = { kind: 'host', patterns: ['*'], line: 0 }, ancestors = []) => {
     let real;
     try { real = fs.realpathSync(file); } catch { return; }
-    if (seen.has(real) || depth > 8) return;
-    seen.add(real);
+    // The same file can be Included under two different conditions. Parse it
+    // once per condition, while still breaking recursive Include loops.
+    const conditionKey = JSON.stringify(ancestors.map((c) => [c.kind, c.patterns]));
+    const seenKey = `${real}\0${inherited.kind}\0${inherited.patterns.join(' ')}\0${conditionKey}`;
+    if (seen.has(seenKey) || depth > 8) return;
+    seen.add(seenKey);
     let text;
     try { text = fs.readFileSync(real, 'utf8'); } catch { return; }
     const record = { file, real, text, entries: [], includes: [] };
     files.push(record);
-    let header = { kind: 'host', patterns: ['*'], line: 0 };
+    let header = { ...inherited };
     let gojo = false;
     text.split('\n').forEach((line, i) => {
       if (OPEN.test(line)) { gojo = true; return; }
       if (CLOSE.test(line)) { gojo = false; return; }
       const hostLine = /^\s*Host\s+(.+?)\s*$/i.exec(line);
-      if (hostLine) { header = { kind: 'host', patterns: hostLine[1].split(/\s+/).map(unquote), line: i + 1 }; return; }
-      if (/^\s*Match\s+/i.test(line)) { header = { kind: 'match', patterns: [], line: i + 1 }; return; }
+      if (hostLine) {
+        header = { kind: 'host', patterns: configTokens(hostLine[1]).map(unquote), line: i + 1 };
+        return;
+      }
+      if (/^\s*Match\s+/i.test(line)) {
+        header = { kind: 'match', patterns: [], line: i + 1 };
+        return;
+      }
       const include = /^\s*Include\s+(.+?)\s*$/i.exec(line);
-      if (include) { record.includes.push(...include[1].split(/\s+/).flatMap((a) => includeFiles(a, home))); return; }
+      if (include) {
+        // A conditional Include stays under its enclosing condition for the
+        // whole child file, even across child Host/Match lines. The parent's
+        // local header resumes after the Include. Editing such a shared file
+        // could affect unrelated inclusion sites, so plans skip every entry.
+        const universal = header.kind === 'host' && header.patterns.length > 0 && header.patterns.every((p) => p === '*');
+        const conditions = universal ? ancestors : [...ancestors, { kind: header.kind, patterns: header.patterns }];
+        for (const argument of configTokens(include[1])) {
+          for (const child of includeFiles(argument, home)) {
+            record.includes.push({ file: child, header: { ...header }, conditions });
+          }
+        }
+        return;
+      }
       const identity = /^\s*IdentityFile\s+(.+?)\s*$/i.exec(line);
       if (!identity || /^\s*#/.test(line)) return;
+      const value = configTokens(identity[1]).join(' ');
+      if (!value) return;
+      const conditions = [...ancestors, { kind: header.kind, patterns: header.patterns }];
       record.entries.push({
-        file, line: i + 1, text: line, value: unquote(identity[1]),
-        path: identityPath(identity[1], { home, host }),
-        patterns: header.patterns, kind: header.kind, gojo,
+        file, line: i + 1, text: line, value,
+        path: identityPath(value, { home, host }),
+        patterns: header.patterns, kind: conditions.some((c) => c.kind === 'match') ? 'match' : 'host', gojo,
+        conditional: ancestors.length > 0, conditions,
       });
     });
-    for (const child of record.includes) visit(child, depth + 1);
+    for (const child of record.includes) visit(child.file, depth + 1, child.header, child.conditions);
   };
   visit(sshConfigFile(home), 0);
   return files;
@@ -116,7 +175,8 @@ export function identityEntries(host, { home = os.homedir(), file } = {}) {
   const tree = readConfigTree({ home, host });
   const wanted = file ? path.resolve(home, file) : null;
   return tree.flatMap((f) => f.entries).filter((e) => !e.gojo
-    && (e.kind === 'match' || hostMatches(e.patterns, host))
+    && (e.kind === 'match' || (e.conditions || [{ kind: 'host', patterns: e.patterns }])
+      .every((c) => c.kind === 'host' && hostMatches(c.patterns, host)))
     && (!wanted || (e.path && e.path === wanted)));
 }
 
@@ -136,6 +196,7 @@ export function planIdentityExclusion(entries, pinnedHosts) {
   for (const entry of entries) {
     const lower = pinnedHosts.map((h) => h.toLowerCase());
     if (entry.kind === 'match') { skipped.push({ entry, reason: 'it is inside a Match block' }); continue; }
+    if (entry.conditional) { skipped.push({ entry, reason: 'it is from an Include inside a Host or Match block' }); continue; }
     if (entry.patterns.some((p) => p.startsWith('!'))) { skipped.push({ entry, reason: 'its Host line already uses negated patterns' }); continue; }
     if (entry.patterns.some((p) => p.includes('%') || p.includes('='))) { skipped.push({ entry, reason: 'its Host line uses tokens' }); continue; }
     const remaining = entry.patterns.filter((p) => !lower.includes(p.toLowerCase()));
@@ -161,17 +222,27 @@ export function describeExclusion(plan, { tilde = (f) => f } = {}) {
     for (const c of edit.comments) lines.push(`  ${tilde(edit.file)}:${c.line}: ${c.from.trim()}`, `      -> ${c.to}`);
     if (edit.append.length) lines.push(`      -> ${edit.append.slice(1).join(' | ')}`);
   }
-  for (const s of plan.skipped) lines.push(`  ${tilde(s.entry.file)}:${s.entry.line}: left alone (${s.reason})`);
+  for (const s of plan.skipped) {
+    lines.push(`  ${tilde(s.entry.file)}:${s.entry.line}: ${s.entry.text.trim()}`, `      -> left alone (${s.reason})`);
+  }
   return lines;
+}
+
+/** A backup outside ~/.ssh, so even `Include config.d/*` cannot read it. */
+function backupPath(file) {
+  const digest = createHash('sha256').update(file).digest('hex').slice(0, 16);
+  return path.join(stateDir(), 'ssh-config-backups', `${path.basename(file)}-${digest}.gojo-backup`);
 }
 
 /**
  * Apply a plan from planIdentityExclusion. Each changed file keeps its mode and
- * is first copied to <file>.gojo-backup (once); writes go through a temp file
- * and a rename, and a symlinked config is followed. Returns the files changed.
+ * is first copied once into gojo's state directory (never beside an Include
+ * glob); writes go through a temp file and a rename, and a symlinked config is
+ * followed. Returns { changed: [files], backups: Map(file -> backup path) }.
  */
 export function applyIdentityExclusion(plan, { home = os.homedir() } = {}) {
   const changed = [];
+  const backups = new Map();
   for (const edit of plan.edits) {
     if (!edit.comments.length) continue;
     let file = edit.file;
@@ -193,17 +264,20 @@ export function applyIdentityExclusion(plan, { home = os.homedir() } = {}) {
     if (!touched) continue;
     let next = lines.join('\n');
     if (edit.append.length) next = `${next.replace(/\n*$/, '\n')}\n${edit.append.join('\n')}\n`;
-    if (!fs.existsSync(`${file}.gojo-backup`)) fs.writeFileSync(`${file}.gojo-backup`, text, { mode });
+    const backup = backupPath(file);
+    fs.mkdirSync(path.dirname(backup), { recursive: true, mode: 0o700 });
+    if (!fs.existsSync(backup)) fs.writeFileSync(backup, text, { mode });
     const temp = `${file}.gojo-${process.pid}.tmp`;
     try {
       fs.writeFileSync(temp, next, { mode });
       fs.chmodSync(temp, mode);
       fs.renameSync(temp, file);
       changed.push(edit.file);
+      backups.set(edit.file, backup);
     } catch (e) {
       fs.rmSync(temp, { force: true });
       throw e;
     }
   }
-  return changed;
+  return { changed, backups };
 }

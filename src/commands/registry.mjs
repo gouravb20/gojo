@@ -41,7 +41,7 @@ export const COMMANDS = [
     load: () => import('./clone.mjs'),
     arity: 2,
     summary: 'clone a team workspace and run the first sync',
-    usage: ['clone <git-url> [dir] [--team NAME] [--profile NAME] [--branch NAME] [--create-ssh-key] [--default] [--trust]'],
+    usage: ['clone <git-url> [dir] [--team NAME] [--user NAME] [--profile NAME] [--branch NAME] [--create-ssh-key] [--default] [--trust]'],
     internal: ['clone --home   deprecated: the gojo home is now the default'],
     details: `Asks for the team name first (--team skips the question): the team is the
 shared branch and, unless you give a directory, the workspace directory, so
@@ -92,7 +92,7 @@ also skips Git bundle sources (fetch them later with gojo mcp bundle sync).`,
     load: () => import('./init.mjs'),
     arity: 1,
     summary: 'make the current directory a workspace',
-    usage: ['init [--profile NAME] [--repos] [--team NAME] [--create-ssh-key] [--trust]'],
+    usage: ['init [--profile NAME] [--repos] [--team NAME] [--user NAME] [--create-ssh-key] [--trust]'],
     internal: ['init <url>   deprecated: use gojo clone <url>'],
     details: `Writes domain.json for the directory you are in, registers it and runs
 the first sync. Asks for the team name when the directory does not name one
@@ -411,10 +411,10 @@ use switches the workspace to another one.`,
     summary: 'detect tools and your MCP servers into a new environment',
     usage: ['init-profile [name] [--from NAME] [--mcp NAMES|all|none] [--json] [-y]'],
     details: `Without a name it only reports: which of the known CLIs (git, gh,
-az, claude, cursor, apm, plus any the source environment declares) are
-installed here, with the install command for this platform, and the MCP
-servers you configured yourself in your clients (user scope: Claude Code,
-Cursor, Claude Desktop; never a workspace's, never their values).
+az, jf, apm, claude, cursor, cursor-agent, plus any the source environment
+declares) are installed here, with the install command for this platform,
+and the MCP servers you configured yourself in your clients (user scope:
+Claude Code, Cursor, Claude Desktop; never a workspace's, never their values).
 With a name it creates .gojo/profiles/<name> from the current environment
 (--from picks another), writes those tools with their per-platform install
 commands into its gojo.json, and asks which of your MCP servers move into

@@ -3,6 +3,7 @@
 // uses both needs both checked.
 import path from 'node:path';
 import os from 'node:os';
+import fs from 'node:fs';
 import { rawDomain } from '../domain/store.mjs';
 import { SHARED_FOLDERS } from '../domain/load.mjs';
 import { activeProfileDir, activeProfileName, bundledProfileDir, homeProfileDir, namedProfile, profileDeclaration } from '../domain/profiles.mjs';
@@ -41,17 +42,20 @@ export function declaredRemoteUrls(ws, { profile = false, bundles = true, plugin
   return urls.filter((u) => typeof u === 'string' && u);
 }
 
-/** `{ name, exists, pinned }` for the key gojo keeps for a provider, or null for other hosts. */
+/** `{ name, exists, pinned }` for the key actually configured for a provider. */
 export function providerKeyState(provider) {
   if (!provider) return null;
   const existing = existingProviderKey(provider);
   const pinned = gojoPins().get(provider.id);
   const target = sshKeyTargets(undefined, [{ provider }])[0];
   const generic = sshKeyFileName(target.policy);
-  // The pin says what is actually offered; otherwise a key that already exists
-  // (dedicated or the usual ~/.ssh/id_<type>) is the one to name.
-  const name = pinned || existing || (generic && sshKeyExists(generic) ? generic : target.name);
-  return { name, exists: !!existing || sshKeyExists(name), pinned: !!pinned };
+  // Failure text and the public key to register must name the user's configured
+  // identity, not an unrelated generic key that happens to exist beside it.
+  const configured = configuredIdentities(target.hosts[0])
+    .map((entry) => path.basename(entry.path))
+    .find((name) => sshKeyExists(name));
+  const name = configured || pinned || existing || (generic && sshKeyExists(generic) ? generic : target.name);
+  return { name, exists: sshKeyExists(name), pinned: !!pinned || !!configured };
 }
 
 export function probeSshRemote(remote) {
@@ -160,6 +164,12 @@ const keygenCommand = (t) => `ssh-keygen -t ${t.policy.keyType}${t.policy.bits ?
 const keygenComment = (profile, id) => `${os.userInfo().username}@${os.hostname()} gojo:${profile}:${id}`;
 const PUBLIC_TYPE = { ed25519: 'ssh-ed25519', rsa: 'ssh-rsa' };
 
+/** Check the public half only: a file named id_rsa may not actually contain RSA. */
+function publicKeyHasType(file, type) {
+  try { return fs.readFileSync(`${file}.pub`, 'utf8').trim().startsWith(`${type} `); }
+  catch { return false; }
+}
+
 /**
  * Which existing key a provider should use, so no new key is created when one
  * is already there: its own dedicated key, then a key the user's ssh config
@@ -170,11 +180,14 @@ const PUBLIC_TYPE = { ed25519: 'ssh-ed25519', rsa: 'ssh-rsa' };
  */
 async function providerKeyChoice(t, { tty }) {
   if (sshKeyExists(t.name)) return { name: t.name };
-  const configured = configuredIdentities(t.hosts[0]).map((c) => path.basename(c.path)).find((n) => sshKeyExists(n));
-  if (configured) return { name: configured, reason: 'your ssh config already names it' };
-  const generic = sshKeyFileName(t.policy);
-  if (generic && sshKeyExists(generic)) return { name: generic, reason: 'it already exists' };
   const type = PUBLIC_TYPE[t.policy.keyType];
+  const configured = configuredIdentities(t.hosts[0]).find((entry) => publicKeyHasType(entry.path, type)
+    && sshKeyExists(path.basename(entry.path)));
+  if (configured) return { name: path.basename(configured.path), reason: 'your ssh config already names it' };
+  const generic = sshKeyFileName(t.policy);
+  if (generic && sshKeyExists(generic) && publicKeyHasType(path.join(os.homedir(), '.ssh', generic), type)) {
+    return { name: generic, reason: 'it already exists' };
+  }
   const others = localPublicKeys().filter((k) => k.file !== `${t.name}.pub` && k.key.startsWith(`${type} `)).map((k) => k.file.slice(0, -4));
   if (others.length === 1) return { name: others[0], reason: 'it already exists' };
   if (others.length > 1 && tty) {
@@ -251,7 +264,7 @@ async function ensureProviderKeys(targets, { profile, explicit, tty }) {
   }
   // A pin adds a key, but IdentityFile lines accumulate: another entry may
   // still offer its own key to the same host. Offer to fix that entry too.
-  await offerExclusivePins(pinnedNow, { tty });
+  await offerExclusivePins(pinnedNow, { tty, defer: new Set(created.map((c) => c.t.id)) });
   for (const c of created) {
     note(`public key for ${c.t.label} - register it at ${c.t.provider.addKey}, then re-run:`);
     process.stdout.write(`\n${c.publicKey}\n\n`);
@@ -265,14 +278,40 @@ async function ensureProviderKeys(targets, { profile, explicit, tty }) {
  * Included file - show the exact lines, and with a yes edit only them so the
  * pinned hosts get just their own key. Without a terminal, or when the answer
  * is no, nothing is edited and the warning names what is still offered.
+ * Entries are coalesced across providers: one shared line gets one edit whose
+ * replacement negates every affected provider's hosts. `defer` names providers
+ * whose key was created in this run and is not registered yet.
  */
-async function offerExclusivePins(targets, { tty }) {
-  const plans = [];
+async function offerExclusivePins(targets, { tty, defer = new Set() }) {
+  const groups = new Map();
   for (const t of targets) {
-    const others = otherIdentityFiles(t);
-    if (!others.length) continue;
-    const entries = others.flatMap((f) => identityEntries(t.hosts[0], { file: f }));
-    plans.push({ t, plan: planIdentityExclusion(entries, t.hosts) });
+    for (const host of t.hosts) {
+      const atHost = { ...t, hosts: [host] };
+      const others = otherIdentityFiles(atHost);
+      for (const file of others) {
+        for (const entry of identityEntries(host, { file })) {
+          const key = `${path.resolve(entry.file)}:${entry.line}`;
+          if (!groups.has(key)) groups.set(key, { entry, hosts: new Set(), targets: new Map() });
+          const group = groups.get(key);
+          for (const pinnedHost of t.hosts) group.hosts.add(pinnedHost);
+          group.targets.set(t.id, t);
+        }
+      }
+    }
+  }
+  const plans = [...groups.values()].map((group) => {
+    const deferred = [...group.targets.keys()].filter((id) => defer.has(id));
+    const plan = deferred.length
+      ? { edits: [], skipped: [{ entry: group.entry, reason: 'a key for these hosts was created in this run and is not registered yet; register it, then re-run' }] }
+      : planIdentityExclusion([group.entry], [...group.hosts]);
+    return { ...group, plan };
+  });
+  const skipped = plans.filter((p) => p.plan.skipped.length);
+  if (skipped.length) {
+    note('some entries in your ssh config were left alone:');
+    for (const p of skipped) {
+      process.stdout.write(`${describeExclusion({ edits: [], skipped: p.plan.skipped }, { tilde }).join('\n')}\n`);
+    }
   }
   const editable = plans.filter((p) => p.plan.edits.length);
   if (tty && editable.length) {
@@ -281,15 +320,17 @@ async function offerExclusivePins(targets, { tty }) {
     if (await askYes('edit only these entries so each pinned host is offered just its own key? (a backup is kept)', false)) {
       for (const p of editable) {
         try {
-          const changed = applyIdentityExclusion(p.plan);
-          if (changed.length) say(`updated ${changed.map((f) => tilde(f)).join(', ')} (backup: ${changed.map((f) => `${tilde(f)}.gojo-backup`).join(', ')})`);
+          const { changed, backups } = applyIdentityExclusion(p.plan);
+          for (const file of changed) say(`updated ${tilde(file)} (backup: ${tilde(backups.get(file))})`);
         } catch (e) { warn(`could not edit your ssh config (${e.message})`); }
       }
     }
   }
-  for (const p of plans) {
-    const remaining = otherIdentityFiles(p.t);
-    if (remaining.length) warn(`${p.t.hosts[0]} is still offered ${remaining.map((f) => tilde(f)).join(', ')} by other entries in your ssh config`);
+  for (const t of targets) {
+    for (const host of t.hosts) {
+      const remaining = otherIdentityFiles({ ...t, hosts: [host] });
+      if (remaining.length) warn(`${host} is still offered ${remaining.map((f) => tilde(f)).join(', ')} by other entries in your ssh config`);
+    }
   }
 }
 

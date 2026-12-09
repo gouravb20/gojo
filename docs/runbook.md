@@ -230,7 +230,8 @@ missing. Prepare a fresh machine once:
    created. Each provider is pinned to its own hosts in `~/.ssh/config`, the
    public key is printed to approve, and if another entry of yours still
    offers its key to those hosts gojo shows the line and offers to edit just
-   that entry (a `.gojo-backup` is kept). `-y` does not answer those
+   that entry (a backup goes to `~/.local/share/gojo/ssh-config-backups/`).
+   `-y` does not answer those
    questions; `--create-ssh-key` answers the key and pin ones. No key is
    created without a terminal, so in a container or CI create the keys ahead
    of time and add the `IdentityFile` entries yourself (or run

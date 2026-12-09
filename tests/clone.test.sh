@@ -171,19 +171,32 @@ fi
 mkdir -p "$R/plugws/.gojo/profile" "$R/noapm"
 printf '%s\n' '{"schemaVersion":1,"name":"team","features":{},"sync":{"plugins":true,"mcp":false}}' > "$R/plugws/.gojo/profile/gojo.json"
 printf '%s\n' '{"plugins":[{"name":"team-skill","kind":"apm","package":"acme/team-skill#1.0.0"}]}' > "$R/plugws/.gojo/profile/plugins.json"
-printf '%s\n' '{"schemaVersion":1,"profile":{"name":"team","source":"workspace","path":".gojo/profile"},"repositories":{"root":"repos","items":[],"submodules":false},"mcp":{"enabled":false,"servers":[]},"tools":[{"name":"absent","check":["gojo-absent-tool-xyz","--version"]}]}' > "$R/plugws/domain.json"
+printf '%s\n' '{"servers":{"demo":{"url":"http://example.invalid/mcp"}}}' > "$R/plugws/.gojo/profile/mcp-catalog.json"
+printf '%s\n' '{"schemaVersion":1,"profile":{"name":"team","source":"workspace","path":".gojo/profile"},"repositories":{"root":"repos","items":[],"submodules":false},"skills":[{"source":"apm","package":"acme/domain-skill#2.0.0"}],"mcp":{"enabled":false,"servers":["demo"]},"tools":[{"name":"absent","check":["gojo-absent-tool-xyz","--version"]}]}' > "$R/plugws/domain.json"
 git -C "$R/plugws" init -qb plugteam && git -C "$R/plugws" add -A && git -C "$R/plugws" commit -qm plugins
 git clone -q --bare "$R/plugws" "$R/remote/plugws.git"
 # PATH with node and git but certainly no apm
 ln -s "$(command -v node)" "$R/noapm/node"; ln -s "$(command -v git)" "$R/noapm/git"
 cd "$R/cwd"
 PATH="$R/noapm:/usr/bin:/bin" G clone "file://$R/remote/plugws.git" --team plugteam --user alice --trust > "$R/c13.log" 2>&1 < /dev/null || { cat "$R/c13.log"; fail 'clone without APM'; }
-grep -Fq 'APM is not installed yet, so the mandatory plugins wait' "$R/c13.log" && [[ -f "$R/gojohome/plugteam/domain.json" ]] \
+grep -Fq 'APM is not installed yet, so the mandatory plugins and APM skills wait; install APM' "$R/c13.log" && [[ -f "$R/gojohome/plugteam/domain.json" ]] \
   && ok 'without APM the first sync defers the mandatory plugins to gojo setup and the clone completes' || { cat "$R/c13.log"; fail 'plugins not deferred'; }
 grep -Fq "next: cd $R/gojohome/plugteam && gojo setup --install-tools && gojo doctor" "$R/c13.log" && ok 'with a declared tool missing the clone points at gojo setup --install-tools' || { cat "$R/c13.log"; fail 'next-step hint'; }
 grep -Fq "next: cd $R/gojohome/team-a && gojo setup && gojo doctor" "$R/c1.log" && ok 'otherwise it points at gojo setup' || { cat "$R/c1.log"; fail 'plain next-step hint'; }
 [[ $(git -C "$R/gojohome/plugteam" branch --show-current) == alice/* ]] && ok '--user names the user branch the clone selects' || { git -C "$R/gojohome/plugteam" branch -a; fail 'user branch ignored --user'; }
+node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.exit(s.username==="alice"?0:1)' "$GOJO_CONFIG_HOME/settings.json" && ok 'and is remembered for later commands' || fail '--user not remembered'
 PATH="$R/noapm:/usr/bin:/bin" G sync --workspace "$R/gojohome/plugteam" > "$R/c13b.log" 2>&1 < /dev/null && { cat "$R/c13b.log"; fail 'plain sync without APM succeeded'; }
 grep -Fq 'apm CLI not found' "$R/c13b.log" && ok 'a later gojo sync still requires APM for the plugins' || { cat "$R/c13b.log"; fail 'sync without APM'; }
+# Once APM exists, gojo setup (here with --no-mcp) installs both the plugin and the workspace's APM skill.
+cat > "$R/noapm/apm" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$APM_CALLS"
+exit 0
+SH
+chmod +x "$R/noapm/apm"
+export APM_CALLS="$R/apm-calls"; : > "$APM_CALLS"
+PATH="$R/noapm:/usr/bin:/bin" G setup -y --no-mcp --workspace "$R/gojohome/plugteam" > "$R/c13c.log" 2>&1 < /dev/null || { cat "$R/c13c.log"; fail 'setup --no-mcp after a deferred clone'; }
+grep -q '^install acme/team-skill#1.0.0 -g -t claude$' "$APM_CALLS" && grep -q '^install acme/domain-skill#2.0.0 -g -t claude$' "$APM_CALLS" \
+  && ok 'setup --no-mcp then installs the plugin and the workspace APM skill' || { cat "$APM_CALLS" "$R/c13c.log"; fail 'deferred installs'; }
 cd "$R"
 printf 'PASS: %s clone tests\n' "$pass"

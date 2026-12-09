@@ -13,8 +13,8 @@ clone a team workspace and run the first sync
 
 ```
 Usage:
-  gojo clone <git-url> [dir] [--team NAME] [--profile NAME] [--branch NAME]
-             [--create-ssh-key] [--default] [--trust]
+  gojo clone <git-url> [dir] [--team NAME] [--user NAME] [--profile NAME]
+             [--branch NAME] [--create-ssh-key] [--default] [--trust]
 
 Internal:
   gojo clone --home
@@ -78,8 +78,8 @@ make the current directory a workspace
 
 ```
 Usage:
-  gojo init [--profile NAME] [--repos] [--team NAME] [--create-ssh-key]
-            [--trust]
+  gojo init [--profile NAME] [--repos] [--team NAME] [--user NAME]
+            [--create-ssh-key] [--trust]
 
 Internal:
   gojo init <url>
@@ -514,10 +514,10 @@ Usage:
   gojo init-profile [name] [--from NAME] [--mcp NAMES|all|none] [--json] [-y]
 
 Without a name it only reports: which of the known CLIs (git, gh,
-az, claude, cursor, apm, plus any the source environment declares) are
-installed here, with the install command for this platform, and the MCP
-servers you configured yourself in your clients (user scope: Claude Code,
-Cursor, Claude Desktop; never a workspace's, never their values).
+az, jf, apm, claude, cursor, cursor-agent, plus any the source environment
+declares) are installed here, with the install command for this platform,
+and the MCP servers you configured yourself in your clients (user scope:
+Claude Code, Cursor, Claude Desktop; never a workspace's, never their values).
 With a name it creates .gojo/profiles/<name> from the current environment
 (--from picks another), writes those tools with their per-platform install
 commands into its gojo.json, and asks which of your MCP servers move into

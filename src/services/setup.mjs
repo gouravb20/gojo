@@ -1,10 +1,11 @@
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readJson } from '../core/files.mjs';
 import { stateDir } from '../core/env.mjs';
 import {
-  ensureShellPathBlock, findOnPath, installForPlatform, installShimDirs, loginShellHasDir, mergeTools, pathWith,
-  toolInstallProblem, toolsProblems, userToolDirs,
+  addUserToolDirsToPath, ensureShellPathBlock, findOnPath, inheritedPath, installForPlatform, installShimDirs,
+  loginShellHasDir, mergeTools, toolInstallProblem, toolsProblems,
 } from '../core/tools.mjs';
 import { activeProfileDir, activeProfileName, namedProfile, resolveProfile } from '../domain/profiles.mjs';
 import { assertWorkspaceStillTrusted } from './trust-gate.mjs';
@@ -67,11 +68,10 @@ export async function setupDeclaredTools(ws, opts) {
     return value;
   };
   assertWorkspaceStillTrusted(ws);
-  // Installers put user tools in ~/.local/bin, which a fresh shell - root's in
-  // a container above all - may not have on PATH. gojo looks there too, for
-  // this run and for the plugin installs that follow (they need apm).
-  const inheritedPath = process.env.PATH || '';
-  process.env.PATH = pathWith(inheritedPath, userToolDirs());
+  // gojo's PATH already includes ~/.local/bin (gojo.mjs);
+  // the call keeps that true when this runs from elsewhere.
+  addUserToolDirsToPath();
+  const userPath = inheritedPath();
   const missing = [];
   for (const [index, tool] of declared.entries()) {
     const name = typeof tool?.name === 'string' && tool.name ? tool.name : fail(`environment tool #${index + 1}: 'name' is required`);
@@ -97,18 +97,26 @@ export async function setupDeclaredTools(ws, opts) {
     const shims = installShimDirs({ dir: path.join(stateDir(), 'shims') });
     if (shims.length) note('running as root without sudo: the sudo in install commands is a no-op');
     const env = { ...process.env, PATH: [...shims, process.env.PATH].join(path.delimiter) };
-    // apt-get and friends must not stop for questions nobody can answer.
-    if (!process.stdin.isTTY && !env.DEBIAN_FRONTEND) env.DEBIAN_FRONTEND = 'noninteractive';
+    // Without a terminal nobody can answer an installer's question: apt gets
+    // DEBIAN_FRONTEND (a real sudo may drop it) and every installer reads
+    // /dev/null, so a prompt ends instead of waiting forever.
+    const tty = process.stdin.isTTY;
+    if (!tty && !env.DEBIAN_FRONTEND) env.DEBIAN_FRONTEND = 'noninteractive';
+    // Vendor installers download into the current directory (the JFrog one
+    // leaves ./jf there): run them in a scratch directory, not the workspace.
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gojo-install-'));
+    try {
     for (const t of missing) {
       say(`installing ${t.name}: ${t.install.join(' ')}`);
-      const r = spawnSync(t.install[0], t.install.slice(1), { stdio: 'inherit', env });
+      const r = spawnSync(t.install[0], t.install.slice(1), { stdio: [tty ? 'inherit' : 'ignore', 'inherit', 'inherit'], env, cwd: scratch });
       if (r.error || r.status !== 0) { warn(`${t.name}: install failed${t.hint}`); failed.push(t.name); continue; }
       const st = spawnSync(t.check[0], t.check.slice(1), { encoding: 'utf8', timeout: 20000 });
       if (st.error?.code === 'ENOENT') { warn(`${t.name}: still not on PATH after the install${t.hint}`); failed.push(t.name); }
       else note(`${t.name}: ${st.status === 0 ? ((st.stdout || '').trim().split('\n')[0] || 'installed') : 'installed, but its check command failed'}`);
     }
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
   }
-  shellPathAdvice(declared, inheritedPath, consented);
+  shellPathAdvice(declared, userPath, consented);
   if (failed.length) {
     warn(`not installed: ${failed.join(', ')}`);
     process.exitCode = 1;

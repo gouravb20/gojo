@@ -257,7 +257,7 @@ const assert = (cond, msg) => { if (!cond) { console.error(msg); process.exit(1)
 fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
 assert(t.pathWith('/a:/b', ['/b', '/c']) === '/a:/b:/c', 'pathWith appends only what is missing');
 assert(t.pathWith('', ['/c']) === '/c', 'pathWith on an empty PATH');
-assert(JSON.stringify(t.userToolDirs({ home: '/h', platform: 'linux' })) === JSON.stringify(['/h/.local/bin', '/usr/local/bin']), 'userToolDirs on Linux');
+assert(JSON.stringify(t.userToolDirs({ home: '/h', platform: 'linux' })) === JSON.stringify(['/h/.local/bin']), 'userToolDirs on Linux');
 assert(t.userToolDirs({ home: '/h', platform: 'win32' }).length === 0, 'no user tool dirs on Windows');
 const tool = path.join(dir, 'bin', 'probe-me');
 fs.writeFileSync(tool, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
@@ -281,6 +281,11 @@ assert(run('-u', 'root', 'echo', 'hi').stdout === 'hi\n', 'the shim drops an opt
 assert(run('-n', '--', 'echo', 'after').stdout === 'after\n', 'the shim stops reading options at --');
 assert(run('-v').status === 0, 'sudo with only options does nothing and succeeds');
 assert(run('sh', '-c', 'exit 7').status === 7, 'the shim passes the exit code through');
+assert(run('GOJO_T=v', 'sh', '-c', 'echo "$GOJO_T"').stdout === 'v\n', 'sudo NAME=value cmd sets the variable for the command');
+assert(run('-u', 'root', 'echo', 'root ok').stdout === 'root ok\n', 'sudo -u root runs');
+const other = run('-u', 'alice', 'echo', 'never');
+assert(other.status !== 0 && !other.stdout && /needs a real sudo/.test(other.stderr), 'sudo -u <other user> is refused, not run as root');
+assert(run('--user=alice', 'true').status !== 0, '--user=<other> is refused too');
 // The shell block: appended once, idempotent, and it puts ~/.local/bin on PATH.
 const home = path.join(dir, 'home');
 fs.mkdirSync(home, { recursive: true });
@@ -347,4 +352,18 @@ grep -q 'ok   tool user tool: .*/home/\.local/bin/gojo-user-tool$' "$R/tools-doc
   && grep -Fq 'WARN tool gone: gojo-absent-tool-xyz not found; see the team wiki' "$R/tools-doctor.log" \
   && [[ ! -e "$R/doctor-ran-check" ]] || { cat "$R/tools-doctor.log"; echo 'doctor tool rows' >&2; exit 1; }
 echo 'ok 19 - doctor reports declared tools by PATH lookup without running them'
+printf '%s\n' '{"schemaVersion":1,"name":"test"}' > "$P/gojo.json"
+
+# 20. installers run in a scratch directory with stdin closed when there is no terminal
+cat > "$P/gojo.json" <<JSON
+{"schemaVersion":1,"name":"test","tools":[
+ {"name":"dropper","check":["gojo-dropper-tool","--version"],
+  "install":["sh","-c","touch ./dropped-by-installer; cat > $R/installer-stdin; pwd > $R/installer-cwd"]}]}
+JSON
+rm -f "$R/installer-stdin" "$R/installer-cwd"
+(cd "$GOJO_WORKSPACE" && printf 'should-not-reach-installer\n' | G setup --trust --no-mcp -y --install-tools > "$R/tools-scratch.log" 2>&1) && { cat "$R/tools-scratch.log"; exit 1; }
+[[ ! -e "$GOJO_WORKSPACE/dropped-by-installer" && -f "$R/installer-cwd" && ! -s "$R/installer-stdin" ]] \
+  || { cat "$R/tools-scratch.log"; echo 'installer ran in the workspace or read stdin' >&2; exit 1; }
+[[ ! -d $(cat "$R/installer-cwd") ]] || { echo 'the scratch directory was left behind' >&2; exit 1; }
+echo 'ok 20 - installers run in a removed scratch directory and read no stdin without a terminal'
 printf '%s\n' '{"schemaVersion":1,"name":"test"}' > "$P/gojo.json"

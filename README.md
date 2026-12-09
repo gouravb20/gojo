@@ -213,11 +213,19 @@ so is that edit; `--create-ssh-key` answers the first two, `-y` answers none,
 and without a terminal gojo creates no key (`ssh-keygen` asks for the
 passphrase there) but can add the entry for a key that exists. Your config
 below the blocks is kept as it was (backed up once as
-`~/.ssh/config.gojo-backup`, and each edited Include file gets its own
-`.gojo-backup`; a symlinked file is followed), a block that exists is never
-rewritten, a host your own config already gives a key of its own is left alone,
-and a `Match` block or a `Host` line that already negates patterns is reported
-rather than edited. Existing keys are never modified, moved or deleted.
+`~/.ssh/config.gojo-backup`; a symlinked file is followed), a block that exists
+is never rewritten, and a host your own config already gives a key of its own
+is left alone. The exclusive-pin edit backs up each file it changes under
+`~/.local/share/gojo/ssh-config-backups/` and prints the path. The backup is
+kept out of `~/.ssh`, where an `Include` glob would read it. One entry that
+offers its key to both GitHub and Azure DevOps gets a single edit that
+negates every pinned host. Some entries are reported with their exact lines
+but never edited, with or without a terminal: a `Match` block, a `Host` line
+that already negates patterns, and an entry inside a conditional `Include`.
+An edit that would drop a key created in this same run waits until you have
+registered the new key and run again. A reused key must have the type the
+provider needs (Azure DevOps: RSA), checked from its public half. Existing
+keys are never modified, moved or deleted.
 Register each public key with its provider, then run `gojo doctor`. Hosts that
 are neither GitHub nor Azure DevOps share `~/.ssh/id_<type>`, and an
 environment's `ssh` block (`{"keyType": "rsa", "bits": 4096}` in its
@@ -297,10 +305,15 @@ gojo doctor
 ```
 
 - `gojo clone` checks out every repository at its locked commit. When APM is
-  not installed yet, it stages the mandatory plugins and leaves their install
-  to `gojo setup`.
-- `gojo setup --install-tools` installs each missing declared tool, then the
-  plugins. It exits 1 when a tool is still missing or a plugin failed.
+  not installed yet, it stages the mandatory plugins and leaves their install,
+  and the workspace's APM skills, to `gojo setup`.
+- `gojo setup --install-tools` installs each declared tool that is missing,
+  then the plugins. It installs only what the environment or the workspace
+  declares, so APM must be declared there (or installed by hand). It exits 1
+  when an install failed or left its tool missing, or when a plugin failed. A
+  tool with no install command for this platform only gets a warning.
+- Every gojo command also looks for tools in `~/.local/bin`, after the
+  directories on your `PATH`.
 - Open a new shell afterwards so it picks up the `~/.local/bin` PATH block.
 - Behind a TLS-inspecting proxy, add its root CA to
   `/usr/local/share/ca-certificates/` and run `update-ca-certificates` before
@@ -942,9 +955,9 @@ way to prepare a machine and workspace around the profile:
 
   Vendor installers often put tools in `~/.local/bin` (Claude Code, the Cursor
   CLI, pipx), which a fresh shell may not have on `PATH`. Root's shell in a
-  container is the usual case. gojo looks in `~/.local/bin` and
-  `/usr/local/bin` too, both for the check and for the steps after it (the
-  plugin installs need `apm`). On Linux, when a declared tool is found only in
+  container is the usual case. Every gojo command looks in `~/.local/bin` too,
+  after the directories on `PATH`, both for the check and for the steps after
+  it (the plugin installs need `apm`). On Linux, when a declared tool is found only in
   `~/.local/bin` and a new login shell would not find it, setup appends a
   marked block to `~/.profile` and `~/.bashrc` that puts the directory on
   `PATH`. It does that when you agreed to installs or passed `--install-tools`;
@@ -981,7 +994,7 @@ environment, deterministically — a fixed catalog and your own client configs,
 no model and no guessing:
 
 - Without a name it only reports: which of the known CLIs (`git`, `gh`, `az`,
-  `jf`, `apm`, and the agent CLIs `claude` and `cursor`) are installed here and
+  `jf`, `apm`, and the agent CLIs `claude`, `cursor` and `cursor-agent`) are installed here and
   their versions, the install command for this platform for each missing one,
   and the MCP servers **you** configured in your clients (user scope: Claude
   Code's `~/.claude.json`, Cursor's `~/.cursor/mcp.json`, Claude Desktop) —

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
-import { readGojoSettings, usernameOverride } from '../core/settings.mjs';
+import { readGojoSettings, rememberUsername, usernameOverride } from '../core/settings.mjs';
 import { workspaceContaining, workspaceEntries } from '../workspaces.mjs';
 import { samePlace, workspaceDir } from '../core/workspace.mjs';
 import { fail, note, say } from '../cli/output.mjs';
@@ -133,6 +133,9 @@ export async function initDomain(opts) {
     ensureDomainSchemas(ws);
     note(`created ${domainFile(ws)} with profile ${scaffold.profile}; review the repository declarations`);
   }
+  // An explicit --user is remembered, as gojo new does, so the first sync (the
+  // tasks branch) and later commands use the same name as the branch below.
+  if (opts.user) note(`username=${rememberUsername(opts.user)}`);
   if (opts.team || rawDomain(ws)?.teamName) {
     let domain = rawDomain(ws);
     if (opts.team) {

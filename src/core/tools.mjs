@@ -71,10 +71,12 @@ export function mergeTools(profileTools = [], workspaceTools = []) {
 }
 
 /**
- * The shell that runs a one-line installer on each platform. pipefail makes a
- * failed download fail the install instead of piping nothing into `sh`.
+ * The shell that runs a one-line installer on each platform. Not a login
+ * shell: gojo already passes its PATH (with the root sudo shim first), and a
+ * login profile may reset PATH (Debian's /etc/profile does for root). pipefail
+ * makes a failed download fail the install instead of piping nothing into sh.
  */
-const unix = (line) => ['bash', '-lc', `set -o pipefail; ${line}`];
+const unix = (line) => ['bash', '-c', `set -o pipefail; ${line}`];
 const windows = (line) => ['powershell', '-NoProfile', '-Command', line];
 
 /**
@@ -183,12 +185,28 @@ export function probeTool(tool, { run = spawnSync } = {}) {
 }
 
 /**
- * Directories vendor installers put user tools in (claude, cursor-agent and
- * pipx use ~/.local/bin), which a fresh shell - root's in a container above
- * all - may not have on PATH.
+ * Where vendor installers put user tools (claude, cursor-agent and pipx use
+ * ~/.local/bin): a fresh shell - root's in a container above all - often lacks
+ * it on PATH. /usr/local/bin (jf) is on every default PATH already.
  */
 export function userToolDirs({ home = os.homedir(), platform = process.platform } = {}) {
-  return platform === 'win32' ? [] : [path.join(home, '.local', 'bin'), '/usr/local/bin'];
+  return platform === 'win32' ? [] : [path.join(home, '.local', 'bin')];
+}
+
+let inheritedPathValue = null;
+
+/** PATH as the user's shell gave it to gojo, before the user tool dirs were added. */
+export function inheritedPath() {
+  return inheritedPathValue ?? (process.env.PATH || '');
+}
+
+/**
+ * Append the user tool dirs to gojo's own PATH (idempotent), so every command
+ * - setup, sync, plugins, doctor - finds a tool installed there the same way.
+ */
+export function addUserToolDirsToPath() {
+  if (inheritedPathValue === null) inheritedPathValue = process.env.PATH || '';
+  process.env.PATH = pathWith(process.env.PATH || '', userToolDirs());
 }
 
 /** `envPath` with each of `dirs` appended when it is not there yet. */
@@ -229,17 +247,23 @@ export function findOnPath(cmd, envPath = process.env.PATH || '', platform = pro
  */
 export const SUDO_SHIM = `#!/bin/sh
 # Written by gojo setup: this machine runs as root without sudo, so the sudo in
-# a declared install command is a no-op. Options are dropped; the command runs.
+# a declared install command is a no-op. Options are dropped; the command runs
+# as root, through env so that "sudo NAME=value cmd" works. Running as another
+# user (-u/-g) needs a real sudo, so that is refused instead of run as root.
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --) shift; break ;;
-    -u|-g|-p|-C|-D) shift; [ "$#" -gt 0 ] && shift ;;
+    -u|-g|--user|--group)
+      case "\${2:-}" in root|0|'#0') shift 2 ;; *) echo "gojo sudo shim: $1 \${2:-} needs a real sudo" >&2; exit 1 ;; esac ;;
+    --user=*|--group=*)
+      case "\${1#*=}" in root|0|'#0') shift ;; *) echo "gojo sudo shim: $1 needs a real sudo" >&2; exit 1 ;; esac ;;
+    -p|-C|-D|-h|--prompt|--close-from|--chdir|--host) shift; [ "$#" -gt 0 ] && shift ;;
     -*) shift ;;
     *) break ;;
   esac
 done
 [ "$#" -gt 0 ] || exit 0
-exec "$@"
+exec env "$@"
 `;
 
 /**

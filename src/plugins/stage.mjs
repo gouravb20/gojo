@@ -3,7 +3,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { assertNoSymlinkBelow, containedRelative, isWithin, simpleName } from '../core/paths.mjs';
-import { fail, note, say, softly, warn } from '../cli/output.mjs';
+import { fail, invocation, note, say, softly, warn } from '../cli/output.mjs';
 import { cfg, stateDir } from '../core/env.mjs';
 import { spawnSync } from 'node:child_process';
 import { pluginConfig } from '../domain/plugin-config.mjs';
@@ -182,16 +182,24 @@ export function stagedPluginResolutions(ws) {
 }
 
 /** Fetch/stage executable plugin content, without APM or Claude writes. */
+/** The git-subdir plugins whose locked repository, ref or path differs from plugins.json. */
+export function lockedPluginMismatches(config, lock) {
+  return (config.plugins || []).filter((plugin) => {
+    if (plugin.kind !== 'git-subdir') return false;
+    const locked = lock?.packages?.find((item) => item.name === `profile:${plugin.name}` && item.source === 'git');
+    return Boolean(locked) && (locked.repository !== plugin.repo || locked.ref !== plugin.ref || locked.path !== (plugin.path || ''));
+  }).map((plugin) => plugin.name);
+}
+
 export function preparePlugins(opts = {}) {
   const ws = opts.ws || opts.workspacePath || workspaceDir();
   const config = pluginConfig(ws);
   const prepared = { ws, config, resolutions: {}, trustResolutions: {}, stages: {} };
+  const mismatched = new Set(lockedPluginMismatches(config, opts.lock));
   for (const plugin of config.plugins || []) {
     if (plugin.kind === 'git-subdir') {
       const locked = opts.lock?.packages?.find((item) => item.name === `profile:${plugin.name}` && item.source === 'git');
-      if (locked && (locked.repository !== plugin.repo || locked.ref !== plugin.ref || locked.path !== (plugin.path || ''))) {
-        fail(`locked source for ${plugin.name} does not match the profile declaration`);
-      }
+      if (mismatched.has(plugin.name)) fail(`locked source for ${plugin.name} does not match the profile declaration`);
       const stage = stageGitPlugin(plugin, locked?.commit || null);
       const commit = repositoryHead(pluginSourceDir(plugin));
       prepared.stages[plugin.name] = stage;
@@ -210,7 +218,9 @@ export function executePreparedPlugins(prepared, opts = {}) {
   const { ws, config, resolutions, stages } = prepared;
   const cfgPlugins = config.plugins || [];
   if (!cfgPlugins.length) { note('no mandatory plugins configured'); return resolutions; }
-  assertWorkspaceStillTrusted(ws, opts);
+  // The re-check must see the same surface the gate saw (--no-mcp and the
+  // like), so the invocation's options come first.
+  assertWorkspaceStillTrusted(ws, { ...invocation.options, ...opts });
   if (!haveCmd('apm')) fail('apm CLI not found; install APM before syncing mandatory plugins');
   fs.mkdirSync(claudeSkillsDir(), { recursive: true });
   // One plugin failing (a registry login missing, a repository unreachable)

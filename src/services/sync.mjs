@@ -20,6 +20,7 @@ import { ensureDomainLayout } from '../domain/layout.mjs';
 import { ensureDomainSchemas } from '../domain/schema-files.mjs';
 import { syncAgentFiles } from '../agent-files.mjs';
 import { mcpUp } from '../mcp/control.mjs';
+import { installForPlatform, mergeTools } from '../core/tools.mjs';
 export function syncDomainApmPackages(domain, ws = workspaceDir()) {
   const packages = (domain.skills || []).filter((item) => item.source === 'apm');
   if (!packages.length) return;
@@ -110,7 +111,14 @@ export async function syncDomain(opts = {}) {
   // waits for setup instead of stopping the clone half way.
   const needsApm = Boolean(preparedPlugins?.config?.plugins?.length) || (domain.skills || []).some((item) => item.source === 'apm');
   const deferPlugins = Boolean(opts.deferPluginsWithoutApm && !opts.noPlugins && needsApm && !haveCmd('apm'));
-  if (deferPlugins) warn('APM is not installed yet, so the mandatory plugins wait; gojo setup --install-tools installs APM and then them');
+  if (deferPlugins) {
+    // Promise an install only when the environment or workspace declares one.
+    const apmDeclared = mergeTools(Array.isArray(profile.tools) ? profile.tools : [], rawDomain(ws)?.tools || [])
+      .some((tool) => Array.isArray(tool?.check) && tool.check[0] === 'apm' && installForPlatform(tool.install));
+    warn(`APM is not installed yet, so the mandatory plugins and APM skills wait; ${apmDeclared
+      ? 'gojo setup --install-tools installs APM and then them'
+      : 'install APM (https://microsoft.github.io/apm/), then run gojo setup'}`);
+  }
   if (!opts.noPlugins && !deferPlugins) syncDomainApmPackages(domain, ws);
   const resolutions = !preparedPlugins ? {} : deferPlugins ? preparedPlugins.resolutions : syncPlugins({ ws, prepared: preparedPlugins });
   if (domain.mcp.enabled && !opts.noMcp) await mcpUp({ ws, nestedTrust: true });

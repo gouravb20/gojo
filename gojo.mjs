@@ -22,6 +22,7 @@ import { runTrustMigration } from './src/services/trust-gate.mjs';
 import { announceWorkspace, requireRegisteredWorkspace } from './src/host/announce.mjs';
 import { describeFatal } from './src/errors.mjs';
 import { installPendingRecoveryHint } from './src/new-setup.mjs';
+import { addUserToolDirsToPath } from './src/core/tools.mjs';
 
 /** `gojo <command> --help` (narrowed to one subcommand when given); '' for an unknown command. */
 function commandHelp(cmd, sub = '') { return registryHelp(cmd, { sub }); }
@@ -87,6 +88,9 @@ function checkArity(cmd, opts, rest) {
 // registry exactly. As commands move into src/commands/<name>.mjs, their
 // registry entry gains a load() and the row here goes away.
 async function main(argv) {
+  // Installers put tools in ~/.local/bin, which a fresh shell may lack on
+  // PATH; every command looks there too (appended, so PATH wins).
+  addUserToolDirsToPath();
   let cmd = argv[0];
   let rest = argv.slice(1);
   if (cmd === 'run' && rest.length === 1 && ['-h', '--help'].includes(rest[0])) { process.stdout.write(commandHelp('run')); return; }
