@@ -944,10 +944,11 @@ way to prepare a machine and workspace around the profile:
   CLI, pipx), which a fresh shell may not have on `PATH`. Root's shell in a
   container is the usual case. gojo looks in `~/.local/bin` and
   `/usr/local/bin` too, both for the check and for the steps after it (the
-  plugin installs need `apm`). On Linux, when you agreed to installs and a
-  declared tool is found only in `~/.local/bin`, setup appends a marked block to
-  `~/.profile` and `~/.bashrc` that puts the directory on `PATH`. Without that
-  agreement it prints the line to add. Running as root on a machine without
+  plugin installs need `apm`). On Linux, when a declared tool is found only in
+  `~/.local/bin` and a new login shell would not find it, setup appends a
+  marked block to `~/.profile` and `~/.bashrc` that puts the directory on
+  `PATH`. It does that when you agreed to installs or passed `--install-tools`;
+  otherwise it prints the line to add. Running as root on a machine without
   `sudo` (a bare container), the `sudo` inside install commands is passed
   through, since root needs no elevation. A run without a terminal sets
   `DEBIAN_FRONTEND=noninteractive` so apt does not stop to ask.

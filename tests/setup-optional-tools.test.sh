@@ -292,6 +292,15 @@ const profile = fs.readFileSync(path.join(home, '.profile'), 'utf8');
 assert(profile.startsWith('echo existing\n\n# >>> gojo') && profile.split(t.PATH_BLOCK_BEGIN).length === 2, 'the block is appended after existing content, once');
 const sh = spawnSync('sh', ['-c', `${t.shellPathBlock()}\n${t.shellPathBlock()}\nprintf %s "$PATH"`], { encoding: 'utf8', env: { HOME: home, PATH: '/usr/bin:/bin' } });
 assert(sh.stdout === `${home}/.local/bin:/usr/bin:/bin`, `the block adds ~/.local/bin once: ${sh.stdout}`);
+// The login-shell probe starts from the PATH it is given, not gojo's own.
+const lhome = path.join(dir, 'lhome');
+fs.mkdirSync(lhome, { recursive: true });
+process.env.HOME = lhome;
+process.env.PATH = `/gojo-probe-dir:${process.env.PATH}`;
+assert(t.loginShellHasDir('/gojo-probe-dir', { envPath: '/usr/bin:/bin' }) === false, 'a directory only on gojo\'s PATH is not on the login PATH');
+assert(t.loginShellHasDir('/gojo-probe-dir', { envPath: '/usr/bin:/bin:/gojo-probe-dir' }) === true, 'a directory on the given PATH is');
+fs.writeFileSync(path.join(lhome, '.profile'), t.shellPathBlock());
+assert(t.loginShellHasDir(path.join(lhome, '.local', 'bin'), { envPath: '/usr/bin:/bin' }) === true, 'the block in ~/.profile reaches a login shell');
 JS
 echo 'ok 17 - PATH, lookup, root sudo shim and shell PATH block helpers'
 
@@ -311,6 +320,13 @@ if [[ $(node -p process.platform) == linux ]]; then
   G setup --trust --no-mcp -y > "$R/tools-local2.log" 2>&1 || { cat "$R/tools-local2.log"; exit 1; }
   grep -Fq 'user tool: already installed' "$R/tools-local2.log" && ! grep -Fq 'which a new shell does not have on PATH' "$R/tools-local2.log" \
     || { cat "$R/tools-local2.log"; echo 'the second run did not see the PATH block' >&2; exit 1; }
+  # Tools already installed, no block yet: plain setup only says what to add; --install-tools adds it.
+  rm -f "$HOME/.profile" "$HOME/.bashrc"
+  G setup --trust --no-mcp -y > "$R/tools-local3.log" 2>&1 || { cat "$R/tools-local3.log"; exit 1; }
+  grep -Fq 'which a new shell does not have on PATH' "$R/tools-local3.log" && [[ ! -e "$HOME/.profile" ]] \
+    || { cat "$R/tools-local3.log"; echo 'setup without consent changed rc files' >&2; exit 1; }
+  G setup --trust --no-mcp -y --install-tools > "$R/tools-local4.log" 2>&1 || { cat "$R/tools-local4.log"; exit 1; }
+  grep -Fq '# >>> gojo: tools in ~/.local/bin >>>' "$HOME/.profile" || { cat "$R/tools-local4.log"; echo '--install-tools did not add the PATH block' >&2; exit 1; }
 else
   [[ ! -e "$HOME/.profile" && ! -e "$HOME/.bashrc" ]] || { echo 'rc files changed off Linux' >&2; exit 1; }
 fi

@@ -277,9 +277,15 @@ export function ensureShellPathBlock({ home = os.homedir(), files = ['.profile',
   return changed;
 }
 
-/** Whether a login bash on this machine has `dir` on PATH (no rc file is changed). */
-export function loginShellHasDir(dir, { run = spawnSync } = {}) {
-  const r = run('bash', ['-lc', 'printf "\\n__gojo_path__%s\\n" "$PATH"'], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] });
+/**
+ * Whether a new login bash has `dir` on PATH (no rc file is changed). It
+ * starts from `envPath` - the PATH the user's shell gave gojo, not the one
+ * gojo extended - or the login shell would just inherit `dir` from gojo.
+ */
+export function loginShellHasDir(dir, { envPath = process.env.PATH || '', run = spawnSync } = {}) {
+  const r = run('bash', ['-lc', 'printf "\\n__gojo_path__%s\\n" "$PATH"'], {
+    encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, PATH: envPath },
+  });
   if (r.error || r.status !== 0) return true; // no answer: say nothing rather than edit rc files
   const line = (r.stdout || '').split('\n').find((l) => l.startsWith('__gojo_path__')) || '';
   return line.slice('__gojo_path__'.length).split(':').includes(dir);

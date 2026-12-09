@@ -16,9 +16,9 @@
 - `gojo setup` finds tools that installers put in `~/.local/bin` or
   `/usr/local/bin` when the shell's `PATH` lacks those directories (root in a
   fresh container), both for the check and for the plugin installs after it.
-  On Linux, after you agreed to installs, it adds a marked block to
-  `~/.profile` and `~/.bashrc` that puts `~/.local/bin` on `PATH`. Without
-  that agreement it prints the line to add.
+  On Linux, when you agreed to installs or passed `--install-tools`, it adds a
+  marked block to `~/.profile` and `~/.bashrc` that puts `~/.local/bin` on
+  `PATH`. Otherwise it prints the line to add.
 - Running as root without `sudo` (a bare container), the `sudo` in a declared
   install command is passed through, so vendor one-liners work unchanged. A
   run without a terminal sets `DEBIAN_FRONTEND=noninteractive` for installers.

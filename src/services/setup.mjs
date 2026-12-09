@@ -87,9 +87,11 @@ export async function setupDeclaredTools(ws, opts) {
     if (!install) { warn(`${name}: ${check[0]} not found${hint}`); continue; }
     missing.push({ name, check, install, hint });
   }
-  const consented = missing.length ? await installConsent(missing, opts) : false;
+  // --install-tools is consent on its own (also for the PATH block when the
+  // tools are already there); otherwise only a yes to the install question.
+  const consented = missing.length ? await installConsent(missing, opts) : Boolean(opts.installTools);
   const failed = [];
-  if (consented) {
+  if (consented && missing.length) {
     // As root without sudo (a bare container) the sudo in vendor one-liners
     // would fail; as root it changes nothing, so a pass-through sudo stands in.
     const shims = installShimDirs({ dir: path.join(stateDir(), 'shims') });
@@ -140,7 +142,7 @@ function shellPathAdvice(declared, inheritedPath, consented) {
   const onlyThere = declared
     .map((t) => ({ name: t?.name, file: Array.isArray(t?.check) ? findOnPath(t.check[0]) : null }))
     .filter((t) => t.file && path.dirname(t.file) === localBin && !findOnPath(path.basename(t.file), inheritedPath));
-  if (!onlyThere.length || loginShellHasDir(localBin)) return;
+  if (!onlyThere.length || loginShellHasDir(localBin, { envPath: inheritedPath })) return;
   const names = onlyThere.map((t) => t.name).join(', ');
   if (consented) {
     const changed = ensureShellPathBlock();
