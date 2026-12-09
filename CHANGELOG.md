@@ -51,6 +51,8 @@
   mandatory plugins but leaves their install to `gojo setup` when APM is not
   installed yet. Before, a fresh machine's clone stopped half way. A later
   `gojo sync` still requires APM.
+- `gojo clone` ends by pointing at `gojo setup`, with `--install-tools` when
+  a declared tool is missing, instead of `gojo doctor`.
 - `gojo setup` installs the plugin commits that `domain.lock.json` pins, as
   `gojo sync` does. When the lock no longer matches `plugins.json` it warns
   and installs the declared refs.
