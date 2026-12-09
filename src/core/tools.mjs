@@ -112,6 +112,16 @@ export const KNOWN_TOOLS = [
     hint: 'https://learn.microsoft.com/cli/azure/install-azure-cli (Linux command is for Debian/Ubuntu)',
   },
   {
+    name: 'jf',
+    check: ['jf', '--version'],
+    install: {
+      darwin: ['brew', 'install', 'jfrog-cli'],
+      linux: unix('curl -fL https://install-cli.jfrog.io | sh'),
+      win32: ['winget', 'install', '--id', 'JFrog.Cli', '-e'],
+    },
+    hint: 'https://jfrog.com/getcli/ (Linux command installs into /usr/local/bin and may ask for sudo; it verifies the release checksum first)',
+  },
+  {
     name: 'claude',
     scope: 'workspace',
     check: ['claude', '--version'],

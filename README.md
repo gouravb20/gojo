@@ -922,7 +922,7 @@ environment, deterministically — a fixed catalog and your own client configs,
 no model and no guessing:
 
 - Without a name it only reports: which of the known CLIs (`git`, `gh`, `az`,
-  `apm`, and the agent CLIs `claude` and `cursor`) are installed here and
+  `jf`, `apm`, and the agent CLIs `claude` and `cursor`) are installed here and
   their versions, the install command for this platform for each missing one,
   and the MCP servers **you** configured in your clients (user scope: Claude
   Code's `~/.claude.json`, Cursor's `~/.cursor/mcp.json`, Claude Desktop) —

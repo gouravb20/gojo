@@ -62,7 +62,7 @@ printf '%s\n' '{"mcpServers":{"ws-project":{"command":"ws-project-server"}}}' > 
 # not run, and the report says so instead of guessing.
 G init-profile --workspace "$W" > "$R/untrusted.log" 2>&1 || { cat "$R/untrusted.log"; fail 'untrusted detection report'; }
 [[ ! -e $R/valar-ran ]] && ok "an untrusted shared environment's check command is not executed" || { cat "$R/untrusted.log"; fail 'untrusted check ran'; }
-grep -Fq '3 present, 3 missing, 1 not checked (7 known)' "$R/untrusted.log" && grep -Eq 'valar +not checked' "$R/untrusted.log" \
+grep -Fq '3 present, 4 missing, 1 not checked (8 known)' "$R/untrusted.log" && grep -Eq 'valar +not checked' "$R/untrusted.log" \
   && grep -Fq 'gojo trust --show' "$R/untrusted.log" && ok 'the report lists it as not checked and points at the trust review' || { cat "$R/untrusted.log"; fail 'untrusted counts'; }
 G trust --show --workspace "$W" > "$R/show.log" 2>&1
 grep -Fq 'valar: check valar --version; install on linux: bash -lc internal-installer' "$R/show.log" \
@@ -71,7 +71,7 @@ G trust --workspace "$W" > "$R/trust.log" 2>&1 || { cat "$R/trust.log"; fail 'go
 
 G init-profile --workspace "$W" > "$R/report.log" 2>&1 || { cat "$R/report.log"; fail 'detection report'; }
 [[ -e $R/valar-ran ]] && ok 'once trusted, the environment check runs' || { cat "$R/report.log"; fail 'trusted check did not run'; }
-grep -Fq '4 present, 3 missing (7 known)' "$R/report.log" && ok 'the report counts present and missing tools, including the profile-declared one' || { cat "$R/report.log"; fail 'counts'; }
+grep -Fq '4 present, 4 missing (8 known)' "$R/report.log" && ok 'the report counts present and missing tools, including the profile-declared one' || { cat "$R/report.log"; fail 'counts'; }
 grep -Eq 'az +missing +-> +.+' "$R/report.log" && ok 'a missing tool shows this platform’s install command' || { cat "$R/report.log"; fail 'install hint'; }
 grep -Fq 'MCP servers in your clients (user scope, not via the gateway): 2' "$R/report.log" && grep -Eq 'user-stdio +stdio +Claude Code, Cursor +needs USER_API_TOKEN' "$R/report.log" && ok 'the report lists the user-scope client MCP servers with their clients and variable names' || { cat "$R/report.log"; fail 'user servers'; }
 ! grep -Eq 'gateway-route|ws-local|ws-project| gw ' "$R/report.log" && ok 'gateway routes and workspace-scope servers are not listed' || { cat "$R/report.log"; fail 'scope leak'; }
@@ -80,7 +80,7 @@ grep -Fq 'MCP servers in your clients (user scope, not via the gateway): 2' "$R/
 
 G init-profile team --workspace "$W" --mcp user-http,user-stdio > "$R/create.log" 2>&1 || { cat "$R/create.log"; fail 'init-profile team'; }
 M="$W/.gojo/profiles/team/gojo.json"
-[[ -f $M ]] && json "$M" 'j.name==="team" && j.tools.length===5' && ok 'a new environment is created with every environment tool' || { cat "$R/create.log"; fail 'manifest'; }
+[[ -f $M ]] && json "$M" 'j.name==="team" && j.tools.length===6' && ok 'a new environment is created with every environment tool' || { cat "$R/create.log"; fail 'manifest'; }
 json "$M" '!j.tools.some(t=>t.name==="claude"||t.name==="cursor") && !j.tools.some(t=>"scope" in t)' && ok 'agent CLIs stay out of the environment (they are a workspace choice)' || fail 'agent CLIs in profile'
 grep -Fq 'declare the one your team uses in domain.json tools' "$R/create.log" && ok 'and the report says where they belong' || { cat "$R/create.log"; fail 'workspace hint'; }
 json "$M" 'const az=j.tools.find(t=>t.name==="az"); az.install.darwin[1]==="install" && az.install.linux[0]==="bash" && az.install.win32[0]==="winget"' && ok 'install commands are recorded per platform' || fail 'per-platform install'
@@ -99,7 +99,7 @@ G profile validate "$W/.gojo/profiles/team" --workspace "$W" > "$R/validate.log"
 
 G init-profile team --workspace "$W" > "$R/again.log" 2>&1 && fail 'an existing profile was overwritten' || grep -Fq 'not empty' "$R/again.log" && ok 'an existing profile directory is never overwritten' || { cat "$R/again.log"; fail 'overwrite'; }
 G init-profile --json --workspace "$W" > "$R/report.json" 2>&1 || { cat "$R/report.json"; fail 'json report'; }
-"$NODE" -e 'const fs=require("fs");const t=fs.readFileSync(process.argv[1],"utf8");const j=JSON.parse(t.slice(t.indexOf("{")));if(j.tools.length!==7||j.mcp.length!==2||j.mcp[1].requiredEnv[0]!=="USER_API_TOKEN"||j.mcp[1].clients.length!==2||j.tools.find(t=>t.name==="claude").scope!=="workspace")process.exit(1)' "$R/report.json" && ! grep -Fq 'secret-marker' "$R/report.json" && ok '--json emits the same inventory for scripts, without values' || fail 'json output'
+"$NODE" -e 'const fs=require("fs");const t=fs.readFileSync(process.argv[1],"utf8");const j=JSON.parse(t.slice(t.indexOf("{")));if(j.tools.length!==8||j.mcp.length!==2||j.mcp[1].requiredEnv[0]!=="USER_API_TOKEN"||j.mcp[1].clients.length!==2||j.tools.find(t=>t.name==="claude").scope!=="workspace")process.exit(1)' "$R/report.json" && ! grep -Fq 'secret-marker' "$R/report.json" && ok '--json emits the same inventory for scripts, without values' || fail 'json output'
 G init-profile other --workspace "$W" -y > "$R/yes.log" 2>&1 || { cat "$R/yes.log"; fail 'init-profile -y'; }
 json "$W/.gojo/profiles/other/mcp-catalog.json" '!j.servers["user-http"] && !j.servers["user-stdio"]' && ok '-y without --mcp moves no server' || fail '-y moved'
 G init-profile third --workspace "$W" --mcp nope > "$R/bad.log" 2>&1 && fail 'unknown --mcp accepted' || grep -Fq 'not among your client MCP servers: nope' "$R/bad.log" && ok 'an unknown --mcp name is refused' || { cat "$R/bad.log"; fail 'bad mcp'; }
