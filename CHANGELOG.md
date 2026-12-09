@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.26.0] - 2026-12-09
+
+### Added
+- A session started in a worktree that belongs to a `gojo start` task now gets
+  the task as context: the work item and its link, this repository's place in
+  the merge order, and the sibling worktrees with their paths (yours to edit;
+  `repos/` never is), plus how to ship. `gojo status` shows the same block in
+  place of the bare worktree line, and a worktree without a record is unchanged.
+- `gojo status --json` reports cross-repo task records under `tasks.active`
+  (id, title, branch, status, work-item URL, repositories and merge order). The
+  older task tiers moved to `tasks.legacy` so both shapes stay readable, and
+  `tasks.invalid` counts unreadable record files, which are skipped instead of
+  failing a session.
+- The managed CLAUDE.md block tells agents to start with `gojo start` and that
+  sibling task worktrees are theirs to edit. `gojo-task-start` and
+  `gojo-cross-repo-change` now describe `gojo start` (min-gojo 0.26.0).
+
 ## [0.25.1] - 2026-12-09
 
 ### Fixed

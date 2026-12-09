@@ -28,8 +28,9 @@ skill does not apply here. If the command is unknown, the CLI is older than
   `domain.lock.json`. Report it; do not run `gojo sync --update-lock` yourself.
 - `mcp.missing` lists connectors the workspace needs but this machine lacks:
   see `gojo-mcp`. Credentials are the user's to enter.
-- `tasks.active` and `worktrees` show work already in flight. Reuse it before
-  starting new work.
+- `tasks.active` lists cross-repo task records (`gojo start`); the older task
+  tiers are under `tasks.legacy`. `worktrees` shows work already in flight.
+  Reuse it before starting new work.
 
 ## Where things go
 
