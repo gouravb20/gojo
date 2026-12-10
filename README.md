@@ -173,6 +173,19 @@ and stops, with the fix named, if the key is missing or rejected. The
 workspace's own `domain.json` is not there yet, so what it needs comes from
 your environment and the URL, not from the clone.
 
+**Clones are parallel and blobless.** `gojo clone`, `gojo sync` and
+`gojo setup` clone the declared repositories 24 at a time
+(`GOJO_CLONE_JOBS=N` sets 1 to 32; 1 clones one after another). Each clone
+has the full history but downloads file contents only for the checkout
+(`--filter=blob:none`). Git fetches older file versions when a command needs
+them, so `git log -p` or `git blame` deep in history needs the network.
+`GOJO_FULL_CLONE=1` makes full clones. A failed clone is retried once. A
+repository that still fails does not stop the others, and running the same
+command again clones only what is missing. With a terminal and no ssh-agent,
+repositories are cloned one at a time, so each key passphrase prompt stays
+readable. Mandatory plugins from Git are fetched at the same time, one commit
+deep, with only the plugin's folder checked out.
+
 **One SSH key per Git provider.** `gojo setup`, `gojo clone` and `gojo init`
 pin GitHub and Azure DevOps to a key each, because they register keys
 separately and want different types. A key you already have is used as it is —

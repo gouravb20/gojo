@@ -7,7 +7,7 @@ import { fail, invocation, note, say, softly, warn } from '../cli/output.mjs';
 import { cfg, stateDir } from '../core/env.mjs';
 import { spawnSync } from 'node:child_process';
 import { pluginConfig } from '../domain/plugin-config.mjs';
-import { assertCommit, assertGitSource, repositoryHead } from '../core/git.mjs';
+import { assertCommit, assertGitSource, COMMIT_RE, gitAsync, gitSourceProblem, repositoryHead } from '../core/git.mjs';
 import { backupDestination, writeFileAtomic } from '../core/files.mjs';
 import { workspaceDir } from '../core/workspace.mjs';
 import { packageVersion } from '../domain/lock.mjs';
@@ -59,36 +59,112 @@ export function pluginSourceDir(plugin) {
   return path.join(pluginStateRoot(), 'sources', `${slug}-${plugin.ref.replace(/[^A-Za-z0-9._-]+/g, '-')}-${key}`);
 }
 
+const git = (args) => spawnSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const gitError = (r) => (r.stderr || r.stdout || '').trim().slice(-400);
+const pluginSubdir = (plugin) => (plugin.path && plugin.path !== '.' ? plugin.path : '');
+// Fetch one commit and no file contents; checkout then downloads only the
+// files it writes. A server without filter support ignores the filter.
+const SHALLOW_FETCH = ['fetch', '-q', '--depth', '1', '--filter=blob:none'];
+
+/**
+ * An empty source repository that fetches only what plugins need: one commit
+ * (no history), and for a plugin in a subfolder only that folder. A plugin
+ * repository can carry gigabytes of history: archify's took 18 minutes to
+ * clone in full, for a folder of a few megabytes.
+ */
+function initPluginSource(src, plugin) {
+  fs.mkdirSync(path.dirname(src), { recursive: true });
+  for (const args of [['init', '-q', src], ['-C', src, 'remote', 'add', 'origin', plugin.repo]]) {
+    const r = git(args);
+    if (r.status !== 0) { fs.rmSync(src, { recursive: true, force: true }); fail(`could not prepare ${plugin.name}: ${gitError(r)}`); }
+  }
+  // Without sparse-checkout support the whole commit is checked out instead.
+  if (pluginSubdir(plugin)) git(['-C', src, 'sparse-checkout', 'set', '--cone', '--', pluginSubdir(plugin)]);
+}
+
+/**
+ * Make sure a source that is sparse (made by initPluginSource) also checks
+ * out this plugin's folder: plugins from the same repository and ref share
+ * one source. A whole-repository plugin turns sparseness off. Sources cloned
+ * in full by an older gojo are left as they are.
+ */
+function includePluginPath(src, plugin) {
+  if (git(['-C', src, 'config', '--bool', 'core.sparseCheckout']).stdout.trim() !== 'true') return;
+  const rel = pluginSubdir(plugin);
+  if (!rel) { git(['-C', src, 'sparse-checkout', 'disable']); return; }
+  const listed = git(['-C', src, 'sparse-checkout', 'list']).stdout.split('\n').map((line) => line.trim());
+  if (listed.includes(rel)) return;
+  const r = git(['-C', src, 'sparse-checkout', 'add', '--', rel]);
+  if (r.status !== 0) git(['-C', src, 'sparse-checkout', 'disable']);
+}
+
+/**
+ * Fetch the locked commits of all Git plugins at once, before preparePlugins
+ * stages them one by one: on a fresh machine each fetch is mostly waiting on
+ * the server. Only sources that do not exist yet are fetched here; anything
+ * that fails is left to stageGitPlugin, which fetches again and reports it.
+ */
+export async function prefetchLockedPluginSources(ws, lock) {
+  let config;
+  try { config = pluginConfig(ws); } catch { return; }
+  const groups = new Map(); // one source per repository and ref, shared by its plugins
+  for (const plugin of config.plugins || []) {
+    const problem = plugin.kind === 'git-subdir' ? gitSourceProblem(plugin.repo) : 'not git';
+    if (problem && problem !== 'file') continue; // a local source is allowed; stageGitPlugin warns about it
+    const locked = lock?.packages?.find((item) => item.name === `profile:${plugin.name}` && item.source === 'git');
+    if (!COMMIT_RE.test(String(locked?.commit || '')) || locked.repository !== plugin.repo || locked.ref !== plugin.ref) continue;
+    const src = pluginSourceDir(plugin);
+    if (fs.existsSync(path.join(src, '.git'))) continue;
+    const group = groups.get(src) || { src, commit: locked.commit, plugins: [] };
+    group.plugins.push(plugin);
+    groups.set(src, group);
+  }
+  await Promise.all([...groups.values()].map(async ({ src, commit, plugins }) => {
+    say(`fetching ${plugins.map((p) => p.name).join(', ')} from ${plugins[0].repo} for locked commit`);
+    try { softly(() => { initPluginSource(src, plugins[0]); for (const p of plugins.slice(1)) includePluginPath(src, p); }); } catch { return; }
+    const fetch = await gitAsync(['-C', src, ...SHALLOW_FETCH, '--', 'origin', commit]);
+    if (fetch.status === 0) await gitAsync(['-C', src, 'checkout', '-q', '--detach', commit]);
+  }));
+}
+
 export function stageGitPlugin(plugin, lockedCommit = null) {
   const src = pluginSourceDir(plugin);
   assertGitSource(plugin.repo, `plugin ${plugin.name}`);
   if (lockedCommit) {
     assertCommit(lockedCommit, `domain.lock.json profile:${plugin.name}`);
     if (!fs.existsSync(path.join(src, '.git'))) {
-      fs.mkdirSync(path.dirname(src), { recursive: true });
       say(`fetching ${plugin.name} from ${plugin.repo} for locked commit`);
-      const clone = spawnSync('git', ['clone', '--no-checkout', '--', plugin.repo, src], { encoding: 'utf8' });
-      if (clone.status !== 0) fail(`could not fetch ${plugin.name}: ${(clone.stderr || '').trim().slice(-400)}`);
+      initPluginSource(src, plugin);
     }
-    const present = spawnSync('git', ['-C', src, 'cat-file', '-e', `${lockedCommit}^{commit}`], { encoding: 'utf8' });
+    includePluginPath(src, plugin);
+    const present = git(['-C', src, 'cat-file', '-e', `${lockedCommit}^{commit}`]);
     if (present.status !== 0) {
-      const fetch = spawnSync('git', ['-C', src, 'fetch', '--depth', '1', '--', 'origin', lockedCommit], { encoding: 'utf8' });
-      if (fetch.status !== 0) fail(`locked commit ${lockedCommit} is unavailable for ${plugin.name}: ${(fetch.stderr || '').trim().slice(-400)}`);
+      let fetch = git(['-C', src, ...SHALLOW_FETCH, '--', 'origin', lockedCommit]);
+      // A server that refuses a fetch by commit id: fetch its branches without
+      // file contents and look for the commit there.
+      if (fetch.status !== 0) fetch = git(['-C', src, 'fetch', '-q', '--filter=blob:none', 'origin']);
+      if (fetch.status !== 0 || git(['-C', src, 'cat-file', '-e', `${lockedCommit}^{commit}`]).status !== 0) {
+        fail(`locked commit ${lockedCommit} is unavailable for ${plugin.name}: ${gitError(fetch) || 'not found in the repository'}`);
+      }
     }
-    const checkout = spawnSync('git', ['-C', src, 'checkout', '--detach', lockedCommit], { encoding: 'utf8' });
-    if (checkout.status !== 0) fail(`could not check out locked ${plugin.name}: ${(checkout.stderr || '').trim().slice(-400)}`);
+    const checkout = git(['-C', src, 'checkout', '-q', '--detach', lockedCommit]);
+    if (checkout.status !== 0) fail(`could not check out locked ${plugin.name}: ${gitError(checkout)}`);
   } else if (fs.existsSync(path.join(src, '.git'))) {
     say(`refreshing ${plugin.name} source (${plugin.ref})`);
-    const f = spawnSync('git', ['-C', src, 'fetch', '--depth', '1', '--', 'origin', plugin.ref], { encoding: 'utf8' });
-    if (f.status !== 0) fail(`could not fetch ${plugin.name}: ${(f.stderr || '').trim().slice(-400)}`);
-    const reset = spawnSync('git', ['-C', src, 'reset', '--hard', 'FETCH_HEAD'], { encoding: 'utf8' });
-    if (reset.status !== 0) fail(`could not update ${plugin.name}: ${(reset.stderr || '').trim().slice(-400)}`);
+    includePluginPath(src, plugin);
+    const f = git(['-C', src, ...SHALLOW_FETCH, '--', 'origin', plugin.ref]);
+    if (f.status !== 0) fail(`could not fetch ${plugin.name}: ${gitError(f)}`);
+    const reset = git(['-C', src, 'reset', '-q', '--hard', 'FETCH_HEAD']);
+    if (reset.status !== 0) fail(`could not update ${plugin.name}: ${gitError(reset)}`);
   } else {
-    fs.mkdirSync(path.dirname(src), { recursive: true });
     say(`fetching ${plugin.name} from ${plugin.repo} (${plugin.ref})`);
-    const clone = spawnSync('git', ['clone', '--depth', '1', '--branch', plugin.ref, '--', plugin.repo, src],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    if (clone.status !== 0) fail(`could not fetch ${plugin.name}: ${(clone.stderr || '').trim().slice(-400)}`);
+    initPluginSource(src, plugin);
+    const f = git(['-C', src, ...SHALLOW_FETCH, '--', 'origin', plugin.ref]);
+    const checkout = f.status === 0 ? git(['-C', src, 'checkout', '-q', '--detach', 'FETCH_HEAD']) : f;
+    if (checkout.status !== 0) {
+      fs.rmSync(src, { recursive: true, force: true }); // the next run starts clean instead of from an empty source
+      fail(`could not fetch ${plugin.name}: ${gitError(checkout)}`);
+    }
   }
 
   const from = path.join(src, plugin.path || '');

@@ -12,7 +12,7 @@ import { environmentCatalogFile } from '../mcp/catalog.mjs';
 import { pluginConfig } from '../domain/plugin-config.mjs';
 import { manifestMcps } from '../mcp/selection.mjs';
 import { readSecrets } from '../core/secrets.mjs';
-import { preparedPluginSurfaces, preparePlugins, stagedPluginResolutions } from '../plugins/stage.mjs';
+import { prefetchLockedPluginSources, preparedPluginSurfaces, preparePlugins, stagedPluginResolutions } from '../plugins/stage.mjs';
 import { stateDir, VERSION } from '../core/env.mjs';
 import { assertStillTrusted, assertTrusted, canPrompt, collectTrustSurface, migrateExistingWorkspaces, migrationCandidates, migrationPendingWarning, nextMigrationSettings, recordTrust, resumeChangedMessage, TrustError, unknownMessage } from '../trust.mjs';
 import { workspaceEntries } from '../workspaces.mjs';
@@ -68,6 +68,10 @@ export const trustGateOptions = (opts) => ({
 });
 
 export async function gateWorkspaceTrust(ws, opts = invocation.options, extras = {}) {
+  // A fresh clone stages its locked Git plugins here: fetch them in parallel first.
+  if (!opts.noPlugins && !preparedPluginSurfaces.has(path.resolve(ws)) && fs.existsSync(domainLockFile(ws))) {
+    await prefetchLockedPluginSources(ws, readDomainLock(ws, false));
+  }
   ensureTrustPluginPreparation(ws, opts);
   if (opts.recordCreationTrust) {
     const surface = collectTrustSurface(trustContext(ws, opts, extras));

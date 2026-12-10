@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.27.1] - 2026-12-10
+
+### Changed
+- Declared repositories are cloned in parallel, 24 at a time
+  (`GOJO_CLONE_JOBS=N` sets 1 to 32; 1 clones one after another), and
+  blobless: full history, with file contents downloaded only for the checkout.
+  `GOJO_FULL_CLONE=1` makes full clones. A failed clone is retried once. A
+  repository that still fails no longer stops the others: every failure is
+  reported at the end, and running the same command again clones only what is
+  missing. With a terminal and no ssh-agent, repositories are still cloned one
+  at a time, so each key passphrase prompt stays readable. Submodule
+  workspaces initialise their submodules with the same number of jobs.
+
+### Fixed
+- A mandatory plugin from Git no longer downloads its repository's whole
+  history. gojo fetches the one commit it needs and checks out only the
+  plugin's folder (plugins from the same repository share the source). The
+  locked plugins of a fresh clone are fetched at the same time. archify's
+  repository carries 2 GB of history: its fetch took 18 minutes and now takes
+  seconds.
+
 ## [0.27.0] - 2026-12-10
 
 ### Added

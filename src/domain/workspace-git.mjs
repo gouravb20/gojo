@@ -4,8 +4,8 @@ import { spawnSync } from 'node:child_process';
 import { fail, note, say, warn } from '../cli/output.mjs';
 import { notClonedMessage, repositoryDestinationMissing } from './repositories.mjs';
 import { declaredRepositories, normalizeRepo, repositoryEntries, SHARED_FOLDERS, slashPath } from './load.mjs';
-import { realpathLoose, safeDomainPath } from '../core/paths.mjs';
-import { assertCommit, assertGitSource, gitText, maskGitUrl, maskTextUrls, repositoryDirty } from '../core/git.mjs';
+import { isWithin, realpathLoose, safeDomainPath } from '../core/paths.mjs';
+import { assertCommit, assertGitSource, gitAsync, gitText, maskGitUrl, maskTextUrls, repositoryDirty } from '../core/git.mjs';
 import { INCOMPLETE_SETUP_IGNORE, INCOMPLETE_SETUP_RELATIVE } from '../new-setup.mjs';
 import { inspectBranches, selectWorkspaceBranch } from '../branches.mjs';
 import { workspaceIdentity } from '../identity.mjs';
@@ -35,32 +35,134 @@ export function syncSubmodules(ws, label = 'workspace') {
   const toInit = missing.filter((rel) => !pendingAdoption.includes(rel));
   if (!toInit.length) return;
   say(`initialising ${toInit.length} submodule${toInit.length === 1 ? '' : 's'}: ${label}`);
-  const update = spawnSync('git', ['-C', ws, 'submodule', 'update', '--init', '--', ...toInit], { encoding: 'utf8' });
+  const update = spawnSync('git', ['-C', ws, 'submodule', 'update', '--init', '--jobs', String(cloneJobs()), '--', ...toInit], { encoding: 'utf8' });
   if (update.status !== 0) fail(`git submodule update failed in ${ws}: ${(update.stderr || '').trim().slice(-500)}`);
 }
 
-export function reconcileRepository(ws, item, locked = null, key = null) {
+/**
+ * Check one declared repository and return the clone it still needs, or null.
+ * Everything that needs no network happens here, so a bad declaration fails
+ * before any clone starts.
+ */
+export function planRepository(ws, item, locked = null, key = null) {
   const repo = normalizeRepo(item);
   const dest = safeDomainPath(ws, repo.path, 'repository path');
   if (repositoryDestinationMissing(dest)) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
-    if (!repo.repo) { fs.mkdirSync(dest, { recursive: true }); note(`created ${repo.path}`); return; }
+    if (!repo.repo) { fs.mkdirSync(dest, { recursive: true }); note(`created ${repo.path}`); return null; }
     assertGitSource(repo.repo, `repository ${repo.path}`);
     if (locked?.commit) assertCommit(locked.commit, `domain.lock.json repositories.${repo.path}`);
-    say(`cloning ${repo.path}${locked?.commit ? ` at ${locked.commit.slice(0, 12)}` : ''}`);
-    const args = ['clone'];
-    if (locked?.commit) args.push('--no-checkout');
-    if (repo.ref) args.push('--branch', repo.ref);
-    args.push('--', repo.repo, dest);
-    const r = spawnSync('git', args, { encoding: 'utf8' });
-    if (r.status !== 0) fail(`could not clone ${key ? `${key} ` : ''}${maskGitUrl(repo.repo)}: ${maskTextUrls((r.stderr || '').trim().slice(-500))}`);
-    if (locked?.commit) {
-      const checkout = spawnSync('git', ['-C', dest, 'checkout', '--detach', locked.commit], { encoding: 'utf8' });
-      if (checkout.status !== 0) fail(`locked commit ${locked.commit} is unavailable in ${repo.path}: ${(checkout.stderr || '').trim().slice(-400)}`);
-    }
-    return;
+    return { repo, dest, commit: locked?.commit || null, key };
   }
   if (repo.repo && !fs.existsSync(path.join(dest, '.git'))) fail(key ? notClonedMessage(key, repo.path) : `${dest} exists but is not a Git repository`);
+  return null;
+}
+
+const MAX_CLONE_JOBS = 32;
+const SSH_URL = /^(ssh:\/\/|[^/:@\s]+@[^/:\s]+:)/;
+
+/** How many repositories are cloned at once: GOJO_CLONE_JOBS, default 24; 1 clones one after another. */
+export function cloneJobs(env = process.env) {
+  const raw = env.GOJO_CLONE_JOBS;
+  if (raw === undefined || raw === '') return 24;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > MAX_CLONE_JOBS) fail(`GOJO_CLONE_JOBS must be a whole number from 1 to ${MAX_CLONE_JOBS}, not ${JSON.stringify(raw)}`);
+  return n;
+}
+
+/**
+ * Blobless clones (full history, file contents fetched when Git needs them)
+ * unless GOJO_FULL_CLONE=1. A server without filter support sends everything.
+ */
+export const cloneFilterArgs = (env = process.env) => (env.GOJO_FULL_CLONE === '1' ? [] : ['--filter=blob:none']);
+
+/** Remove what a failed clone left, keeping an uninitialised gitlink's empty folder. */
+function clearFailedClone(plan) {
+  fs.rmSync(plan.dest, { recursive: true, force: true });
+  if (plan.placeholder) fs.mkdirSync(plan.dest, { recursive: true });
+}
+
+/** Clone and check out one planned repository; returns an error text or null. */
+async function cloneOne(plan, filter) {
+  const { repo, dest, commit, key } = plan;
+  // A repository nested in another one is cloned after it, and its folder may
+  // now hold the outer repository's files: never clone over (or clean up) them.
+  if (!repositoryDestinationMissing(dest)) return key ? notClonedMessage(key, repo.path) : `${dest} exists but is not a Git repository`;
+  plan.placeholder = fs.existsSync(dest);
+  const args = ['clone', '-q', ...filter];
+  if (commit) args.push('--no-checkout');
+  if (repo.ref) args.push('--branch', repo.ref);
+  args.push('--', repo.repo, dest);
+  let r = await gitAsync(args);
+  if (r.status !== 0) {
+    // A dropped connection is common on a long run; one retry covers it.
+    clearFailedClone(plan);
+    warn(`${repo.path}: clone failed, retrying once (${maskTextUrls(r.stderr.trim().split('\n').pop() || 'no output')})`);
+    r = await gitAsync(args);
+  }
+  if (r.status !== 0) {
+    clearFailedClone(plan);
+    return `could not clone ${key ? `${key} ` : ''}${maskGitUrl(repo.repo)}: ${maskTextUrls(r.stderr.trim().slice(-500))}`;
+  }
+  if (commit) {
+    const checkout = await gitAsync(['-C', dest, 'checkout', '-q', '--detach', commit]);
+    if (checkout.status !== 0) return `locked commit ${commit} is unavailable in ${repo.path}: ${checkout.stderr.trim().slice(-400)}`;
+  }
+  return null;
+}
+
+/**
+ * Clone the planned repositories, GOJO_CLONE_JOBS at a time. One failure does
+ * not stop the others; all failures are reported together at the end, so a
+ * re-run only clones what is still missing.
+ */
+export async function cloneRepositories(plans, { jobs = null, filter = cloneFilterArgs() } = {}) {
+  if (!plans.length) return;
+  const total = plans.length;
+  let chosen = jobs ?? cloneJobs();
+  // Without an agent, every SSH connection may ask for the key's passphrase on
+  // the terminal; parallel clones would ask all at once.
+  if (jobs === null && !process.env.GOJO_CLONE_JOBS && chosen > 1 && total > 1 && process.stdin.isTTY
+    && !process.env.SSH_AUTH_SOCK && plans.some((plan) => SSH_URL.test(plan.repo.repo))) {
+    note('no ssh-agent is running, so repositories are cloned one at a time (a key passphrase is asked per clone); start ssh-agent and ssh-add, or set GOJO_CLONE_JOBS, to clone in parallel');
+    chosen = 1;
+  }
+  const width = Math.min(chosen, total);
+  if (total > 1) say(`cloning ${total} repositories, ${width} at a time`);
+  const failures = [];
+  const failed = [];
+  let done = 0;
+  const runRound = async (round) => {
+    let next = 0;
+    const worker = async () => {
+      while (next < round.length) {
+        const plan = round[next++];
+        if (total === 1) say(`cloning ${plan.repo.path}${plan.commit ? ` at ${plan.commit.slice(0, 12)}` : ''}`);
+        const error = await cloneOne(plan, filter);
+        done += 1;
+        if (error) { failures.push(error); failed.push(plan.dest); }
+        else if (total > 1) note(`[${done}/${total}] cloned ${plan.repo.path}${plan.commit ? ` at ${plan.commit.slice(0, 12)}` : ''}`);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(width, round.length) }, worker));
+  };
+  // Rounds by nesting: a repository inside another planned one waits for it,
+  // and is skipped when that one failed. Usually there is a single round.
+  let pending = plans;
+  while (pending.length) {
+    const round = pending.filter((plan) => !pending.some((other) => other !== plan && isWithin(other.dest, plan.dest)));
+    await runRound(round);
+    pending = pending.filter((plan) => !round.includes(plan));
+    for (const plan of pending.filter((p) => failed.some((dest) => isWithin(dest, p.dest)))) {
+      failures.push(`${plan.repo.path} was not cloned: the repository around it failed`);
+      failed.push(plan.dest);
+    }
+    pending = pending.filter((plan) => !failed.includes(plan.dest));
+  }
+  if (failures.length === 1) fail(failures[0]);
+  if (failures.length) {
+    fail(`could not clone ${failures.length} of ${total} repositories (the others are cloned; run the same command again to retry):\n  - ${failures.join('\n  - ')}`);
+  }
 }
 
 /** True when `ws` is itself the top level of a Git repository (not merely inside one). */
