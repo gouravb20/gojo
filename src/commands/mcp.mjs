@@ -190,7 +190,7 @@ export async function cmdMcpBundle(opts) {
 
   if (sub === 'sync') {
     const ws = workspaceDir();
-    ensureSshAccess(ws); // the loud path keeps the clear missing-key message setup no longer gives
+    await ensureSshAccess(ws); // the loud path keeps the clear missing-key message setup no longer gives
     const resolutions = syncDeclaredBundleSources(ws);
     if (!resolutions.length) note('no bundleSources declared in the environment or workspace');
     return;

@@ -14,7 +14,8 @@ clone a team workspace and run the first sync
 ```
 Usage:
   gojo clone <git-url> [dir] [--team NAME] [--user NAME] [--profile NAME]
-             [--branch NAME] [--create-ssh-key] [--default] [--trust]
+             [--branch NAME] [--create-ssh-key] [--accept-host-keys]
+             [--default] [--trust]
 
 Internal:
   gojo clone --home
@@ -33,7 +34,8 @@ own ~/.ssh/id_ed25519_github or ~/.ssh/id_rsa_azure_devops, a key your config
 already names, or ~/.ssh/id_ed25519 / ~/.ssh/id_rsa); only when none fits is a
 new key created, of the type the environment's ssh policy asks for
 (--profile, else your default). It asks on a terminal
-before creating a key or editing ~/.ssh/config (--create-ssh-key answers yes;
+before creating a key, adding a host key to ~/.ssh/known_hosts or editing
+~/.ssh/config (--create-ssh-key and --accept-host-keys answer yes;
 -y does not, and no key is created without a terminal) and prints the public
 key to register. A host that rejects your key
 stops the clone before anything is fetched. It becomes the default only when
@@ -79,7 +81,7 @@ make the current directory a workspace
 ```
 Usage:
   gojo init [--profile NAME] [--repos] [--team NAME] [--user NAME]
-            [--create-ssh-key] [--trust]
+            [--create-ssh-key] [--accept-host-keys] [--trust]
 
 Internal:
   gojo init <url>
@@ -450,7 +452,7 @@ run environment checks and required plugins
 ```
 Usage:
   gojo setup [--profile NAME] [-y] [--install-tools] [--create-ssh-key]
-             [--no-mcp] [--trust]
+             [--accept-host-keys] [--no-mcp] [--trust]
 
 Internal:
   gojo setup --git-ssh URL

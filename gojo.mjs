@@ -154,6 +154,7 @@ async function main(argv) {
     else if (a === '--no-agents') opts.noAgents = true;
     else if (a === '--install-tools') opts.installTools = true;
     else if (a === '--create-ssh-key') opts.createSshKey = true;
+    else if (a === '--accept-host-keys') opts.acceptHostKeys = true;
     else if (a === '--resume') opts.resume = true;
     else if (a === '--worktrees') opts.worktrees = true;
     else if (a === '--merged') opts.merged = true;
@@ -211,6 +212,9 @@ async function main(argv) {
   if (opts.repos && !['init', 'start'].includes(cmd)) fail('--repos is only valid with gojo init or gojo start');
   if (opts.order && cmd !== 'start') fail('--order is only valid with gojo start');
   if (opts.installTools && cmd !== 'setup') fail('--install-tools is only valid with gojo setup');
+  if (opts.acceptHostKeys && !['setup', 'clone', 'init', 'sync'].includes(cmd)) {
+    fail('--accept-host-keys is only valid with gojo setup, clone, init or sync');
+  }
   if (opts.createSshKey && !['setup', 'clone', 'init'].includes(cmd)) {
     fail('--create-ssh-key is only valid with gojo setup, clone or init');
   }

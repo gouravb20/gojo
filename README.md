@@ -168,7 +168,10 @@ it is the first workspace or you pass `--default`, and shared content it would
 run (checks, plugins, hooks, MCP routes) still asks for trust first.
 
 When the URL is an SSH remote, `gojo clone` prepares SSH before it fetches
-anything (see **One SSH key per Git provider** below), then probes the host
+anything (see **One SSH key per Git provider** below). A host key ssh has not
+seen yet is shown with its fingerprint and offered for `~/.ssh/known_hosts`
+(a yes on a terminal; `--accept-host-keys` answers it, `gojo setup`, `gojo
+init` and `gojo sync` take it too). It then probes the host
 and stops, with the fix named, if the key is missing or rejected. The
 workspace's own `domain.json` is not there yet, so what it needs comes from
 your environment and the URL, not from the clone.

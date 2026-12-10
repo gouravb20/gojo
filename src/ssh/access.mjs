@@ -10,7 +10,7 @@ import { activeProfileDir, activeProfileName, bundledProfileDir, homeProfileDir,
 import { readJson } from '../core/files.mjs';
 import { safeDomainPath, simpleName } from '../core/paths.mjs';
 import { pluginConfig } from '../domain/plugin-config.mjs';
-import { existingProviderKey, generateSshKey, hasSshKeyOfType, localPublicKeys, pinBlockLines, probeSshHost, sshHostsOf, sshKeyExists, sshKeyFileName, sshKeyPolicy, sshKeyTargets, sshProblemText } from '../ssh.mjs';
+import { acceptHostKeys, existingProviderKey, generateSshKey, hasSshKeyOfType, localPublicKeys, pinBlockLines, probeSshHost, sshHostsOf, sshKeyExists, sshKeyFileName, sshKeyPolicy, sshKeyTargets, sshProblemText } from '../ssh.mjs';
 import { addPinBlocks, gojoPins, otherIdentityFiles, tilde, userPinnedIdentity } from './config.mjs';
 import { applyIdentityExclusion, configuredIdentities, describeExclusion, identityEntries, planIdentityExclusion } from './entries.mjs';
 import { askChoice, askYes } from '../cli/prompt.mjs';
@@ -94,8 +94,17 @@ export function sshAccessRows(ws, extraUrls = [], { bundles = true, plugins = tr
   return rows;
 }
 
-/** Stop before cloning when a needed SSH key is missing; offline hosts only warn. */
-export function ensureSshAccess(ws, extraUrls = [], options = {}) {
+/**
+ * Stop before cloning when a needed SSH key is missing; offline hosts only
+ * warn. Host keys ssh has not seen yet are offered for ~/.ssh/known_hosts
+ * first (shown with their fingerprints; a yes on a terminal, or
+ * --accept-host-keys), so the access check does not fail on trust-on-first-use.
+ */
+export async function ensureSshAccess(ws, extraUrls = [], options = {}) {
+  const urls = [...extraUrls, ...(rawDomain(ws) ? declaredRemoteUrls(ws, { bundles: options.bundles !== false, plugins: options.plugins !== false }) : [])];
+  await acceptHostKeys(sshHostsOf(urls).map((r) => ({ host: r.host, port: r.port })), {
+    explicit: !!options.acceptHostKeys, ask: askYes,
+  });
   const rows = sshAccessRows(ws, extraUrls, options);
   for (const row of rows.filter((r) => r.status === 'network')) warn(row.text);
   const bad = rows.filter((r) => !['ok', 'network'].includes(r.status));

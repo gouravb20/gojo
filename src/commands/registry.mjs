@@ -41,7 +41,7 @@ export const COMMANDS = [
     load: () => import('./clone.mjs'),
     arity: 2,
     summary: 'clone a team workspace and run the first sync',
-    usage: ['clone <git-url> [dir] [--team NAME] [--user NAME] [--profile NAME] [--branch NAME] [--create-ssh-key] [--default] [--trust]'],
+    usage: ['clone <git-url> [dir] [--team NAME] [--user NAME] [--profile NAME] [--branch NAME] [--create-ssh-key] [--accept-host-keys] [--default] [--trust]'],
     internal: ['clone --home   deprecated: the gojo home is now the default'],
     details: `Asks for the team name first (--team skips the question): the team is the
 shared branch and, unless you give a directory, the workspace directory, so
@@ -56,7 +56,8 @@ own ~/.ssh/id_ed25519_github or ~/.ssh/id_rsa_azure_devops, a key your config
 already names, or ~/.ssh/id_ed25519 / ~/.ssh/id_rsa); only when none fits is a
 new key created, of the type the environment's ssh policy asks for
 (--profile, else your default). It asks on a terminal
-before creating a key or editing ~/.ssh/config (--create-ssh-key answers yes;
+before creating a key, adding a host key to ~/.ssh/known_hosts or editing
+~/.ssh/config (--create-ssh-key and --accept-host-keys answer yes;
 -y does not, and no key is created without a terminal) and prints the public
 key to register. A host that rejects your key
 stops the clone before anything is fetched. It becomes the default only when
@@ -92,7 +93,7 @@ also skips Git bundle sources (fetch them later with gojo mcp bundle sync).`,
     load: () => import('./init.mjs'),
     arity: 1,
     summary: 'make the current directory a workspace',
-    usage: ['init [--profile NAME] [--repos] [--team NAME] [--user NAME] [--create-ssh-key] [--trust]'],
+    usage: ['init [--profile NAME] [--repos] [--team NAME] [--user NAME] [--create-ssh-key] [--accept-host-keys] [--trust]'],
     internal: ['init <url>   deprecated: use gojo clone <url>'],
     details: `Writes domain.json for the directory you are in, registers it and runs
 the first sync. Asks for the team name when the directory does not name one
@@ -372,7 +373,7 @@ default.`,
     load: () => import('./setup.mjs'),
     arity: 0,
     summary: 'run environment checks and required plugins',
-    usage: ['setup [--profile NAME] [-y] [--install-tools] [--create-ssh-key] [--no-mcp] [--trust]'],
+    usage: ['setup [--profile NAME] [-y] [--install-tools] [--create-ssh-key] [--accept-host-keys] [--no-mcp] [--trust]'],
     internal: ['setup --git-ssh URL   deprecated: use gojo clone <url>'],
     details: `Prepares this machine for the workspace: selects and verifies the
 environment, installs the command-line tools its 'tools' list declares
