@@ -20,23 +20,46 @@ import { mainCloneDirs } from '../worktrees/paths.mjs';
 import { loadDomain } from '../domain/load.mjs';
 import { hooksFile, hooksState, manageHooks } from '../hooks/infra.mjs';
 /**
- * Tool checks an environment declares in its gojo.json, e.g.
+ * Checks an environment declares in its gojo.json, e.g.
  *   "checks": [{"name": "vpn", "command": ["vpnctl", "status"],
- *               "missing": "install vpnctl", "failing": "run vpnctl up"}]
- * gojo only runs the command and reports; it never installs or logs in.
+ *               "missing": "install vpnctl", "failing": "run vpnctl up",
+ *               "fix": ["vpnctl", "up"]}]
+ * gojo runs the command and reports. A check that fails and declares `fix`
+ * offers to run it, after the same consent as a tool install (a yes on a
+ * terminal, or --install-tools): a fix changes the machine. Both commands are
+ * part of the trust surface, so editing either asks for trust again.
  */
-export function runEnvironmentChecks(ws) {
+export async function runEnvironmentChecks(ws, opts = {}) {
   const checks = readJson(path.join(activeProfileDir(ws), 'gojo.json'), {}).checks || [];
   if (!checks.length) return;
   assertWorkspaceStillTrusted(ws);
+  const fixable = [];
   for (const c of checks) {
     const st = spawnSync(c.command[0], c.command.slice(1), { encoding: 'utf8', timeout: 20000 });
-    if (st.error?.code === 'ENOENT') {
-      warn(`${c.name}: ${c.command[0]} not found${c.missing ? ` - ${c.missing}` : ''}`);
-      continue;
-    }
-    note(`${c.name}: ${st.status === 0 ? ((st.stdout || '').trim().split('\n')[0] || 'ok') : (c.failing || `'${c.command.join(' ')}' failed`)}`);
+    const missing = st.error?.code === 'ENOENT';
+    if (missing) warn(`${c.name}: ${c.command[0]} not found${c.missing ? ` - ${c.missing}` : ''}`);
+    else if (st.status !== 0) warn(`${c.name}: ${c.failing || `'${c.command.join(' ')}' failed`}`);
+    else { note(`${c.name}: ${(st.stdout || '').trim().split('\n')[0] || 'ok'}`); continue; }
+    if (Array.isArray(c.fix) && c.fix.length) fixable.push({ name: c.name, check: c.command, install: c.fix, hint: c.failing ? `\n  ${c.failing}` : '' });
   }
+  if (!fixable.length) return;
+  const consented = await installConsent(fixable, opts, { checks: true });
+  if (!consented) return;
+  const failed = [];
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gojo-check-fix-'));
+  try {
+    for (const f of fixable) {
+      say(`fixing ${f.name}: ${f.install.join(' ')}`);
+      const r = spawnSync(f.install[0], f.install.slice(1), { stdio: ['ignore', 'inherit', 'inherit'], cwd: scratch });
+      if (r.error || r.status !== 0) { warn(`${f.name}: fix failed`); failed.push(f.name); }
+      else {
+        const again = spawnSync(f.check[0], f.check.slice(1), { encoding: 'utf8', timeout: 20000 });
+        if (again.status === 0) note(`${f.name}: fixed`);
+        else { warn(`${f.name}: the check still fails after its fix`); failed.push(f.name); }
+      }
+    }
+  } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+  if (failed.length) process.exitCode = 1;
 }
 
 /**
@@ -124,18 +147,19 @@ export async function setupDeclaredTools(ws, opts) {
 }
 
 /** Whether to install the missing tools: --install-tools, or a yes on a terminal (never -y). */
-async function installConsent(missing, opts) {
+async function installConsent(missing, opts, { checks = false } = {}) {
+  const names = missing.map((t) => t.name).join(', ');
   const commands = () => { for (const t of missing) note(`    ${t.name}: ${t.install.join(' ')}`); };
   if (opts.installTools) return true;
   if (!process.stdin.isTTY) {
-    warn(`missing tools (${missing.map((t) => t.name).join(', ')}); install them with:`);
+    warn(checks ? `checks failed (${names}); run their fix with:` : `missing tools (${names}); install them with:`);
     commands();
     note('or re-run gojo setup --install-tools');
     return false;
   }
-  say(`this environment declares tools that are not installed: ${missing.map((t) => t.name).join(', ')}`);
+  say(checks ? `this environment declares checks that failed: ${names}` : `this environment declares tools that are not installed: ${names}`);
   commands();
-  return askYes('install them now?', false);
+  return askYes(checks ? 'run their fix now?' : 'install them now?', false);
 }
 
 /**

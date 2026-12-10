@@ -94,7 +94,7 @@ export async function run(opts) {
   // Tools the environment declares are installed here, in the machine-preparing
   // command only; the checks below stay advisory.
   await setupDeclaredTools(ws, opts);
-  runEnvironmentChecks(ws);
+  await runEnvironmentChecks(ws, opts);
 
   // The compatibility flags are explicit opt-ins; normal setup never probes or installs these tools.
   if (opts.orca) installOrca();

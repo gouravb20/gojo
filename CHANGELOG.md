@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.27.3] - 2026-12-10
+
+### Added
+- A check in an environment's `gojo.json` can carry a `fix` command. When the
+  check fails, `gojo setup` offers to run the fix, with the same consent as a
+  tool install (a yes on a terminal, or `--install-tools`, which never counts
+  on its own in a script without it), runs the check again, and reports a fix
+  that leaves it failing. The fix is part of the trust review, so editing it
+  asks before anything runs. This is how an environment can configure a
+  registry or a login step instead of only describing it.
+
 ## [0.27.2] - 2026-12-10
 
 ### Changed

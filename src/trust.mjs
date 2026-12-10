@@ -376,10 +376,11 @@ function collectChecks(manifest, add) {
   manifest.checks.forEach((c, i) => {
     if (!isObject(c) || !nonEmptyString(c.name)) throw inputError(`profile gojo.json checks[${i}] needs a name`);
     const argv = argvList(c.command, `profile gojo.json checks[${i}].command`);
+    const fix = c.fix === undefined ? undefined : argvList(c.fix, `profile gojo.json checks[${i}].fix`);
     const count = (names.get(c.name) || 0) + 1;
     names.set(c.name, count);
     add({
-      kind: 'profile-check', id: count === 1 ? c.name : `${c.name}#${count}`, source: 'profile/gojo.json', argv,
+      kind: 'profile-check', id: count === 1 ? c.name : `${c.name}#${count}`, source: 'profile/gojo.json', argv, fix,
       remedy: (c.missing || c.failing) ? { missing: c.missing || undefined, failing: c.failing || undefined } : undefined,
     });
   });
