@@ -267,7 +267,8 @@ G setup --profile base -y --no-plugins --no-mcp > "$R/base.log" 2>&1 || { cat "$
 cat > "$R/bin/ssh-keyscan" <<'SCRIPT'
 #!/bin/sh
 echo "ssh-keyscan $*" >> "$CALLS"
-printf '# %s:22 SSH-2.0-fake\n%s ssh-ed25519 AAAAC3NZAFAKEHOSTKEY\n' "${@: -1}" "${@: -1}"
+for a in "$@"; do host=$a; done
+printf '# %s:22 SSH-2.0-fake\n%s ssh-ed25519 AAAAC3NZAFAKEHOSTKEY\n' "$host" "$host"
 SCRIPT
 chmod +x "$R/bin/ssh-keyscan"
 write_domain "$GHONLY"
