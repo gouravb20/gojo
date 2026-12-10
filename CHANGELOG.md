@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.27.1] - 2026-12-10
 
 ### Changed
 - Declared repositories are cloned in parallel, 24 at a time
