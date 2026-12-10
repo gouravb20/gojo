@@ -1,11 +1,11 @@
 import path from 'node:path';
 import { workspaceDir } from '../core/workspace.mjs';
 import { assertWorkspaceStillTrusted, gateWorkspaceTrust } from './trust-gate.mjs';
-import { executePreparedPlugins, haveCmd, preparePlugins, runApm } from '../plugins/stage.mjs';
+import { executePreparedPlugins, haveCmd, prefetchLockedPluginSources, preparePlugins, runApm } from '../plugins/stage.mjs';
 import { fail, note, say, warn } from '../cli/output.mjs';
 import { activeProfileDir, activeProfileName, refreshProfilesFromSource } from '../domain/profiles.mjs';
 import { loadDomain, normalizeRepo, repositoryEntries, SHARED_FOLDERS, slashTrim } from '../domain/load.mjs';
-import { ensureDomainIgnores, ensureWorkspaceGit, IGNORED_SUBMODULES_TEXT, ignoredRepositorySubmodules, reconcileRepository, registerDeclaredRepositories, syncSubmodules, unregisterUndeclaredRepositories } from '../domain/workspace-git.mjs';
+import { cloneRepositories, ensureDomainIgnores, ensureWorkspaceGit, IGNORED_SUBMODULES_TEXT, ignoredRepositorySubmodules, planRepository, registerDeclaredRepositories, syncSubmodules, unregisterUndeclaredRepositories } from '../domain/workspace-git.mjs';
 import { VERSION } from '../core/env.mjs';
 import { usernameOverride } from '../core/settings.mjs';
 import { ensureSshAccess } from '../ssh/access.mjs';
@@ -57,6 +57,7 @@ export async function syncDomain(opts = {}) {
   }
   // Fetch/stage Git plugins first so trust covers immutable content, then gate
   // before any repository reconciliation, asset copy, install or registration.
+  if (profile.sync?.plugins && !opts.noPlugins && !updateLock && previous) await prefetchLockedPluginSources(ws, previous);
   const preparedPlugins = profile.sync?.plugins && !opts.noPlugins
     ? preparePlugins({ ws, lock: updateLock ? null : previous }) : null;
   preflightDomainAssetTargets(ws, domain);
@@ -91,10 +92,11 @@ export async function syncDomain(opts = {}) {
     note(`${action} ${name} (gojo ${VERSION}); commit it with the domain`);
   }
   if (domain.repositories.submodules) syncSubmodules(ws);
-  for (const item of repositoryEntries(domain)) {
-    const repo = normalizeRepo(item);
-    reconcileRepository(ws, item, updateLock ? null : previous?.repositories?.[repo.path], item === domain.wiki ? 'wiki' : null);
-  }
+  // Check every declaration first, then clone what is missing in parallel.
+  const clones = repositoryEntries(domain)
+    .map((item) => planRepository(ws, item, updateLock ? null : previous?.repositories?.[normalizeRepo(item).path], item === domain.wiki ? 'wiki' : null))
+    .filter(Boolean);
+  await cloneRepositories(clones);
   if (!opts.frozen && !opts.deferSubmoduleRegistration) {
     registerDeclaredRepositories(ws, domain);
     unregisterUndeclaredRepositories(ws, domain, new Set(Object.keys(previous?.repositories || {}).map(slashTrim)));

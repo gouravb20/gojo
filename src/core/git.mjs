@@ -1,6 +1,6 @@
 // Git: running it, validating the sources and refs gojo hands to it (they come
 // from shared, possibly untrusted files), and masking credentials in URLs.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fail, warn } from '../cli/output.mjs';
@@ -135,6 +135,20 @@ export function gitRefProblem(ref) {
 }
 
 export const COMMIT_RE = /^[0-9a-f]{40,64}$/;
+
+/**
+ * Run git without blocking, so several clones or fetches can run at once.
+ * Resolves (never rejects) with the exit status and the end of stderr.
+ */
+export function gitAsync(args) {
+  return new Promise((resolve) => {
+    let stderr = '';
+    const child = spawn('git', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-4000); });
+    child.on('error', (error) => resolve({ status: null, stderr: error.message }));
+    child.on('close', (status) => resolve({ status, stderr }));
+  });
+}
 
 export function assertCommit(commit, label) {
   if (typeof commit !== 'string' || !COMMIT_RE.test(commit)) fail(`${label}: '${commit}' is not a full commit id`);

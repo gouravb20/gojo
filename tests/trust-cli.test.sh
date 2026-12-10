@@ -284,6 +284,14 @@ PATH="$YMLAPM:$PATH" G sync --update-lock --trust --workspace "$GPWS" > "$R/git-
   && ok 'installing a second Git plugin keeps the first installed' || { cat "$R/git-plugins-two.log"; ls "$CLAUDE_CONFIG_DIR/skills"; fail 'a Git plugin uninstalled another'; }
 grep -Fq 'removing stale local APM entry: retired' "$R/git-plugins-two.log" && ! grep -Fq 'removing stale local APM entry: demo' "$R/git-plugins-two.log" \
   && ok 'only stale stage entries are removed from APM' || { cat "$R/git-plugins-two.log"; fail 'stale entry handling'; }
+# Both plugins share one source: one commit deep, with only their two folders checked out.
+mkdir -p "$PLUGINREPO/unrelated" && printf 'not needed\n' > "$PLUGINREPO/unrelated/big.bin"
+git -C "$PLUGINREPO" add . && git -C "$PLUGINREPO" commit -qm unrelated
+PATH="$YMLAPM:$PATH" G sync --update-lock --trust --workspace "$GPWS" > "$R/git-plugins-sparse.log" 2>&1 || { cat "$R/git-plugins-sparse.log"; fail 'sync after an unrelated folder was added'; }
+PSRC=$(ls -d "$GOJO_STATE_DIR"/plugins/sources/plugin-repo-main-* | head -1)
+[[ $(git -C "$PSRC" rev-parse --is-shallow-repository) == true && -d "$PSRC/plugin" && -d "$PSRC/plugin2" && ! -e "$PSRC/unrelated" ]] \
+  && ok 'a plugin source is fetched one commit deep with only the plugin folders checked out' \
+  || { ls -la "$PSRC"; git -C "$PSRC" sparse-checkout list; fail 'plugin source is not shallow and sparse'; }
 
 # Fresh local creation follows the PLAN/module contract: record its selected
 # creation surface as trustedBy new (unlike cloning a shared workspace).
