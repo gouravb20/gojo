@@ -96,7 +96,7 @@ function makeWorkspace(name) {
   const prof = path.join(ws, '.gojo', 'profile');
   writeJson(path.join(prof, 'gojo.json'), {
     schemaVersion: 1, name: 'team', features: {}, sync: { plugins: true, mcp: true },
-    checks: [{ name: 'probe', command: ['sh', '-c', `touch ${MARKER}`], missing: 'install sh', failing: 'fix sh' }],
+    checks: [{ name: 'probe', command: ['sh', '-c', `touch ${MARKER}`], missing: 'install sh', failing: 'fix sh', fix: ['sh', '-c', 'true'] }],
     bundleSources: [{ repository: 'https://example.invalid/bundles.git', ref: 'main' }],
     tools: [
       { name: 'envtool', check: ['envtool', '--version'], install: { darwin: ['sh', '-c', `touch ${MARKER}`], linux: ['sh', '-c', `touch ${MARKER}`] } },
@@ -221,6 +221,7 @@ const before = snapshot(fx.ws);
   const cases = [
     ['check argv', { changed: ['profile-check:probe'] }],
     ['check remedy', { changed: ['profile-check:probe'] }],
+    ['check fix', { changed: ['profile-check:probe'] }],
     ['new check', { added: ['profile-check:vpn'] }],
     ['domain APM version', { changed: ['apm-install:domain:someone/unreviewed-package'] }],
     ['profile APM package', { changed: ['apm-install:profile:team-plugin'] }],
@@ -313,6 +314,7 @@ function applyCase(label, c) {
   switch (label) {
     case 'check argv': return editJson(path.join(P, 'gojo.json'), (d) => { d.checks[0].command = ['sh', '-c', 'true']; });
     case 'check remedy': return editJson(path.join(P, 'gojo.json'), (d) => { d.checks[0].failing = 'other'; });
+    case 'check fix': return editJson(path.join(P, 'gojo.json'), (d) => { d.checks[0].fix = ['sh', '-c', `touch ${MARKER}-fix`]; });
     case 'new check': return editJson(path.join(P, 'gojo.json'), (d) => { d.checks.push({ name: 'vpn', command: ['vpnctl', 'status'] }); });
     case 'domain APM version': return editJson(path.join(W, 'domain.json'), (d) => { d.skills[0].package = 'someone/unreviewed-package#2.0.0'; });
     case 'profile APM package': return editJson(path.join(P, 'plugins.json'), (d) => { d.plugins[0].package = 'someone/team-plugin#1.1.0'; });

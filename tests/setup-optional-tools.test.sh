@@ -66,6 +66,28 @@ G setup --trust --no-mcp > "$R/checks.log" 2>&1 || { cat "$R/checks.log"; exit 1
 grep -Fq 'absent tool: gojo-test-no-such-binary not found - install the absent tool' "$R/checks.log"
 grep -Fq 'broken tool: run broken-tool login' "$R/checks.log"
 echo 'ok 5 - missing (ENOENT) and failing environment checks report their guidance without aborting setup'
+
+# A check that fails can carry a fix. Without consent nothing runs; with
+# --install-tools the fix runs, the check is re-run, and a fix that leaves the
+# check failing reports it.
+printf '#!/bin/sh\n[ -f %s/fixed ]\n' "$R" > "$R/bin/fixable-check"; chmod +x "$R/bin/fixable-check"
+cat > "$P/gojo.json" <<JSON
+{"schemaVersion":1,"name":"test","checks":[
+ {"name":"needs fix","command":["fixable-check"],"failing":"run the fix","fix":["sh","-c","touch $R/fixed"]}]}
+JSON
+G setup --trust --no-mcp < /dev/null > "$R/fix-none.log" 2>&1 || true
+[[ ! -e "$R/fixed" ]] && grep -Fq 'needs fix: run the fix' "$R/fix-none.log" \
+  && echo 'ok 5a - a failing check without consent runs no fix' || { cat "$R/fix-none.log"; exit 1; }
+G setup --trust --no-mcp --install-tools < /dev/null > "$R/fix-run.log" 2>&1 || { cat "$R/fix-run.log"; exit 1; }
+grep -Fq "fixing needs fix: sh -c touch $R/fixed" "$R/fix-run.log" && grep -Fq 'needs fix: fixed' "$R/fix-run.log" \
+  && echo 'ok 5b - --install-tools consents to a check fix, and the check is re-run' || { cat "$R/fix-run.log"; exit 1; }
+cat > "$P/gojo.json" <<JSON
+{"schemaVersion":1,"name":"test","checks":[
+ {"name":"never fixed","command":["failing-check"],"failing":"run the fix","fix":["sh","-c","true"]}]}
+JSON
+rc=0; G setup --trust --no-mcp --install-tools < /dev/null > "$R/fix-fails.log" 2>&1 || rc=$?
+[[ $rc -eq 1 ]] && grep -Fq 'never fixed: the check still fails after its fix' "$R/fix-fails.log" \
+  && echo 'ok 5c - a fix that leaves the check failing is reported and exits 1' || { cat "$R/fix-fails.log"; exit 1; }
 # TEMPORARY gate (removed by window C1): strict setup is not integrated yet.
 if G doctor --help 2>&1 | grep -q -- '--offline'; then
   if G setup --trust --no-mcp --strict > "$R/checks-strict.log" 2>&1; then

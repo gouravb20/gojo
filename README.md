@@ -947,7 +947,8 @@ way to prepare a machine and workspace around the profile:
 
   ```json
   {"checks": [{"name": "vpn", "command": ["vpnctl", "status"],
-               "missing": "install vpnctl", "failing": "run vpnctl up"}],
+               "missing": "install vpnctl", "failing": "run vpnctl up",
+               "fix": ["vpnctl", "up"]}],
    "tools": [{"name": "claude", "check": ["claude", "--version"],
               "install": ["bash", "-lc", "curl -fsSL https://claude.ai/install.sh | bash"],
               "hint": "https://claude.com/claude-code"},
@@ -964,7 +965,11 @@ way to prepare a machine and workspace around the profile:
   install for this platform is only warned about (with its `hint`). A failed
   install, or one after which the tool is still not found, does not stop the
   rest of setup, but setup lists it at the end and exits 1.
-  `gojo profile validate` checks the shape of both lists.
+  A check that fails can carry a `fix`; setup then offers to run it, with the
+  same consent as an install (a yes on a terminal, or `--install-tools`), and
+  runs the check again afterwards. A fix that leaves the check failing is
+  reported and setup exits 1. `gojo profile validate` checks the shape of both
+  lists, and a check's `fix` is part of the trust review like its `command`.
 
   Vendor installers often put tools in `~/.local/bin` (Claude Code, the Cursor
   CLI, pipx), which a fresh shell may not have on `PATH`. Root's shell in a
