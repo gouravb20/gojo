@@ -12,7 +12,7 @@ import { currentDirectory } from './src/core/workspace.mjs';
 import { workspaceContaining, workspaceEntries } from './src/workspaces.mjs';
 import { readGojoSettings, settingsUsername } from './src/core/settings.mjs';
 import { domainFile, rawDomain } from './src/domain/store.mjs';
-import { fail, invocation, softly } from './src/cli/output.mjs';
+import { fail, fatalText, invocation, softly } from './src/cli/output.mjs';
 import { workspaceIdentity } from './src/identity.mjs';
 import { gitText } from './src/core/git.mjs';
 import { declaredRepositories, loadDomain } from './src/domain/load.mjs';
@@ -238,7 +238,10 @@ for (const stream of [process.stdout, process.stderr]) {
 }
 const reportFatal = (e) => {
   const { text, exitCode } = describeFatal(e, { debug: process.env.GOJO_DEBUG === '1' });
-  if (text) { try { process.stderr.write(`${text}\n`); } catch { /* stderr closed */ } }
+  // describeFatal returns plain text; the error prefix is colored here, so an
+  // error thrown as a UserError is red exactly like one printed by fail().
+  const colored = text && fatalText(text);
+  if (colored) { try { process.stderr.write(`${colored}\n`); } catch { /* stderr closed */ } }
   process.exit(exitCode);
 };
 process.on('uncaughtException', reportFatal);

@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.27.2] - 2026-12-10
+
+### Changed
+- A mandatory plugin that cannot be installed (a registry login is still
+  missing) is now a warning, not an error that ends the run. The other
+  plugins and the rest of the workspace are still set up; the warning names
+  the plugin and its hint, the exit code stays 1 so a script can tell the
+  setup is incomplete, and `gojo doctor` reports the plugin until it is
+  installed.
+
+### Fixed
+- An error that reaches the top level as a thrown error (not only one printed
+  directly) now has the same bold red `error:` prefix on a terminal.
+
 ## [0.27.1] - 2026-12-10
 
 ### Changed

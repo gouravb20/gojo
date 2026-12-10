@@ -1326,10 +1326,13 @@ gojo plugins status
 gojo plugins sync              # respects domain.lock.json when one exists
 ```
 
-Existing unmanaged skills are backed up before replacement. When a plugin fails
-to install, gojo still tries the rest, reports every failure, then exits
-non-zero. A plugin can carry a `hint`, for example `"hint": "run jf setup apm
---repo=<repo> first"`. gojo prints it when that plugin's install fails.
+Existing unmanaged skills are backed up before replacement. A plugin that fails
+to install is a warning, not an error: gojo still installs the other plugins
+and finishes setting up the workspace, names every plugin it could not install,
+and exits 1 so a script can tell the setup is incomplete. `gojo doctor` reports
+the plugin until it is installed. A plugin can carry a `hint`, for example
+`"hint": "run jf setup apm --repo=<repo> first"`. gojo prints it when that
+plugin's install fails.
 
 ## Publish a hand-built workspace as a superproject
 
