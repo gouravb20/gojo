@@ -40,6 +40,16 @@ same_text "$R/force.log" "$R/plain.log" && ok 'with the codes stripped the outpu
 FORCE_COLOR=1 G settings show > "$R/say.log" 2>&1 && grep -Fq "${esc}[1m${esc}[36m==>${esc}[0m settings:" "$R/say.log" && ok 'the ==> prefix is bold cyan' || { cat "$R/say.log"; fail 'say color'; }
 FORCE_COLOR=1 G profile use > "$R/err.log" 2>&1 && fail 'profile use without a name succeeded' || grep -Fq "${esc}[1m${esc}[31merror:${esc}[0m usage: gojo profile use" "$R/err.log" && ok 'the error: prefix is bold red' || { cat "$R/err.log"; fail 'error color'; }
 
+# 2b. an error that reaches the top level as a thrown UserError is red too
+FATAL_MOD="file://$B/src/cli/output.mjs" "$NODE" --input-type=module -e 'const { fatalText } = await import(process.env.FATAL_MOD); process.stdout.write(fatalText("error: mandatory plugins not installed\n"))' > "$R/fatal-plain.log" 2>&1
+grep -Fq 'error: mandatory plugins not installed' "$R/fatal-plain.log" && ! grep -Fq "$esc" "$R/fatal-plain.log" \
+  && ok 'a thrown error is plain in a pipe' || { cat "$R/fatal-plain.log"; fail 'thrown error plain'; }
+FORCE_COLOR=1 FATAL_MOD="file://$B/src/cli/output.mjs" "$NODE" --input-type=module -e 'const { fatalText } = await import(process.env.FATAL_MOD); process.stdout.write(fatalText("error: mandatory plugins not installed\n"))' > "$R/fatal-color.log" 2>&1
+grep -Fq "${esc}[1m${esc}[31merror:${esc}[0m mandatory plugins not installed" "$R/fatal-color.log" \
+  && ok 'a thrown error has the same bold red prefix as a printed one' || { cat "$R/fatal-color.log"; fail 'thrown error color'; }
+FORCE_COLOR=1 FATAL_MOD="file://$B/src/cli/output.mjs" "$NODE" --input-type=module -e 'const { fatalText } = await import(process.env.FATAL_MOD); process.stdout.write(fatalText("internal error: boom; rerun with GOJO_DEBUG=1 for the stack\n"))' > "$R/fatal-internal.log" 2>&1
+grep -Fq "${esc}[1m${esc}[31minternal error:${esc}[0m boom" "$R/fatal-internal.log" && ok 'internal error: is colored too' || { cat "$R/fatal-internal.log"; fail 'internal error color'; }
+
 # 3. NO_COLOR and FORCE_COLOR=0 win over a terminal; FORCE_COLOR wins over NO_COLOR
 for off in NO_COLOR=1 FORCE_COLOR=0; do
   (cd "$R/outside" && env $off "$NODE" "$B/gojo.mjs" settings show) > "$R/off.log" 2>&1

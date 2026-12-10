@@ -310,7 +310,14 @@ export function executePreparedPlugins(prepared, opts = {}) {
     say(`plugin ${plugin.name} (mandatory)`);
     attempt(plugin.name, () => installPlugin(plugin, stages));
   }
-  if (failures.length) fail(`mandatory plugins not installed: ${failures.join(', ')} (the messages above say why; re-run once fixed)`);
+  // A plugin that cannot be installed (a registry login is still missing) is
+  // a warning, not the end of the run: the rest of the workspace is still set
+  // up. The exit code stays 1 so a script can tell the setup is incomplete,
+  // and gojo doctor reports the plugin as missing until it is installed.
+  if (failures.length) {
+    warn(`not installed: ${failures.join(', ')} (the messages above say why; re-run gojo setup once fixed)`);
+    process.exitCode = 1;
+  }
   return resolutions;
 }
 

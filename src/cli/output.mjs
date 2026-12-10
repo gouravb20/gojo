@@ -71,6 +71,13 @@ export const fail = (m, code = 1) => {
   process.exit(code);
 };
 
+/**
+ * Color the error prefix of a fatal message that reached the top level as a
+ * thrown UserError (describeFatal returns plain text), so it is red exactly
+ * like an error printed by fail(). The message itself is never colored.
+ */
+export const fatalText = (text) => String(text).replace(/^(internal error|error):/, (m) => paint(process.stderr, ['bold', 'red'], m));
+
 /** Run fn with fail() throwing instead of exiting; restores the previous mode. */
 export function softly(fn) {
   const previous = invocation.softErrors;

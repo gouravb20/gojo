@@ -778,8 +778,10 @@ PY
 G trust --workspace "$WSP" > "$R/p3-trust.log" 2>&1 || { cat "$R/p3-trust.log"; fail 'trust for the P3 fixture'; }
 if PATH="$FAILAPM:$PATH" G plugins sync > "$R/p3.log" 2>&1; then cat "$R/p3.log"; fail 'P3: a failed plugin install exited 0'; fi
 grep -q '^install acme/open#1.0.0 ' "$R/apm-fail-argv" && ok 'P3: the plugin after a failed one is still installed' || { cat "$R/apm-fail-argv" "$R/p3.log"; fail 'P3: stopped at the first failure'; }
-grep -Fq 'APM install failed for acme/needs-login#1.0.0 - run jf setup apm first' "$R/p3.log" && grep -Fq 'mandatory plugins not installed: gated' "$R/p3.log" \
-  && ok 'P3: the failure names the plugin and prints its hint' || { cat "$R/p3.log"; fail 'P3: failure report'; }
+grep -Fq 'APM install failed for acme/needs-login#1.0.0 - run jf setup apm first' "$R/p3.log" && grep -Fq 'warning: not installed: gated' "$R/p3.log" \
+  && ok 'P3: the failure names the plugin, prints its hint and ends as a warning' || { cat "$R/p3.log"; fail 'P3: failure report'; }
+grep -Fq 'plugin open (mandatory)' "$R/p3.log" && ! grep -q '^error:' "$R/p3.log" \
+  && ok 'P3: a failed mandatory plugin is a warning, not an error that aborts the run' || { cat "$R/p3.log"; fail 'P3: a plugin failure aborted the run'; }
 printf '%s\n' '{"plugins":[{"name":"x","kind":"apm","package":"acme/x#1","hint":42}]}' > "$PROFP/plugins.json"
 if G plugins sync > "$R/p3b.log" 2>&1; then cat "$R/p3b.log"; fail 'P3: a non-text hint was accepted'; fi
 grep -Fq 'plugins[0].hint must be a short text' "$R/p3b.log" && ok 'P3: a hint must be text' || { cat "$R/p3b.log"; fail 'P3: hint validation'; }

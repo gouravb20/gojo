@@ -259,6 +259,7 @@ cat > "$YMLAPM/apm" <<'STUB'
 #!/bin/bash
 yml="$HOME/.apm/apm.yml"; mkdir -p "$HOME/.apm"; touch "$yml"
 printf '%s\n' "$*" >> "$APM_LOG"
+if [ "${1:-}" = install ] && [[ "${2:-}" == acme/missing* ]]; then echo 'No registry configured' >&2; exit 1; fi
 if [ "${1:-}" = install ] && [ -d "${2:-}" ]; then
   name=$(basename "$2")
   mkdir -p "$CLAUDE_CONFIG_DIR/skills/$name" && printf '# staged plugin\n' > "$CLAUDE_CONFIG_DIR/skills/$name/SKILL.md"
@@ -292,6 +293,27 @@ PSRC=$(ls -d "$GOJO_STATE_DIR"/plugins/sources/plugin-repo-main-* | head -1)
 [[ $(git -C "$PSRC" rev-parse --is-shallow-repository) == true && -d "$PSRC/plugin" && -d "$PSRC/plugin2" && ! -e "$PSRC/unrelated" ]] \
   && ok 'a plugin source is fetched one commit deep with only the plugin folders checked out' \
   || { ls -la "$PSRC"; git -C "$PSRC" sparse-checkout list; fail 'plugin source is not shallow and sparse'; }
+
+# A plugin whose registry login is missing must not abort the sync: the other
+# plugins and the rest of the workspace are still set up, and the exit code
+# still says the setup is incomplete.
+node - "$GPWS/.gojo/profile/plugins.json" "$PLUGINREPO" <<'JS'
+const fs = require('fs');
+const [file, repo] = process.argv.slice(2);
+fs.writeFileSync(file, JSON.stringify({ plugins: [
+  { name: 'demo', kind: 'git-subdir', repo, ref: 'main', path: 'plugin' },
+  { name: 'second', kind: 'git-subdir', repo, ref: 'main', path: 'plugin2' },
+  { name: 'needs-login', kind: 'apm', package: 'acme/missing#1.0.0', hint: 'run jf setup apm first' }] }, null, 2) + '\n');
+JS
+PATH="$YMLAPM:$PATH" G sync --update-lock --trust --workspace "$GPWS" > "$R/plugin-warn.log" 2>&1
+[[ $? -eq 1 ]] && ok 'a failed plugin still leaves a non-zero exit code' || { cat "$R/plugin-warn.log"; fail 'a failed plugin did not set the exit code'; }
+grep -Fq 'warning: not installed: needs-login (the messages above say why; re-run gojo setup once fixed)' "$R/plugin-warn.log" \
+  && grep -Fq 'domain sync complete' "$R/plugin-warn.log" && ! grep -q '^error:' "$R/plugin-warn.log" \
+  && ok 'a failed mandatory plugin is a warning and the sync still completes' || { cat "$R/plugin-warn.log"; fail 'a plugin failure aborted the sync'; }
+[[ -e "$CLAUDE_CONFIG_DIR/skills/demo/SKILL.md" && -e "$CLAUDE_CONFIG_DIR/skills/second/SKILL.md" && -f "$GPWS/domain.lock.json" ]] \
+  && ok 'the other plugins are installed and the lock is written anyway' || { cat "$R/plugin-warn.log"; fail 'other plugins or lock missing'; }
+PATH="$YMLAPM:$PATH" G sync --update-lock --trust --workspace "$GPWS" > "$R/plugin-warn2.log" 2>&1
+grep -Fq 'warning: not installed: needs-login' "$R/plugin-warn2.log" && ok 're-running still warns instead of failing' || { cat "$R/plugin-warn2.log"; fail 're-run after a plugin failure'; }
 
 # Fresh local creation follows the PLAN/module contract: record its selected
 # creation surface as trustedBy new (unlike cloning a shared workspace).
