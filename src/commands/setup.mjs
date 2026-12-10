@@ -39,7 +39,7 @@ export async function run(opts) {
   const existingDomain = rawDomain(ws);
   if (existingDomain) ensureWorkspaceGit(ws, existingDomain, { username: usernameOverride(opts) });
   await ensureProfileSshKey(ws, opts, url ? [url] : []);
-  ensureSshAccess(ws, url ? [url] : [], { bundles: false, plugins: !opts.noPlugins });
+  await ensureSshAccess(ws, url ? [url] : [], { bundles: false, plugins: !opts.noPlugins, acceptHostKeys: opts.acceptHostKeys });
 
   if (fs.existsSync(path.join(ws, '.git')) && rawDomain(ws)?.repositories?.submodules === false) {
     note('inventory-only workspace; skipping submodule checkout');
@@ -59,7 +59,7 @@ export async function run(opts) {
     const r = spawnSync('git', ['clone', '--', url, ws], {
       stdio: 'inherit', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
     if (r.status !== 0) fail('git clone failed (check SSH access and that the URL is the SSH form)');
-    ensureSshAccess(ws, [], { bundles: false, plugins: !opts.noPlugins }); // the clone brought the domain: its repositories may use other hosts
+    await ensureSshAccess(ws, [], { bundles: false, plugins: !opts.noPlugins, acceptHostKeys: opts.acceptHostKeys }); // the clone brought the domain: its repositories may use other hosts
     // Same rule as gojo init: an inventory-only superproject must not check
     // out its gitlinks; submodule-mode domains initialize after the clone.
     if (rawDomain(ws)?.repositories?.submodules !== false) syncSubmodules(ws);

@@ -23,12 +23,17 @@ pass=0; ok() { pass=$((pass+1)); echo "ok $pass - $1"; }; fail() { echo "not ok 
 commit() { git -C "$1" add -A; git -C "$1" -c user.name=Test -c user.email=test@example.invalid commit -qm "$2"; }
 mode() { python3 -I -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$1"; }
 # jset FILE 'python statement on d': edit a JSON file in place
+# Atomic like a real editor: write a sibling then rename, so a concurrent
+# reader sees the old file or the new one, never a half-written file.
 jset() { python3 -I - "$1" "$2" <<'PY'
-import json, sys
+import json, os, sys
 p, stmt = sys.argv[1:]
 d = json.load(open(p))
 exec(stmt)
-json.dump(d, open(p, 'w'), indent=2)
+tmp = p + '.jset-new'
+with open(tmp, 'w') as f:
+    json.dump(d, f, indent=2)
+os.replace(tmp, p)
 PY
 }
 # mkws NAME: a minimal base-profile workspace with a Git main clone at repos/group/code

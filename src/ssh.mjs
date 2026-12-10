@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { note, say, warn } from './cli/output.mjs';
 
 /**
  * SSH preflight for Git remotes. gojo clones over SSH, so a missing or
@@ -277,4 +278,108 @@ export function generateSshKey({ policy, comment, name, home = os.homedir(), run
   if (r.error?.code === 'ENOENT') return { status: 'no-keygen', file };
   if (r.status !== 0) return { status: 'failed', file, detail: String(r.stderr || r.error?.message || '').trim() };
   return { status: 'created', file, publicKey: fs.readFileSync(`${file}.pub`, 'utf8').trim() };
+}
+
+/**
+ * Host keys in ~/.ssh/known_hosts, without editing anything.
+ * `target` is `{ host, port }`; a non-default port is written as [host]:port,
+ * the form ssh itself uses.
+ */
+export function knownHostTarget(host, port) {
+  return port && Number(port) !== 22 ? `[${host}]:${port}` : host;
+}
+
+/**
+ * `SHA256:...` for one known_hosts line, via ssh-keygen on a temporary file
+ * (it takes a file, not stdin). Falls back to the key blob's type when
+ * ssh-keygen is unavailable.
+ */
+export function hostKeyFingerprint(line, run = spawnSync) {
+  const tmp = path.join(os.tmpdir(), `gojo-hostkey-${process.pid}-${Math.random().toString(36).slice(2)}`);
+  try {
+    fs.writeFileSync(tmp, `${line}\n`, { mode: 0o600 });
+    const f = run('ssh-keygen', ['-lf', tmp], { encoding: 'utf8' });
+    const text = !f.error && f.status === 0 ? (f.stdout || '').trim() : '';
+    const match = /SHA256:[A-Za-z0-9+/=]+/.exec(text);
+    return match ? match[0] : 'SHA256 unavailable';
+  } finally { fs.rmSync(tmp, { force: true }); }
+}
+
+export function hostKeyKnown(host, port, { run = spawnSync, home = os.homedir() } = {}) {
+  const r = run('ssh-keygen', ['-F', knownHostTarget(host, port)], { encoding: 'utf8' });
+  return !r.error && r.status === 0;
+}
+
+/**
+ * Add the missing host keys of the given hosts to ~/.ssh/known_hosts.
+ *
+ * Trust-on-first-use is a decision for the user: every key is shown with its
+ * SHA256 fingerprint, and nothing is written without an explicit yes on a
+ * terminal or `--accept-host-keys`. A host that is already in known_hosts is
+ * left alone, so a changed key stays the alarm ssh means it to be. Never
+ * overwrites: only appends.
+ *
+ * Returns { added, known, skipped, unreachable }.
+ */
+export async function acceptHostKeys(targets, opts = {}) {
+  const { run = spawnSync, home = os.homedir(), explicit = false, ask = null } = opts;
+  const result = { added: [], known: [], skipped: [], unreachable: [] };
+  const unique = [];
+  for (const t of targets) {
+    if (t?.host && !unique.some((u) => u.host === t.host && String(u.port || 22) === String(t.port || 22))) unique.push(t);
+  }
+  if (!unique.length) return result;
+  const unknown = unique.filter((t) => {
+    if (hostKeyKnown(t.host, t.port, { run, home })) { result.known.push(t); return false; }
+    return true;
+  });
+  if (!unknown.length) return result;
+  const tty = !!(process.stdin.isTTY && process.stdout.isTTY);
+  if (!explicit && !tty) {
+    for (const t of unknown) {
+      result.skipped.push(t);
+      warn(`${t.host}: host key not in ~/.ssh/known_hosts yet; add it with gojo setup --accept-host-keys, or once by hand: ssh -T git@${t.host}`);
+    }
+    return result;
+  }
+  // Scan first, show every fingerprint, then decide: one prompt for the batch.
+  const scanned = [];
+  for (const t of unknown) {
+    const args = ['-T', '5', ...(t.port ? ['-p', String(t.port)] : []), t.host];
+    const r = run('ssh-keyscan', args, { encoding: 'utf8', timeout: 20000 });
+    const lines = !r.error && r.status === 0 ? (r.stdout || '').split('\n').filter((l) => l && !l.startsWith('#')) : [];
+    if (!lines.length) { result.unreachable.push(t); warn(`${t.host}: could not fetch its host key (${r.error?.code === 'ENOENT' ? 'ssh-keyscan not found' : (r.stderr || '').trim().split('\n').pop() || 'no answer'})`); continue; }
+    scanned.push({ target: t, lines });
+  }
+  if (!scanned.length) return result;
+  note('host keys to trust (compare the fingerprint with the host published one):');
+  for (const { target, lines } of scanned) {
+    for (const line of lines) {
+      note(`  ${target.host}: ${hostKeyFingerprint(line, run)} (${line.split(' ')[1] || 'unknown type'})`);
+    }
+  }
+  if (!explicit && !(await ask(`add these host keys to ~/.ssh/known_hosts?`, false))) {
+    for (const { target } of scanned) result.skipped.push(target);
+    note(`to do it yourself, run once and answer yes: ${scanned.map(({ target }) => `ssh -T git@${target.host}`).join(', ')}`);
+    return result;
+  }
+  const dir = path.join(home, '.ssh');
+  const file = path.join(dir, 'known_hosts');
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const existing = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    const have = new Set(existing.split('\n').map((l) => l.trim()).filter(Boolean));
+    const fresh = [];
+    for (const { target, lines } of scanned) for (const line of lines) if (!have.has(line.trim())) fresh.push(line.trim());
+    if (fresh.length) {
+      fs.appendFileSync(file, `${existing && !existing.endsWith('\n') ? '\n' : ''}${fresh.join('\n')}\n`, { mode: 0o600 });
+      try { fs.chmodSync(file, 0o600); } catch { /* a shared known_hosts may be read-only */ }
+    }
+    for (const { target } of scanned) result.added.push(target);
+    say(`added ${scanned.map(({ target }) => target.host).join(', ')} to ${path.join('~', '.ssh', 'known_hosts')}`);
+  } catch (e) {
+    warn(`could not write ~/.ssh/known_hosts: ${e.message}`);
+    for (const { target } of scanned) result.skipped.push(target);
+  }
+  return result;
 }

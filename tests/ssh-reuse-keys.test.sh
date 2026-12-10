@@ -42,6 +42,10 @@ SCRIPT
 cat > "$R/bin/ssh-keygen" <<'SCRIPT'
 #!/bin/sh
 echo "ssh-keygen $*" >> "$CALLS"
+case "$1" in
+  -F*) grep -q "^$2 " "$HOME/.ssh/known_hosts" 2>/dev/null && exit 0 || exit 1;;
+  -l*) printf '256 SHA256:FAKEHOSTKEYFINGERPRINT %s (ED25519)\n' "$2"; exit 0;;
+esac
 type=ed25519; file=; comment=
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -107,7 +111,10 @@ if {[llength $result] != 4 || [lindex $result 2] != 0 || [lindex $result 3] != $
 EXPECT
   local n; for n in 1 2 3 4 5; do unset "TEST_Q$n" "TEST_A$n" 2>/dev/null || true; done
 }
-reset_ssh() { rm -rf "$SSHDIR" "$GOJO_STATE_DIR/ssh-config-backups"; mkdir -p "$SSHDIR"; : > "$CALLS"; }
+reset_ssh() {
+  rm -rf "$SSHDIR" "$GOJO_STATE_DIR/ssh-config-backups"; mkdir -p "$SSHDIR"; : > "$CALLS"
+  for h in github.com ssh.github.com ssh.dev.azure.com vs-ssh.visualstudio.com; do printf '%s AAAAFAKE\n' "$h" >> "$SSHDIR/known_hosts"; done
+}
 EDIT_QUESTION='edit only these entries so each pinned host is offered just its own key? (a backup is kept) [y/N]'
 
 # ── unit: Host patterns, Include files and the exclusion plan ──
@@ -180,7 +187,7 @@ GH=deny ssh_tty reuse-gh.log 1 \
   'offer only ~/.ssh/id_ed25519 to github.com and ssh.github.com, by adding it to ~/.ssh/config? [y/N]|y' \
   -- setup --profile base --no-plugins --no-mcp \
   || { cat "$R/reuse-gh.log"; fail 'terminal case reuse-gh.log'; }
-[[ -f "$SSHDIR/id_ed25519" && ! -e "$SSHDIR/id_ed25519_github" ]] && ! grep -q '^ssh-keygen ' "$CALLS" \
+[[ -f "$SSHDIR/id_ed25519" && ! -e "$SSHDIR/id_ed25519_github" ]] && ! grep -Eq '^ssh-keygen (-t|-b|-C|-f|-N)' "$CALLS" \
   && grep -q 'GitHub: using ~/.ssh/id_ed25519 (it already exists); no new key is needed' "$R/reuse-gh.log" \
   && grep -q 'IdentityFile ~/.ssh/id_ed25519$' "$CONFIG" \
   && ok '2 GitHub reuses the existing ~/.ssh/id_ed25519: nothing is generated, the pin names that key' || { cat "$R/reuse-gh.log" "$CONFIG" "$CALLS"; fail '2 reuse github'; }
@@ -195,7 +202,7 @@ GH=deny ADO=deny ssh_tty reuse-both.log 1 \
   'offer each key only to its own hosts (github.com: ~/.ssh/id_ed25519, ssh.dev.azure.com: ~/.ssh/id_rsa), by adding them to ~/.ssh/config? [y/N]|y' \
   -- setup --profile base --no-plugins --no-mcp \
   || { cat "$R/reuse-both.log"; fail 'terminal case reuse-both.log'; }
-[[ ! -e "$SSHDIR/id_ed25519_github" && ! -e "$SSHDIR/id_rsa_azure_devops" ]] && ! grep -q '^ssh-keygen ' "$CALLS" \
+[[ ! -e "$SSHDIR/id_ed25519_github" && ! -e "$SSHDIR/id_rsa_azure_devops" ]] && ! grep -Eq '^ssh-keygen (-t|-b|-C|-f|-N)' "$CALLS" \
   && grep -A1 '^Host github.com' "$CONFIG" | grep -q 'id_ed25519$' \
   && grep -A1 '^Host ssh.dev.azure.com' "$CONFIG" | grep -q 'id_rsa$' \
   && ok '3 both providers reuse the keys that are already there: one pin question, no key created' || { cat "$R/reuse-both.log" "$CONFIG"; fail '3 reuse both'; }
@@ -205,7 +212,7 @@ reset_ssh
 key id_rsa ssh-rsa
 key id_ed25519 ssh-ed25519
 GH=ok ADO=ok G setup --profile base --create-ssh-key --no-plugins --no-mcp > "$R/reuse-nt.log" 2>&1 < /dev/null || true
-! grep -Fq 'needs a terminal' "$R/reuse-nt.log" && ! grep -q '^ssh-keygen ' "$CALLS" \
+! grep -Fq 'needs a terminal' "$R/reuse-nt.log" && ! grep -Eq '^ssh-keygen (-t|-b|-C|-f|-N)' "$CALLS" \
   && grep -q 'gojo ssh github' "$CONFIG" && grep -q 'gojo ssh azure-devops' "$CONFIG" \
   && ok '4 without a terminal the existing keys are pinned; no key is created, so no terminal is needed' || { cat "$R/reuse-nt.log" "$CALLS"; fail '4 reuse non-tty'; }
 
@@ -294,7 +301,7 @@ GH=deny ssh_tty pick.log 1 \
   'offer only ~/.ssh/id_work to github.com and ssh.github.com, by adding it to ~/.ssh/config? [y/N]|y' \
   -- setup --profile base --no-plugins --no-mcp \
   || { cat "$R/pick.log"; fail 'terminal case pick.log'; }
-[[ ! -e "$SSHDIR/id_ed25519_github" ]] && ! grep -q '^ssh-keygen ' "$CALLS" \
+[[ ! -e "$SSHDIR/id_ed25519_github" ]] && ! grep -Eq '^ssh-keygen (-t|-b|-C|-f|-N)' "$CALLS" \
   && grep -q 'IdentityFile ~/.ssh/id_work$' "$CONFIG" \
   && ok '11 with several existing keys the user chooses one and it is pinned; no key is created' || { cat "$R/pick.log" "$CONFIG"; fail '11 choose key'; }
 
@@ -316,7 +323,7 @@ GH=ok ssh_tty already.log 0 \
   "$EDIT_QUESTION|y" \
   -- setup --profile base --create-ssh-key --no-plugins --no-mcp \
   || { cat "$R/already.log"; fail 'terminal case already.log'; }
-grep -q '^# gojo: IdentityFile ~/.ssh/id_ed25519$' "$CONFIG" && ! grep -q '^ssh-keygen ' "$CALLS" \
+grep -q '^# gojo: IdentityFile ~/.ssh/id_ed25519$' "$CONFIG" && ! grep -Eq '^ssh-keygen (-t|-b|-C|-f|-N)' "$CALLS" \
   && [[ $(grep -c 'gojo ssh github >>>' "$CONFIG") == 1 ]] && ! grep -q 'still offered' "$R/already.log" \
   && ok '13 a setup that is already pinned creates nothing and still offers to stop the other entry offering its key' || { cat "$CONFIG" "$R/already.log"; fail '13 already pinned'; }
 
@@ -387,7 +394,7 @@ ADO=deny ssh_tty azure-type.log 1 \
   "$EDIT_QUESTION|" \
   -- setup --profile base --no-plugins --no-mcp \
   || { cat "$R/azure-type.log"; fail 'terminal case azure-type.log'; }
-[[ ! -e "$SSHDIR/id_rsa_azure_devops" ]] && ! grep -q '^ssh-keygen ' "$CALLS" \
+[[ ! -e "$SSHDIR/id_rsa_azure_devops" ]] && ! grep -Eq '^ssh-keygen (-t|-b|-C|-f|-N)' "$CALLS" \
   && grep -q 'Azure DevOps: using ~/.ssh/id_rsa (it already exists)' "$R/azure-type.log" \
   && grep -A1 '^Host ssh.dev.azure.com' "$CONFIG" | grep -q 'id_rsa$' \
   && ok '16 Azure DevOps ignores the configured ed25519 key and reuses the real RSA key instead' || { cat "$CONFIG" "$R/azure-type.log"; fail '16 Azure configured key type'; }

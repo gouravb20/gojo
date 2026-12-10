@@ -39,6 +39,10 @@ SCRIPT
 cat > "$R/bin/ssh-keygen" <<'SCRIPT'
 #!/bin/sh
 echo "ssh-keygen $*" >> "$CALLS"
+case "$1" in
+  -F*) grep -q "^$2 " "$HOME/.ssh/known_hosts" 2>/dev/null && exit 0 || exit 1;;
+  -l*) printf '256 SHA256:FAKEHOSTKEYFINGERPRINT %s (ED25519)\n' "$2"; exit 0;;
+esac
 type=ed25519; file=; comment=
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -96,7 +100,11 @@ if {[llength $result] != 4 || [lindex $result 2] != 0 || [lindex $result 3] != $
 EXPECT
   local n; for n in 1 2 3 4; do unset "TEST_Q$n" "TEST_A$n" 2>/dev/null || true; done
 }
-reset_ssh() { rm -rf "$SSHDIR" "$R/dotfiles"; : > "$CALLS"; }
+reset_ssh() {
+  rm -rf "$SSHDIR" "$R/dotfiles"; : > "$CALLS"
+  mkdir -p "$SSHDIR"
+  for h in github.com ssh.github.com ssh.dev.azure.com vs-ssh.visualstudio.com; do printf '%s AAAAFAKE\n' "$h" >> "$SSHDIR/known_hosts"; done
+}
 
 # ── unit: the block text, parsing, and a config that starts with global options ──
 node --input-type=module -e "
@@ -208,7 +216,7 @@ before=$(cksum "$CONFIG" "$SSHDIR/id_ed25519_github" "$SSHDIR/id_rsa_azure_devop
 : > "$CALLS"
 GH=ok ADO=ok ssh_tty again.log 0 -- setup --profile base --create-ssh-key --no-plugins --no-mcp \
   || { cat "$R/again.log"; fail 'terminal case again.log'; }
-[[ "$before" == "$(cksum "$CONFIG" "$SSHDIR/id_ed25519_github" "$SSHDIR/id_rsa_azure_devops")" ]] && ! grep -q '^ssh-keygen ' "$CALLS" \
+[[ "$before" == "$(cksum "$CONFIG" "$SSHDIR/id_ed25519_github" "$SSHDIR/id_rsa_azure_devops")" ]] && ! grep -Eq '^ssh-keygen (-t|-b|-C|-f|-N)' "$CALLS" \
   && ok '7 a second run keeps the keys and the config as they are' || { cat "$R/again.log"; fail '7 idempotent'; }
 
 # ── a host the user's own config already gives a key is left alone ──

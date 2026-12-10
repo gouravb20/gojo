@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.27.4] - 2026-12-10
+
+### Added
+- A Git host that ssh has not seen yet no longer fails the SSH check with
+  "host key not trusted yet". gojo asks `ssh-keyscan` for the key, shows its
+  SHA256 fingerprint, and appends it to `~/.ssh/known_hosts` after a yes on a
+  terminal or with `--accept-host-keys` (`gojo setup`, `gojo init`, `gojo clone`
+  and `gojo sync`). Without a terminal or the flag nothing is written and the
+  command to run is named. A host already in `known_hosts` is never rescanned
+  or overwritten, so a changed key stays the alarm ssh means it to be.
+
 ## [0.27.3] - 2026-12-10
 
 ### Added

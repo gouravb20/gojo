@@ -3,7 +3,7 @@
 # workspace declares (GitHub and Azure DevOps separately) and say how to fix it.
 set -euo pipefail
 R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-test.XXXXXX")
-trap 'rm -rf "$R"' EXIT
+trap '[[ -n ${KEEP:-} ]] || rm -rf "$R"' EXIT
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 B=$R/bundle
 export HOME="$R/home" GOJO_WORKSPACE="$R/ws" GOJO_CONFIG_HOME="$R/cfg" GOJO_STATE_DIR="$R/state" GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$R/home/.claude"
@@ -143,6 +143,10 @@ ok '9 ssh-keygen always runs on the terminal; no -N argument is passed'
 cat > "$R/bin/ssh-keygen" <<'SCRIPT'
 #!/bin/sh
 echo "ssh-keygen $*" >> "$CALLS"
+case "$1" in
+  -F*) grep -q "^$2 " "$HOME/.ssh/known_hosts" 2>/dev/null && exit 0 || exit 1;;
+  -l*) printf '256 SHA256:FAKEHOSTKEYFINGERPRINT %s (ED25519)\n' "$2"; exit 0;;
+esac
 type=ed25519; file=; comment=
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -185,6 +189,13 @@ set result [wait]
 if {[llength $result] != 4 || [lindex $result 2] != 0 || [lindex $result 3] != $env(TEST_EXIT)} { exit 10 }
 EXPECT
 }
+# Host keys already trusted: these cases assert the key prompts, not host-key trust.
+seed_known_hosts() {
+  mkdir -p "$HOME/.ssh"
+  for h in github.com ssh.github.com ssh.dev.azure.com vs-ssh.visualstudio.com; do
+    printf '%s %s\n' "$h" 'AAAAFAKEFINGERPRINT' >> "$HOME/.ssh/known_hosts"
+  done
+}
 ED_QUESTION='create a new ed25519 SSH key for GitHub at ~/.ssh/id_ed25519_github? [y/N]'
 RSA_QUESTION='create a new rsa-4096 SSH key for Azure DevOps at ~/.ssh/id_rsa_azure_devops? [y/N]'
 ED_PIN_QUESTION='offer only ~/.ssh/id_ed25519_github to github.com and ssh.github.com, by adding it to ~/.ssh/config? [y/N]'
@@ -210,7 +221,7 @@ grep -Fq -- '--create-ssh-key is only valid with gojo setup, clone or init' "$R/
 
 if command -v expect >/dev/null 2>&1; then
   # 11. under a terminal -y still asks; a blank answer means no
-  rm -rf "$HOME/.ssh"
+  rm -rf "$HOME/.ssh"; seed_known_hosts
   GH=deny ssh_tty ssh-n.log 1 "$ED_QUESTION" '' setup --profile base -y --no-plugins --no-mcp \
     || { cat "$R/ssh-n.log"; fail 'terminal case ssh-n.log'; }
   [[ ! -e "$HOME/.ssh/id_ed25519_github" && ! -e "$HOME/.ssh/config" ]] && ! grep -q 'created ed25519' "$R/ssh-n.log" \
@@ -226,7 +237,7 @@ if command -v expect >/dev/null 2>&1; then
     && ok '12 a terminal yes creates GitHub'"'"'s own key and pins it, prints the public key, then reports it is not registered yet' || { cat "$R/ssh-y.log"; fail '12 yes'; }
 
   # 13. --create-ssh-key answers the question without asking
-  rm -rf "$HOME/.ssh"
+  rm -rf "$HOME/.ssh"; seed_known_hosts
   GH=deny ssh_tty ssh-flag.log 1 '' '' setup --profile base --create-ssh-key --no-plugins --no-mcp \
     || { cat "$R/ssh-flag.log"; fail 'terminal case ssh-flag.log'; }
   [[ -f "$HOME/.ssh/id_ed25519_github" ]] && grep -q 'created ed25519 SSH key for GitHub' "$R/ssh-flag.log" \
@@ -239,7 +250,7 @@ if command -v expect >/dev/null 2>&1; then
   : > "$CALLS"
   GH=ok ssh_tty gen2.log 0 '' '' setup --profile base -y --create-ssh-key --no-plugins --no-mcp \
     || { cat "$R/gen2.log"; fail '14 setup'; }
-  [[ "$before" == "$(cksum "$HOME/.ssh/id_ed25519_github" "$HOME/.ssh/id_ed25519_github.pub" "$HOME/.ssh/config")" ]] && ! grep -q '^ssh-keygen ' "$CALLS" \
+  [[ "$before" == "$(cksum "$HOME/.ssh/id_ed25519_github" "$HOME/.ssh/id_ed25519_github.pub" "$HOME/.ssh/config")" ]] && ! grep -Eq '^ssh-keygen (-t|-b|-C|-f|-N)' "$CALLS" \
     && ok '14 an existing key is never regenerated or overwritten, and a second run leaves ~/.ssh/config as it is' || { cat "$R/gen2.log"; fail '14 overwrite'; }
 else
   echo 'skip - SSH key prompts need expect(1)'
@@ -250,6 +261,35 @@ write_domain '{"schemaVersion":1,"profile":"base","repositories":{"root":"repos"
 rm -rf "$HOME/.ssh"
 G setup --profile base -y --no-plugins --no-mcp > "$R/base.log" 2>&1 || { cat "$R/base.log"; fail '15 setup'; }
 [[ ! -e "$HOME/.ssh/id_rsa" && ! -e "$HOME/.ssh/id_ed25519" && ! -e "$HOME/.ssh/config" ]] && ok '15 a workspace whose remotes need no SSH key never generates one' || fail '15 base generated'
+
+# 15a. host keys: without a terminal nothing is added; --accept-host-keys consults ssh-keyscan,
+# shows the fingerprint and appends it to ~/.ssh/known_hosts.
+cat > "$R/bin/ssh-keyscan" <<'SCRIPT'
+#!/bin/sh
+echo "ssh-keyscan $*" >> "$CALLS"
+for a in "$@"; do host=$a; done
+printf '# %s:22 SSH-2.0-fake\n%s ssh-ed25519 AAAAC3NZAFAKEHOSTKEY\n' "$host" "$host"
+SCRIPT
+chmod +x "$R/bin/ssh-keyscan"
+write_domain "$GHONLY"
+rm -rf "$HOME/.ssh"
+GH=deny G setup --profile base --no-plugins --no-mcp > "$R/hostkey-none.log" 2>&1 < /dev/null || true
+[[ ! -e "$HOME/.ssh/known_hosts" ]] && grep -q 'host key not in ~/.ssh/known_hosts yet' "$R/hostkey-none.log" \
+  && ok '15a without a terminal or the flag no host key is added, and the way to add it is named' || { cat "$R/hostkey-none.log"; fail '15a none'; }
+GH=deny G setup --profile base --no-plugins --no-mcp --accept-host-keys > "$R/hostkey-flag.log" 2>&1 < /dev/null || true
+grep -q 'SHA256:FAKEHOSTKEYFINGERPRINT' "$R/hostkey-flag.log" \
+  && grep -q 'github.com ssh-ed25519 AAAAC3NZAFAKEHOSTKEY' "$HOME/.ssh/known_hosts" \
+  && [[ $(stat -c %a "$HOME/.ssh/known_hosts" 2>/dev/null || stat -f %Lp "$HOME/.ssh/known_hosts") == 600 ]] \
+  && ok '15a --accept-host-keys shows the fingerprint and adds the key to ~/.ssh/known_hosts (mode 600)' || { cat "$R/hostkey-flag.log"; fail '15a flag'; }
+before=$(cksum "$HOME/.ssh/known_hosts")
+GH=deny G setup --profile base --no-plugins --no-mcp --accept-host-keys > "$R/hostkey-again.log" 2>&1 < /dev/null || true
+[[ "$before" == "$(cksum "$HOME/.ssh/known_hosts")" ]] && ! grep -q 'ssh-keyscan' "$R/hostkey-again.log" \
+  && ok '15a a host key already trusted is not scanned or appended again' || { cat "$R/hostkey-again.log"; fail '15a again'; }
+# gojo init takes the flag too.
+rm -rf "$HOME/.ssh"
+(cd "$GOJO_WORKSPACE" && GH=deny G init --accept-host-keys --no-plugins --no-mcp) > "$R/hostkey-init.log" 2>&1 < /dev/null || true
+grep -q 'github.com ssh-ed25519 AAAAC3NZAFAKEHOSTKEY' "$HOME/.ssh/known_hosts" \
+  && ok '15a gojo init --accept-host-keys adds the missing host key too' || { cat "$R/hostkey-init.log"; fail '15a init'; }
 
 # ── gojo clone: no key is created without a terminal -------------------------
 SSHURL='git@github.com:acme/ws.git'
@@ -267,7 +307,7 @@ G clone "$SSHURL" --profile base --create-ssh-key -y --trust > "$R/cl1b.log" 2>&
 
 if command -v expect >/dev/null 2>&1; then
   # 17. a terminal yes creates the key before the first fetch, which then stops at the access check
-  rm -rf "$HOME/.ssh"
+  rm -rf "$HOME/.ssh"; seed_known_hosts
   GH=deny TEST_Q2="$ED_PIN_QUESTION" TEST_A2=y ssh_tty cl2.log 1 "$ED_QUESTION" y clone "$SSHURL" --profile base -y --trust \
     || { cat "$R/cl2.log"; fail 'terminal case cl2.log'; }
   [[ -f "$HOME/.ssh/id_ed25519_github" ]] && grep -q 'created ed25519 SSH key for GitHub' "$R/cl2.log" && grep -q 'FAKEPUBLIC' "$R/cl2.log" \
@@ -294,7 +334,7 @@ if command -v expect >/dev/null 2>&1; then
   # 21. an Azure DevOps remote asks for an RSA key, not an ed25519 one
   ADODOMAIN='{"schemaVersion":1,"profile":"base","repositories":{"root":"repos","items":[{"path":"repos/a/ado","repo":"git@ssh.dev.azure.com:v3/acme/proj/ado"}]}}'
   write_domain "$ADODOMAIN"
-  rm -rf "$HOME/.ssh"
+  rm -rf "$HOME/.ssh"; seed_known_hosts
   ADO=deny TEST_Q2="$RSA_PIN_QUESTION" TEST_A2=y ssh_tty ado-y.log 1 "$RSA_QUESTION" y setup --profile base --no-plugins --no-mcp \
     || { cat "$R/ado-y.log"; fail 'terminal case ado-y.log'; }
   [[ -f "$HOME/.ssh/id_rsa_azure_devops" && -f "$HOME/.ssh/id_rsa_azure_devops.pub" && ! -e "$HOME/.ssh/id_ed25519" && ! -e "$HOME/.ssh/id_rsa" ]] \
@@ -304,6 +344,7 @@ if command -v expect >/dev/null 2>&1; then
 
   # 22. an existing ed25519 key does not stand in for the RSA key Azure DevOps needs
   rm -rf "$HOME/.ssh"; mkdir -p "$HOME/.ssh"; : > "$HOME/.ssh/id_ed25519"; printf 'ssh-ed25519 AAAA gh\n' > "$HOME/.ssh/id_ed25519.pub"
+  seed_known_hosts
   before=$(cksum < "$HOME/.ssh/id_ed25519")
   ADO=deny TEST_Q2="$RSA_PIN_QUESTION" TEST_A2=y ssh_tty ado-mixed.log 1 "$RSA_QUESTION" y setup --profile base --no-plugins --no-mcp \
     || { cat "$R/ado-mixed.log"; fail 'terminal case ado-mixed.log'; }
@@ -358,7 +399,7 @@ printf '%s\n' '{"plugins":[{"name":"plug","kind":"git-subdir","repo":"git@github
 printf '%s\n' '{"schemaVersion":1,"profile":{"name":"team","source":"workspace","path":".gojo/profile"},"repositories":{"root":"repos","items":[],"submodules":false},"mcp":{"enabled":false,"servers":[]}}' > "$R/shared/domain.json"
 git -C "$R/shared" init -qb main && git -C "$R/shared" add -A && git -C "$R/shared" -c user.name=T -c user.email=t@example.invalid commit -qm shared
 git clone -q --bare "$R/shared" "$R/shared.git"
-rm -rf "$HOME/.ssh" "$HOME/gojo"; : > "$CALLS"
+rm -rf "$HOME/.ssh" "$HOME/gojo"; seed_known_hosts; : > "$CALLS"
 if command -v expect >/dev/null 2>&1; then
   GH=deny TEST_Q2='offer only ~/.ssh/id_rsa_github to github.com and ssh.github.com, by adding it to ~/.ssh/config? [y/N]' TEST_A2=y \
     ssh_tty cl10.log 1 'create a new rsa-3072 SSH key for GitHub at ~/.ssh/id_rsa_github? [y/N]' y clone "file://$R/shared.git" -y --trust \

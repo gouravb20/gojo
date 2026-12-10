@@ -56,7 +56,7 @@ export async function run(opts) {
   // Azure DevOps wants RSA, GitHub and others ed25519.
   if (sshHostsOf([url]).length) {
     await ensureProfileSshKey(dest, opts, [url]);
-    ensureSshAccess(dest, [url], { bundles: false });
+    await ensureSshAccess(dest, [url], { bundles: false, acceptHostKeys: opts.acceptHostKeys });
   }
   opts.workspacePath = dest;
   invocation.workspaceOverride = dest;
