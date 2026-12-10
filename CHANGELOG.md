@@ -1,5 +1,104 @@
 # Changelog
 
+## [0.27.0] - 2026-12-10
+
+### Added
+- A pin is now made exclusive instead of only warning about it. `IdentityFile`
+  lines accumulate across every matching entry, so `IdentitiesOnly yes` alone
+  still let a `Host *` entry offer its key to a pinned host. gojo finds the
+  entry responsible, including in `Include`d files, shows the exact lines, and
+  after a yes edits only that entry: the line is commented out and the key is
+  re-offered to the hosts that still need it (`Host *` becomes
+  `Host * !github.com !ssh.github.com`), leaving every other option in place.
+  Each edited file keeps its mode and is first backed up under
+  `~/.local/share/gojo/ssh-config-backups/`, outside `~/.ssh` where an
+  `Include` glob would read the backup. An entry that offers its key to both
+  GitHub and Azure DevOps gets a single edit that negates every pinned host.
+  `Match` blocks, `Host` lines that already negate patterns, and entries inside
+  a conditional `Include` are reported with their lines (with or without a
+  terminal) and never edited. An edit that would drop a key created in the
+  same run waits until that key is registered. Without a terminal or a yes,
+  nothing changes. A reused key must have the type the provider needs, which
+  gojo reads from its public half. Quoted `IdentityFile` paths and trailing
+  comments on `Host` lines are handled.
+- `gojo setup` finds tools that installers put in `~/.local/bin` when the
+  shell's `PATH` lacks it (root in a fresh container), both for the check and
+  for the plugin installs after it.
+  On Linux, when you agreed to installs or passed `--install-tools`, it adds a
+  marked block to `~/.profile` and `~/.bashrc` that puts `~/.local/bin` on
+  `PATH`. Otherwise it prints the line to add.
+- Running as root without `sudo` (a bare container), the `sudo` in a declared
+  install command is passed through, so vendor one-liners work unchanged,
+  including `sudo NAME=value cmd`. `sudo -u <other user>` is refused rather
+  than run as root. Without a terminal, installers read `/dev/null` and get
+  `DEBIAN_FRONTEND=noninteractive`, so a question ends the install instead of
+  hanging it. Every install runs in a scratch directory, so files a vendor
+  installer downloads (the JFrog one leaves `./jf`) never land in the
+  workspace.
+- The JFrog CLI (`jf`) and `cursor-agent` (the Cursor CLI, macOS and Linux;
+  a workspace tool) join the known tool catalog that `gojo init-profile`
+  reports.
+- Every gojo command also looks for tools in `~/.local/bin`, after the
+  directories on `PATH`. `gojo doctor`, `gojo sync` and `gojo setup` therefore
+  agree on what is installed.
+- `gojo doctor` lists each declared tool, with its path or a warning when it
+  is missing. It only looks the tool up on `PATH` and never runs a declared
+  command.
+- A mandatory plugin can carry a `hint` in `plugins.json`. gojo prints it when
+  that plugin fails to install, for example to say which registry login it
+  needs.
+
+### Changed
+- `gojo setup`, `gojo clone` and `gojo init` no longer create a new SSH key
+  when you already have one a provider can use. Each provider keeps its own
+  pin, but the key it names is now the first that exists: the dedicated key
+  (`~/.ssh/id_ed25519_github`, `~/.ssh/id_rsa_azure_devops`), a key your ssh
+  config already names for the host, the usual `~/.ssh/id_ed25519` (GitHub) or
+  `~/.ssh/id_rsa` (Azure DevOps), or another local key of the right type -
+  with a choice when several fit. Only a machine with no suitable key is
+  offered a new one, so a container that already has `id_ed25519` and `id_rsa`
+  gets both providers pinned without generating anything.
+- `gojo setup` exits 1 when an install it attempted failed or left the tool
+  missing, and when the mandatory plugins did not all install. The rest of
+  setup still runs first, so one bad tool no longer hides the others.
+- One mandatory plugin failing no longer stops the rest. gojo tries every
+  plugin and the marketplace registration, reports each failure, then fails
+  once at the end.
+- The first sync of `gojo clone` (and `gojo init`) stages and trusts the
+  mandatory plugins but leaves their install, and the workspace's APM skills,
+  to `gojo setup` when APM is not installed yet. Before, a fresh machine's
+  clone stopped half way. `gojo setup` now installs the workspace's APM skills
+  too. A later `gojo sync` still requires APM.
+- `gojo clone` ends by pointing at `gojo setup`, with `--install-tools` when
+  a declared tool is missing, instead of `gojo doctor`.
+- `gojo setup` installs the plugin commits that `domain.lock.json` pins, as
+  `gojo sync` does. When the lock no longer matches `plugins.json` it warns
+  and installs the declared refs. Any other staging failure stops setup.
+- The catalog's Unix one-liners run in `bash -c` rather than a login shell.
+  A login profile can reset `PATH`, as Debian's `/etc/profile` does for root.
+- On Linux the catalog installs `gh` with `curl` (base images often lack
+  `wget`) and `apm` with `pipx install apm-cli`. APM's own installer refuses
+  root and downloads GitHub release assets, which proxies often block.
+  Catalog one-liners run with `pipefail`, so a failed download fails the
+  install.
+- A stale lock names what changed: the local source paths whose content hash
+  moved, or the profile directory. It also notes that untracked, non-ignored
+  files count.
+
+### Fixed
+- With more than one Git (`git-subdir`) mandatory plugin, each install no
+  longer uninstalls the ones before it. Before, cleanup removed every other
+  staged plugin from APM, so only the last one stayed in `~/.claude/skills`
+  and `gojo doctor` failed the others. Now only stage entries that no current
+  plugin uses are removed.
+- `gojo clone --user NAME` (and `gojo init --user NAME`) selects
+  `NAME/<os>` as the user branch and remembers the name, as `gojo new` does.
+  Before, the first branch selection ignored `--user` and used the stored
+  username.
+- `gojo setup --no-mcp` no longer fails the mandatory plugins with "changed
+  after it was trusted in this run". The re-check before installing them
+  ignored `--no-mcp`.
+
 ## [0.26.0] - 2026-12-09
 
 ### Added

@@ -3,6 +3,7 @@
 // uses both needs both checked.
 import path from 'node:path';
 import os from 'node:os';
+import fs from 'node:fs';
 import { rawDomain } from '../domain/store.mjs';
 import { SHARED_FOLDERS } from '../domain/load.mjs';
 import { activeProfileDir, activeProfileName, bundledProfileDir, homeProfileDir, namedProfile, profileDeclaration } from '../domain/profiles.mjs';
@@ -11,7 +12,8 @@ import { safeDomainPath, simpleName } from '../core/paths.mjs';
 import { pluginConfig } from '../domain/plugin-config.mjs';
 import { existingProviderKey, generateSshKey, hasSshKeyOfType, localPublicKeys, pinBlockLines, probeSshHost, sshHostsOf, sshKeyExists, sshKeyFileName, sshKeyPolicy, sshKeyTargets, sshProblemText } from '../ssh.mjs';
 import { addPinBlocks, gojoPins, otherIdentityFiles, tilde, userPinnedIdentity } from './config.mjs';
-import { askYes } from '../cli/prompt.mjs';
+import { applyIdentityExclusion, configuredIdentities, describeExclusion, identityEntries, planIdentityExclusion } from './entries.mjs';
+import { askChoice, askYes } from '../cli/prompt.mjs';
 import { fail, note, say, warn } from '../cli/output.mjs';
 export const sshProbes = new Map();
 
@@ -40,13 +42,20 @@ export function declaredRemoteUrls(ws, { profile = false, bundles = true, plugin
   return urls.filter((u) => typeof u === 'string' && u);
 }
 
-/** `{ name, exists, pinned }` for the key gojo keeps for a provider, or null for other hosts. */
+/** `{ name, exists, pinned }` for the key actually configured for a provider. */
 export function providerKeyState(provider) {
   if (!provider) return null;
   const existing = existingProviderKey(provider);
   const pinned = gojoPins().get(provider.id);
-  const name = existing || pinned || sshKeyTargets(undefined, [{ provider }])[0].name;
-  return { name, exists: !!existing, pinned: !!pinned };
+  const target = sshKeyTargets(undefined, [{ provider }])[0];
+  const generic = sshKeyFileName(target.policy);
+  // Failure text and the public key to register must name the user's configured
+  // identity, not an unrelated generic key that happens to exist beside it.
+  const configured = configuredIdentities(target.hosts[0])
+    .map((entry) => path.basename(entry.path))
+    .find((name) => sshKeyExists(name));
+  const name = configured || pinned || existing || (generic && sshKeyExists(generic) ? generic : target.name);
+  return { name, exists: sshKeyExists(name), pinned: !!pinned || !!configured };
 }
 
 export function probeSshRemote(remote) {
@@ -107,11 +116,14 @@ export function ensureSshAccess(ws, extraUrls = [], options = {}) {
 /**
  * Prepare the SSH keys the workspace's remotes need.
  *
- * GitHub and Azure DevOps each get a key of their own (~/.ssh/id_ed25519_github,
- * ~/.ssh/id_rsa_azure_devops) and a block in ~/.ssh/config that offers each
- * host only that key (ssh/config.mjs). A host the user's own ssh config already
- * gives a key is left alone. Other hosts share one key, ~/.ssh/id_<type>, as
- * before; the environment's `ssh` block may set the key type for all of them.
+ * GitHub and Azure DevOps each get a block in ~/.ssh/config that offers each
+ * host only its own key (ssh/config.mjs). An existing key is reused rather
+ * than regenerated: the provider's dedicated key (~/.ssh/id_ed25519_github,
+ * ~/.ssh/id_rsa_azure_devops), a key the user's config already names, or the
+ * usual ~/.ssh/id_ed25519 / ~/.ssh/id_rsa. Only when no suitable key exists is
+ * a new dedicated one proposed. A host the user's own ssh config already gives
+ * a key of its own is left alone. Other hosts share one key, ~/.ssh/id_<type>,
+ * as before; the environment's `ssh` block may set the key type for all of them.
  *
  * Creating a key or editing ~/.ssh/config changes the machine, so it happens
  * only after an explicit yes on a terminal (the default is no) or with
@@ -150,6 +162,41 @@ export async function ensureProfileSshKey(ws, opts, urls = []) {
 const kindOf = (policy) => (policy.bits ? `${policy.keyType}-${policy.bits}` : policy.keyType);
 const keygenCommand = (t) => `ssh-keygen -t ${t.policy.keyType}${t.policy.bits ? ` -b ${t.policy.bits}` : ''} -f ~/.ssh/${t.name}`;
 const keygenComment = (profile, id) => `${os.userInfo().username}@${os.hostname()} gojo:${profile}:${id}`;
+const PUBLIC_TYPE = { ed25519: 'ssh-ed25519', rsa: 'ssh-rsa' };
+
+/** Check the public half only: a file named id_rsa may not actually contain RSA. */
+function publicKeyHasType(file, type) {
+  try { return fs.readFileSync(`${file}.pub`, 'utf8').trim().startsWith(`${type} `); }
+  catch { return false; }
+}
+
+/**
+ * Which existing key a provider should use, so no new key is created when one
+ * is already there: its own dedicated key, then a key the user's ssh config
+ * names for the host, then ~/.ssh/id_<type>, then another local key of the
+ * right type (the public half says which type it is; private keys are never
+ * read). With several to choose from the user picks on a terminal; otherwise
+ * the dedicated key is proposed, to be created as before.
+ */
+async function providerKeyChoice(t, { tty }) {
+  if (sshKeyExists(t.name)) return { name: t.name };
+  const type = PUBLIC_TYPE[t.policy.keyType];
+  const configured = configuredIdentities(t.hosts[0]).find((entry) => publicKeyHasType(entry.path, type)
+    && sshKeyExists(path.basename(entry.path)));
+  if (configured) return { name: path.basename(configured.path), reason: 'your ssh config already names it' };
+  const generic = sshKeyFileName(t.policy);
+  if (generic && sshKeyExists(generic) && publicKeyHasType(path.join(os.homedir(), '.ssh', generic), type)) {
+    return { name: generic, reason: 'it already exists' };
+  }
+  const others = localPublicKeys().filter((k) => k.file !== `${t.name}.pub` && k.key.startsWith(`${type} `)).map((k) => k.file.slice(0, -4));
+  if (others.length === 1) return { name: others[0], reason: 'it already exists' };
+  if (others.length > 1 && tty) {
+    const create = `create a new key at ~/.ssh/${t.name}`;
+    const picked = await askChoice(`which key should ${t.label} use?`, [...others.map((n) => `~/.ssh/${n}`), create], `~/.ssh/${others[0]}`);
+    if (picked !== create) return { name: path.basename(picked), reason: 'you chose it' };
+  }
+  return { name: t.name };
+}
 
 /** One key and one ~/.ssh/config entry per provider, so each host is offered only its own key. */
 async function ensureProviderKeys(targets, { profile, explicit, tty }) {
@@ -162,10 +209,17 @@ async function ensureProviderKeys(targets, { profile, explicit, tty }) {
       if (own) { note(`${t.hosts[0]} already uses ${tilde(own)} from your ssh config; left as it is`); continue; }
       if (own === null) { note(`could not read your ssh configuration (ssh -G ${t.hosts[0]} failed); not changing it`); continue; }
     }
-    work.push({ t, managed, keyExists: sshKeyExists(t.name) });
+    const choice = managed ? { name: pins.get(t.id) } : await providerKeyChoice(t, { tty });
+    const target = { ...t, name: choice.name };
+    if (choice.reason) say(`${t.label}: using ~/.ssh/${choice.name} (${choice.reason}); no new key is needed`);
+    work.push({ t: target, managed, keyExists: sshKeyExists(choice.name) });
   }
   const needKey = work.filter((w) => !w.keyExists);
-  if (!needKey.length && work.every((w) => w.managed)) return;
+  if (!needKey.length && work.every((w) => w.managed)) {
+    // Already set up: the only thing left to offer is making the pins exclusive.
+    await offerExclusivePins(work.filter((w) => w.keyExists).map((w) => w.t), { tty });
+    return;
+  }
   if (needKey.length && !tty && explicit) {
     fail(`--create-ssh-key needs a terminal: ssh-keygen asks for a passphrase there. Create the key${needKey.length > 1 ? 's' : ''} with:\n  ${needKey.map((w) => keygenCommand(w.t)).join('\n  ')}`);
   }
@@ -197,24 +251,87 @@ async function ensureProviderKeys(targets, { profile, explicit, tty }) {
       toPin = [];
     }
   }
+  const pinnedNow = work.filter((w) => w.managed && w.keyExists).map((w) => w.t);
   if (toPin.length) {
     try {
       const r = addPinBlocks(toPin);
       if (r.added.length) say(`${r.added.map((t) => t.label).join(' and ')}: added to ${tilde(r.file)}, so ssh offers each host only its key`);
-      for (const t of r.added) {
-        const others = otherIdentityFiles(t);
-        if (others.length) warn(`${t.hosts[0]} is still offered ${others.map((f) => tilde(f)).join(', ')} by other entries in your ssh config`);
-      }
+      pinnedNow.push(...r.added);
     } catch (e) {
       warn(`could not update ~/.ssh/config (${e.message}); add the entries by hand:`);
       for (const t of toPin) process.stdout.write(`\n${pinBlockLines(t.provider, t.name).map((line) => `    ${line}`).join('\n')}\n`);
     }
   }
+  // A pin adds a key, but IdentityFile lines accumulate: another entry may
+  // still offer its own key to the same host. Offer to fix that entry too.
+  await offerExclusivePins(pinnedNow, { tty, defer: new Set(created.map((c) => c.t.id)) });
   for (const c of created) {
     note(`public key for ${c.t.label} - register it at ${c.t.provider.addKey}, then re-run:`);
     process.stdout.write(`\n${c.publicKey}\n\n`);
   }
   if (created.length) note(`if you gave a key a passphrase, load it once so checks can use it: ssh-add ${created.map((c) => `~/.ssh/${c.t.name}`).join(' ')}`);
+}
+
+/**
+ * After pinning, ssh may still offer another entry's key to the same host
+ * (IdentityFile lines add up). Find those entries - in ~/.ssh/config or an
+ * Included file - show the exact lines, and with a yes edit only them so the
+ * pinned hosts get just their own key. Without a terminal, or when the answer
+ * is no, nothing is edited and the warning names what is still offered.
+ * Entries are coalesced across providers: one shared line gets one edit whose
+ * replacement negates every affected provider's hosts. `defer` names providers
+ * whose key was created in this run and is not registered yet.
+ */
+async function offerExclusivePins(targets, { tty, defer = new Set() }) {
+  const groups = new Map();
+  for (const t of targets) {
+    for (const host of t.hosts) {
+      const atHost = { ...t, hosts: [host] };
+      const others = otherIdentityFiles(atHost);
+      for (const file of others) {
+        for (const entry of identityEntries(host, { file })) {
+          const key = `${path.resolve(entry.file)}:${entry.line}`;
+          if (!groups.has(key)) groups.set(key, { entry, hosts: new Set(), targets: new Map() });
+          const group = groups.get(key);
+          for (const pinnedHost of t.hosts) group.hosts.add(pinnedHost);
+          group.targets.set(t.id, t);
+        }
+      }
+    }
+  }
+  const plans = [...groups.values()].map((group) => {
+    const deferred = [...group.targets.keys()].filter((id) => defer.has(id));
+    const plan = deferred.length
+      ? { edits: [], skipped: [{ entry: group.entry, reason: 'a key for these hosts was created in this run and is not registered yet; register it, then re-run' }] }
+      : planIdentityExclusion([group.entry], [...group.hosts]);
+    return { ...group, plan };
+  });
+  const skipped = plans.filter((p) => p.plan.skipped.length);
+  if (skipped.length) {
+    note('some entries in your ssh config were left alone:');
+    for (const p of skipped) {
+      process.stdout.write(`${describeExclusion({ edits: [], skipped: p.plan.skipped }, { tilde }).join('\n')}\n`);
+    }
+  }
+  const editable = plans.filter((p) => p.plan.edits.length);
+  if (tty && editable.length) {
+    note('your ssh config also offers another key to the pinned hosts; this is what would change:');
+    for (const p of editable) process.stdout.write(`${describeExclusion(p.plan, { tilde }).join('\n')}\n`);
+    if (await askYes('edit only these entries so each pinned host is offered just its own key? (a backup is kept)', false)) {
+      for (const p of editable) {
+        try {
+          const { changed, backups } = applyIdentityExclusion(p.plan);
+          for (const file of changed) say(`updated ${tilde(file)} (backup: ${tilde(backups.get(file))})`);
+        } catch (e) { warn(`could not edit your ssh config (${e.message})`); }
+      }
+    }
+  }
+  for (const t of targets) {
+    for (const host of t.hosts) {
+      const remaining = otherIdentityFiles({ ...t, hosts: [host] });
+      if (remaining.length) warn(`${host} is still offered ${remaining.map((f) => tilde(f)).join(', ')} by other entries in your ssh config`);
+    }
+  }
 }
 
 /** The single key shared by hosts gojo has no provider rule for: ~/.ssh/id_<type>. */

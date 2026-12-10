@@ -5,12 +5,15 @@ import { assertGitSource } from '../core/git.mjs';
 import { assertWorkspaceDestination, finishRegistration, initDomain, repoNameFromGitUrl } from '../services/init.mjs';
 import { posixPath } from '../core/env.mjs';
 import { workspaceHome } from '../core/home.mjs';
-import { activeProfileName, resolveProfile } from '../domain/profiles.mjs';
+import { activeProfileDir, activeProfileName, resolveProfile } from '../domain/profiles.mjs';
 import { branchSegment } from '../identity.mjs';
 import { askText } from '../cli/prompt.mjs';
 import { ensureProfileSshKey, ensureSshAccess } from '../ssh/access.mjs';
 import { sshHostsOf } from '../ssh.mjs';
 import { readGojoSettings } from '../core/settings.mjs';
+import { readJson } from '../core/files.mjs';
+import { findOnPath, mergeTools, pathWith, userToolDirs } from '../core/tools.mjs';
+import { rawDomain } from '../domain/store.mjs';
 /**
  * gojo clone <git-url> [dir]: clone a team workspace and run its first sync.
  * The destination is `dir`, else <gojo home>/<repo-name> (the gojo home is
@@ -64,5 +67,15 @@ export async function run(opts) {
     const { dir, info } = resolveProfile(dest);
     note(`environment: ${activeProfileName(dest)} (${info.kind}) at ${dir}`);
   } catch { /* sync already validated it; the report is only a convenience */ }
-  note(`cloned into ${dest}; next: cd ${dest} && gojo doctor`);
+  note(`cloned into ${dest}; next: cd ${dest} && gojo setup${missingDeclaredTools(dest) ? ' --install-tools' : ''} && gojo doctor`);
+}
+
+/** Whether a tool the workspace or its environment declares is not on PATH (a lookup only; nothing runs). */
+function missingDeclaredTools(ws) {
+  try {
+    const profileTools = readJson(path.join(activeProfileDir(ws), 'gojo.json'), {}).tools;
+    const declared = mergeTools(Array.isArray(profileTools) ? profileTools : [], rawDomain(ws)?.tools || []);
+    const searchPath = pathWith(process.env.PATH || '', userToolDirs());
+    return declared.some((tool) => Array.isArray(tool?.check) && typeof tool.check[0] === 'string' && !findOnPath(tool.check[0], searchPath));
+  } catch { return false; }
 }

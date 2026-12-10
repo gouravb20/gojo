@@ -3,7 +3,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { assertNoSymlinkBelow, containedRelative, isWithin, simpleName } from '../core/paths.mjs';
-import { fail, note, say } from '../cli/output.mjs';
+import { fail, invocation, note, say, softly, warn } from '../cli/output.mjs';
 import { cfg, stateDir } from '../core/env.mjs';
 import { spawnSync } from 'node:child_process';
 import { pluginConfig } from '../domain/plugin-config.mjs';
@@ -127,13 +127,20 @@ export function backupSkill(name, nextSkillFile, expectedText = null) {
   note(`backup: ${dest}`);
 }
 
-export function removeStaleStagedDeps(stage) {
+/**
+ * Uninstall local APM entries left by earlier stages (a renamed or removed
+ * plugin, a temporary directory). `keep` lists the stages the current
+ * plugins.json installs: those are never removed, or each git-subdir plugin
+ * would uninstall the one installed just before it.
+ */
+export function removeStaleStagedDeps(stage, keep = []) {
   const file = path.join(os.homedir(), '.apm', 'apm.yml');
   if (!fs.existsSync(file)) return;
+  const current = new Set([stage, ...keep].filter(Boolean).map((p) => path.resolve(p)));
   const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
   for (const line of lines) {
     const m = /^    - (.+)$/.exec(line);
-    if (!m || !path.isAbsolute(m[1]) || m[1] === stage) continue;
+    if (!m || !path.isAbsolute(m[1]) || current.has(path.resolve(m[1]))) continue;
     if (!m[1].startsWith(pluginStageRoot()) && !m[1].startsWith(os.tmpdir()) &&
         !m[1].startsWith('/private/tmp/') && !m[1].startsWith('/tmp/')) continue;
     note(`removing stale local APM entry: ${path.basename(m[1])}`);
@@ -175,16 +182,24 @@ export function stagedPluginResolutions(ws) {
 }
 
 /** Fetch/stage executable plugin content, without APM or Claude writes. */
+/** The git-subdir plugins whose locked repository, ref or path differs from plugins.json. */
+export function lockedPluginMismatches(config, lock) {
+  return (config.plugins || []).filter((plugin) => {
+    if (plugin.kind !== 'git-subdir') return false;
+    const locked = lock?.packages?.find((item) => item.name === `profile:${plugin.name}` && item.source === 'git');
+    return Boolean(locked) && (locked.repository !== plugin.repo || locked.ref !== plugin.ref || locked.path !== (plugin.path || ''));
+  }).map((plugin) => plugin.name);
+}
+
 export function preparePlugins(opts = {}) {
   const ws = opts.ws || opts.workspacePath || workspaceDir();
   const config = pluginConfig(ws);
   const prepared = { ws, config, resolutions: {}, trustResolutions: {}, stages: {} };
+  const mismatched = new Set(lockedPluginMismatches(config, opts.lock));
   for (const plugin of config.plugins || []) {
     if (plugin.kind === 'git-subdir') {
       const locked = opts.lock?.packages?.find((item) => item.name === `profile:${plugin.name}` && item.source === 'git');
-      if (locked && (locked.repository !== plugin.repo || locked.ref !== plugin.ref || locked.path !== (plugin.path || ''))) {
-        fail(`locked source for ${plugin.name} does not match the profile declaration`);
-      }
+      if (mismatched.has(plugin.name)) fail(`locked source for ${plugin.name} does not match the profile declaration`);
       const stage = stageGitPlugin(plugin, locked?.commit || null);
       const commit = repositoryHead(pluginSourceDir(plugin));
       prepared.stages[plugin.name] = stage;
@@ -203,27 +218,40 @@ export function executePreparedPlugins(prepared, opts = {}) {
   const { ws, config, resolutions, stages } = prepared;
   const cfgPlugins = config.plugins || [];
   if (!cfgPlugins.length) { note('no mandatory plugins configured'); return resolutions; }
-  assertWorkspaceStillTrusted(ws, opts);
+  // The re-check must see the same surface the gate saw (--no-mcp and the
+  // like), so the invocation's options come first.
+  assertWorkspaceStillTrusted(ws, { ...invocation.options, ...opts });
   if (!haveCmd('apm')) fail('apm CLI not found; install APM before syncing mandatory plugins');
   fs.mkdirSync(claudeSkillsDir(), { recursive: true });
-  ensureMarketplace(config);
-
+  // One plugin failing (a registry login missing, a repository unreachable)
+  // must not hide the others: each is tried, then every failure is reported.
+  const failures = [];
+  const attempt = (label, fn) => {
+    try { softly(fn); } catch (e) { warn(`${label}: ${e.message}`); failures.push(label); }
+  };
+  attempt(`marketplace ${config.marketplace?.name || ''}`.trim(), () => ensureMarketplace(config));
   for (const plugin of cfgPlugins) {
     say(`plugin ${plugin.name} (mandatory)`);
-    if (plugin.kind === 'git-subdir') {
-      const stage = stages[plugin.name];
-      backupSkill(plugin.name, path.join(stage, '.apm', 'skills', plugin.name, 'SKILL.md'));
-      removeStaleStagedDeps(stage);
-      const r = runApm(['install', stage, '-g', '-t', 'claude', '--force'], { stdio: 'inherit' });
-      if (r.status !== 0) fail(`APM install failed for ${plugin.name}`);
-      const deployed = path.join(claudeSkillsDir(), plugin.name, 'SKILL.md');
-      if (!fs.existsSync(deployed)) fail(`APM reported success but ${plugin.name} is not deployed`);
-      note(`${plugin.name}: installed at ${path.dirname(deployed)}`);
-    } else if (plugin.kind === 'apm') {
-      const r = runApm(['install', plugin.package, '-g', '-t', 'claude'], { stdio: 'inherit' });
-      if (r.status !== 0) fail(`APM install failed for ${plugin.package}`);
-      if (plugin.aliasOf) syncSkillAlias(plugin);
-    }
+    attempt(plugin.name, () => installPlugin(plugin, stages));
   }
+  if (failures.length) fail(`mandatory plugins not installed: ${failures.join(', ')} (the messages above say why; re-run once fixed)`);
   return resolutions;
+}
+
+function installPlugin(plugin, stages) {
+  const hint = plugin.hint ? ` - ${plugin.hint}` : '';
+  if (plugin.kind === 'git-subdir') {
+    const stage = stages[plugin.name];
+    backupSkill(plugin.name, path.join(stage, '.apm', 'skills', plugin.name, 'SKILL.md'));
+    removeStaleStagedDeps(stage, Object.values(stages));
+    const r = runApm(['install', stage, '-g', '-t', 'claude', '--force'], { stdio: 'inherit' });
+    if (r.status !== 0) fail(`APM install failed for ${plugin.name}${hint}`);
+    const deployed = path.join(claudeSkillsDir(), plugin.name, 'SKILL.md');
+    if (!fs.existsSync(deployed)) fail(`APM reported success but ${plugin.name} is not deployed`);
+    note(`${plugin.name}: installed at ${path.dirname(deployed)}`);
+  } else if (plugin.kind === 'apm') {
+    const r = runApm(['install', plugin.package, '-g', '-t', 'claude'], { stdio: 'inherit' });
+    if (r.status !== 0) fail(`APM install failed for ${plugin.package}${hint || ' - a registry package needs its registry configured for APM (see the profile docs)'}`);
+    if (plugin.aliasOf) syncSkillAlias(plugin);
+  }
 }
