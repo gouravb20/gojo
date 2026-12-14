@@ -1,14 +1,34 @@
 import { buildFinishPlan, finishPlanLines } from '../tasks/finish-plan.mjs';
 import { applyFinishPlan } from '../tasks/finish-apply.mjs';
+import { cleanupFinishedTask } from '../tasks/finish-cleanup.mjs';
+import { loadDomain } from '../domain/load.mjs';
 import { readTaskRecord } from '../tasks/record.mjs';
 import { workspaceDir } from '../core/workspace.mjs';
 import { maskDeepUrls } from '../core/git.mjs';
 import { fail, note, say, warn } from '../cli/output.mjs';
 
-/** gojo finish <task>: a read-only plan, or --apply to push and open the PRs it plans. */
+/** gojo finish <task>: a read-only plan, --apply to push and open PRs, --cleanup to remove merged worktrees. */
 export async function run(opts) {
-  if (opts.push || opts.cleanup) fail('gojo finish supports --apply; --push and --cleanup are not implemented');
+  if (opts.push) fail('gojo finish supports --apply and --cleanup; --push is not implemented');
+  if (opts.apply && opts.cleanup) fail('choose one of --apply (push and open PRs) or --cleanup (remove merged worktrees)');
   const plan = buildFinishPlan(opts);
+  if (opts.cleanup) {
+    const ws = opts.workspacePath || workspaceDir();
+    const record = readTaskRecord(ws, opts.positionals[0]);
+    if (!record) fail(`no gojo start task record for ${opts.positionals[0]}`);
+    const result = cleanupFinishedTask(plan, record, ws, loadDomain(ws));
+    if (opts.json) {
+      process.stdout.write(`${JSON.stringify(maskDeepUrls(result), null, 2)}\n`);
+    } else {
+      say(`task ${plan.task.id} - cleanup`);
+      for (const repo of result.removed) note(`removed worktree ${repo}${result.branchesDeleted.includes(repo) ? ' and its merged local branch' : ''}`);
+      for (const repo of result.alreadyRemoved) note(`${repo}: already cleaned up`);
+      for (const item of result.kept) note(`kept ${item.repo}: ${item.reason}`);
+      note(result.taskStatus === 'merged' ? 'task is finished; notes are kept' : 'task still has repositories to finish; notes are kept');
+    }
+    if (result.kept.length) process.exitCode = 1;
+    return;
+  }
   if (opts.apply) {
     const ws = opts.workspacePath || workspaceDir();
     const record = readTaskRecord(ws, opts.positionals[0]);

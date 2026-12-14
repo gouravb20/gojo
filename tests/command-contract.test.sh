@@ -66,7 +66,8 @@ console.log('ok 4 - Markdown locations, intentional rejections and documented fl
 
 const finish = fs.readFileSync(path.join(source, 'skills/gojo-task-finish/SKILL.md'), 'utf8');
 const active = finish.split('### For a `tasks.active` record')[1]?.split('### For a `tasks.legacy` record')[0] || '';
-assert.ok(active.includes('gojo worktree remove <group> <repo> <task>'));
+assert.ok(active.includes('gojo finish <id> --cleanup'));
+assert.ok(!/worktree remove[^\n]*--force/.test(active.replace(/Do not use `gojo worktree remove --force`/, '')), 'new task cleanup must not suggest force removal');
 assert.ok(!/gojo task (?:status|note|done)/.test(active), 'new task cleanup must not use legacy commands');
 const legacy = finish.split('### For a `tasks.legacy` record')[1] || '';
 assert.ok(legacy.includes('gojo task done <id> --cleanup'));

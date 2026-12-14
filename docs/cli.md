@@ -174,7 +174,7 @@ preview, push and open linked PRs for a cross-repo task
 
 ```
 Usage:
-  gojo finish <task> [--apply] [--json]
+  gojo finish <task> [--apply | --cleanup] [--json]
 
 Preflight for a task created by gojo start. Without --apply it is
 read-only: it resolves the record and merge order, then reports each
@@ -189,11 +189,19 @@ opens one linked PR per repository for the recorded base branch. Cross-repo
 PR descriptions name the merge order and every sibling PR. The links are
 written into the task record. It never force-pushes, merges, removes a
 worktree or edits a main clone, and it refuses a blocked, dirty or diverged
-plan. Legacy gojo task IDs are not supported.
+plan.
+
+--cleanup runs after the PRs are merged. For each repository whose PR is
+merged at the worktree's current commit it removes the clean, fully pushed
+worktree and its merged local branch, records that, and marks the task
+finished once every repository is done. Open, unknown, dirty or unmerged
+repositories are kept and reported (exit 1). Notes, remote branches and main
+clones are never touched. Legacy gojo task IDs are not supported.
 
 Examples:
   gojo finish ADO-1234
   gojo finish ADO-1234 --apply
+  gojo finish ADO-1234 --cleanup
   gojo finish ADO-1234 --json
 ```
 

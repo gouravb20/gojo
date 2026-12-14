@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- `gojo finish <task> --cleanup` runs after the PRs are merged. For each
+  repository whose PR is merged at the worktree's current commit it removes the
+  clean, fully pushed task worktree and its merged local branch, records the
+  cleanup in the task record, and marks the task merged once every repository
+  is done, so it leaves `gojo status` `tasks.active`. Open, unknown, dirty or
+  unmerged repositories are kept and reported (exit 1); notes, remote branches
+  and main clones are never touched. The read-only plan now lists a `cleanup`
+  action for merged repositories and shows cleaned ones as `cleaned`.
+- The `gojo-task-finish` skill now covers the whole flow for `gojo start`
+  tasks: `gojo finish` plan, `--apply`, tests, merge, `--cleanup`.
+
 ## [0.28.0] - 2026-12-14
 
 ### Fixed

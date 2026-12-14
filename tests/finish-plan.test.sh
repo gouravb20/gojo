@@ -230,9 +230,9 @@ mv "$PRODUCER.moved" "$PRODUCER"
 
 # 9. apply-like flags and legacy records fail closed; text output stays a dry run
 before=$(checksum)
-G finish ADO-1234 --cleanup > "$R/apply.log" 2>&1 && fail '--cleanup was accepted' || true
-grep -q 'supports --apply' "$R/apply.log" && [[ "$before" == "$(checksum)" ]] \
-  && ok 'unimplemented apply flags are refused without changing the record' || { cat "$R/apply.log"; fail 'apply refusal'; }
+G finish ADO-1234 --push > "$R/apply.log" 2>&1 && fail '--push was accepted' || true
+grep -q -- '--push is not implemented' "$R/apply.log" && [[ "$before" == "$(checksum)" ]] \
+  && ok 'the unimplemented --push flag is refused without changing the record' || { cat "$R/apply.log"; fail 'apply refusal'; }
 G finish t-abc123 > "$R/legacy.log" 2>&1 && fail 'legacy task id was accepted' || true
 grep -q 'no gojo start task record' "$R/legacy.log" && grep -q 'legacy gojo task IDs are not supported' "$R/legacy.log" \
   && ok 'legacy task IDs are not silently routed through the new planner' || { cat "$R/legacy.log"; fail 'legacy refusal'; }
@@ -286,7 +286,7 @@ node - "$R/merged-old.json" "$R/merged-tip.json" <<'JS' && ok 'follow-up work af
 const assert = require('node:assert/strict');
 const [o, t] = process.argv.slice(2).map((f) => JSON.parse(require('node:fs').readFileSync(f, 'utf8')).repositories[0]);
 assert.ok(o.actions.some((a) => a.type === 'create-pr')); assert.notEqual(o.status, 'merged');
-assert.equal(t.status, 'merged'); assert.deepEqual(t.actions, []);
+assert.equal(t.status, 'merged'); assert.deepEqual(t.actions.map((a) => a.type), ['cleanup']);
 JS
 export GH_PR_JSON='[]'
 
@@ -447,5 +447,65 @@ grep -q 'uncommitted changes' "$R/apply-dirty.log" \
   && [[ "$(grep -c 'pr create' "$CALLS")" == "$creates" ]] \
   && ok 'apply refuses a dirty plan without creating another PR' || { cat "$R/apply-dirty.log"; fail 'dirty apply'; }
 rm "$SCHEMA/dirty.txt"
+
+
+# 24. cleanup keeps repositories whose PR is still open and changes nothing
+before=$(checksum)
+G finish ADO-1234 --cleanup --json > "$R/clean-open.json" 2>&1 && fail 'cleanup passed with open PRs' || true
+node - "$R/clean-open.json" <<'JS' && [[ -d "$SCHEMA" && -d "$PRODUCER" && "$before" == "$(checksum)" ]] && ok 'cleanup keeps worktrees whose PRs are open and writes nothing' || fail 'cleanup open'
+const assert = require('node:assert/strict');
+const p = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'));
+assert.deepEqual(p.removed, []); assert.equal(p.kept.length, 2);
+assert.match(p.kept[0].reason, /still open/); assert.equal(p.taskStatus, 'active');
+JS
+G finish ADO-1234 --apply --cleanup > "$R/both.log" 2>&1 && fail 'apply and cleanup together passed' || true
+grep -q 'choose one of --apply' "$R/both.log" && ok '--apply and --cleanup cannot be combined' || fail 'both flags'
+
+# 25. a merged GitHub PR frees only its own repository; the Azure one stays
+sed -i.bak 's/"state":"OPEN"/"state":"MERGED"/' "$R/gh-rows"
+G finish ADO-1234 --json > "$R/merged-plan.json" 2>&1 || fail 'plan with merged PR'
+node - "$R/merged-plan.json" <<'JS' && ok 'a merged PR at the current tip plans a cleanup action' || fail 'merged plan'
+const assert = require('node:assert/strict');
+const p = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'));
+assert.equal(p.repositories[0].status, 'merged');
+assert.deepEqual(p.repositories[0].actions.map((a) => a.type), ['cleanup']);
+assert.deepEqual(p.repositories[1].actions.map((a) => a.type), ['review-pr']);
+JS
+G finish ADO-1234 --cleanup --json > "$R/clean-1.json" 2>&1 && fail 'partial cleanup exited 0' || true
+node - "$R/clean-1.json" "$RECORD" <<'JS' && [[ ! -e "$SCHEMA" && -d "$PRODUCER" ]] && ok 'cleanup removes the merged repository and reports the rest' || fail 'partial cleanup'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const p = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const r = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+assert.deepEqual(p.removed, ['shop/schema']); assert.deepEqual(p.kept.map((k) => k.repo), ['shop/producer']);
+assert.equal(p.taskStatus, 'active'); assert.equal(p.notesKept, true);
+assert.ok(r.repos[0].cleanedAt); assert.equal(r.repos[1].cleanedAt, undefined); assert.equal(r.status, 'active');
+JS
+find "$WS/.gojo/context/active" -type d -name ADO-1234 | grep -q schema && ok 'task notes survive worktree cleanup' || fail 'notes removed'
+
+# 26. a dirty merged worktree is kept; once clean, the last cleanup finishes the task
+sed -i.bak 's/"status":"active"/"status":"completed"/' "$R/az-rows"
+printf 'late\n' > "$PRODUCER/late.txt"
+G finish ADO-1234 --cleanup --json > "$R/clean-dirty.json" 2>&1 && fail 'dirty cleanup exited 0' || true
+grep -q 'uncommitted changes' "$R/clean-dirty.json" && [[ -d "$PRODUCER" ]] && ok 'a dirty worktree is never removed by cleanup' || { cat "$R/clean-dirty.json"; fail 'dirty cleanup'; }
+rm "$PRODUCER/late.txt"
+G finish ADO-1234 --cleanup --json > "$R/clean-2.json" 2>&1 || { cat "$R/clean-2.json"; fail 'final cleanup'; }
+node - "$R/clean-2.json" "$RECORD" <<'JS' && [[ ! -e "$PRODUCER" ]] && ok 'the last cleanup removes the worktree and marks the task merged' || fail 'final cleanup result'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const p = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const r = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+assert.deepEqual(p.removed, ['shop/producer']); assert.deepEqual(p.alreadyRemoved, ['shop/schema']);
+assert.equal(p.taskStatus, 'merged'); assert.equal(r.status, 'merged'); assert.ok(r.repos.every((x) => x.cleanedAt));
+JS
+G finish ADO-1234 --json > "$R/after-clean.json" 2>&1 || { cat "$R/after-clean.json"; fail 'plan after cleanup'; }
+node - "$R/after-clean.json" <<'JS' && ok 'a finished task plans cleanly with both repositories cleaned' || fail 'plan after cleanup'
+const assert = require('node:assert/strict');
+const p = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'));
+assert.equal(p.ok, true); assert.deepEqual(p.repositories.map((r) => r.status), ['cleaned', 'cleaned']); assert.deepEqual(p.actions, []);
+JS
+G status --json 2> /dev/null | node -e "
+const s=JSON.parse(require('fs').readFileSync(0,'utf8'));
+process.exit(s.tasks.active.some((t)=>t.id==='ADO-1234')?1:0)" && ok 'a finished task leaves gojo status tasks.active' || fail 'task still active'
 
 echo "PASS: $pass finish-plan tests"

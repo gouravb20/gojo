@@ -102,6 +102,7 @@ function inspectRepository(ws, domain, record, ref) {
   const saved = record.repos.find((item) => item.ref === ref);
   if (!saved) fail(`task ${record.id}: merge order names ${ref}, but the record has no such repository`);
   const destination = recordedPath(ws, saved, record.id);
+  const cleaned = typeof saved.cleanedAt === 'string' && saved.cleanedAt;
   const row = {
     ref, path: destination, branch: record.branch, baseRef: saved.baseRef || null, baseCommit: saved.baseCommit || null,
     exists: fs.existsSync(destination), trusted: false, head: null, currentBranch: null, dirty: null, upstream: null,
@@ -111,6 +112,12 @@ function inspectRepository(ws, domain, record, ref) {
     checks: [{ name: 'tests', status: 'not-run', detail: 'gojo finish is a read-only planner' }],
     actions: [], problems: [], warnings: [], status: 'missing',
   };
+  if (cleaned && !fs.existsSync(destination)) {
+    row.exists = false;
+    row.status = 'cleaned';
+    row.warnings.push(`worktree was removed by gojo finish --cleanup at ${cleaned}`);
+    return row;
+  }
   if (!row.exists || !fs.existsSync(path.join(destination, '.git'))) {
     row.exists = false;
     row.problems.push(`worktree is missing: ${destination}`);
@@ -200,6 +207,7 @@ function planActions(row) {
     if (!row.unpushed && changed(open)) row.problems.push('the open PR tip differs from local HEAD; reconcile before finishing');
   } else if (merged && !changed(merged) && (merged.headRefOid || !row.aheadBase)) {
     row.status = 'merged';
+    if (!row.problems.length) row.actions.push({ type: 'cleanup', url: merged.url, detail: 'the PR is merged; remove this worktree with gojo finish --cleanup' });
   } else if (closed && !changed(closed)) {
     row.actions.push({ type: 'review-pr', url: closed.url, detail: 'the existing PR is closed; review it before creating another' });
   } else if (hasWork && !row.behindOrigin) {
@@ -208,7 +216,7 @@ function planActions(row) {
   }
   if (row.prStatus === 'unknown' && hasWork) row.problems.push(`could not determine existing PRs: ${row.warnings.at(-1) || 'query failed'}`);
   if (row.prStatus === 'unavailable' && hasWork) row.problems.push(`${row.tool.name} is required to inspect and create PRs`);
-  if (!row.problems.length) row.status = row.actions.length ? 'ready' : (merged ? 'merged' : 'nothing-to-ship');
+  if (!row.problems.length) row.status = row.status === 'merged' ? 'merged' : (row.actions.length ? 'ready' : 'nothing-to-ship');
   else row.status = row.dirty ? 'dirty' : 'blocked';
 }
 
@@ -262,6 +270,7 @@ const ACTION_TEXT = {
   'update-pr': (a) => `update ${a.url} after pushing`,
   'review-pr': (a) => `${a.detail}${a.url ? ` (${a.url})` : ''}`,
   'manual-pr': (a) => a.detail,
+  cleanup: (a) => `${a.detail}${a.url ? ` (${a.url})` : ''}`,
 };
 
 /** Human output; JSON consumers receive the document above instead. */
@@ -270,13 +279,13 @@ export function finishPlanLines(plan) {
   if (plan.task.workItem?.url) lines.push(`work item: ${plan.task.workItem.url}`);
   for (const row of plan.repositories) {
     const commits = `ahead ${row.aheadBase ?? '?'}, unpushed ${row.unpushed ?? '?'}`;
-    lines.push(`${row.ref}: ${row.status}; ${row.exists ? `${commits}; PR ${row.prStatus}` : 'worktree missing'}`);
+    lines.push(`${row.ref}: ${row.status}; ${row.exists ? `${commits}; PR ${row.prStatus}` : (row.status === 'cleaned' ? 'worktree already cleaned up' : 'worktree missing')}`);
     for (const action of row.actions) lines.push(`  next: ${ACTION_TEXT[action.type]?.(action) || action.type}`);
     for (const problem of row.problems) lines.push(`  BLOCKED: ${problem}`);
     for (const warning of row.warnings) lines.push(`  warning: ${warning}`);
   }
   lines.push('tests: not run (gojo finish is a read-only planner)');
-  if (!plan.actions.length) lines.push('no publish actions are needed');
+  if (!plan.actions.length) lines.push('no push, PR or cleanup actions are needed');
   lines.push(plan.ok ? 'plan ready; no push or PR was made' : 'plan is blocked; fix the named repositories and re-run gojo finish');
   return lines.map(maskTextUrls);
 }
