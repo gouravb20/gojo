@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.30.0] - 2026-12-14
 
 ### Added
 - The gojo Claude Code plugin. This repository is its marketplace:
