@@ -1049,9 +1049,17 @@ Three things are kept apart:
 
 | | Where | Holds |
 |---|---|---|
-| **available** | the environment package: `<environment>/mcp-catalog.json` + `<environment>/bundles/*.mcpb` (gojo's bundled `profiles/<name>`, or the environment's Git repository) | every route, its policy, hooks and the pinned MCP Bundles |
+| **available** | gojo's bundled `mcp-catalog.json`, the environment package's `<environment>/mcp-catalog.json` + `bundles/*.mcpb`, and the workspace's `.gojo/mcp/catalog.json` | every route, its policy, hooks and pinned MCP Bundles |
 | **needed** | the workspace: `domain.json` → `mcp.servers`, optionally narrowed per machine by `domain.local.json` | the route names this workspace needs to work, nothing else |
 | **configured** | this machine: `~/.gojo.json` (0600), `.mcp.json` | credentials and client entries |
+
+All three catalogs are loaded in that precedence order. A unique route keeps
+its name. On a collision, the higher-precedence definition keeps the plain
+name; the other definition is exposed as `<source>-<name>` (the workspace
+source is its directory name), with a numeric suffix if that name is also
+taken. `gojo mcps` reports the mapping. No route is silently discarded and no
+“latest” version is guessed. Names stay one path segment, so existing client
+allowlists and tool-name rules continue to work.
 
 The engine (`mcp/engine.py`, stdlib Python) ships with gojo and owns no
 routes. Runtime state (pidfile, log, unpacked bundles) lives in gojo's
@@ -1150,8 +1158,9 @@ The shared `domain.json` list is the team's default; each machine can enable a
 subset without editing shared files:
 
 ```bash
-gojo mcp use                 # interactive: comma-separated names, all or none
-gojo mcp use --all           # the shared declared set
+gojo mcp use                 # interactive: names, all, declared or none
+gojo mcp use --all           # every route from every loaded catalog
+gojo mcp use --declared      # the shared declared set
 gojo mcp use --none          # no connectors on this machine
 gojo mcp use --reset         # drop the local override, back to shared
 ```

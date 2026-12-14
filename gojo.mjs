@@ -144,6 +144,7 @@ async function main(argv) {
     else if (a === '--verify') opts.verify = true;
     else if (a === '--no-start') opts.noStart = true;
     else if (a === '--all') opts.all = true;
+    else if (a === '--declared') opts.declared = true;
     else if (a === '--none') opts.none = true;
     else if (a === '--reset') opts.reset = true;
     else if (a === '--replace') opts.replace = true;

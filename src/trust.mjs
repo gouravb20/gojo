@@ -311,15 +311,22 @@ export function collectTrustSurface(context = {}) {
   // The catalog is parsed strictly only when MCP is in scope. Under --no-mcp it
   // is still read leniently so the hooks module stays excluded from the
   // profile tree hash: the surface must not shift with invocation flags.
-  let catalogInfo = null;
-  if (profileDir || context.catalog) {
-    if (!options.noMcp) catalogInfo = loadCatalog(context, profileDir);
-    else { try { catalogInfo = loadCatalog(context, profileDir); } catch { catalogInfo = null; } }
+  let catalogInfos = [];
+  const catalogSpecs = context.catalogs !== undefined
+    ? context.catalogs
+    : (context.catalog ? [context.catalog] : (profileDir ? [{}] : []));
+  if (!Array.isArray(catalogSpecs)) throw inputError('trust catalogs must be an array');
+  if (catalogSpecs.length) {
+    const load = () => catalogSpecs.map((spec) => loadCatalog(context, profileDir, spec));
+    if (!options.noMcp) catalogInfos = load();
+    else { try { catalogInfos = load(); } catch { catalogInfos = []; } }
   }
   // Selected routes' requiredEnv values are credentials too.
   const routeSecrets = [];
   for (const name of selected) {
-    for (const key of catalogInfo?.servers?.[name]?.requiredEnv || []) if (typeof env[key] === 'string') routeSecrets.push(env[key]);
+    for (const info of catalogInfos) {
+      for (const key of info?.servers?.[name]?.requiredEnv || []) if (typeof env[key] === 'string') routeSecrets.push(env[key]);
+    }
   }
   if (context.secrets !== undefined && !Array.isArray(context.secrets)) throw inputError('secrets must be an array of strings');
   const secrets = secretList([...(context.secrets || []), ...routeSecrets]);
@@ -334,7 +341,7 @@ export function collectTrustSurface(context = {}) {
     // shows as that check, not also as a profile change. Anything else in the
     // profile (scripts a check or route may call) is covered here.
     const exclude = ['.git', '.DS_Store', 'gojo.json', 'plugins.json', 'mcp-catalog.json', 'bundles'];
-    if (catalogInfo?.hooksRel && catalogInfo.base === profileDir) exclude.push(path.posix.normalize(catalogInfo.hooksRel.replace(/\\/g, '/')));
+    for (const info of catalogInfos) if (info?.hooksRel && info.base === profileDir) exclude.push(path.posix.normalize(info.hooksRel.replace(/\\/g, '/')));
     add({
       kind: 'profile-source', id: String(profile.name || path.basename(profileDir)), source: 'profile',
       profileKind: kind, url: profile.url || undefined, ref: profile.ref || undefined,
@@ -347,7 +354,7 @@ export function collectTrustSurface(context = {}) {
 
   if (!options.noPlugins) collectApm(domain, profileDir, context, add, reasons);
   collectAssets(workspace, domain, add);
-  if (!options.noMcp) collectMcp(selected, catalogInfo, context, manifest, domain, add, reasons);
+  if (!options.noMcp) collectMcpCatalogs(selected, catalogInfos, context, manifest, domain, add, reasons);
 
   entries.sort(compareEntries);
   const seen = new Set();
@@ -488,16 +495,18 @@ function collectAssets(workspace, domain, add) {
   });
 }
 
-function loadCatalog(context, profileDir) {
-  let file = context.catalog?.file;
+function loadCatalog(context, profileDir, spec = {}) {
+  let file = spec.file;
   if (!file && profileDir) file = path.join(profileDir, 'mcp-catalog.json');
   if (!file) return null;
-  let doc = context.catalog?.doc;
+  let doc = spec.doc;
   if (doc === undefined) doc = readJsonFile(file, 'MCP catalog', {});
   if (!isObject(doc)) throw inputError('MCP catalog must be an object');
-  const servers = isObject(doc.servers) ? doc.servers : Object.fromEntries(Object.entries(doc).filter(([k]) => k !== 'hooks'));
-  const spec = doc.hooks;
-  const hooksRel = isObject(spec) ? spec.module : typeof spec === 'string' ? spec : undefined;
+  const rawServers = isObject(doc.servers) ? doc.servers : Object.fromEntries(Object.entries(doc).filter(([k]) => k !== 'hooks'));
+  const aliases = isObject(spec.aliases) ? spec.aliases : {};
+  const servers = Object.fromEntries(Object.entries(rawServers).map(([name, def]) => [aliases[name] || name, def]));
+  const hookSpec = doc.hooks;
+  const hooksRel = isObject(hookSpec) ? hookSpec.module : typeof hookSpec === 'string' ? hookSpec : undefined;
   if (hooksRel !== undefined && !nonEmptyString(hooksRel)) throw inputError('MCP catalog hooks.module must be a path');
   let base = path.dirname(file);
   try { base = fs.realpathSync(base); } catch { /* missing catalog: nothing to read below it */ }
@@ -505,7 +514,21 @@ function loadCatalog(context, profileDir) {
   return { file, base, servers, hooksRel, label };
 }
 
-function collectMcp(selected, info, context, manifest, domain, add, reasons) {
+function collectMcpCatalogs(selected, infos, context, manifest, domain, add, reasons) {
+  if (!infos.length) return;
+  const present = new Set();
+  infos.forEach((info, index) => {
+    if (!info) return;
+    const names = [...new Set(selected)].filter((name) => Object.hasOwn(info.servers, name));
+    for (const name of names) present.add(name);
+    collectMcp(names, info, context, manifest, domain, add, reasons, index === 0);
+  });
+  const missing = [...new Set(selected)].filter((name) => !present.has(name));
+  const first = infos.find(Boolean);
+  if (first && missing.length) collectMcp(missing, { ...first, servers: {}, hooksRel: undefined }, context, manifest, domain, add, reasons, false);
+}
+
+function collectMcp(selected, info, context, manifest, domain, add, reasons, includeSources = true) {
   if (!info) return;
   for (const name of [...new Set(selected)].sort()) {
     const def = info.servers[name];
@@ -535,7 +558,7 @@ function collectMcp(selected, info, context, manifest, domain, add, reasons) {
     try { content = fileSha256(module); } catch (e) { reasons.push(`MCP hooks module ${info.hooksRel} is unreadable: ${e.code || e.message}`); }
     add({ kind: 'mcp-hook', id: info.hooksRel, source: info.label, runtime: 'python (imported by the gojo gateway)', contentSha256: content });
   }
-  const sources = context.bundleSources !== undefined ? context.bundleSources : [
+  const sources = !includeSources ? [] : context.bundleSources !== undefined ? context.bundleSources : [
     ...(manifest.bundleSources || []).map((s) => ({ ...s, origin: 'profile' })),
     ...(domain.mcp?.bundleSources || []).map((s) => ({ ...s, origin: 'workspace' })),
   ];

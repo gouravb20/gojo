@@ -21,7 +21,7 @@ import { assertWritableProfile, moveClientServers } from '../mcp/move.mjs';
 export async function cmdMcpUse(opts) {
   const ws = opts.workspacePath || workspaceDir();
   if (!rawDomain(ws)) fail(`${domainFile(ws)} is missing; create the workspace first`);
-  const flags = [opts.all && '--all', opts.none && '--none', opts.reset && '--reset'].filter(Boolean);
+  const flags = [opts.all && '--all', opts.declared && '--declared', opts.none && '--none', opts.reset && '--reset'].filter(Boolean);
   if (flags.length > 1) fail(`${flags.join(' and ')} are mutually exclusive`);
   const named = opts.positionals.slice(1);
   if (flags.length && named.length) fail(`${flags[0]} cannot be combined with route names`);
@@ -32,7 +32,8 @@ export async function cmdMcpUse(opts) {
     return;
   }
   let names;
-  if (opts.all) names = declared;
+  if (opts.all) names = Object.keys(catalog(ws)).sort();
+  else if (opts.declared) names = declared;
   else if (opts.none) names = [];
   else if (named.length) {
     const parsed = parseMcpSelection(named.join(','), { defaults: [], declared });
@@ -43,7 +44,7 @@ export async function cmdMcpUse(opts) {
     const defaults = Array.isArray(local.mcp?.servers) ? local.mcp.servers : declared;
     names = await askMcpSelection(ws, { defaults });
   } else {
-    fail('usage: gojo mcp use <name...>|--all|--none|--reset (interactive selection needs a TTY)');
+    fail('usage: gojo mcp use <name...>|--all|--declared|--none|--reset (interactive selection needs a TTY)');
   }
   setLocalMcpSelection(ws, names);
   reportMcpSelection(ws, { machineOverride: true, promptFollows: true });

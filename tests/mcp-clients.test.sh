@@ -220,7 +220,7 @@ if G mcp use --all --none > "$R/use-mix2.log" 2>&1 < /dev/null; then echo 'expec
 if G mcp use > "$R/use-bare.log" 2>&1 < /dev/null; then echo 'expected TTY requirement' >&2; exit 1; fi
 cmp "$L" "$R/before-unknown.json"
 echo 'ok 18 - unknown routes, conflicting flags and a bare non-TTY run fail without writing'
-G mcp use --all > /dev/null < /dev/null
+G mcp use --declared > /dev/null < /dev/null
 python3 -I -c 'import json,sys; assert json.load(open(sys.argv[1]))["mcp"]["servers"]==["extra","needy","selected"]' "$L"
 G mcp use --none > /dev/null < /dev/null
 python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["mcp"]["servers"]==[] and d["worktrees"]["root"]=="/machine/only", d' "$L"
@@ -229,7 +229,7 @@ python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d=={"work
 printf '%s\n' '{"mcp":{"servers":["selected"]}}' > "$L"
 G mcp use --reset > /dev/null < /dev/null
 python3 -I -c 'import json,sys,os; f=sys.argv[1]; assert (not os.path.exists(f)) or json.load(open(f))=={}' "$L"
-echo 'ok 19 - --all, --none and --reset select the declared set, nothing, or the shared default'
+echo 'ok 19 - --declared, --none and --reset select the declared set, nothing, or the shared default'
 # Chosen routes with missing credentials are reported with add-mcp suggestions.
 G mcp use needy selected > "$R/use-missing.log" < /dev/null
 grep -Fq 'missing credentials for needy: NEEDY_SECRET (run gojo add-mcp needy)' "$R/use-missing.log"

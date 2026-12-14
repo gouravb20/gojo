@@ -277,7 +277,7 @@ setup records trust for that run; -y never implies it.`,
     usage: [
       'mcp up|down|restart|status',
       'mcp clients',
-      'mcp use [name...]|--all|--none|--reset',
+      'mcp use [name...]|--all|--declared|--none|--reset',
       'mcp check [name...]',
       'mcp manifest [--all] [--out FILE]',
       'mcp move [name...] [--from user|workspace] [--to profile] [--replace] [-y]',
@@ -289,8 +289,11 @@ setup records trust for that run; -y never implies it.`,
     details: `up runs the gateway on this machine; it serves only the routes this
 workspace selects, with only their credentials. clients registers the
 declared MCPs in Claude Code, Cursor and Claude Desktop without starting the
-gateway. use chooses which declared MCPs this machine enables (bare on a
-terminal to pick interactively). check runs an initialize handshake.
+gateway. use chooses which MCPs this machine enables: --all selects every
+route from the bundled, environment and workspace catalogs, --declared selects
+the shared domain set, and a bare terminal run picks interactively. Colliding
+catalog names are exposed with deterministic source prefixes rather than
+silently choosing a version. check runs an initialize handshake.
 manifest prints one combined JSON description of every route the gateway
 serves (kind, required variable names, enabled, configured) and is also
 written to <state>/mcp/manifest.json whenever clients are registered; it

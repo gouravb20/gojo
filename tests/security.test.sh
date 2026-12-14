@@ -585,9 +585,9 @@ G mcps > "$R/use-mcps.log" 2>&1 && grep -q '1 needed by this workspace' "$R/use-
 G mcp use --none > "$R/use-none.log" 2>&1 || { cat "$R/use-none.log"; fail 'mcp use --none'; }
 G mcps > "$R/use-none-mcps.log" 2>&1 && grep -q '0 needed by this workspace' "$R/use-none-mcps.log" \
   && ok '22: --none selects no routes for this machine' || { cat "$R/use-none-mcps.log"; fail 'none selection'; }
-G mcp use --all > "$R/use-all.log" 2>&1 || { cat "$R/use-all.log"; fail 'mcp use --all'; }
+G mcp use --declared > "$R/use-all.log" 2>&1 || { cat "$R/use-all.log"; fail 'mcp use --declared'; }
 G mcps > "$R/use-all-mcps.log" 2>&1 && grep -q '2 needed by this workspace' "$R/use-all-mcps.log" \
-  && ok '22: --all selects the shared declared set' || { cat "$R/use-all-mcps.log"; fail 'all selection'; }
+  && ok '22: --declared selects the shared declared set' || { cat "$R/use-all-mcps.log"; fail 'all selection'; }
 G mcp use gamma > "$R/use-gamma.log" 2>&1 || { cat "$R/use-gamma.log"; fail 'mcp use gamma'; }
 python3 -I - "$WS/domain.local.json" <<'PY' && ok '22: an explicit name may be any catalog route, not only declared ones' || fail 'explicit route'
 import json, sys

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { workspaceDir } from '../core/workspace.mjs';
-import { catalog, catalogFiles, environmentCatalog, routeKind } from './catalog.mjs';
+import { catalog, catalogAliases, catalogFiles, catalogWarnings, routeKind } from './catalog.mjs';
 import { declaredMcpServers, manifestMcps, neededVars, setLocalMcpSelection, updateDomainLocal } from './selection.mjs';
 import { readSecrets, updateSecrets } from '../core/secrets.mjs';
 import { readJson, tryChmod, writeFileAtomic, writeJson } from '../core/files.mjs';
@@ -63,7 +63,8 @@ export function parseMcpSelection(answer, { defaults, declared }) {
   const text = String(answer ?? '').trim();
   if (!text) return { names: defaults };
   const lower = text.toLowerCase();
-  if (lower === 'all') return { names: declared };
+  if (lower === 'all') return { names: Object.keys(cat).sort() };
+  if (lower === 'declared') return { names: declared };
   if (lower === 'none') return { names: [] };
   const names = [];
   const bad = [];
@@ -88,7 +89,7 @@ export async function askMcpSelection(ws, { defaults, declared = declaredMcpServ
     for (;;) {
       let answer;
       try {
-        answer = (await rl.question(`Enable on this machine (comma-separated, all, none) [${defaults.join(', ') || 'none'}]: `)).trim();
+        answer = (await rl.question(`Enable on this machine (comma-separated, all = every catalog route, declared, none) [${defaults.join(', ') || 'none'}]: `)).trim();
       } catch {
         fail('no selection entered; nothing was changed');
       }
@@ -333,7 +334,9 @@ export function mcpTarget(ws = workspaceDir()) {
   env.GOJO_MCP_BUNDLE_PATH = bundleSearchPath(activeProfileDir(ws), bundleCacheRoot(stateDir(), ws, activeProfileDir(ws)));
   const catalogs = catalogFiles(ws);
   if (!catalogs.length) fail(`environment '${activeProfileName(ws)}' has no mcp-catalog.json`);
-  const baseArgs = [...catalogs.flatMap((c) => ['--catalog', c]), ...control.controlArgs,
+  const aliases = catalogAliases(ws);
+  const baseArgs = [...catalogs.flatMap((c) => ['--catalog', c]),
+    ...aliases.flatMap((a) => ['--route-alias', `${a.file}:${a.from}=${a.to}`]), ...control.controlArgs,
     '--bundle-cache', path.join(dir, 'bundles')];
   if (pkgs) baseArgs.push('--package-dir', pkgs);
   env.PYTHONDONTWRITEBYTECODE = '1'; // hooks imports must not write __pycache__ into a locked environment
@@ -554,7 +557,7 @@ export async function syncClients(ws, { nestedTrust = false } = {}) {
   // on every registration pass, even when no client config needs to change.
   writeMcpManifest(ws, () => mcpTarget(ws));
   if (!selected.length) { note('client configs: no MCPs declared by the workspace'); return true; }
-  const available = environmentCatalog(ws);
+  const available = catalog(ws);
   const names = selected.filter((name) => Object.hasOwn(available, name) && !available[name]?.profile);
   const skipped = selected.filter((name) => !names.includes(name));
   if (skipped.length) warn(`not configured (missing or disabled in environment): ${skipped.join(', ')}`);
@@ -590,6 +593,7 @@ export async function mcpUp({ force = false, verify = false, ws = workspaceDir()
   note(`engine:  ${t.engine}`);
   note(`profile: ${activeProfileName(ws)} (${t.profileDir})`);
   const names = t.names;
+  for (const warning of catalogWarnings(ws)) warn(warning);
   if (!names.length) {
     // Nothing selected means nothing to serve: never fall back to every route.
     note('this workspace selects no MCP servers (domain.json mcp.servers); gojo add-mcp <name> adds one');

@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- The MCP gateway now loads gojo's bundled base catalog, the active
+  environment's catalog and the workspace's `.gojo/mcp/catalog.json`. A unique
+  route keeps its name; on a collision, the higher-precedence definition keeps
+  the plain name and the others get deterministic source-prefixed aliases (with
+  numeric suffixes when needed). No route is silently overwritten and no
+  “latest” version is guessed. `gojo mcps` reports the catalogs and aliases.
+- `gojo mcp use --all` now selects every route across those catalogs. The old
+  behavior remains as `gojo mcp use --declared`. Client registration, manifests
+  and gateway selection all use the same unique one-segment names, and
+  unconfigured routes still report their missing credentials.
+
 ## [0.30.0] - 2026-12-14
 
 ### Added

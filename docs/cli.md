@@ -314,7 +314,7 @@ run the local gateway and register clients
 Usage:
   gojo mcp up|down|restart|status
   gojo mcp clients
-  gojo mcp use [name...]|--all|--none|--reset
+  gojo mcp use [name...]|--all|--declared|--none|--reset
   gojo mcp check [name...]
   gojo mcp manifest [--all] [--out FILE]
   gojo mcp move [name...] [--from user|workspace] [--to profile] [--replace]
@@ -331,8 +331,11 @@ Internal:
 up runs the gateway on this machine; it serves only the routes this
 workspace selects, with only their credentials. clients registers the
 declared MCPs in Claude Code, Cursor and Claude Desktop without starting the
-gateway. use chooses which declared MCPs this machine enables (bare on a
-terminal to pick interactively). check runs an initialize handshake.
+gateway. use chooses which MCPs this machine enables: --all selects every
+route from the bundled, environment and workspace catalogs, --declared selects
+the shared domain set, and a bare terminal run picks interactively. Colliding
+catalog names are exposed with deterministic source prefixes rather than
+silently choosing a version. check runs an initialize handshake.
 manifest prints one combined JSON description of every route the gateway
 serves (kind, required variable names, enabled, configured) and is also
 written to <state>/mcp/manifest.json whenever clients are registered; it

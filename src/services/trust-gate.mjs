@@ -8,7 +8,7 @@ import { activeProfileName, deepMerge, profileDeclaration, resolveProfile } from
 import { domainLockFile, rawDomain, readDomainLocal, readDomainLock } from '../domain/store.mjs';
 import { gojoConfigHome, readGojoSettings, updateGojoSettings } from '../core/settings.mjs';
 import { fail, invocation, softly, warn } from '../cli/output.mjs';
-import { environmentCatalogFile } from '../mcp/catalog.mjs';
+import { catalogAliases, catalogSources } from '../mcp/catalog.mjs';
 import { pluginConfig } from '../domain/plugin-config.mjs';
 import { manifestMcps } from '../mcp/selection.mjs';
 import { readSecrets } from '../core/secrets.mjs';
@@ -45,7 +45,10 @@ export function trustContext(ws, opts = invocation.options, extras = {}) {
     workspace: path.resolve(ws),
     profile: trustProfile(ws, extras),
     domain: deepMerge(raw, readDomainLocal(ws)),
-    catalog: { file: environmentCatalogFile(ws) },
+    catalogs: catalogSources(ws).map((source) => ({
+      file: source.file,
+      aliases: Object.fromEntries(catalogAliases(ws).filter((alias) => alias.file === source.file).map((alias) => [alias.from, alias.to])),
+    })),
     plugins: pluginConfig(ws),
     selectedRoutes: manifestMcps(ws),
     secrets: Object.values(readSecrets()),

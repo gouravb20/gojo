@@ -201,7 +201,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Route names from the active profile's mcp-catalog.json to expose through the gateway."
+          "description": "Route names from the bundled, active-profile and workspace MCP catalogs to expose through the gateway. Collisions use deterministic source-prefixed names reported by gojo mcps."
         },
         "bundleSources": {
           "type": "array",

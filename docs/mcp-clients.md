@@ -65,7 +65,8 @@ local subset.
 
 ```bash
 gojo mcp use           # interactive: comma-separated names, all or none
-gojo mcp use --all     # the shared declared set
+gojo mcp use --all         # every route from every loaded catalog
+gojo mcp use --declared  # the shared declared set
 gojo mcp use --none    # disable every connector here
 gojo mcp use --reset   # remove the local override, back to shared
 ```

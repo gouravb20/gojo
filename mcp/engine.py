@@ -386,7 +386,7 @@ def _load_hooks(module_path: str):
     return hooks
 
 
-def load_profile(catalog_paths, allow_hooks: bool = False, routes: set[str] | None = None) -> tuple[dict, object, str, dict, dict]:
+def load_profile(catalog_paths, allow_hooks: bool = False, routes: set[str] | None = None, aliases: dict | None = None) -> tuple[dict, object, str, dict, dict]:
     """Load every catalog; return (routes, hooks, fingerprint, unavailable, bundles).
 
     Hook source contributes to the fingerprint on read-only commands, but hook
@@ -396,6 +396,7 @@ def load_profile(catalog_paths, allow_hooks: bool = False, routes: set[str] | No
     if isinstance(catalog_paths, (str, os.PathLike)):
         catalog_paths = [catalog_paths]
     paths = [Path(p).resolve() for p in catalog_paths if p]
+    aliases = {str(Path(source).resolve()): dict(mapping) for source, mapping in (aliases or {}).items()}
     if not paths:
         raise ConfigError("no catalog given")
     PROFILE_DIR = str(paths[0].parent)
@@ -414,14 +415,21 @@ def load_profile(catalog_paths, allow_hooks: bool = False, routes: set[str] | No
         raw = doc.get("servers", doc)
         if not isinstance(raw, dict):
             raise ConfigError(f"{path}: 'servers' must be an object")
-        for name, cfg in raw.items():
-            if raw is doc and name == "hooks":
+        mapping = aliases.get(str(path), {})
+        if routes is None:
+            digest.update(json.dumps(mapping, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+        unknown_aliases = set(mapping) - {str(name) for name in raw}
+        if unknown_aliases:
+            raise ConfigError(f"{path}: route alias names an absent route: {sorted(unknown_aliases)[0]}")
+        for original_name, cfg in raw.items():
+            if raw is doc and original_name == "hooks":
                 continue
-            if routes is not None and str(name) not in routes:
+            name = mapping.get(str(original_name), str(original_name))
+            if routes is not None and name not in routes:
                 continue
             _validate_route(name, cfg)
             if routes is not None:
-                digest.update(json.dumps({str(name): cfg}, sort_keys=True, separators=(",", ":"),
+                digest.update(json.dumps({name: cfg}, sort_keys=True, separators=(",", ":"),
                                          ensure_ascii=False).encode("utf-8"))
             if name in origin:
                 raise ConfigError(f"route {name} is defined in both {origin[name]} and {path}")
@@ -970,6 +978,23 @@ def _route_selection(values) -> set[str] | None:
     return names
 
 
+def _route_aliases(values) -> dict[str, dict[str, str]]:
+    """Parse --route-alias CATALOG:OLD=NEW without ambiguity in drive letters/spaces."""
+    aliases: dict[str, dict[str, str]] = {}
+    for value in values or []:
+        source, separator, mapping = value.rpartition(":")
+        original, equals, exposed = mapping.partition("=")
+        if not separator or not source or not equals or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", original)                 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", exposed):
+            raise ConfigError("--route-alias expects CATALOG:OLD=NEW with valid route names")
+        if original == exposed:
+            raise ConfigError("--route-alias OLD and NEW must differ")
+        target = aliases.setdefault(str(Path(source).resolve()), {})
+        if original in target:
+            raise ConfigError(f"--route-alias repeats {source}:{original}")
+        target[original] = exposed
+    return aliases
+
+
 def configure(args) -> None:
     global CATALOG, UNKNOWN_ROUTES, HOOKS, FINGERPRINT, LOG_DIR, LOG_FILE, PID_FILE, TOKEN_FILE
     UNKNOWN_ROUTES = set()
@@ -990,7 +1015,8 @@ def configure(args) -> None:
     if args.catalog:
         selected = _route_selection(getattr(args, "routes", None))
         CATALOG, HOOKS, FINGERPRINT, UNAVAILABLE, BUNDLES = load_profile(
-            args.catalog, allow_hooks=bool(args.serve), routes=selected)
+            args.catalog, allow_hooks=bool(args.serve), routes=selected,
+            aliases=_route_aliases(getattr(args, "route_alias", None)))
         if selected is not None:
             UNKNOWN_ROUTES = selected - set(CATALOG) - set(UNAVAILABLE)
     elif args.serve or args.check or args.sync_clients or args.describe:
@@ -2038,6 +2064,8 @@ def launch_detached(args) -> None:
             "--host", HOST]
     for catalog in args.catalog:
         argv += ["--catalog", catalog]
+    for alias in args.route_alias or []:
+        argv += ["--route-alias", alias]
     for flag, value in (("--package-dir", args.package_dir), ("--bundle-cache", BUNDLE_CACHE),
                         ("--env-file", args.env_file), ("--token-file", TOKEN_FILE),
                         ("--manifest", MANIFEST_FILE)):
@@ -2356,6 +2384,8 @@ def main() -> int:
     ap.add_argument("--client-routes", nargs="+", metavar="ROUTE")
     ap.add_argument("--catalog", action="append", default=None,
                     help="catalog JSON; repeat to add routes (default: GOJO_MCP_CATALOG, os.pathsep-separated)")
+    ap.add_argument("--route-alias", action="append", default=None, metavar="CATALOG:OLD=NEW",
+                    help="expose one catalog route under another name; repeat for colliding catalogs")
     ap.add_argument("--routes", action="extend", nargs="+", default=None, metavar="NAME",
                     help="serve only these catalog routes; use spaces, repeats, or commas")
     ap.add_argument("--token-file", default=os.environ.get("GOJO_MCP_TOKEN_FILE", ""),
