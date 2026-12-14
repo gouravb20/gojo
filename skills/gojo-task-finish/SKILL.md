@@ -1,42 +1,74 @@
 ---
 name: gojo-task-finish
-description: Finish a task in a gojo workspace - run tests in each worktree, commit, push, open the pull requests, record the links in the task notes, then remove the worktrees. Use for "done", "open the PR", "wrap this up", "finish the task". Applies only inside a gojo workspace; an organization profile may add an Azure DevOps PR variant.
+description: Finish a task in a gojo workspace - run tests in each worktree, commit, push, open linked pull requests in merge order, record the links, then clean up safely. Handles both gojo start records and legacy gojo tasks. Use for "done", "open the PR", "wrap this up", "finish the task". Applies only inside a gojo workspace; an organization profile may add an Azure DevOps PR variant.
 metadata:
   gojo-scope: workspace
-  min-gojo: "0.11.0"
+  min-gojo: "0.26.0"
 ---
 
 # gojo: finish a task
 
-Works only inside a gojo workspace. `gojo status --json` first; stop if it fails
-(needs gojo 0.11.0+). Pushing and opening PRs are outward-facing: confirm the
-plan with the user once before the first push.
+Works only inside a gojo workspace. Run `gojo status --json` first; stop if it
+fails (needs gojo 0.26.0+). Pushing and opening PRs are outward-facing: confirm
+the plan with the user once before the first push.
 
-## Steps
+## 1. Identify the task model
 
-1. **Find the work.** `gojo task status <id> --json` (or `gojo status --json`
-   for the active task): one entry per repository with `path`, `dirty` and
-   `unpushed`. Skip repositories with nothing to ship.
-2. **Test each worktree.** Find the test command in the repository's own docs
-   or CI definition, then `gojo foreach --task <id> -- <command>` (or run it per
-   worktree). Fix failures; do not open PRs over a red run. If tests cannot run
-   here, say so in the PR description.
-3. **Commit.** Inside each worktree: review `git diff`, stage deliberately (no
-   unrelated files, no secrets), commit with a message that names the task.
-   Committing in a task worktree is fine; main clones stay untouched.
-4. **Push and open PRs.** `git push -u origin <branch>` from each worktree, then
-   open one PR per repository with the tool the environment provides (GitHub
-   `gh`, Azure DevOps `az repos pr create` or the Azure DevOps MCP). Never merge,
-   never force-push. For a cross-repo change put the sibling PR links and the
-   merge order in every description. An organization profile may supply the
-   exact Azure DevOps variant; follow it when present.
-5. **Record.** `gojo task note <id> "PR <repo>: <url>"` for every PR, plus
-   anything a reviewer or your future self needs.
-6. **Close out.** After the PRs exist and the user agrees:
-   `gojo task done <id> --cleanup`. It completes the task and removes the clean,
-   pushed worktrees; anything dirty or unpushed stays and is reported. Local
-   notes are kept. If the user wants to keep working, skip `--cleanup`.
-   Stray worktrees: `gojo worktree prune --merged` (dry run first).
+`gojo status --json` keeps the two models separate:
+
+- `tasks.active` contains records written by `gojo start`. Their worktree paths
+  are under `worktrees`; inside a task worktree, `task` names the current
+  repository, merge position and siblings. **Do not use `gojo task status`,
+  `gojo task note` or `gojo task done` for these IDs.**
+- `tasks.legacy` contains the older task-tier records. Only these use the
+  legacy task-tier commands below.
+
+Skip repositories with nothing to ship. Keep one branch and one worktree per
+repository, and preserve the recorded merge order.
+
+## 2. Test each worktree
+
+Find the test command in the repository's own docs or CI definition, then run
+`gojo foreach --task <id> -- <command>` (or run it per worktree). This accepts
+both a `gojo start` ID and a legacy task ID. Fix failures; do not open PRs over
+a red run. If tests cannot run here, say so in the PR description.
+
+## 3. Commit
+
+Inside each worktree: review `git diff`, stage deliberately (no unrelated
+files, no secrets), and commit with a message that names the task. Committing
+in a task worktree is fine; main clones stay untouched.
+
+## 4. Push and open PRs
+
+Run `git push -u origin <branch>` from each worktree, then open one PR per
+repository with the tool the environment provides (GitHub `gh`, Azure DevOps
+`az repos pr create` or the Azure DevOps MCP). Never merge and never force-push.
+For a cross-repo change put the sibling PR links and the merge order in every
+description. An organization profile may supply the exact Azure DevOps variant;
+follow it when present.
+
+## 5. Record and close out
+
+### For a `tasks.active` record (`gojo start`)
+
+Write the PR links and merge order into the worktree notes
+(`gojo worktree context-path <group> <repo> <task>`). After the user has merged
+the PRs, remove each clean, pushed worktree with
+`gojo worktree remove <group> <repo> <task>`. It refuses dirty or unpushed work;
+anything left behind needs attention. Keep the notes until they are no longer
+needed. There is no `gojo finish` command yet: do not invent one, and do not
+fall back to legacy `gojo task` commands for this record.
+
+### For a `tasks.legacy` record
+
+Record every PR with `gojo task note <id> "PR <repo>: <url>"`. After the PRs
+exist and the user agrees, run `gojo task done <id> --cleanup`. It completes the
+legacy task and removes clean, pushed worktrees; anything dirty or unpushed
+stays and is reported. Local notes are kept. If the user wants to keep working,
+skip `--cleanup`.
+
+Stray worktrees in either model: `gojo worktree prune --merged` (dry run first).
 
 ## Rules
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- Agent skills and generated workspace guidance now use commands the CLI
+  actually accepts: the invalid `gojo status <id>` and two-argument
+  `worktree context-path` examples are corrected, and premature `gojo finish`
+  instructions no longer send agents to a command that does not exist.
+  `gojo-task-finish` distinguishes `gojo start` records from legacy task tiers,
+  so new tasks no longer fall through to `gojo task status/note/done`.
+
+### Added
+- A command-contract suite checks skills, runbooks, README examples, compound
+  shell commands, `$(gojo ...)` substitutions and the generated CLAUDE.md block
+  against the real registry, option usage and CLI arity rules. Negative fixtures
+  prove it catches drift, and a real `ADO-1234` record checks task-ID resolution.
+
 ## [0.27.4] - 2026-12-10
 
 ### Added

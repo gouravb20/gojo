@@ -31,7 +31,8 @@ fails, and ask the user to upgrade if `start` is unknown (needs gojo 0.26.0+).
    merge order and the sibling worktrees.
 5. **Open the notes.** Per-worktree scratch notes live in
    `gojo worktree context-path <group> <repo> <task>`; write the plan there.
-   The task record (`gojo status <id> --json`) is machine-local and not shared.
+   The task record (`gojo status --json`, under `tasks.active`) is machine-local
+   and not shared.
 6. **Optional.** `--herdr` opens the first worktree in herdr, only if the user
    uses herdr.
 

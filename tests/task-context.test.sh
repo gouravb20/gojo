@@ -85,7 +85,7 @@ const width = Math.max('shop/schema'.length, 'shop/consumer'.length);
 assert.ok(lines.includes(`  ${'shop/schema'.padEnd(width)}  ${schema}`), j);
 assert.ok(lines.includes(`  ${'shop/consumer'.padEnd(width)}  ${consumer}`), j);
 assert.ok(!j.includes('shop/producer  '), 'the current repository is not listed as its own sibling');
-assert.match(j, /^ship with: gojo finish acme\/shop#42$/m);
+assert.match(j, /^ship with: gojo-task-finish skill \(one PR per repository, in merge order\)$/m);
 JS
 
 # 2. the text status carries the same context, not the bare worktree line

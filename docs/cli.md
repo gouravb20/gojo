@@ -709,7 +709,7 @@ Without --task it runs in every main clone, where only read-only git is
 allowed. Exits 1 when any run fails.
 
 Examples:
-  gojo foreach --task 12 -- git status --short
+  gojo foreach --task fix-login -- git status --short
 ```
 
 ### gojo herdr

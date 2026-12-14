@@ -23,6 +23,7 @@ import { announceWorkspace, requireRegisteredWorkspace } from './src/host/announ
 import { describeFatal } from './src/errors.mjs';
 import { installPendingRecoveryHint } from './src/new-setup.mjs';
 import { addUserToolDirsToPath } from './src/core/tools.mjs';
+import { checkArity } from './src/cli/arity.mjs';
 
 /** `gojo <command> --help` (narrowed to one subcommand when given); '' for an unknown command. */
 function commandHelp(cmd, sub = '') { return registryHelp(cmd, { sub }); }
@@ -52,34 +53,6 @@ function bareHelp() {
     summary = [`Workspace  ${inside.name || path.basename(ws)}  ${ws}`, 'gojo doctor names the fix for what could not be read here'];
   }
   process.stdout.write(workspaceHelp(summary));
-}
-
-// ── positional arity ────────────────────────────────────────────────────────
-// Each registry entry's `arity` (src/commands/registry.mjs) says how many
-// positionals follow the command word.
-// A specific stray argument that deserves a pointer instead of the generic text.
-const STRAY_HINTS = {
-  'mcp clients status': "use gojo mcp status (read-only) to check the gateway" };
-
-function checkArity(cmd, opts, rest) {
-  const entry = cmd ? findCommand(cmd) : null;
-  if (!entry || (cmd === 'worktree' && rest[0] === 'guard')) return;
-  let rule = entry.arity;
-  let used = 0; // positionals consumed by subcommand words
-  let label = cmd;
-  while (rule && typeof rule === 'object') {
-    const sub = opts.positionals[used];
-    if (sub === undefined || !Object.hasOwn(rule, sub)) return;
-    rule = rule[sub];
-    label += ` ${sub}`;
-    used += 1;
-  }
-  const strays = opts.positionals.slice(used + (Number.isFinite(rule) ? rule : opts.positionals.length));
-  if (!strays.length) return;
-  const hint = STRAY_HINTS[`${label} ${strays[0]}`];
-  const more = strays.length > 1 ? ` (+${strays.length - 1} more)` : '';
-  const help = commandHelp(cmd) ? `gojo ${cmd} --help` : 'gojo --help';
-  fail(`unexpected argument '${strays[0]}'${more} for gojo ${label}${hint ? `; ${hint}` : ` (see ${help})`}`);
 }
 
 // ── dispatch ────────────────────────────────────────────────────────────────
@@ -206,7 +179,7 @@ async function main(argv) {
   }
 
   invocation.options = opts;
-  checkArity(cmd, opts, rest);
+  checkArity(cmd, opts, rest, commandHelp);
   if (opts.resume && cmd !== 'new') fail('--resume is only valid with gojo new');
   if (opts.home && cmd !== 'clone') fail('--home is only valid with gojo clone');
   if (opts.repos && !['init', 'start'].includes(cmd)) fail('--repos is only valid with gojo init or gojo start');

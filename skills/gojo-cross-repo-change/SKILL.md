@@ -26,13 +26,14 @@ The core multi-repo workflow. Works only inside a gojo workspace; start with
    order. Merge order = dependency order; a consumer must not merge before what
    it needs is released.
 3. Write the plan into the per-worktree notes before editing
-   (`gojo worktree context-path shop/schema fix-login`), and keep the record's
+   (`gojo worktree context-path shop schema fix-login`), and keep the record's
    merge order current by re-running `gojo start` with `--order`.
 
 ## Work
 
-- Edit only inside the task's worktree paths (`gojo status <id> --json` lists
-  them; a session started in one shows its siblings).
+- Edit only inside the task's worktree paths (`gojo status --json` lists the
+  record under `tasks.active` and paths under `worktrees`; a session started in
+  one shows its siblings).
 - Keep each repository's change reviewable on its own and backward compatible
   until the whole chain has merged, when you can.
 - Run the same command in every worktree: `gojo foreach --task <id> -- git status`

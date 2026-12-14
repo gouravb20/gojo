@@ -541,7 +541,7 @@ own repository (cloned and locked; set looks for a wiki branch).`,
     usage: ['foreach [--task T] [--repo group/repo]... [--json] -- <command...>'],
     details: `Without --task it runs in every main clone, where only read-only git is
 allowed. Exits 1 when any run fails.`,
-    examples: ['gojo foreach --task 12 -- git status --short'],
+    examples: ['gojo foreach --task fix-login -- git status --short'],
   },
   {
     name: 'herdr', group: 'Experimental (may change)', experimental: true,
