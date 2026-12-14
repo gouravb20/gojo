@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.29.0] - 2026-12-14
 
 ### Added
 - `gojo finish <task> --cleanup` runs after the PRs are merged. For each
