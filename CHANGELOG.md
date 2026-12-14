@@ -17,7 +17,15 @@
   or Azure DevOps PRs (read-only `gh`/`az` lookups), and structured next actions.
   Missing or wrong worktrees, dirty state and unavailable PR tooling block the
   plan; tests are explicitly not run, and nothing is pushed, created, written
-  or removed. `--apply`, `--push` and `--cleanup` are refused for now.
+  or removed.
+- `gojo finish <task> --apply` re-checks that plan, then pushes each recorded
+  branch and opens one linked PR per repository for the recorded base branch.
+  Cross-repo PR descriptions name the merge order and every sibling PR, and the
+  links are written into the task record so a later run reuses them. Apply
+  refuses a blocked, dirty, diverged or untrusted plan, never force-pushes,
+  merges or removes a worktree, and only uses documented `gh`/`az` calls with
+  dynamic Azure extension installs disabled. `--push` and `--cleanup` remain
+  unsupported.
 - A command-contract suite checks skills, runbooks, README examples, compound
   shell commands, `$(gojo ...)` substitutions and the generated CLAUDE.md block
   against the real registry, option usage and CLI arity rules. Negative fixtures

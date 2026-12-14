@@ -170,23 +170,30 @@ Examples:
 
 ### gojo finish
 
-preview pushes and linked PRs for a cross-repo task
+preview, push and open linked PRs for a cross-repo task
 
 ```
 Usage:
-  gojo finish <task> [--json]
+  gojo finish <task> [--apply] [--json]
 
-Read-only preflight for a task created by gojo start. Resolves the
-record and merge order, then reports each worktree's branch, uncommitted
-changes, commits ahead of its base, upstream and unpushed commits, existing
-pull requests and the exact next actions. GitHub and Azure DevOps PR lookups
-use gh or az read-only; a missing tool or failed lookup is a blocker when
-work needs shipping. Tests are reported as not run. Nothing is pushed, no PR
-is created or edited, the record is not written and no worktree is removed.
-Exits 1 when the plan is blocked. Legacy gojo task IDs are not supported.
+Preflight for a task created by gojo start. Without --apply it is
+read-only: it resolves the record and merge order, then reports each
+worktree's branch, uncommitted changes, commits ahead of its base, upstream
+and unpushed commits, existing pull requests and the exact next actions.
+GitHub and Azure DevOps PR lookups use gh or az read-only; a missing tool or
+failed lookup is a blocker when work needs shipping. Tests are reported as
+not run. Exits 1 when the plan is blocked.
+
+--apply re-checks the plan, then pushes each recorded branch to origin and
+opens one linked PR per repository for the recorded base branch. Cross-repo
+PR descriptions name the merge order and every sibling PR. The links are
+written into the task record. It never force-pushes, merges, removes a
+worktree or edits a main clone, and it refuses a blocked, dirty or diverged
+plan. Legacy gojo task IDs are not supported.
 
 Examples:
   gojo finish ADO-1234
+  gojo finish ADO-1234 --apply
   gojo finish ADO-1234 --json
 ```
 

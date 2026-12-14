@@ -17,23 +17,58 @@ unset GOJO_PROFILE GOJO_CONFIG_HOME
 : > "$CALLS"
 cat > "$R/bin/gh" <<'SCRIPT'
 #!/bin/sh
+S=$(dirname "$0")/..
 echo "gh $*" >> "$CALLS"
 if [ "$1" = "--version" ]; then
   [ "${GH_AVAILABLE:-yes}" = yes ] || exit 127
   echo 'gh version test'; exit 0
 fi
+if [ "$1 $2" = "pr create" ]; then
+  shift 2; repo=''; head=''; base=''
+  while [ $# -gt 0 ]; do case "$1" in
+    --repo) repo=$2; shift 2;; --head) head=$2; shift 2;; --base) base=$2; shift 2;;
+    --title|--body) shift 2;; *) shift;; esac; done
+  n=$(( $(cat "$S/gh-n" 2>/dev/null || echo 41) + 1 )); echo "$n" > "$S/gh-n"
+  tip=$(git rev-parse HEAD)
+  printf '{"number":%s,"url":"https://github.com/%s/pull/%s","state":"OPEN","headRefName":"%s","baseRefName":"%s","headRefOid":"%s","headRepository":{"name":"%s"},"headRepositoryOwner":{"login":"%s"}}\n' \
+    "$n" "$repo" "$n" "$head" "$base" "$tip" "${repo#*/}" "${repo%%/*}" >> "$S/gh-rows"
+  echo "https://github.com/$repo/pull/$n"
+  exit 0
+fi
+if [ "$1 $2" = "pr edit" ]; then
+  shift 2; printf '%s\n' "$*" >> "$S/gh-edits"; exit 0
+fi
 [ "${GH_QUERY_FAIL:-}" != 1 ] || { echo 'network unavailable' >&2; exit 1; }
-printf '%s\n' "${GH_PR_JSON-[]}"
+if [ -n "${GH_PR_JSON+x}" ]; then printf '%s\n' "$GH_PR_JSON"; exit 0; fi
+if [ -s "$S/gh-rows" ]; then printf '[%s]\n' "$(paste -sd, "$S/gh-rows")"; else echo '[]'; fi
 SCRIPT
 cat > "$R/bin/az" <<'SCRIPT'
 #!/bin/sh
+S=$(dirname "$0")/..
 echo "az $* [dyn=${AZURE_EXTENSION_USE_DYNAMIC_INSTALL:-}]" >> "$CALLS"
 if [ "$1" = "--version" ]; then
   [ "${AZ_AVAILABLE:-yes}" = yes ] || exit 127
   echo 'azure-cli test'; exit 0
 fi
+if [ "$1 $2 $3" = "repos pr create" ]; then
+  shift 3; repo=''; source=''; target=''
+  while [ $# -gt 0 ]; do case "$1" in
+    --repository) repo=$2; shift 2;; --source-branch) source=$2; shift 2;;
+    --target-branch) target=$2; shift 2;; --org|--project|--title|--description) shift 2;;
+    *) shift;; esac; done
+  n=$(( $(cat "$S/az-n" 2>/dev/null || echo 72) + 1 )); echo "$n" > "$S/az-n"
+  tip=$(git rev-parse HEAD)
+  printf '{"pullRequestId":%s,"url":"https://dev.azure.com/acme/Shop/_git/%s/pullrequest/%s","status":"active","sourceRefName":"%s","targetRefName":"%s","lastMergeSourceCommit":{"commitId":"%s"}}\n' \
+    "$n" "$repo" "$n" "$source" "$target" "$tip" >> "$S/az-rows"
+  printf '{"pullRequestId":%s,"url":"https://dev.azure.com/acme/Shop/_git/%s/pullrequest/%s"}\n' "$n" "$repo" "$n"
+  exit 0
+fi
+if [ "$1 $2 $3" = "repos pr update" ]; then
+  printf '%s\n' "$*" >> "$S/az-edits"; echo '{}'; exit 0
+fi
 [ "${AZ_QUERY_FAIL:-}" != 1 ] || { echo 'network unavailable' >&2; exit 1; }
-printf '%s\n' "${AZ_PR_JSON-[]}"
+if [ -n "${AZ_PR_JSON+x}" ]; then printf '%s\n' "$AZ_PR_JSON"; exit 0; fi
+if [ -s "$S/az-rows" ]; then printf '[%s]\n' "$(paste -sd, "$S/az-rows")"; else echo '[]'; fi
 SCRIPT
 chmod +x "$R/bin/gh" "$R/bin/az"
 G() { node "$B/gojo.mjs" "$@"; }
@@ -43,8 +78,10 @@ commit() { git -C "$1" add .; git -C "$1" -c user.name=Test -c user.email=test@e
 SEED=$R/seed; mkdir "$SEED"; git -C "$SEED" init -qb main
 printf 'one\n' > "$SEED/file.txt"; commit "$SEED" initial
 BASE=$(git -C "$SEED" rev-parse HEAD)
-git -C "$SEED" clone -q --bare "$SEED" "$R/shared.git"
-for repo in schema producer; do git -C "$SEED" clone -q "$R/shared.git" "$WS/repos/shop/$repo"; done
+for repo in schema producer; do
+  git -C "$SEED" clone -q --bare "$SEED" "$R/shared-$repo.git"
+  git -C "$SEED" clone -q "$R/shared-$repo.git" "$WS/repos/shop/$repo"
+done
 python3 -I - "$WS" "$SOURCE" <<'PY'
 import json, sys
 ws, source = sys.argv[1], sys.argv[2]
@@ -193,9 +230,9 @@ mv "$PRODUCER.moved" "$PRODUCER"
 
 # 9. apply-like flags and legacy records fail closed; text output stays a dry run
 before=$(checksum)
-G finish ADO-1234 --apply > "$R/apply.log" 2>&1 && fail '--apply was accepted' || true
-grep -q 'currently read-only' "$R/apply.log" && [[ "$before" == "$(checksum)" ]] \
-  && ok '--apply is refused without changing the record' || { cat "$R/apply.log"; fail 'apply refusal'; }
+G finish ADO-1234 --cleanup > "$R/apply.log" 2>&1 && fail '--cleanup was accepted' || true
+grep -q 'supports --apply' "$R/apply.log" && [[ "$before" == "$(checksum)" ]] \
+  && ok 'unimplemented apply flags are refused without changing the record' || { cat "$R/apply.log"; fail 'apply refusal'; }
 G finish t-abc123 > "$R/legacy.log" 2>&1 && fail 'legacy task id was accepted' || true
 grep -q 'no gojo start task record' "$R/legacy.log" && grep -q 'legacy gojo task IDs are not supported' "$R/legacy.log" \
   && ok 'legacy task IDs are not silently routed through the new planner' || { cat "$R/legacy.log"; fail 'legacy refusal'; }
@@ -254,7 +291,7 @@ JS
 export GH_PR_JSON='[]'
 
 # 14. diverged origin/<task> is a reconcile blocker, never a plain push
-git clone -q "$R/shared.git" "$R/other" && git -C "$R/other" checkout -q ADO-1234 \
+git clone -q "$R/shared-schema.git" "$R/other" && git -C "$R/other" checkout -q ADO-1234 \
   && printf 'remote\n' > "$R/other/remote.txt" && commit "$R/other" 'remote work' && git -C "$R/other" push -q origin ADO-1234 \
   || fail 'divergence setup'
 git -C "$SCHEMA" fetch -q origin
@@ -280,7 +317,7 @@ git -C "$SCHEMA" config --unset status.showUntrackedFiles; rm "$SCHEMA/hidden.tx
 
 # 16. a different clone at the recorded path is not trusted and gets no actions
 mv "$PRODUCER" "$PRODUCER.real"
-git clone -q "$R/shared.git" "$PRODUCER" && git -C "$PRODUCER" checkout -qb ADO-1234
+git clone -q "$R/shared-producer.git" "$PRODUCER" && git -C "$PRODUCER" checkout -qb ADO-1234
 G finish ADO-1234 --json > "$R/impostor.json" 2>&1 && fail 'impostor clone passed' || true
 node - "$R/impostor.json" <<'JS' && ok 'a different clone at the recorded path is refused with no publish actions' || fail 'impostor'
 const assert = require('node:assert/strict');
@@ -310,7 +347,7 @@ grep -q 'lists no repositories' "$R/empty.log" && ok 'a record with no repositor
 
 # 19. external worktree root (with a space), adopted record without a base commit
 W2=$R/ws2; EXT="$R/ext root"; mkdir -p "$W2/.gojo" "$W2/repos/shop" "$EXT"
-git -C "$SEED" clone -q "$R/shared.git" "$W2/repos/shop/schema"
+git -C "$SEED" clone -q "$R/shared-schema.git" "$W2/repos/shop/schema"
 python3 -I - "$W2" "$SOURCE" "$EXT" <<'PY'
 import json, sys
 ws, source, ext = sys.argv[1:4]
@@ -350,4 +387,65 @@ const { isMutatingCommand } = await import(`${process.argv[2]}/src/host/announce
 assert.equal(isMutatingCommand('finish', { positionals: ['ADO-1'] }), false);
 JS
 ! grep -Eq 'pr create|push -u' "$CALLS" && ok 'no fake host ever received a push or PR-create call' || { cat "$CALLS"; fail 'write call'; }
+
+# 21. --apply pushes both branches and opens linked GitHub and Azure PRs
+unset GH_PR_JSON AZ_PR_JSON
+git -C "$PRODUCER" fetch -q origin || true
+git -C "$PRODUCER" rev-parse --verify --quiet origin/ADO-1234 >/dev/null && git -C "$PRODUCER" reset -q --hard origin/ADO-1234 || true
+printf 'apply\n' > "$SCHEMA/apply.txt"; commit "$SCHEMA" 'apply schema'
+printf 'apply\n' > "$PRODUCER/apply.txt"; commit "$PRODUCER" 'apply producer'
+before=$(checksum)
+G finish ADO-1234 --apply --json > "$R/apply-out.json" 2>&1 || { cat "$R/apply-out.json"; fail 'apply'; }
+node - "$R/apply-out.json" <<'JS' && ok '--apply pushes each branch and opens one linked PR per repository' || fail 'apply result'
+const assert = require('node:assert/strict');
+const p = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'));
+assert.equal(p.applied, true);
+assert.deepEqual(p.pushed, ['shop/schema', 'shop/producer']);
+assert.deepEqual(p.pullRequests.map((pr) => [pr.repo, pr.provider]), [['shop/schema', 'github'], ['shop/producer', 'azure-devops']]);
+assert.match(p.pullRequests[0].url, /^https:\/\/github\.com\/acme\/schema\/pull\/\d+$/);
+assert.match(p.pullRequests[1].url, /_git\/producer\/pullrequest\/\d+$/);
+JS
+[[ "$before" != "$(checksum)" ]] && ok 'apply records the PR links in the task record' || fail 'record not updated'
+node - "$RECORD" <<'JS' && ok 'the recorded PRs name the branch, base and tip apply saw' || fail 'recorded pr'
+const assert = require('node:assert/strict');
+const r = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'));
+const [g, a] = r.repos.map((x) => x.pr);
+assert.equal(g.headRefName, 'ADO-1234'); assert.equal(g.baseRefName, 'main'); assert.ok(g.headRefOid);
+assert.equal(a.sourceRefName, 'refs/heads/ADO-1234'); assert.equal(a.targetRefName, 'refs/heads/main');
+assert.ok(a.lastMergeSourceCommit.commitId);
+JS
+git -C "$SCHEMA" show-ref --verify --quiet refs/remotes/origin/ADO-1234 \
+  && git -C "$PRODUCER" show-ref --verify --quiet refs/remotes/origin/ADO-1234 \
+  && ok 'both task branches are pushed to origin' || fail 'branch not pushed'
+[[ "$(wc -l < "$R/gh-edits")" -ge 1 && "$(wc -l < "$R/az-edits")" -ge 1 ]] \
+  && grep -q 'Sibling pull requests' "$R/gh-edits" && grep -q 'Sibling pull requests' "$R/az-edits" \
+  && ok 'cross-repo PR descriptions name the sibling PRs and merge order' || { cat "$R/gh-edits" "$R/az-edits"; fail 'sibling links'; }
+grep -q 'gh pr create --repo acme/schema --head ADO-1234 --base main' "$CALLS" \
+  && grep -q 'az repos pr create --repository producer --source-branch refs/heads/ADO-1234 --target-branch refs/heads/main' "$CALLS" \
+  && ok 'apply uses only documented create calls with the recorded base' || { cat "$CALLS"; fail 'create calls'; }
+
+# 22. a second apply does not duplicate the PRs it already opened
+creates=$(grep -c 'pr create' "$CALLS")
+before=$(checksum)
+G finish ADO-1234 --apply --json > "$R/apply-again.json" 2>&1 || { cat "$R/apply-again.json"; fail 'second apply'; }
+[[ "$(grep -c 'pr create' "$CALLS")" == "$creates" && "$before" == "$(checksum)" ]] \
+  && ok 'applying again makes no push, no duplicate PR and no record rewrite' || fail 'second apply wrote'
+G finish ADO-1234 --json > "$R/after-apply.json" 2>&1 || fail 'plan after apply'
+node - "$R/after-apply.json" <<'JS' && ok 'the plan after apply reuses both open PRs for review' || fail 'plan after apply'
+const assert = require('node:assert/strict');
+const p = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'));
+assert.deepEqual(p.repositories.map((r) => r.prStatus), ['found', 'found']);
+assert.deepEqual(p.repositories.map((r) => r.actions.map((a) => a.type)), [['review-pr'], ['review-pr']]);
+assert.deepEqual(p.actions.filter((a) => a.type === 'create-pr'), []);
+JS
+
+# 23. apply refuses a blocked plan before pushing anything
+printf 'dirty\n' > "$SCHEMA/dirty.txt"
+creates=$(grep -c 'pr create' "$CALLS")
+G finish ADO-1234 --apply > "$R/apply-dirty.log" 2>&1 && fail 'dirty apply passed' || true
+grep -q 'uncommitted changes' "$R/apply-dirty.log" \
+  && [[ "$(grep -c 'pr create' "$CALLS")" == "$creates" ]] \
+  && ok 'apply refuses a dirty plan without creating another PR' || { cat "$R/apply-dirty.log"; fail 'dirty apply'; }
+rm "$SCHEMA/dirty.txt"
+
 echo "PASS: $pass finish-plan tests"

@@ -12,8 +12,8 @@ Works only inside a gojo workspace. Run `gojo status --json` first; stop if it
 fails. For a `tasks.active` record, run `gojo finish <id> --json` next (needs
 gojo 0.28.0+): it is a read-only plan of branches, dirty work, unpushed commits,
 existing PRs and next actions. It does not run tests, push, create PRs or clean
-up. Pushing and opening PRs are outward-facing: confirm
-the plan with the user once before the first push.
+up. Pushing and opening PRs are outward-facing: confirm the plan with the user
+once before the first push, then apply it.
 
 ## 1. Identify the task model
 
@@ -44,7 +44,16 @@ in a task worktree is fine; main clones stay untouched.
 
 ## 4. Push and open PRs
 
-Run `git push -u origin <branch>` from each worktree, then open one PR per
+For a `tasks.active` record, after the user confirms the dry run, run
+`gojo finish <id> --apply` (needs gojo 0.28.0+). It pushes each recorded branch
+to origin and opens one PR per repository for the recorded base branch, adds
+the merge order and sibling links to every description, and records the links
+in the task record. It refuses a blocked, dirty, diverged or untrusted plan and
+never force-pushes. Re-run `gojo finish <id>` afterwards to confirm each PR is
+found; use `gojo finish <id> --apply --json` when a script needs the links.
+
+For a `tasks.legacy` record, or when apply cannot open the PR this host needs,
+run `git push -u origin <branch>` from each worktree, then open one PR per
 repository with the tool the environment provides (GitHub `gh`, Azure DevOps
 `az repos pr create` or the Azure DevOps MCP). Never merge and never force-push.
 For a cross-repo change put the sibling PR links and the merge order in every
@@ -60,8 +69,9 @@ Write the PR links and merge order into the worktree notes
 the PRs, remove each clean, pushed worktree with
 `gojo worktree remove <group> <repo> <task>`. It refuses dirty or unpushed work;
 anything left behind needs attention. Keep the notes until they are no longer
-needed. `gojo finish <id>` only previews this work; it does not apply it. Do
-not fall back to legacy `gojo task` commands for this record.
+needed. `gojo finish <id> --apply` pushes and opens PRs but never removes a
+worktree; cleanup is still the manual step above. Do not fall back to legacy
+`gojo task` commands for this record.
 
 ### For a `tasks.legacy` record
 

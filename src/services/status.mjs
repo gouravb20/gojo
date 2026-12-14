@@ -126,7 +126,7 @@ export function statusLines(s) {
       lines.push('sibling worktrees (you may edit these; never edit repos/):');
       for (const r of t.siblings) lines.push(`  ${r.ref.padEnd(width)}  ${r.path}`);
     }
-    lines.push(`ship with: gojo finish ${t.id} (dry run), then the gojo-task-finish skill`);
+    lines.push(`ship with: gojo finish ${t.id} (dry run), then gojo finish ${t.id} --apply after the user confirms`);
   } else if (!h) lines.push('here: outside any known repository of this workspace');
   else if (h.kind === 'main') lines.push(`here: ${h.agent} - READ-ONLY main clone. Do not edit or commit here; run: gojo worktree create ${h.group} ${h.repo} <task>`);
   else if (h.kind === 'worktree') lines.push(`here: ${h.agent} (task worktree, branch ${h.branch || 'detached'})`);
