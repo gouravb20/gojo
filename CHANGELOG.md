@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.28.0] - 2026-12-14
 
 ### Fixed
 - Agent skills and generated workspace guidance now use commands the CLI
