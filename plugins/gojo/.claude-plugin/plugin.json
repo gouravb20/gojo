@@ -1,0 +1,17 @@
+{
+  "name": "gojo",
+  "version": "0.29.0",
+  "description": "Skills for gojo agent workspaces: orientation, task worktrees, cross-repo changes, finishing tasks, onboarding repositories, MCP connectors, doctor, outputs, publishing, and machine setup.",
+  "author": {
+    "name": "Gourav Bansal"
+  },
+  "homepage": "https://github.com/gouravb20/gojo#readme",
+  "repository": "https://github.com/gouravb20/gojo",
+  "license": "MIT",
+  "keywords": [
+    "gojo",
+    "workspace",
+    "worktrees",
+    "mcp"
+  ]
+}

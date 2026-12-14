@@ -28,6 +28,12 @@ if (process.env.GOJO_RELEASE_GATE === '1') {
   const heading = /^## (?:\[(\d+\.\d+\.\d+)\](?:[ \t]+-[^\r\n]+)?|(\d+\.\d+\.\d+))[ \t]*\r?$/m.exec(read('CHANGELOG.md'));
   assert.ok(heading, 'CHANGELOG.md needs a semver release heading');
   assert.equal(heading[1] || heading[2], version, 'CHANGELOG.md release version must match package.json');
+  // The Claude Code plugin is versioned with the package: rebuild it with
+  // node scripts/build-plugin.mjs when bumping.
+  const plugin = path.join(dir, 'plugins', 'gojo', '.claude-plugin', 'plugin.json');
+  if (fs.existsSync(plugin)) {
+    assert.equal(JSON.parse(fs.readFileSync(plugin, 'utf8')).version, version, 'plugins/gojo version must match package.json (run node scripts/build-plugin.mjs)');
+  }
 }
 JS
 }

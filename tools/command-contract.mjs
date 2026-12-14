@@ -229,7 +229,8 @@ function markdownFiles(root) {
       else if (entry.isFile() && entry.name.endsWith('.md') && entry.name !== 'cli.md') found.push(file);
     }
   };
-  for (const dir of ['skills', 'docs']) walk(path.join(root, dir));
+  // plugins/gojo/evals is hand-written; plugins/gojo/skills is a generated copy of skills/.
+  for (const dir of ['skills', 'docs', path.join('plugins', 'gojo', 'evals')]) if (fs.existsSync(path.join(root, dir))) walk(path.join(root, dir));
   for (const name of ['README.md', 'RUNBOOK.md']) {
     const file = path.join(root, name);
     if (fs.existsSync(file)) found.push(file);
@@ -253,7 +254,11 @@ export function checkRepository(root) {
   return { documents: documents.length, commands, problems };
 }
 
-const invoked = process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+// Compare real paths: a checkout under a symlinked directory (macOS /var ->
+// /private/var) would otherwise make the tool silently do nothing and exit 0.
+const invoked = Boolean(process.argv[1]) && (() => {
+  try { return pathToFileURL(fs.realpathSync(process.argv[1])).href === import.meta.url; } catch { return false; }
+})();
 if (invoked) {
   const root = path.resolve(process.argv[2] || path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
   const result = checkRepository(root);

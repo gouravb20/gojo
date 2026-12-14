@@ -30,6 +30,7 @@ export function run(opts) {
       const hint = kind === 'user' ? (inHome ? '' : `; not in ${home} (gojo skills install)`) : (here.length ? '' : '; gojo skills install [--scope user|workspace|directory]');
       note(`${n.padEnd(24)} ${kind.padEnd(9)} installed: ${here.join(', ') || 'nowhere'}${hint}`);
     }
+    note('or as a Claude Code plugin (/gojo:<name> in every session; use one way, not both): claude plugin marketplace add gouravb20/gojo && claude plugin install gojo@gojo');
     return;
   }
   if (sub === 'install') {

@@ -1414,6 +1414,42 @@ gojo gives a Claude agent inside a workspace four things: skills that explain
 the workflow, a generated `CLAUDE.md` section with the rules, hooks that enforce
 them, and JSON commands it can parse.
 
+### The gojo plugin for Claude Code
+
+The simplest way to get every gojo skill in every session, including sessions
+started inside a task worktree or a main clone, is the `gojo` plugin. This
+repository is its marketplace:
+
+```bash
+claude plugin marketplace add gouravb20/gojo
+claude plugin install gojo@gojo           # --scope project|local to limit it
+```
+
+The skills are then namespaced by the plugin: `/gojo:workspace`,
+`/gojo:task-start`, `/gojo:cross-repo-change`, `/gojo:task-finish`,
+`/gojo:repo-onboard`, `/gojo:mcp`, `/gojo:doctor`, `/gojo:outputs`,
+`/gojo:publish` and `/gojo:setup`. Claude also picks them up from their
+descriptions without the slash command. Everything except `setup` checks
+`gojo status --json` first and stops outside a gojo workspace, so a user-wide
+install is inert elsewhere. `claude plugin update gojo@gojo` follows gojo
+releases: the plugin's version is the package version.
+
+The plugin carries skills only and needs the gojo CLI on PATH; install the
+hooks that enforce the rules with `gojo hooks install`. Use either the plugin or
+`gojo skills install`, not both, or Claude sees each skill twice.
+`plugins/gojo` is generated from `skills/` by `node scripts/build-plugin.mjs`
+(edit `skills/`, rebuild, commit both; `tests/plugin.test.sh` and the release
+gate fail when it is stale or lags the package version).
+
+`plugins/gojo/evals/` holds hand-written eval cases in the `claude plugin
+eval` format: nine read-only scenarios (orientation, `gojo start`, the
+`gojo finish` plan, `--apply` and `--cleanup`, legacy tasks, doctor, repo
+onboarding, setup and the outside-a-workspace stop) graded by an LLM judge.
+Running them calls a model as you and costs tokens, so they are not part of
+the test suite: `claude plugin eval plugins/gojo --max-cost-usd 2` (add
+`--ablation none` to skip the no-plugin baseline). The suite checks offline
+that every case is read-only and that every command it names exists.
+
 ### Skills, scoped to a workspace
 
 `gojo-setup` runs from your home directory and lives in the Claude config home.

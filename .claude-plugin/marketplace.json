@@ -1,0 +1,14 @@
+{
+  "name": "gojo",
+  "owner": {
+    "name": "Gourav Bansal"
+  },
+  "description": "The gojo plugin for Claude Code",
+  "plugins": [
+    {
+      "name": "gojo",
+      "source": "./plugins/gojo",
+      "description": "Skills for gojo agent workspaces: orientation, task worktrees, cross-repo changes, finishing tasks, onboarding repositories, MCP connectors, doctor, outputs, publishing, and machine setup."
+    }
+  ]
+}

@@ -1,1 +1,5 @@
 *.mcpb filter=lfs diff=lfs merge=lfs -text
+plugins/gojo/.claude-plugin/** linguist-generated=true
+plugins/gojo/skills/** linguist-generated=true
+plugins/gojo/README.md linguist-generated=true
+.claude-plugin/marketplace.json linguist-generated=true

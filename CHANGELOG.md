@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- The gojo Claude Code plugin. This repository is its marketplace:
+  `claude plugin marketplace add gouravb20/gojo`, then
+  `claude plugin install gojo@gojo`. All ten bundled skills ship as
+  `/gojo:workspace`, `/gojo:task-start`, ... `/gojo:setup` in every session,
+  including ones started inside a task worktree or main clone. `plugins/gojo`
+  and `.claude-plugin/marketplace.json` are generated from `skills/` by
+  `scripts/build-plugin.mjs` and carry the package version; the plugin suite
+  and the release gate fail when they are stale. `claude plugin validate
+  --strict` passes for both manifests.
+- Nine plugin eval cases in the `claude plugin eval` format
+  (`plugins/gojo/evals/`) covering orientation, `gojo start`, the `gojo finish`
+  plan/apply/cleanup flow, legacy tasks, doctor, repo onboarding, setup and the
+  outside-a-workspace stop. They are read-only, and the command contract
+  checker verifies every command they name against the real CLI.
+
 ## [0.29.0] - 2026-12-14
 
 ### Added
