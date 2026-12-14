@@ -5,12 +5,19 @@
 ### Fixed
 - Agent skills and generated workspace guidance now use commands the CLI
   actually accepts: the invalid `gojo status <id>` and two-argument
-  `worktree context-path` examples are corrected, and premature `gojo finish`
-  instructions no longer send agents to a command that does not exist.
-  `gojo-task-finish` distinguishes `gojo start` records from legacy task tiers,
+  `worktree context-path` examples are corrected. Generated guidance now
+  describes `gojo finish` accurately as a dry run, and `gojo-task-finish`
+  distinguishes `gojo start` records from legacy task tiers,
   so new tasks no longer fall through to `gojo task status/note/done`.
 
 ### Added
+- `gojo finish <task> [--json]` builds a read-only shipping plan for a
+  `gojo start` record. In merge order it reports worktree paths and branches,
+  dirty state, commits ahead of base, upstream/unpushed counts, existing GitHub
+  or Azure DevOps PRs (read-only `gh`/`az` lookups), and structured next actions.
+  Missing or wrong worktrees, dirty state and unavailable PR tooling block the
+  plan; tests are explicitly not run, and nothing is pushed, created, written
+  or removed. `--apply`, `--push` and `--cleanup` are refused for now.
 - A command-contract suite checks skills, runbooks, README examples, compound
   shell commands, `$(gojo ...)` substitutions and the generated CLAUDE.md block
   against the real registry, option usage and CLI arity rules. Negative fixtures

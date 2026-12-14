@@ -27,6 +27,7 @@ const { resolveTaskBranch } = await import(pathToFileURL(path.join(source, 'src/
 const valid = [
   'gojo status --json',
   'gojo start ADO-1234 --repos shop/schema,shop/api',
+  'gojo finish ADO-1234 --json',
   'cd "$(gojo worktree path shop api fix-login)" && gojo foreach --task fix-login -- git status --short',
   'gojo worktree context-path shop schema fix-login',
   'gojo task save && gojo task land',
@@ -39,7 +40,7 @@ console.log('ok 2 - valid commands, alternatives, placeholders, && and $(...) pa
 const invalid = new Map([
   ['gojo status ADO-1234 --json', 'unexpected argument'],
   ['gojo worktree context-path shop/schema fix-login', 'missing required argument'],
-  ['gojo finish ADO-1234', 'unknown command'],
+  ['gojo ship-it ADO-1234', 'unknown command'],
   ['gojo start ADO-1234 --task 12', 'unknown option'],
   ['gojo worktree create shop api fix-login --made-up', 'unknown option'],
 ]);

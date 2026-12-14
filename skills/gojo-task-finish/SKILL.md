@@ -3,13 +3,16 @@ name: gojo-task-finish
 description: Finish a task in a gojo workspace - run tests in each worktree, commit, push, open linked pull requests in merge order, record the links, then clean up safely. Handles both gojo start records and legacy gojo tasks. Use for "done", "open the PR", "wrap this up", "finish the task". Applies only inside a gojo workspace; an organization profile may add an Azure DevOps PR variant.
 metadata:
   gojo-scope: workspace
-  min-gojo: "0.26.0"
+  min-gojo: "0.28.0"
 ---
 
 # gojo: finish a task
 
 Works only inside a gojo workspace. Run `gojo status --json` first; stop if it
-fails (needs gojo 0.26.0+). Pushing and opening PRs are outward-facing: confirm
+fails. For a `tasks.active` record, run `gojo finish <id> --json` next (needs
+gojo 0.28.0+): it is a read-only plan of branches, dirty work, unpushed commits,
+existing PRs and next actions. It does not run tests, push, create PRs or clean
+up. Pushing and opening PRs are outward-facing: confirm
 the plan with the user once before the first push.
 
 ## 1. Identify the task model
@@ -57,8 +60,8 @@ Write the PR links and merge order into the worktree notes
 the PRs, remove each clean, pushed worktree with
 `gojo worktree remove <group> <repo> <task>`. It refuses dirty or unpushed work;
 anything left behind needs attention. Keep the notes until they are no longer
-needed. There is no `gojo finish` command yet: do not invent one, and do not
-fall back to legacy `gojo task` commands for this record.
+needed. `gojo finish <id>` only previews this work; it does not apply it. Do
+not fall back to legacy `gojo task` commands for this record.
 
 ### For a `tasks.legacy` record
 

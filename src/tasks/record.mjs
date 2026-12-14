@@ -87,9 +87,12 @@ export function azureProjectOf(url) {
 
 /** `owner/repo` a GitHub remote URL names, or null. */
 export function githubRepoOf(url) {
-  const ssh = /^git@github\.com:([^/]+)\/([^/]+?)(?:\.git)?$/i.exec(url);
+  const value = String(url || '');
+  const sshUrl = /^ssh:\/\/(?:[^@/]+@)?github\.com(?::\d+)?\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(value);
+  if (sshUrl) return `${sshUrl[1]}/${sshUrl[2]}`;
+  const ssh = /^git@github\.com:([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(value);
   if (ssh) return `${ssh[1]}/${ssh[2]}`;
-  const https = /^https:\/\/(?:[^@/]+@)?github\.com\/([^/]+)\/([^/]+?)(?:\.git)?$/i.exec(url);
+  const https = /^https:\/\/(?:[^@/]+@)?github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(value);
   if (https) return `${https[1]}/${https[2]}`;
   return null;
 }

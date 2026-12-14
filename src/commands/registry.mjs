@@ -163,6 +163,22 @@ Legacy: gojo task start --worktrees does the same one task at a time.`,
     examples: ['gojo start ADO-1234 --repos shop/schema,shop/producer,shop/consumer', 'gojo start 1281-fix-login --repos shop/api --branch fix-login'],
   },
   {
+    name: 'finish', group: 'Daily work',
+    load: () => import('./finish.mjs'),
+    arity: 1,
+    summary: 'preview pushes and linked PRs for a cross-repo task',
+    usage: ['finish <task> [--json]'],
+    details: `Read-only preflight for a task created by gojo start. Resolves the
+record and merge order, then reports each worktree's branch, uncommitted
+changes, commits ahead of its base, upstream and unpushed commits, existing
+pull requests and the exact next actions. GitHub and Azure DevOps PR lookups
+use gh or az read-only; a missing tool or failed lookup is a blocker when
+work needs shipping. Tests are reported as not run. Nothing is pushed, no PR
+is created or edited, the record is not written and no worktree is removed.
+Exits 1 when the plan is blocked. Legacy gojo task IDs are not supported.`,
+    examples: ['gojo finish ADO-1234', 'gojo finish ADO-1234 --json'],
+  },
+  {
     name: 'worktree', group: 'Daily work',
     load: () => import('./worktree.mjs'),
     arity: { list: 0, whoami: 0, path: 3, 'context-path': 3, create: 3, remove: 3, prune: 0 },

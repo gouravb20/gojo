@@ -1,0 +1,282 @@
+// Read-only preflight for finishing a gojo start task. This module never
+// writes the task record or Git index, pushes, creates a PR, installs a CLI
+// extension or removes a worktree. A later apply phase must re-plan first.
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { workspaceDir } from '../core/workspace.mjs';
+import { declaredRepositories, loadDomain, normalizeRepo, slashTrim } from '../domain/load.mjs';
+import { gitOriginUrl, gitRefProblem, gitText, maskTextUrls } from '../core/git.mjs';
+import { shellQuote } from '../agent.mjs';
+import { worktreeIdentity } from '../worktrees/identity.mjs';
+import { azureProjectOf, githubRepoOf, readTaskRecord } from './record.mjs';
+import { fail } from '../cli/output.mjs';
+
+const cleanText = (value) => maskTextUrls(String(value || '').trim()).slice(-500);
+const count = (cwd, args) => {
+  const text = gitText(cwd, args);
+  return text !== null && /^\d+$/.test(text) ? Number(text) : null;
+};
+const sameSet = (a, b) => a.length === b.length && new Set(a).size === a.length && [...a].sort().join('\0') === [...b].sort().join('\0');
+const baseBranch = (ref) => String(ref || '').replace(/^refs\/remotes\/origin\//, '').replace(/^origin\//, '').replace(/^refs\/heads\//, '') || null;
+
+function declarationMap(domain) {
+  const root = slashTrim(domain.repositories.root || 'repos');
+  const found = new Map();
+  for (const raw of declaredRepositories(domain)) {
+    const item = normalizeRepo(raw);
+    const relative = slashTrim(item.path);
+    if (relative.startsWith(`${root}/`)) found.set(relative.slice(root.length + 1), item);
+  }
+  return found;
+}
+
+function azureRepositoryOf(url) {
+  const match = /\/_git\/([^/?#]+?)(?:\.git)?(?:[/?#]|$)/.exec(String(url || ''))
+    || /^git@(?:ssh\.dev\.azure\.com|vs-ssh\.visualstudio\.com):v3\/[^/]+\/[^/]+\/([^/]+?)(?:\.git)?$/.exec(String(url || ''));
+  return match?.[1] || null;
+}
+
+function providerOf(url, fallbackRef) {
+  const github = githubRepoOf(url);
+  if (github) return { kind: 'github', tool: 'gh', repository: github };
+  const azure = azureProjectOf(url);
+  if (azure) return { kind: 'azure-devops', tool: 'az', repository: azureRepositoryOf(url) || fallbackRef.split('/')[1], ...azure };
+  return { kind: 'other', tool: null, repository: null };
+}
+
+function normalizePr(provider, raw) {
+  const id = raw.number ?? raw.id ?? raw.pullRequestId ?? null;
+  const rawState = String(raw.state || raw.status || 'unknown').toLowerCase();
+  const state = ({ active: 'open', completed: 'merged', abandoned: 'closed' })[rawState] || rawState;
+  let url = raw.url || raw.html_url || null;
+  if (provider.kind === 'azure-devops' && id !== null) url = `https://dev.azure.com/${provider.org}/${provider.project}/_git/${provider.repository}/pullrequest/${id}`;
+  const owner = raw.headRepositoryOwner?.login || raw.headRepositoryOwner?.name || null;
+  const name = raw.headRepository?.name || null;
+  return {
+    id, url, state, provider: provider.kind,
+    headRefName: raw.headRefName || raw.sourceRefName || null,
+    baseRefName: raw.baseRefName || raw.targetRefName || null,
+    headRefOid: raw.headRefOid || raw.lastMergeSourceCommit?.commitId || null,
+    headRepository: owner && name ? `${owner}/${name}` : null,
+  };
+}
+
+function pullRequests(provider, branch, cwd, saved, run) {
+  if (provider.kind === 'other') return { tool: { name: null, available: false }, status: 'unsupported', pullRequests: [], warning: null };
+  // az may otherwise install its DevOps extension dynamically, even here.
+  const env = { ...process.env, AZURE_EXTENSION_USE_DYNAMIC_INSTALL: 'no' };
+  const version = run(provider.tool, ['--version'], { cwd, env, encoding: 'utf8', timeout: 5000 });
+  const available = !version.error && version.status === 0;
+  const tool = { name: provider.tool, available };
+  if (!available) return { tool, status: 'unavailable', pullRequests: saved ? [saved] : [], warning: `${provider.tool} is not available` };
+  const args = provider.kind === 'github'
+    ? ['pr', 'list', '--repo', provider.repository, '--head', branch, '--state', 'all', '--json', 'number,url,state,headRefName,baseRefName,headRefOid,headRepository,headRepositoryOwner']
+    : ['repos', 'pr', 'list', '--repository', provider.repository, '--source-branch', `refs/heads/${branch}`,
+      '--org', `https://dev.azure.com/${provider.org}`, '--project', provider.project, '-o', 'json'];
+  const result = run(provider.tool, args, { cwd, env, encoding: 'utf8', timeout: 15000 });
+  if (result.error || result.status !== 0) {
+    return { tool, status: 'unknown', pullRequests: saved ? [saved] : [], warning: cleanText(result.stderr || result.error?.message || 'pull request query failed') };
+  }
+  if (!String(result.stdout || '').trim()) return { tool, status: 'unknown', pullRequests: saved ? [saved] : [], warning: `${provider.tool} returned an empty PR response` };
+  try {
+    const rows = JSON.parse(result.stdout);
+    if (!Array.isArray(rows)) throw new Error('expected a JSON array');
+    const pullRequests = rows.map((row) => normalizePr(provider, row));
+    if (pullRequests.some((pr) => pr.id === null || !['open', 'merged', 'closed'].includes(pr.state))) {
+      return { tool, status: 'unknown', pullRequests: saved ? [saved] : [], warning: `${provider.tool} returned an unusable PR response` };
+    }
+    return { tool, status: rows.length ? 'found' : 'none', pullRequests, warning: null };
+  } catch (e) {
+    return { tool, status: 'unknown', pullRequests: saved ? [saved] : [], warning: `could not parse ${provider.tool} PR response: ${cleanText(e.message)}` };
+  }
+}
+
+/** Resolve a record path without confining it to the workspace: external roots are supported. */
+function recordedPath(ws, saved, id) {
+  if (typeof saved.path !== 'string' || !saved.path || path.isAbsolute(saved.path) || saved.path.includes('\0')) fail(`task ${id}: invalid recorded worktree path`);
+  return path.resolve(ws, saved.path);
+}
+
+function inspectRepository(ws, domain, record, ref) {
+  const saved = record.repos.find((item) => item.ref === ref);
+  if (!saved) fail(`task ${record.id}: merge order names ${ref}, but the record has no such repository`);
+  const destination = recordedPath(ws, saved, record.id);
+  const row = {
+    ref, path: destination, branch: record.branch, baseRef: saved.baseRef || null, baseCommit: saved.baseCommit || null,
+    exists: fs.existsSync(destination), trusted: false, head: null, currentBranch: null, dirty: null, upstream: null,
+    originBranch: `origin/${record.branch}`, originBranchExists: false, aheadBase: null, aheadOrigin: null,
+    unpushed: null, behindOrigin: null, behindUpstream: null,
+    provider: null, tool: { name: null, available: false }, prStatus: 'unknown', pullRequests: [],
+    checks: [{ name: 'tests', status: 'not-run', detail: 'gojo finish is a read-only planner' }],
+    actions: [], problems: [], warnings: [], status: 'missing',
+  };
+  if (!row.exists || !fs.existsSync(path.join(destination, '.git'))) {
+    row.exists = false;
+    row.problems.push(`worktree is missing: ${destination}`);
+    return row;
+  }
+  const identity = worktreeIdentity(ws, domain, destination);
+  if (identity?.kind !== 'worktree' || `${identity.group}/${identity.repo}` !== ref || identity.taskId !== record.id) {
+    row.problems.push('the directory at the recorded path is not this task’s recorded worktree');
+    row.status = 'blocked';
+    return row;
+  }
+  row.trusted = true;
+  row.head = gitText(destination, ['rev-parse', '--verify', 'HEAD']);
+  row.currentBranch = gitText(destination, ['branch', '--show-current']);
+  if (row.currentBranch !== record.branch) row.problems.push(`expected branch ${record.branch}, found ${row.currentBranch || '(detached HEAD)'}`);
+  // Override status.showUntrackedFiles and avoid Git's optional index refresh:
+  // the planner must see untracked work and must not write the index.
+  const dirty = gitText(destination, ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all', '--no-renames']);
+  if (dirty === null) row.problems.push('could not read Git status');
+  else row.dirty = Boolean(dirty);
+  if (row.dirty) row.problems.push('uncommitted changes');
+  row.upstream = gitText(destination, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']);
+  if (!gitText(destination, ['remote', 'get-url', 'origin'])) row.problems.push('no origin remote');
+  if (saved.baseCommit) {
+    row.aheadBase = count(destination, ['rev-list', '--count', `${saved.baseCommit}..HEAD`]);
+    if (row.aheadBase === null) row.warnings.push(`base commit ${saved.baseCommit} is unavailable in this clone`);
+  } else {
+    // An adopted worktree may have no recorded base: fall back to the recorded
+    // base branch on origin, and refuse to guess if that is unavailable too.
+    const base = baseBranch(saved.baseRef);
+    row.aheadBase = base ? count(destination, ['rev-list', '--count', `refs/remotes/origin/${base}..HEAD`]) : null;
+    if (row.aheadBase === null) row.problems.push('the task record has no usable base commit or base branch; cannot tell whether there is work to ship');
+    else row.warnings.push(`the task record has no base commit; counted against origin/${base}`);
+  }
+  const originTip = gitText(destination, ['rev-parse', '--verify', `refs/remotes/origin/${record.branch}`]);
+  row.originBranchExists = Boolean(originTip);
+  if (originTip) {
+    const pair = gitText(destination, ['rev-list', '--left-right', '--count', `origin/${record.branch}...HEAD`]);
+    const match = /^(\d+)\s+(\d+)$/.exec(pair || '');
+    if (match) {
+      row.behindOrigin = Number(match[1]);
+      row.behindUpstream = row.behindOrigin;
+      row.aheadOrigin = Number(match[2]);
+      row.unpushed = row.aheadOrigin;
+    } else row.problems.push(`could not compare HEAD with origin/${record.branch}`);
+  } else {
+    // A backup/fork branch is not the publish target. Only the task's base (or
+    // origin as a fallback) proves which commits still need origin/<branch>.
+    row.unpushed = row.aheadBase ?? count(destination, ['rev-list', '--count', 'HEAD', '--not', '--remotes/origin']);
+    row.aheadOrigin = row.unpushed;
+    row.behindOrigin = 0;
+    row.behindUpstream = 0;
+  }
+  if (row.unpushed === null) row.problems.push('could not count commits missing from the origin task branch');
+  return row;
+}
+
+function matchingPrs(row) {
+  const base = baseBranch(row.baseRef);
+  return row.pullRequests.filter((pr) => {
+    if (!pr.headRefName || baseBranch(pr.headRefName) !== row.branch) return false;
+    if (base && baseBranch(pr.baseRefName) !== base) return false;
+    if (row.provider.kind === 'github' && pr.headRepository?.toLowerCase() !== row.provider.repository.toLowerCase()) return false;
+    return true;
+  });
+}
+
+function planActions(row) {
+  if (!row.trusted) return;
+  if (row.dirty) row.actions.push({ type: 'commit', detail: 'review and commit the worktree changes' });
+  if (row.behindOrigin) {
+    row.problems.push(`origin/${row.branch} is ${row.behindOrigin} commit(s) ahead; reconcile before pushing`);
+    row.actions.push({ type: 'reconcile', detail: `review/fast-forward origin/${row.branch}; local and remote histories must not diverge` });
+  } else if (row.unpushed) row.actions.push({ type: 'push', command: `git -C ${shellQuote(row.path)} push -u origin ${shellQuote(row.branch)}` });
+  const candidates = matchingPrs(row);
+  if (row.pullRequests.length && !candidates.length) {
+    row.warnings.push('PRs returned for this branch did not match the recorded base and head repository');
+    if (row.prStatus === 'found') row.prStatus = 'none';
+  }
+  const open = candidates.find((pr) => pr.state === 'open');
+  const merged = candidates.find((pr) => pr.state === 'merged');
+  const closed = candidates.find((pr) => pr.state === 'closed');
+  const changed = (pr) => Boolean(pr?.headRefOid && row.head && pr.headRefOid !== row.head);
+  const hasWork = Boolean(row.aheadBase || row.unpushed || changed(open) || changed(merged) || changed(closed));
+  if (open) {
+    row.actions.push({ type: row.unpushed ? 'update-pr' : 'review-pr', url: open.url, detail: row.unpushed ? 'push to update the existing PR' : 'no new commits to publish' });
+    if (!row.unpushed && changed(open)) row.problems.push('the open PR tip differs from local HEAD; reconcile before finishing');
+  } else if (merged && !changed(merged) && (merged.headRefOid || !row.aheadBase)) {
+    row.status = 'merged';
+  } else if (closed && !changed(closed)) {
+    row.actions.push({ type: 'review-pr', url: closed.url, detail: 'the existing PR is closed; review it before creating another' });
+  } else if (hasWork && !row.behindOrigin) {
+    if (row.provider.kind === 'other') row.actions.push({ type: 'manual-pr', detail: 'open the PR with this Git host' });
+    else if (['none', 'found'].includes(row.prStatus) && row.tool.available) row.actions.push({ type: 'create-pr', provider: row.provider.kind });
+  }
+  if (row.prStatus === 'unknown' && hasWork) row.problems.push(`could not determine existing PRs: ${row.warnings.at(-1) || 'query failed'}`);
+  if (row.prStatus === 'unavailable' && hasWork) row.problems.push(`${row.tool.name} is required to inspect and create PRs`);
+  if (!row.problems.length) row.status = row.actions.length ? 'ready' : (merged ? 'merged' : 'nothing-to-ship');
+  else row.status = row.dirty ? 'dirty' : 'blocked';
+}
+
+/** Build the complete dry-run document. Throws only for an invalid task/request. */
+export function buildFinishPlan(opts, { run = spawnSync } = {}) {
+  const ws = opts.workspacePath || workspaceDir();
+  const id = opts.positionals?.[0];
+  if (!id) fail('usage: gojo finish <task> [--json]');
+  const record = readTaskRecord(ws, id);
+  if (!record) fail(`no gojo start task record for ${id}; gojo status --json lists tasks.active (legacy gojo task IDs are not supported here)`);
+  const branchProblem = gitRefProblem(record.branch);
+  if (branchProblem) fail(`task ${id}: recorded branch ${record.branch} ${branchProblem}`);
+  if (!Array.isArray(record.repos) || !record.repos.length) fail(`task ${id}: the record lists no repositories`);
+  const refs = record.repos.map((item) => item.ref);
+  if (new Set(refs).size !== refs.length) fail(`task ${id}: the record contains duplicate repositories`);
+  const mergeOrder = record.mergeOrder?.length ? record.mergeOrder : refs;
+  if (!sameSet(mergeOrder, refs)) fail(`task ${id}: merge order must contain every recorded repository exactly once`);
+  const domain = loadDomain(ws);
+  const declarations = declarationMap(domain);
+  const plan = {
+    schema: 1, dryRun: true, ok: true,
+    task: { id: record.id, title: record.title || null, status: record.status, branch: record.branch, workItem: record.workItem || null },
+    workspace: ws, mergeOrder, testsRun: false, repositories: [], actions: [], problems: [], warnings: [],
+  };
+  for (const ref of mergeOrder) {
+    const saved = record.repos.find((item) => item.ref === ref);
+    const row = inspectRepository(ws, domain, record, ref);
+    const remote = declarations.get(ref)?.repo || (row.trusted ? gitOriginUrl(row.path) : null);
+    row.provider = providerOf(remote, ref);
+    if (row.trusted) {
+      const savedPr = saved.pr ? normalizePr(row.provider, saved.pr) : null;
+      const result = pullRequests(row.provider, record.branch, row.path, savedPr, run);
+      Object.assign(row, { tool: result.tool, prStatus: result.status, pullRequests: result.pullRequests });
+      if (result.warning) row.warnings.push(result.warning);
+      planActions(row);
+    }
+    plan.repositories.push(row);
+    plan.actions.push(...row.actions.map((action) => ({ repo: ref, ...action })));
+    plan.problems.push(...row.problems.map((problem) => `${ref}: ${problem}`));
+    plan.warnings.push(...row.warnings.map((warning) => `${ref}: ${warning}`));
+  }
+  plan.ok = plan.problems.length === 0;
+  return plan;
+}
+
+const ACTION_TEXT = {
+  commit: (a) => a.detail,
+  reconcile: (a) => a.detail,
+  push: (a) => a.command,
+  'create-pr': (a) => `create a ${a.provider} PR after pushing`,
+  'update-pr': (a) => `update ${a.url} after pushing`,
+  'review-pr': (a) => `${a.detail}${a.url ? ` (${a.url})` : ''}`,
+  'manual-pr': (a) => a.detail,
+};
+
+/** Human output; JSON consumers receive the document above instead. */
+export function finishPlanLines(plan) {
+  const lines = [`task ${plan.task.id} - dry run; nothing will be pushed, created or removed`, `branch: ${plan.task.branch}`, `merge order: ${plan.mergeOrder.join(' -> ')}`];
+  if (plan.task.workItem?.url) lines.push(`work item: ${plan.task.workItem.url}`);
+  for (const row of plan.repositories) {
+    const commits = `ahead ${row.aheadBase ?? '?'}, unpushed ${row.unpushed ?? '?'}`;
+    lines.push(`${row.ref}: ${row.status}; ${row.exists ? `${commits}; PR ${row.prStatus}` : 'worktree missing'}`);
+    for (const action of row.actions) lines.push(`  next: ${ACTION_TEXT[action.type]?.(action) || action.type}`);
+    for (const problem of row.problems) lines.push(`  BLOCKED: ${problem}`);
+    for (const warning of row.warnings) lines.push(`  warning: ${warning}`);
+  }
+  lines.push('tests: not run (gojo finish is a read-only planner)');
+  if (!plan.actions.length) lines.push('no publish actions are needed');
+  lines.push(plan.ok ? 'plan ready; no push or PR was made' : 'plan is blocked; fix the named repositories and re-run gojo finish');
+  return lines.map(maskTextUrls);
+}

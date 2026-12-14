@@ -168,6 +168,28 @@ Examples:
   gojo start 1281-fix-login --repos shop/api --branch fix-login
 ```
 
+### gojo finish
+
+preview pushes and linked PRs for a cross-repo task
+
+```
+Usage:
+  gojo finish <task> [--json]
+
+Read-only preflight for a task created by gojo start. Resolves the
+record and merge order, then reports each worktree's branch, uncommitted
+changes, commits ahead of its base, upstream and unpushed commits, existing
+pull requests and the exact next actions. GitHub and Azure DevOps PR lookups
+use gh or az read-only; a missing tool or failed lookup is a blocker when
+work needs shipping. Tests are reported as not run. Nothing is pushed, no PR
+is created or edited, the record is not written and no worktree is removed.
+Exits 1 when the plan is blocked. Legacy gojo task IDs are not supported.
+
+Examples:
+  gojo finish ADO-1234
+  gojo finish ADO-1234 --json
+```
+
 ### gojo worktree
 
 create, list and remove task worktrees

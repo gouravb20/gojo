@@ -19,7 +19,7 @@ export const READ_ONLY_SUBCOMMANDS = {
   plugins: ['status', 'list', 'show'],
 };
 
-export const ALWAYS_READ_ONLY = new Set(['doctor', 'mcps', 'status']);
+export const ALWAYS_READ_ONLY = new Set(['doctor', 'mcps', 'status', 'finish']);
 
 export const DEFAULT_SUBCOMMAND = { worktree: 'list', repo: 'list', repos: 'list', wiki: 'show', artifacts: 'show', task: 'list', tasks: 'list', mcp: 'status', profile: 'list', plugins: 'status', hooks: 'status' };
 
