@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.31.0] - 2026-12-16
 
 ### Added
 - The MCP gateway now loads gojo's bundled base catalog, the active
@@ -13,6 +13,13 @@
   behavior remains as `gojo mcp use --declared`. Client registration, manifests
   and gateway selection all use the same unique one-segment names, and
   unconfigured routes still report their missing credentials.
+- Codex is now a first-class MCP gateway client. `gojo mcp clients` adds native
+  streamable-HTTP routes to `${CODEX_HOME:-~/.codex}/config.toml`, preserving
+  comments and unrelated TOML and reporting conflicting entries instead of
+  overwriting them. With optional client auth enabled, Codex receives the
+  `GOJO_MCP_GATEWAY_TOKEN` environment-variable name rather than the token
+  itself. `gojo mcp move` also discovers direct Codex servers, keeping bearer
+  and environment-header references intact when moving them into a catalog.
 
 ## [0.30.0] - 2026-12-14
 
