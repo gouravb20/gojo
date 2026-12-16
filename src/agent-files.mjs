@@ -6,6 +6,7 @@ import { assertNoSymlinkBelow } from './core/paths.mjs';
 import { fail, note, warn } from './cli/output.mjs';
 import { writeFileAtomic } from './core/files.mjs';
 import { manageHooks } from './hooks/infra.mjs';
+import { detectGojoPlugin, GOJO_PLUGIN_ID } from './plugins/claude-code.mjs';
 export const agentsMdFiles = (ws) => ['CLAUDE.md', ...(fs.existsSync(path.join(ws, 'AGENTS.md')) ? ['AGENTS.md'] : [])].map((n) => path.join(ws, n));
 
 export function renderAgentsBlock(ws, domain) {
@@ -42,8 +43,14 @@ export function syncAgentsMd(ws, domain, { check = false } = {}) {
 }
 
 /** Sync's share of the agent setup: the CLAUDE.md block and the workspace hooks. */
-export function syncAgentFiles(ws, domain) {
+export function syncAgentFiles(ws, domain, { detectPlugin = detectGojoPlugin } = {}) {
   for (const f of syncAgentsMd(ws, domain)) note(`updated ${path.relative(ws, f)} (managed gojo block)`);
+  const plugin = detectPlugin({ cwd: ws });
+  if (plugin.error) warn(`could not verify whether ${GOJO_PLUGIN_ID} is enabled (${plugin.error}); standalone workspace hooks will be synced and may duplicate plugin hooks`);
+  if (plugin.enabled) {
+    note(`skipped standalone workspace hooks: ${GOJO_PLUGIN_ID} supplies them`);
+    return;
+  }
   try { if (manageHooks('workspace', ws)) note('installed gojo hooks in .claude/settings.local.json'); }
   catch (e) { warn(`gojo hooks were not installed (${e.message}): main-clone and credential protections are OFF; fix it and run gojo hooks install`); }
 }

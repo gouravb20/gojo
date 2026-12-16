@@ -3,8 +3,9 @@
 Gojo registers the MCP names in your workspace’s `domain.json` (`mcp.servers`)
 with each client. All clients point to the same loopback gateway. You enter
 route credentials once; Gojo does not put them in the client files. With
-optional gateway client auth enabled, user-level Cursor and Desktop entries
-carry the gateway Bearer token, while Codex carries only an environment
+gateway client auth on (the default), user-level Cursor and Desktop entries
+carry the gateway Bearer token in a mode 0600 file, Claude Code runs a helper
+command that reads it when it connects, and Codex carries only an environment
 variable name — see below.
 
 ## Register and verify
@@ -110,31 +111,66 @@ by the app but not present in the file, entries may be written but the app can
 still refuse to load them. An administrator must enable local MCPs or provide
 an approved managed deployment. Gojo does not change organization policy.
 
-Registration writes route addresses, and — only when
-`GOJO_MCP_REQUIRE_TOKEN=1` is enabled — the gateway Bearer token into
-user-level Cursor (`headers`) and Desktop (`mcp-remote` arguments) entries.
-Codex entries instead contain `bearer_token_env_var =
-"GOJO_MCP_GATEWAY_TOKEN"`; neither the token nor a literal Authorization
-header is written to TOML. Workspace Claude Code config never receives the
-token. If a client cannot
-connect, check `gojo mcp status` and `gojo mcp check <name>` for gateway,
-runtime, credential, and upstream problems. A successful gateway handshake
+Registration writes route addresses and, while client auth is on (the
+default), credentials for the gateway. Cursor (`headers`) and Desktop
+(`mcp-remote` arguments) get the gateway Bearer token itself in the user-level
+file, which gojo sets to mode 0600. Codex entries instead contain
+`bearer_token_env_var = "GOJO_MCP_GATEWAY_TOKEN"`; neither the token nor a
+literal Authorization header is written to TOML. Workspace Claude Code config
+(`.mcp.json`) never receives the token: its entries carry a `headersHelper`
+command that Claude Code runs when it connects. The command names a stable
+PATH `gojo` (and `node`) when one resolves to the same installation, so a
+Homebrew upgrade does not leave it pointing at a removed versioned path; on
+Windows it keeps the gojo script path because its PATH holds `gojo.cmd`. If a
+client cannot connect, check `gojo mcp status` and `gojo mcp check <name>` for
+gateway, runtime, credential, and upstream problems. A successful gateway handshake
 does not prove that a specific app has loaded its config or granted approval.
 
-## Optional client authentication
+## Client authentication
 
-The gateway requires no client authentication by default (loopback by
-default; a non-loopback `GOJO_MCP_HOST` needs `GOJO_MCP_ALLOW_REMOTE=1` and
-forces Bearer auth). Setting `GOJO_MCP_REQUIRE_TOKEN=1` makes it require a
-Bearer token — the same per-install token used for shutdown, stored mode 0600
-in `<state>/gateway/token` — on every request. When enabled, gojo writes that
-token into the user-level Cursor and Desktop entries it manages; other
-clients must send an `Authorization: Bearer …` header themselves or they will
-no longer connect. The Desktop bridge (`mcp-remote`) is pinned to an exact
-version by gojo.
+The gateway requires client authentication by default: every request must
+carry a Bearer token, the same per-install token used for shutdown, stored mode
+0600 in `<state>/gateway/token`. The gateway is loopback by default; a
+non-loopback `GOJO_MCP_HOST` needs `GOJO_MCP_ALLOW_REMOTE=1` and always forces
+Bearer auth. `GOJO_MCP_REQUIRE_TOKEN=0` (or `false`, `no`) turns it off for a
+loopback gateway; the next registration pass then removes the token from
+Cursor and Desktop entries gojo wrote. Any other value than `1`, `true`, `yes`,
+`0`, `false` or `no` is an error. Check the state with `gojo mcp status` (the
+`auth:` line) or `gojo doctor`. A running gateway keeps the setting it started with: `gojo mcp status`
+says so when it differs, and `gojo mcp restart` applies a change.
 
-For Codex, launch from a shell whose environment contains the same token. This
-loads it without printing it (adjust the state path if you set one explicitly):
+How each client gets the token:
+
+- **Claude Code**: `.mcp.json` entries carry a `headersHelper` command that
+  runs gojo's internal `mcp token` command with `--header-json` and `--token-file` and the
+  absolute path of the token file; Claude Code runs it when it connects and the token never lands in the
+  file. The helper only reads an absolute-path, mode 0600 file you own. The
+  generated command uses a stable PATH `gojo` and `node` when they resolve to
+  the same installation (otherwise the absolute paths), so a Homebrew upgrade
+  does not strand it; on Windows it keeps the gojo script path. If a generated
+  helper names a script that no longer exists, `gojo doctor` warns and says to
+  run `gojo mcp clients` or `gojo sync` to regenerate it.
+- **Cursor and Claude Desktop**: gojo writes the token into the user-level
+  entry (Cursor `headers`, Desktop `mcp-remote` arguments) and sets the file to
+  mode 0600. The Desktop bridge (`mcp-remote`) is pinned to an exact version
+  by gojo. Entries gojo wrote earlier without a token are upgraded in place
+  (and downgraded when auth is off); the existing file is first copied to
+  `<file>.bak`, which also holds the token. Entries you wrote yourself are
+  kept and reported as conflicts.
+- **Codex**: see below.
+- **Any other client** must send an `Authorization: Bearer …` header itself or
+  it will not connect.
+
+The agent guard keeps agents away from the token: Read, Edit and Write on the
+token file and Bash commands that name it are denied, and so is running the internal
+`mcp token` command. If you suspect the token leaked, delete the token file, run `gojo
+mcp restart`, then `gojo mcp clients` to rewrite the Cursor and Desktop
+entries. `gojo doctor` warns when a `.mcp.json` carries a literal token.
+
+For Codex, launch from a shell whose environment contains the same token; run
+this yourself in your own terminal, not through an agent, because the agent
+guard denies commands that name the token file. It loads the token without
+printing it (adjust the state path if you set one explicitly):
 
 ```bash
 export GOJO_MCP_GATEWAY_TOKEN="$(cat "${GOJO_STATE_DIR:-$HOME/.local/share/gojo}/gateway/token")"

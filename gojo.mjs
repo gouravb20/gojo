@@ -17,13 +17,17 @@ import { workspaceIdentity } from './src/identity.mjs';
 import { gitText } from './src/core/git.mjs';
 import { declaredRepositories, loadDomain } from './src/domain/load.mjs';
 import { safeDomainPath } from './src/core/paths.mjs';
-import { posixPath, VERSION } from './src/core/env.mjs';
+import { posixPath, readEnv, VERSION } from './src/core/env.mjs';
+import { finishStrict, strictRequested } from './src/diagnostics.mjs';
 import { runTrustMigration } from './src/services/trust-gate.mjs';
 import { announceWorkspace, requireRegisteredWorkspace } from './src/host/announce.mjs';
 import { describeFatal } from './src/errors.mjs';
 import { installPendingRecoveryHint } from './src/new-setup.mjs';
 import { addUserToolDirsToPath } from './src/core/tools.mjs';
 import { checkArity } from './src/cli/arity.mjs';
+
+// The commands that accept --strict and read GOJO_STRICT.
+const STRICT_COMMANDS = ['new', 'setup', 'sync', 'doctor'];
 
 /** `gojo <command> --help` (narrowed to one subcommand when given); '' for an unknown command. */
 function commandHelp(cmd, sub = '') { return registryHelp(cmd, { sub }); }
@@ -106,6 +110,8 @@ async function main(argv) {
     else if (a === '--origin') opts.origin = value('--origin');
     else if (a === '--branch') opts.branch = value('--branch');
     else if (a === '--apply') opts.apply = true;
+    else if (a === '--draft') opts.draft = true;
+    else if (a === '--commit') opts.commit = true;
     else if (a === '--push') opts.push = true;
     else if (a === '--force-origin') opts.forceOrigin = true;
     else if (a === '--skip-uncloned') opts.skipUncloned = true;
@@ -114,6 +120,8 @@ async function main(argv) {
     else if (a === '--no-focus') opts.focus = false;
     else if (a === '--recreate') opts.recreate = true;
     else if (a === '--json') opts.json = true;
+    else if (a === '--strict') opts.strict = true;
+    else if (a === '--offline') opts.offline = true;
     else if (a === '--trust') opts.trust = true;
     else if (a === '--show') opts.show = true;
     else if (a === '--revoke') opts.revoke = true;
@@ -145,12 +153,16 @@ async function main(argv) {
     else if (a === '--no-start') opts.noStart = true;
     else if (a === '--all') opts.all = true;
     else if (a === '--declared') opts.declared = true;
+    else if (a === '--maintainer') opts.maintainer = true;
     else if (a === '--none') opts.none = true;
     else if (a === '--reset') opts.reset = true;
     else if (a === '--replace') opts.replace = true;
     else if (a === '--overwrite') opts.overwrite = true;
     else if (a === '--from') opts.from = value('--from');
     else if (a === '--out') opts.out = value('--out');
+    else if (a === '--since') opts.since = value('--since', { noDash: true });
+    else if (a === '--token-file') opts.tokenFile = value('--token-file');
+    else if (a === '--header-json') opts.headerJson = true;
     else if (a === '--to') opts.to = value('--to');
     else if (a === '--mcp') opts.mcp = value('--mcp');
     else if (a === '--path') opts.path = value('--path');
@@ -181,6 +193,27 @@ async function main(argv) {
 
   invocation.options = opts;
   checkArity(cmd, opts, rest, commandHelp);
+  if (opts.since && cmd !== 'metrics') fail('--since is only valid with gojo metrics');
+  // --strict / GOJO_STRICT=1: actionable warnings exit 1 once the command's
+  // safe work is done (finishStrict below). Only these commands take it, and
+  // only they validate GOJO_STRICT, before any work starts; a process
+  // environment value (even empty) wins over the install .env.
+  const canonical = cmd ? findCommand(cmd)?.name : undefined;
+  const strictCommand = STRICT_COMMANDS.includes(canonical);
+  if (opts.strict && !strictCommand) fail('--strict is only valid with gojo new, setup, sync or doctor');
+  if (opts.offline && canonical !== 'doctor') fail('--offline is only valid with gojo doctor');
+  if (strictCommand) {
+    opts.strict = strictRequested(opts, (name) => (Object.hasOwn(process.env, name) ? process.env[name] : readEnv()[name]));
+  }
+  if (opts.tokenFile && cmd !== 'mcp') fail('--token-file is only valid with gojo mcp');
+  // `gojo mcp token` is Claude Code's headersHelper: it runs with a scrubbed
+  // environment from any directory, and its stdout must be exactly one JSON
+  // line, so it skips the workspace trust/registration/announce steps.
+  const tokenHelper = cmd === 'mcp' && opts.positionals[0] === 'token';
+  if (opts.headerJson && !tokenHelper) fail('--header-json is only valid with gojo mcp token');
+  if (opts.maintainer && cmd !== 'help') fail('--maintainer is only valid with gojo help');
+  if (opts.draft && !(cmd === 'finish' && opts.apply)) fail('--draft is only valid with gojo finish --apply');
+  if (opts.commit && cmd !== 'sync') fail('--commit is only valid with gojo sync');
   if (opts.resume && cmd !== 'new') fail('--resume is only valid with gojo new');
   if (opts.home && cmd !== 'clone') fail('--home is only valid with gojo clone');
   if (opts.repos && !['init', 'start'].includes(cmd)) fail('--repos is only valid with gojo init or gojo start');
@@ -195,9 +228,11 @@ async function main(argv) {
   if (opts.trust && !['new', 'init', 'clone', 'sync', 'setup'].includes(cmd)) {
     fail('--trust is only valid with gojo new, init, clone, sync or setup');
   }
-  if (cmd && findCommand(cmd)) runTrustMigration(cmd);
-  requireRegisteredWorkspace(cmd, opts);
-  announceWorkspace(cmd, opts);
+  if (!tokenHelper) {
+    if (cmd && findCommand(cmd)) runTrustMigration(cmd);
+    requireRegisteredWorkspace(cmd, opts);
+    announceWorkspace(cmd, opts);
+  }
   if (cmd === undefined) return bareHelp();
   const entry = findCommand(cmd); // aliases resolve to their command
   // A command in src/commands/ loads on use: the registry entry carries a
@@ -227,6 +262,9 @@ process.on('unhandledRejection', reportFatal);
 installPendingRecoveryHint();
 try {
   await main(process.argv.slice(2));
+  // The one strict summary of this invocation, on stderr; it does nothing
+  // unless strict was requested, and never after a hard failure set the exit code.
+  finishStrict({ strict: invocation.options.strict === true });
 } catch (e) {
   reportFatal(e);
 }

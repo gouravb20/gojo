@@ -1,6 +1,7 @@
 // Output helpers and the state of one gojo invocation. Every module that
 // prints or fails imports from here; nothing here imports gojo's other code.
 import { UserError } from '../errors.mjs';
+import { recordWarning } from '../diagnostics.mjs';
 
 /**
  * Per-invocation state. One object rather than separate `let`s, because an
@@ -60,7 +61,14 @@ export const note = (m) => {
   const first = match ? paint(process.stdout, STATUS[match[1]], match[1]) : '';
   process.stdout.write(`  ${first}${match ? m.slice(match[1].length) : m}\n`);
 };
-export const warn = (m) => {
+/**
+ * Print a warning on stderr and record it for --strict / GOJO_STRICT=1
+ * (src/diagnostics.mjs). code names the kind of warning; the provenance codes
+ * 'local-git-source' and 'local-bundle-source' are informational and never
+ * fail strict mode, every other (or missing) code is actionable.
+ */
+export const warn = (m, code = 'warning') => {
+  recordWarning(code, m);
   if (!invocation.quietWarnings) process.stderr.write(`${paint(process.stderr, ['bold', 'yellow'], 'warning:')} ${m}\n`);
 };
 

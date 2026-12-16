@@ -42,10 +42,45 @@ export function validateTaskRecord(record, file) {
 
 /** Write one record under the cross-process lock (concurrent `gojo start` runs share this directory). */
 export function writeTaskRecord(ws, record) {
-  withFileLock(taskRecordFile(ws, record.slug), () => {
-    writeJson(taskRecordFile(ws, record.slug), record, false);
+  const slug = record.slug || taskSlug(record.id);
+  withFileLock(taskRecordFile(ws, slug), () => {
+    writeJson(taskRecordFile(ws, slug), record, false);
   });
 }
+
+/**
+ * Hold the per-task apply lock for the whole of fn: two concurrent
+ * `gojo finish --apply` runs must not both decide to create the same PR. It is
+ * a different lock from the record write lock, which checkpoints take inside it.
+ */
+export function withTaskApplyLock(ws, idOrSlug, fn) {
+  return withFileLock(`${taskRecordFile(ws, idOrSlug)}.apply`, fn);
+}
+
+/**
+ * Locked read-modify-write of one record: re-read and validate the file, let
+ * `mutator` change it in place (or return a replacement), and write only when
+ * the content changed apart from `updated`. Returns the record as stored.
+ */
+export function updateTaskRecord(ws, idOrSlug, mutator) {
+  const file = taskRecordFile(ws, idOrSlug);
+  return withFileLock(file, () => {
+    if (!fs.existsSync(file)) fail(`no gojo start task record for ${idOrSlug}`);
+    const current = validateTaskRecord(readJsonStrict(file, null), file);
+    const before = comparableRecord(current);
+    const next = mutator(current) || current;
+    validateTaskRecord(next, file);
+    if (comparableRecord(next) === before) return current;
+    next.updated = new Date().toISOString();
+    writeJson(file, next, false);
+    return next;
+  });
+}
+
+const comparableRecord = (record) => {
+  const { updated, ...rest } = record;
+  return JSON.stringify(rest);
+};
 
 /** Every readable task record. `strict: false` skips a damaged file instead of failing the caller. */
 export function listTaskRecords(ws, { strict = true } = {}) {

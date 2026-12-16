@@ -98,10 +98,10 @@ export async function syncDomain(opts = {}) {
     .filter(Boolean);
   await cloneRepositories(clones);
   if (!opts.frozen && !opts.deferSubmoduleRegistration) {
-    registerDeclaredRepositories(ws, domain);
-    unregisterUndeclaredRepositories(ws, domain, new Set(Object.keys(previous?.repositories || {}).map(slashTrim)));
+    unregisterUndeclaredRepositories(ws, domain, new Set(Object.keys(previous?.repositories || {}).map(slashTrim)), { commit: Boolean(opts.commit) });
+    registerDeclaredRepositories(ws, domain, { commit: Boolean(opts.commit) });
   }
-  for (const key of SHARED_FOLDERS) reconcileSharedFolder(ws, domain, key, { deferSubmoduleRegistration: Boolean(opts.deferSubmoduleRegistration) });
+  for (const key of SHARED_FOLDERS) reconcileSharedFolder(ws, domain, key, { deferSubmoduleRegistration: Boolean(opts.deferSubmoduleRegistration), commit: Boolean(opts.commit) });
   const nonMarkdown = wikiNonMarkdownFiles(ws, domain);
   if (nonMarkdown.length) {
     warn(`${domain.wiki.path}/ has ${nonMarkdown.length} non-Markdown file(s); the wiki is Markdown-only, put HTML in ${domain.artifacts.path}/ (gojo doctor lists them)`);

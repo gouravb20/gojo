@@ -10,6 +10,7 @@ const ENVIRONMENT_VARIABLES = [
   ['GOJO_STATE_DIR', '~/.local/share/gojo', () => path.join(os.homedir(), '.local', 'share', 'gojo')],
   ['GOJO_SECRETS_FILE', '~/.gojo.json', () => path.join(os.homedir(), '.gojo.json')],
   ['GOJO_MCP_GATEWAY', 'http://127.0.0.1:3100 (port from GOJO_MCP_PORT)', () => 'http://127.0.0.1:3100'],
+  ['GOJO_MCP_REQUIRE_TOKEN', 'on; 0|false|no turns it off (never for a remote gateway)', () => ''],
   ['GOJO_MCP_PACKAGES', '$CLAUDE_CONFIG_DIR/mcp-servers, else ~/.claude/mcp-servers', () => ''],
   ['CLAUDE_CONFIG_DIR', '~/.claude', () => path.join(os.homedir(), '.claude')],
   ['NO_COLOR', 'shell env only; any value turns color off', () => ''],

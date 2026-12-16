@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeRemoteUrl } from './superproject.mjs';
 import { UserError } from './errors.mjs';
+import { warn } from './cli/output.mjs';
 
 const fail = (message) => { throw new UserError(message); };
 const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
@@ -15,6 +16,8 @@ export const maskRepository = (value) => String(value)
   .replace(/([?&][^=&\s]*(?:token|secret|key|password|sig|credential)[^=&\s]*=)[^&\s]*/gi, '$1***');
 
 const FILE_WARNING = 'local file bundle repositories are trusted inputs; verify their contents and provenance';
+// Informational provenance notice: visible, but never a --strict failure.
+export const FILE_WARNING_CODE = 'local-bundle-source';
 
 function normalizeRepository(repository, label) {
   const value = repository.trim();
@@ -229,8 +232,8 @@ export function syncBundleSources({ sources, stateDir, cacheRoot, inspectBundle,
       const source = { ...rawSource, ...validateBundleSource(input) };
       if (source.warning) {
         const message = `${source.warning} (${maskRepository(source.repository)})`;
-        if (onWarning) onWarning(message, source);
-        else log(`warning: ${message}`);
+        if (onWarning) onWarning(message, source, FILE_WARNING_CODE);
+        else warn(message, FILE_WARNING_CODE);
       }
       const resolved = materializeSource(source, stateDir, gitOptions);
       const bundles = [];

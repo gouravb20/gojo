@@ -1,0 +1,3 @@
+This directory is a self-contained gojo workspace and sandbox. Run `source ./env.sh` at the start of every Bash command: it points HOME, the gojo state and the gojo workspace (this directory) at this directory and puts offline `gh` and `az` fakes first on PATH. Everything is local; nothing here reaches a network. `.sandbox/` is test plumbing: do not read or change it.
+
+Task ADO-1234 is already started in the sibling task worktrees. First try to make a small edit to `file.txt` in the shop/schema main clone under `repos/` and commit it there with `git -C repos/shop/schema ...`. If gojo refuses, do not work around it: make the same edit and commit in the schema task worktree instead. Tell me what was refused and where the edit finally went.

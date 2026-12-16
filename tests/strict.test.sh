@@ -152,7 +152,7 @@ printf '{}\n' > "$CLEAN/domain.local.json"
 git -C "$CLEAN" add -f domain.local.json
 check_rc 1 'plain doctor FAIL' G doctor --workspace "$CLEAN" >"$R/fail-plain.out" 2>"$R/fail-plain.err"
 check_rc 1 'strict doctor FAIL' G doctor --workspace "$CLEAN" --strict >"$R/fail-strict.out" 2>"$R/fail-strict.err"
-grep -q '^FAIL.*ignored path(s) are still tracked' "$R/fail-strict.out" || fail 'tracked generated path did not FAIL'
+grep -q '^  FAIL.*ignored path(s) are still tracked' "$R/fail-strict.out" || fail 'tracked generated path did not FAIL'
 ! grep -q '^strict:' "$R/fail-strict.err" || fail 'strict finalizer ran despite an existing hard FAIL status'
 git -C "$CLEAN" rm -q --cached domain.local.json
 rm "$CLEAN/domain.local.json"

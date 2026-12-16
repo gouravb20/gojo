@@ -108,7 +108,13 @@ LOG_FILE = ""
 PID_FILE = ""
 TOKEN_FILE = os.environ.get("GOJO_MCP_TOKEN_FILE", "")
 GATEWAY_TOKEN = ""
-REQUIRE_TOKEN = os.environ.get("GOJO_MCP_REQUIRE_TOKEN", "0").lower() in ("1", "true", "yes")
+# Client Bearer auth is ON by default. GOJO_MCP_REQUIRE_TOKEN=0|false|no opts out,
+# 1|true|yes states the default, an empty value means "unset" and anything else
+# is refused at startup (REQUIRE_TOKEN_ERROR, see parse_require_token). A bind
+# to a non-loopback host always requires the token.
+REQUIRE_TOKEN = True
+REQUIRE_TOKEN_EXPLICIT = False
+REQUIRE_TOKEN_ERROR = ""
 ALLOW_REMOTE = os.environ.get("GOJO_MCP_ALLOW_REMOTE", "0") == "1"
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 CHILD_ENV_NAMES = {
@@ -201,6 +207,37 @@ def fail(message: str) -> "None":
 
 class ConfigError(Exception):
     pass
+
+
+def parse_require_token(raw: str | None) -> tuple[bool, bool]:
+    """GOJO_MCP_REQUIRE_TOKEN -> (required, explicit); unrecognised values raise ConfigError."""
+    value = (raw or "").strip().lower()
+    if not value:
+        return True, False
+    if value in ("1", "true", "yes"):
+        return True, True
+    if value in ("0", "false", "no"):
+        return False, True
+    raise ConfigError("GOJO_MCP_REQUIRE_TOKEN must be one of 1, true, yes, 0, false or no "
+                      "(the gateway requires client auth unless it is 0|false|no)")
+
+
+try:
+    REQUIRE_TOKEN, REQUIRE_TOKEN_EXPLICIT = parse_require_token(os.environ.get("GOJO_MCP_REQUIRE_TOKEN"))
+except ConfigError as _exc:
+    # Fail closed; main() and run_server() report the error before doing any work.
+    REQUIRE_TOKEN, REQUIRE_TOKEN_EXPLICIT, REQUIRE_TOKEN_ERROR = True, False, str(_exc)
+
+
+def _enforce_host_policy() -> str:
+    """A non-loopback bind always requires the token; returns a warning if that overrides an opt-out."""
+    global REQUIRE_TOKEN
+    if HOST.lower() in LOOPBACK_HOSTS:
+        return ""
+    overridden = not REQUIRE_TOKEN
+    REQUIRE_TOKEN = True
+    return ("GOJO_MCP_REQUIRE_TOKEN=0 is ignored: a non-loopback bind always requires the Bearer token"
+            if overridden else "")
 
 
 def _token_path() -> Path:
@@ -1562,6 +1599,7 @@ class Handler(BaseHTTPRequestHandler):
                 "servers": sorted(CATALOG),
                 "unknown": sorted(UNKNOWN_ROUTES),
                 "unavailable": UNAVAILABLE,
+                "auth_required": REQUIRE_TOKEN,
                 "bundles": {n: {k: b[k] for k in ("name", "version", "type", "sha256")} for n, b in BUNDLES.items()},
                 "endpoint": route_url("<mcp-name>"),
                 "claude_code_endpoint": claude_code_url("<mcp-name>"),
@@ -2019,12 +2057,18 @@ def stop_running(timeout: float = 6.0) -> bool:
 
 
 def run_server() -> None:
-    global GATEWAY_TOKEN, REQUIRE_TOKEN
-    if HOST.lower() not in LOOPBACK_HOSTS:
-        if not ALLOW_REMOTE:
-            fail("refusing to bind a non-loopback host; set GOJO_MCP_ALLOW_REMOTE=1 to opt in")
-        REQUIRE_TOKEN = True
+    global GATEWAY_TOKEN
+    if REQUIRE_TOKEN_ERROR:
+        fail(REQUIRE_TOKEN_ERROR)
+    if HOST.lower() not in LOOPBACK_HOSTS and not ALLOW_REMOTE:
+        fail("refusing to bind a non-loopback host; set GOJO_MCP_ALLOW_REMOTE=1 to opt in")
+    overridden = _enforce_host_policy()
     _setup_logging()
+    if overridden:
+        log.warning(overridden)
+    if not REQUIRE_TOKEN:
+        log.warning("client Bearer auth is DISABLED (GOJO_MCP_REQUIRE_TOKEN=0): any local process can call every route; "
+                    "unset it to require the gateway token")
     try:
         GATEWAY_TOKEN = _ensure_token()
         server_class = ThreadingHTTPServer
@@ -2096,6 +2140,18 @@ def _entry_url(name: str, url: str) -> dict:
     entry = {"url": url}
     if REQUIRE_TOKEN:
         entry["headers"] = {"Authorization": f"Bearer {_ensure_token()}"}
+    return entry
+
+
+# Claude Code reads headers from a command, so .mcp.json never holds the token.
+# The helper's command line always names the token file by absolute path.
+HEADER_HELPER_MARK = "mcp token --header-json --token-file"
+
+
+def _entry_code(url: str, helper: str) -> dict:
+    entry = {"type": "http", "url": url}
+    if REQUIRE_TOKEN:
+        entry["headersHelper"] = helper
     return entry
 
 
@@ -2181,13 +2237,17 @@ def _write_client_backup(source: Path, backup: Path, mode: int) -> None:
                 pass
 
 
-def _write_client_config(path: Path, data: dict, mode: int | None, backup: bool = False) -> None:
+def _write_client_config(path: Path, data: dict, mode: int | None, backup: bool = False,
+                         secret: bool | None = None) -> None:
+    """Write a client config; `secret` (default: whenever auth is on) forces mode 0600."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_symlink():
         raise ValueError("config is a symbolic link; left untouched")
+    if secret is None:
+        secret = REQUIRE_TOKEN
     if mode is None:
-        mode = 0o600 if REQUIRE_TOKEN else 0o644
-    if REQUIRE_TOKEN:
+        mode = 0o600 if secret else 0o644
+    if secret:
         mode = 0o600
     if backup and os.path.exists(path):
         _write_client_backup(path, Path(str(path) + ".bak"), mode)
@@ -2289,13 +2349,70 @@ def _codex_client_definition(entry: dict) -> dict:
     return out
 
 
+CODEX_FOREIGN_KEYS = ("bearer_token_env_var", "http_headers", "env_http_headers", "command", "args", "env", "cwd")
+
+
+def _insert_codex_bearer(text: str, data: dict, name: str) -> str:
+    """Add the token variable to gojo's own standalone [mcp_servers.<name>] table, keeping every other byte."""
+    import copy
+    import tomllib
+    lines = text.splitlines(keepends=True)
+    at = [i for i, line in enumerate(lines) if _codex_header_path(line) == ["mcp_servers", name]]
+    if len(at) != 1:
+        raise ValueError(f"Codex route {name} is not a standalone table")
+    index = at[0]
+    if not lines[index].endswith("\n"):
+        lines[index] += "\n"
+    lines.insert(index + 1, f"bearer_token_env_var = {json.dumps(CODEX_TOKEN_ENV)}\n")
+    candidate = "".join(lines)
+    expected = copy.deepcopy(data)
+    expected["mcp_servers"][name]["bearer_token_env_var"] = CODEX_TOKEN_ENV
+    if tomllib.loads(candidate) != expected:
+        raise ValueError(f"Codex route {name} would change more than its token variable")
+    return candidate
+
+
+def _remove_codex_bearer(text: str, data: dict, name: str) -> str:
+    """Drop the generated `bearer_token_env_var = "GOJO_MCP_GATEWAY_TOKEN"` line of gojo's own table."""
+    import copy
+    import tomllib
+    lines = text.splitlines(keepends=True)
+    at = [i for i, line in enumerate(lines) if _codex_header_path(line) == ["mcp_servers", name]]
+    if len(at) != 1:
+        raise ValueError(f"Codex route {name} is not a standalone table")
+    line_re = re.compile(r'^\s*bearer_token_env_var\s*=\s*"' + re.escape(CODEX_TOKEN_ENV) + r'"\s*(#.*)?$')
+    found = []
+    for i in range(at[0] + 1, len(lines)):
+        if re.match(r"^\s*\[", lines[i]):
+            break
+        if line_re.match(lines[i].rstrip("\r\n")):
+            found.append(i)
+    if len(found) != 1:
+        raise ValueError(f"Codex route {name} token variable is not a standalone line")
+    del lines[found[0]]
+    candidate = "".join(lines)
+    expected = copy.deepcopy(data)
+    del expected["mcp_servers"][name]["bearer_token_env_var"]
+    if tomllib.loads(candidate) != expected:
+        raise ValueError(f"Codex route {name} would change more than its token variable")
+    return candidate
+
+
 def _sync_codex_config(path: Path, base: str, names: list[str]) -> tuple[int, list[str]]:
-    """Append missing Codex tables, preserving every existing byte and conflict."""
+    """Append missing Codex tables, preserving every existing byte and conflict.
+
+    The only in-place changes, each one line: gojo's own `url = ...` table gains
+    `bearer_token_env_var` when auth is on, and loses its generated
+    GOJO_MCP_GATEWAY_TOKEN line when auth is opted out. A user's own variable
+    name or any other auth key makes the route a conflict.
+    """
     try:
-        text, _data, servers, mode = _read_codex_config(path)
+        text, data, servers, mode = _read_codex_config(path)
     except FileNotFoundError:
-        text, servers, mode = "", {}, None
+        text, data, servers, mode = "", {}, {}, None
     additions = []
+    upgrades = []
+    downgrades = []
     conflicts = []
     for name in names:
         desired = {"url": f"{base}/mcp/{name}"}
@@ -2306,8 +2423,17 @@ def _sync_codex_config(path: Path, base: str, names: list[str]) -> tuple[int, li
             # Codex options such as enabled and startup_timeout_sec belong to
             # the user. Only gojo's URL and optional auth reference define a
             # matching route; any other existing values remain untouched.
+            if (not REQUIRE_TOKEN and existing.get("url") == desired["url"]
+                    and existing.get("bearer_token_env_var") == CODEX_TOKEN_ENV
+                    and not any(key in existing for key in CODEX_FOREIGN_KEYS if key != "bearer_token_env_var")):
+                downgrades.append(name)  # the line gojo generated; auth is off now
+                continue
             if any(existing.get(key) != value for key, value in desired.items()):
-                conflicts.append(name)
+                if (REQUIRE_TOKEN and existing.get("url") == desired["url"]
+                        and not any(key in existing for key in CODEX_FOREIGN_KEYS)):
+                    upgrades.append(name)
+                else:
+                    conflicts.append(name)
             continue
         # JSON strings are also TOML basic strings. Quoting the key handles
         # every route character accepted by the client-sync argument parser.
@@ -2316,14 +2442,30 @@ def _sync_codex_config(path: Path, base: str, names: list[str]) -> tuple[int, li
         if REQUIRE_TOKEN:
             table += f"bearer_token_env_var = {json.dumps(CODEX_TOKEN_ENV)}\n"
         additions.append(table)
-    if not additions:
-        return 0, conflicts
     rendered = text
-    if rendered and not rendered.endswith("\n"):
-        rendered += "\n"
-    if rendered.strip():
-        rendered += "\n"
-    rendered += "\n".join(additions)
+    upgraded = 0
+    for name in upgrades:
+        try:
+            rendered = _insert_codex_bearer(rendered, data, name)
+            data["mcp_servers"][name]["bearer_token_env_var"] = CODEX_TOKEN_ENV
+            upgraded += 1
+        except (ImportError, ValueError):
+            conflicts.append(name)
+    for name in downgrades:
+        try:
+            rendered = _remove_codex_bearer(rendered, data, name)
+            del data["mcp_servers"][name]["bearer_token_env_var"]
+            upgraded += 1
+        except (ImportError, ValueError):
+            conflicts.append(name)
+    if not additions and not upgraded:
+        return 0, conflicts
+    if additions:
+        if rendered and not rendered.endswith("\n"):
+            rendered += "\n"
+        if rendered.strip():
+            rendered += "\n"
+        rendered += "\n".join(additions)
     try:
         import tomllib
         parsed = tomllib.loads(rendered)
@@ -2333,7 +2475,7 @@ def _sync_codex_config(path: Path, base: str, names: list[str]) -> tuple[int, li
         raise ValueError("Codex MCP tables would not be distinct; left untouched")
     path.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write_text(path, rendered, mode if mode is not None else 0o644)
-    return len(additions), conflicts
+    return len(additions) + upgraded, conflicts
 
 
 def _codex_header_path(line: str) -> list[str] | None:
@@ -2382,8 +2524,62 @@ def _remove_codex_route(path: Path, name: str) -> None:
                 pass
     raise ValueError(f"Codex route {name} is not a standalone table; left untouched")
 
-def sync_workspace_clients(workspace: Path, base: str, names: list[str], skip_code: bool = False) -> int:
-    """Configure the standard clients without launching a gateway or a profile hook."""
+def _legacy_entry_owned(kind: str, entry: object, route: str) -> bool:
+    """True only for an entry of exactly the shape an earlier gojo wrote for this route.
+
+    Anything else (extra keys, another URL, a foreign command, a user's own
+    headers) is the user's and is never rewritten.
+    """
+    if not isinstance(entry, dict):
+        return False
+    keys = set(entry)
+    if kind == "code":
+        if not keys <= {"type", "url", "headersHelper", "headers"} or entry.get("type") != "http" or entry.get("url") != route:
+            return False
+        helper = entry.get("headersHelper")
+        if "headers" in entry:
+            # only the literal bearer an earlier gojo could have written; any other header is the user's
+            headers = entry["headers"]
+            return (helper is None and isinstance(headers, dict) and set(headers) == {"Authorization"}
+                    and isinstance(headers["Authorization"], str)
+                    and re.fullmatch(r"Bearer \S+", headers["Authorization"]) is not None)
+        return helper is None or (isinstance(helper, str) and HEADER_HELPER_MARK in helper)
+    if kind == "url":
+        if not keys <= {"url", "headers"} or entry.get("url") != route:
+            return False
+        if "headers" not in entry:
+            return True
+        headers = entry["headers"]
+        return (isinstance(headers, dict) and set(headers) == {"Authorization"}
+                and isinstance(headers["Authorization"], str)
+                and re.fullmatch(r"Bearer \S+", headers["Authorization"]) is not None)
+    if keys != {"command", "args"}:
+        return False
+    args = entry["args"]
+    if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+        return False
+    head = {"npx": ["-y"], "cmd": ["/c", "npx", "-y"]}.get(entry["command"])
+    if head is None or args[:len(head)] != head:
+        return False
+    rest = args[len(head):]
+    if not rest or not (rest[0] == "mcp-remote" or rest[0].startswith("mcp-remote@")):
+        return False
+    tail = rest[1:]
+    if tail == [route]:
+        return True
+    return (len(tail) == 3 and tail[0] == "--header" and tail[2] == route
+            and re.fullmatch(r"Authorization: Bearer \S+", tail[1]) is not None)
+
+
+def sync_workspace_clients(workspace: Path, base: str, names: list[str], skip_code: bool = False,
+                           code_helper: str = "") -> int:
+    """Configure the standard clients without launching a gateway or a profile hook.
+
+    With auth on, Cursor and Claude Desktop keep their 0600 literal-token entries,
+    Codex gets bearer_token_env_var and Claude Code gets a `headersHelper`
+    command (`code_helper`) so .mcp.json never holds the token. Entries gojo
+    itself wrote earlier are upgraded in place; every other entry is kept.
+    """
     from urllib.parse import urlsplit
 
     try:
@@ -2403,8 +2599,18 @@ def sync_workspace_clients(workspace: Path, base: str, names: list[str], skip_co
                ("Claude Desktop", desktop, "desktop"),
                ("Codex", Path(_codex_config_path()), "codex")]
     failures = 0
+    if REQUIRE_TOKEN:
+        try:
+            _ensure_token()  # the helper and the clients read this file; create it before pointing at it
+        except (OSError, ConfigError) as exc:
+            print(f"could not prepare the gateway token: {exc}")
+            return 1
     for label, path, kind in targets:
         if kind == "code" and skip_code:
+            continue
+        if kind == "code" and REQUIRE_TOKEN and not code_helper:
+            failures += 1
+            print(f"{label}: could not configure {path}: gateway auth is on but no header helper command was supplied")
             continue
         try:
             if kind == "codex":
@@ -2433,24 +2639,36 @@ def sync_workspace_clients(workspace: Path, base: str, names: list[str], skip_co
                     continue
             servers = data.get("mcpServers", {})
             conflicts = []
-            changed = 0
+            added = upgraded = 0
+            holds_token = False
             for name in names:
                 route = f"{base}/{'mcp/' if kind != 'code' else ''}{name}"
                 if kind == "code":
-                    desired = {"type": "http", "url": route}
+                    desired = _entry_code(route, code_helper)
                 elif kind == "url":
                     desired = _entry_url(name, route)
                 else:
                     desired = _entry_mcp_remote(name, route)
-                if name in servers and servers[name] != desired:
-                    conflicts.append(name)
-                elif name not in servers:
+                if name not in servers:
                     servers[name] = desired
-                    changed += 1
-            if changed or (REQUIRE_TOKEN and mode is not None and mode != 0o600):
+                    added += 1
+                elif servers[name] == desired:
+                    holds_token = holds_token or kind != "code"
+                elif _legacy_entry_owned(kind, servers[name], route):
+                    # gojo's own entry: moves to the current auth setting, on or off
+                    servers[name] = desired
+                    upgraded += 1
+                else:
+                    conflicts.append(name)
+            secret = kind != "code"
+            if added or upgraded:
                 data["mcpServers"] = servers
-                _write_client_config(path, data, mode)
-            print(f"{label}: {len(names) - len(conflicts)}/{len(names)} routes configured ({changed} added) — {path}")
+                _write_client_config(path, data, mode, backup=bool(upgraded) and secret and mode is not None,
+                                     secret=secret and REQUIRE_TOKEN)
+            elif REQUIRE_TOKEN and secret and holds_token and mode is not None and mode != 0o600 and os.name != "nt":
+                os.chmod(path, 0o600)  # protect an existing bearer without rewriting the user's file
+            counts = f"{added} added" + (f", {upgraded} upgraded" if upgraded else "")
+            print(f"{label}: {len(names) - len(conflicts)}/{len(names)} routes configured ({counts}) — {path}")
             if conflicts:
                 failures += 1
                 print(f"{label}: kept conflicting entries: {', '.join(conflicts)}")
@@ -2531,6 +2749,7 @@ def main() -> int:
     ap.add_argument("--skip-code-client", action="store_true")
     ap.add_argument("--client-base-url", default="http://127.0.0.1:3100")
     ap.add_argument("--client-routes", nargs="+", metavar="ROUTE")
+    ap.add_argument("--client-header-helper", default="", metavar="COMMAND", help=argparse.SUPPRESS)
     # Internal transport for the Node client's Codex TOML
     # discovery/removal adapter. These never load or launch a gateway catalog.
     ap.add_argument("--codex-config", type=Path, help=argparse.SUPPRESS)
@@ -2558,6 +2777,8 @@ def main() -> int:
     ap.add_argument("--host", default="")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
+    if REQUIRE_TOKEN_ERROR:
+        fail(REQUIRE_TOKEN_ERROR)
     if args.catalog is None:
         args.catalog = [p for p in os.environ.get("GOJO_MCP_CATALOG", "").split(os.pathsep) if p]
     if args.port:
@@ -2568,8 +2789,7 @@ def main() -> int:
         TOKEN_FILE = args.token_file
     if args.manifest:
         MANIFEST_FILE = os.path.abspath(args.manifest)
-    if HOST.lower() not in LOOPBACK_HOSTS and ALLOW_REMOTE:
-        REQUIRE_TOKEN = True
+    _enforce_host_policy()
 
     if args.codex_config is not None:
         if args.codex_list == bool(args.codex_remove):
@@ -2591,7 +2811,11 @@ def main() -> int:
         names = sorted(set(args.client_routes or []))
         if not names or not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) for name in names):
             fail("client sync requires valid route names")
-        return sync_workspace_clients(args.client_workspace, args.client_base_url, names, args.skip_code_client)
+        helper = args.client_header_helper
+        if helper and (HEADER_HELPER_MARK not in helper or "\n" in helper or "\r" in helper):
+            fail("invalid Claude Code header helper command")
+        return sync_workspace_clients(args.client_workspace, args.client_base_url, names, args.skip_code_client,
+                                      helper)
 
     if args.inspect_bundle:
         try:
@@ -2624,7 +2848,7 @@ def main() -> int:
             except Exception:  # noqa: BLE001
                 info = {}
         if args.json:
-            print(json.dumps({"running": running, "info": info,
+            print(json.dumps({"running": running, "info": info, "auth_required": REQUIRE_TOKEN,
                               "fingerprint": FINGERPRINT, "pidfile": PID_FILE}))
         else:
             print("running" if running else "stopped")

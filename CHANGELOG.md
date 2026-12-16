@@ -1,5 +1,151 @@
 # Changelog
 
+## [Unreleased]
+
+## [0.32.0] - 2026-12-16
+
+### Added
+- `gojo metrics [--json] [--since YYYY-MM-DD]` (maintainer command) summarizes
+  one workspace from its local task records and a local guard-block counter:
+  task and repository lifecycle counts, apply and pull-request counters,
+  cleanup completion, median start-to-first-PR and start-to-merge hours, and
+  guard blocks by category. It is read-only and offline and prints no task id,
+  title, user, URL, branch or repository name; the JSON carries `schema: 1`.
+- `gojo help` now lists the commands members use day to day;
+  `gojo help --maintainer` lists the maintainer, experimental and internal
+  commands, and `gojo help --all` lists everything.
+- `--strict` (or `GOJO_STRICT=1`) for `gojo new`, `setup`, `sync` and `doctor`:
+  actionable warnings exit 1 after the work completes, with one `strict:`
+  summary on stderr. Local file and Git provenance notices stay informational
+  and a hard failure is never replaced. `GOJO_STRICT=0` or empty means off; any
+  other value is an error.
+- `gojo doctor --offline` runs only local checks: SSH hosts are listed as
+  `SKIP ... (offline)`, and a Git profile counts only when its locked commit is
+  cached (otherwise a `SKIP` plus a `FAIL` that says to run `gojo setup`
+  online). `gojo doctor --json` gains `skipped` and `strict: {enabled, warnings}`.
+- `domain.json` repositories can declare `test` (a command) and `reviewers`.
+- `gojo sync --commit` makes the local, path-limited commit for submodule
+  registration and removal; it never pushes.
+- The gojo Claude Code plugin now ships the gojo hooks as well as the skills.
+  gojo detects the enabled plugin through `claude plugin list --json`, and
+  `gojo skills install`, `gojo hooks install` and `gojo sync` stop installing
+  the standalone copies so nothing is registered twice.
+- `scripts/provider-smoke.sh` and the manual `provider-smoke.yml` workflow
+  exercise start, `finish --apply --draft`, a resumable second apply and
+  closing the pull request against a real sandbox repository. It has not yet
+  been run against a live provider.
+- CI: the shell suites now also run on macOS; a plugin-validate job runs
+  `claude plugin validate --strict`; the publish workflow runs a capped plugin
+  eval release gate (needs the `ANTHROPIC_API_KEY` secret); `plugin-evals.yml`
+  and `provider-smoke.yml` run only by manual dispatch in protected
+  environments.
+
+### Changed
+- `gojo finish --apply` runs every declared repository `test` in merge order
+  before the first push; a failure leaves branches, pull requests and the task
+  record untouched, and a repository without a declared test is reported as not
+  declared. Declared `reviewers` are requested on new pull requests. Multi-repo
+  pull requests are created as drafts and marked ready once every sibling
+  exists and is linked (`--draft` keeps them drafts). Work items link as
+  `AB#n` plus `--work-items` on Azure DevOps and as a non-closing `Related:`
+  reference on GitHub. Descriptions carry managed changes, tests and sibling
+  sections that preserve text you add. Progress is recorded after each
+  repository, so a rerun continues from the last completed step and never
+  opens a duplicate pull request.
+- `gojo finish --cleanup` also handles squash merges, accepting the provider's
+  merged pull request only when it was merged at exactly the worktree's current
+  commit. It shares the same per-task lock as `--apply`, and records a
+  provider-reported merge at the worktree's current commit in the task record,
+  even when it keeps the worktree, so `gojo metrics`
+  cleanup completion includes merged-but-kept repositories once gojo has
+  observed them; metrics makes no provider call and tasks never checked still
+  lack merge data.
+- `gojo sync` stages submodule registration and removal without committing;
+  use `gojo sync --commit` to commit them locally.
+- `gojo mcp status` reports package status for the routes the workspace
+  selects instead of the whole catalog, and shows the client-auth setting.
+
+### Deprecated
+- The legacy `gojo task` command has a planned removal target of 0.40.0. It
+  still works and prints no runtime warning; use `gojo start` and
+  `gojo finish`.
+
+### Fixed
+- Azure DevOps `gojo finish --apply` reuse calls `az repos pr show` and
+  `az repos pr update` with `--org` only; `--project` stays on list and create.
+- A reused pull request draft whose origin gojo does not know is left a draft,
+  and `finish --apply` warns you to review it and mark it ready manually.
+- The `gojo metrics` apply counters `resumed` and `resumeRate` are now
+  `tasksRepeated` and `repeatApplyRate` (record field `repeatApplies`; older
+  `activity.resumes` values still count). They count tasks with a mutating
+  apply after the first, including retries and review fixes, and do not claim
+  interrupted-run recovery.
+- Claude Code `headersHelper` commands now name a stable PATH `gojo` (and
+  `node`) when one resolves to the current installation, so a Homebrew upgrade
+  does not leave them pointing at a removed versioned path. `gojo doctor`
+  reports a generated helper whose gojo script no longer exists and says to
+  run `gojo mcp clients` or `gojo sync` to regenerate it.
+
+### Security
+- Gateway client authentication is on by default: every route request needs
+  the per-install Bearer token. `GOJO_MCP_REQUIRE_TOKEN=0|false|no` opts out
+  for a loopback gateway, a non-loopback gateway always requires it, and an
+  unrecognized value is an error. Claude Code's `.mcp.json` gets a
+  `headersHelper` command that reads the token file at connect time (the token
+  is never written to it), Cursor and Claude Desktop keep mode 0600 entries
+  with the token, and Codex uses `bearer_token_env_var`. Entries gojo wrote
+  earlier are upgraded in place and the previous Cursor or Desktop file is
+  copied to `<file>.bak`. `gojo doctor` and `gojo mcp status` show the setting.
+  Migration: nothing to do when you use `gojo mcp clients` or `gojo sync`; a
+  client you configured by hand must send `Authorization: Bearer <token>`, or
+  set `GOJO_MCP_REQUIRE_TOKEN=0` and run `gojo mcp restart`.
+- The agent guard denies Read, Edit and Write of the gateway token file and
+  Bash commands that name it or run the internal `gojo mcp token` helper.
+- The PreToolUse guard covers the `Monitor` tool with the same rules as Bash,
+  in the plugin hooks and in the hooks that `gojo hooks install` and
+  `gojo sync` write (an existing install gets the new matcher on its next
+  `gojo sync` or `gojo hooks install`). Guard denials are counted in a local
+  0600 file (time, tool and category only) for `gojo metrics`.
+
+### Documentation
+- The README is now a member quickstart: install, clone and trust, setup,
+  `gojo start`, `gojo status`, `gojo finish` and `gojo doctor`. All of the
+  previous README material moved, unshortened, into topic pages under
+  `docs/reference/` (start at `docs/reference/index.md`); the CI page describes
+  the four workflows (suites on Ubuntu and macOS, plugin validation, the
+  plugin eval release gate, and the manual plugin-eval and provider-smoke
+  workflows). The `Deprecation policy` heading stays in the README and links to the
+  new `docs/deprecations.md`.
+- `docs/deprecations.md` sets the planned removal target of the legacy
+  `gojo task` command to 0.40.0. This is a documented target only; the command
+  still works and prints no runtime warning.
+- `SECURITY.md` now inventories every write gojo makes outside the workspace
+  (config home, credential store, state directory, tool installs, SSH keys,
+  `~/.ssh/config` and `known_hosts`, Cursor, Claude Desktop, Codex and Claude
+  Code configuration, hook, skill and plugin files, APM, backups, background
+  processes and remote pushes), each labeled default, consent, command or
+  declared. It also replaces the outdated statement that shared profiles are
+  not gated by a trust prompt, documents that gateway client authentication is
+  on by default (opt-out `GOJO_MCP_REQUIRE_TOKEN=0`) with how each client
+  receives the token, the plugin detection call and the local guard-block
+  counter, and lists the defaults that are not hardened yet.
+- Process documents for maintainers under `docs/maintainers/`: the weekly
+  release train and member note, written 1.0 criteria (frozen command surface,
+  lock format, config schema, migration notes for pre-1.0 breaks), the
+  second-reviewer policy for trust, hooks, finish and MCP changes, and a pilot
+  measurement guide built around `gojo metrics`.
+- `docs/reference/ci.md` and `docs/maintainers/release-train.md` document
+  `scripts/provider-smoke.sh` and the manual `provider-smoke.yml` workflow
+  (start, `finish --apply --draft`, a resumable second apply, closing the pull
+  request and finding it again), including its variables, secrets and the
+  `GOJO_SMOKE_CONFIRM=mutate-sandbox` confirmation. The smoke test has not yet
+  been run against a live provider.
+- The MCP reference pages (`docs/reference/mcp.md`, `docs/mcp-clients.md`) and
+  the agent reference describe client authentication as on by default, the
+  `headersHelper` used for Claude Code, the Monitor guard, and plugin
+  detection; the `sync` pages say submodule changes are staged and
+  `gojo sync --commit` commits them locally.
+
 ## [0.31.0] - 2026-12-16
 
 ### Added

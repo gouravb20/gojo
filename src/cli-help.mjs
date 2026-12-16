@@ -14,14 +14,17 @@ function row(label, summary) {
 }
 
 /** Rows of one group, in registry order; entries covered by another share its row. */
-function groupRows(group) {
-  return COMMANDS.filter((c) => c.group === group && !c.hidden && !c.coveredBy && c.topLevel !== false).map((c) => row(c.label || c.name, c.summary));
+function groupRows(group, audience = 'member') {
+  return COMMANDS.filter((c) => c.group === group && !c.hidden && !c.coveredBy && (audience === 'maintainer' || c.topLevel !== false)
+    && (audience === 'all' || (audience === 'maintainer' ? c.audience === 'maintainer' : c.audience !== 'maintainer')))
+    .map((c) => row(c.label || c.name, c.summary));
 }
 
-export function renderGroups(groups = GROUPS) {
+export function renderGroups(groups = GROUPS, audience = 'member') {
   const out = [];
   for (const group of groups) {
-    out.push(group, ...groupRows(group), '');
+    const rows = groupRows(group, audience);
+    if (rows.length) out.push(group, ...rows, '');
   }
   return out;
 }
@@ -29,7 +32,7 @@ export function renderGroups(groups = GROUPS) {
 const HEADER = ['gojo — the multi-repo workspace for coding agents', '', 'Usage: gojo <command> [options]', ''];
 const FOOTER = [
   "Run 'gojo <command> --help' for options, 'gojo help --all' for everything.",
-  'New here? docs/onboarding.md',
+  "Maintainers: 'gojo help --maintainer'. New here? docs/onboarding.md",
 ];
 
 /** The short help: every group with one line per command. */
@@ -39,6 +42,12 @@ export function topLevelHelp() {
 
 /** `gojo --help`, `gojo help` and bare `gojo` outside a workspace. */
 export function help() { process.stdout.write(topLevelHelp()); }
+
+/** Maintainer commands, kept out of the member quickstart. */
+export function maintainerHelp() {
+  return `${[...HEADER, ...renderGroups(GROUPS, 'maintainer'),
+    "Members: 'gojo help'. Everything, including internals: 'gojo help --all'."].join('\n')}\n`;
+}
 
 /** Bare `gojo` inside a workspace: a status summary, then the two everyday groups. */
 export function workspaceHelp(summaryLines) {

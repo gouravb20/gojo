@@ -86,8 +86,13 @@ export function createTaskWorktree(ws, domain, policy, topLevel, group, repo, ta
     topLevel: topLevel.has(`${group}/${repo}`), taskId });
 }
 
-/** Remove one task worktree; refuses unmanaged, dirty or unpushed work unless forced. Keeps the notes. */
-export function removeTaskWorktree(source, dest, { force = false } = {}) {
+/**
+ * Remove one task worktree; refuses unmanaged, dirty or unpushed work unless
+ * forced. `providerMerged` is a head-bound attestation from finish cleanup,
+ * not a general force flag: it only permits branch -D after the normal checks
+ * and Git's own branch -d refusal (needed for a provider-side squash merge).
+ */
+export function removeTaskWorktree(source, dest, { force = false, providerMerged = null } = {}) {
   if (!fs.existsSync(path.join(source, '.git'))) fail(`worktree source is not a Git repository: ${source}`);
   const sourceGitDir = gitOutput(source, ['rev-parse', '--absolute-git-dir'], `could not resolve Git directory for ${source}`);
   const listed = (gitText(source, ['worktree', 'list', '--porcelain']) || '').split('\n').filter((l) => l.startsWith('worktree ')).map((l) => realpathLoose(l.slice(9)));
@@ -98,17 +103,44 @@ export function removeTaskWorktree(source, dest, { force = false } = {}) {
   const marker = found?.marker ?? null;
   if (marker?.created_by !== 'gojo' && !force) fail(`${dest} was not created by gojo; pass --force to remove it anyway`);
   const branch = gitText(dest, ['branch', '--show-current']) || null;
+  // A head-bound provider attestation ({ head, branch?, provider?, id?, url? })
+  // is resolved before anything is removed. It must name this worktree's
+  // current HEAD (and branch, when given); anything else waives nothing.
+  const attestedHead = typeof providerMerged?.head === 'string' ? providerMerged.head.toLowerCase() : '';
+  const headBeforeRemoval = gitText(dest, ['rev-parse', '--verify', 'HEAD']);
+  const attested = Boolean(!force && branch && providerMerged && typeof providerMerged === 'object'
+    && /^[0-9a-f]{40,64}$/.test(attestedHead)
+    && (providerMerged.branch === undefined || providerMerged.branch === null || providerMerged.branch === branch)
+    && headBeforeRemoval === attestedHead
+    && gitText(source, ['rev-parse', '--verify', `refs/heads/${branch}`]) === attestedHead);
   if (!force) {
-    const dirty = gitText(dest, ['status', '--porcelain']);
+    const dirty = gitText(dest, ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all', '--no-renames']);
     if (dirty) fail(`${dest} has uncommitted changes (commit or discard them, or pass --force):\n  ${dirty.split('\n').slice(0, 8).join('\n  ')}`);
-    const unpushed = branch ? Number(gitText(source, ['rev-list', '--count', branch, '--not', '--remotes']) || 0) : 0;
-    if (unpushed) fail(`branch ${branch} has ${unpushed} commit(s) that are on no remote (push them, or pass --force)`);
+    const count = branch ? gitText(source, ['rev-list', '--count', branch, '--not', '--remotes']) : '0';
+    if (count === null || !/^\d+$/.test(count)) fail(`could not verify that branch ${branch || '(detached)'} is fully pushed`);
+    const unpushed = Number(count);
+    if (unpushed && !attested) fail(`branch ${branch} has ${unpushed} commit(s) that are on no remote (push them, or pass --force)`);
   }
   gitOutput(source, ['worktree', 'remove', ...(force ? ['--force'] : []), dest], `git worktree remove failed for ${dest}`);
   fs.rmSync(markerFile, { force: true });
-  // Only a branch gojo made, and only when Git itself considers it merged.
-  const branchDeleted = Boolean(branch && marker?.created_by === 'gojo' && spawnSync('git', ['-C', source, 'branch', '-d', branch], { encoding: 'utf8' }).status === 0);
-  return { destination: dest, branch, branchDeleted };
+  // Only a branch gojo made can be deleted. Normally Git itself must consider
+  // it merged. A squash merge needs -D, but only when the provider attested the
+  // exact local HEAD removed above and after the ordinary -d attempt failed.
+  let branchDeleted = false;
+  let branchForceDeleted = false;
+  if (branch && marker?.created_by === 'gojo') {
+    branchDeleted = spawnSync('git', ['-C', source, 'branch', '-d', branch], { encoding: 'utf8' }).status === 0;
+    // -D only for the attested squash/rebase case, and only while the local
+    // branch still points at exactly the attested commit.
+    if (!branchDeleted && attested && gitText(source, ['rev-parse', '--verify', `refs/heads/${branch}`]) === attestedHead) {
+      branchForceDeleted = spawnSync('git', ['-C', source, 'branch', '-D', branch], { encoding: 'utf8' }).status === 0;
+      branchDeleted = branchForceDeleted;
+    }
+  }
+  return {
+    destination: dest, branch, branchDeleted, branchForceDeleted,
+    branchDeleteMode: branchForceDeleted ? 'provider-merged' : (branchDeleted ? 'ancestor' : 'kept'),
+  };
 }
 
 /** `worktree prune`: forget vanished worktrees; with --merged, list (or with --apply remove) finished ones. */

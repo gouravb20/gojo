@@ -57,6 +57,16 @@ export function validateDomainSemantics(ws, raw, local, domain) {
     seen.add(dest);
     if (repo.repo !== undefined) assertGitSource(repo.repo, `repository ${repo.path}`);
     if (repo.ref !== undefined) { const p = gitRefProblem(repo.ref); if (p) fail(`repository ${repo.path}: ref ${p}`); }
+    if (repo.test !== undefined && (!String(repo.test).trim() || String(repo.test).includes('\0'))) {
+      fail(`repository ${repo.path}: test must be a non-empty command without NUL bytes`);
+    }
+    if (repo.reviewers !== undefined) {
+      const reviewers = repo.reviewers.map((value) => String(value).trim());
+      if (reviewers.some((value) => !value || value.startsWith('-') || /[\0\r\n]/.test(value))) {
+        fail(`repository ${repo.path}: reviewers must be non-empty handles without NUL/newline or a leading dash`);
+      }
+      repo.reviewers = [...new Set(reviewers)];
+    }
   }
   // Artifacts and the tasks repository are submodules of the workspace
   // itself: they may not share or nest with the wiki, a declared repository,

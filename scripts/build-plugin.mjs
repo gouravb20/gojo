@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Builds the Claude Code plugin `gojo` (plugins/gojo) and the marketplace that
+// Builds the Claude Code plugin `gojo` (skills and hooks in plugins/gojo)
+// and the marketplace that
 // lists it (.claude-plugin/marketplace.json) from the bundled skills in
 // skills/. Edit skills/, then run `node scripts/build-plugin.mjs`; `--check`
 // exits 1 when the committed plugin is out of date (the test suite runs it).
@@ -32,6 +33,21 @@ const rewrite = (text) => text
 const DESCRIPTION = 'Skills for gojo agent workspaces: orientation, task worktrees, cross-repo changes, finishing tasks, onboarding repositories, MCP connectors, doctor, outputs, publishing, and machine setup.';
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 
+// Plugin hooks deliberately use the gojo CLI on PATH, in shell form (no
+// `args`): exec form needs a real executable on Windows, where an npm install
+// provides gojo.cmd, and with onFailure: block a hook that cannot start would
+// deny every guarded tool. They include the SessionStart fork source and the
+// Monitor tool guard. onFailure is set only on PreToolUse: per the hooks
+// reference it has no effect on Stop, and a SessionStart failure never blocks.
+const commandHook = (event, timeout, { block = false } = {}) => [{
+  type: 'command', command: `gojo hook ${event}`, timeout, ...(block ? { onFailure: 'block' } : {}),
+}];
+const PLUGIN_HOOKS = {
+  SessionStart: [{ matcher: 'startup|resume|clear|compact|fork', hooks: commandHook('session-start', 20) }],
+  PreToolUse: [{ matcher: 'Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit|Read', hooks: commandHook('pre-tool-use', 10, { block: true }) }],
+  Stop: [{ hooks: commandHook('stop', 10) }],
+};
+
 // Every file the plugin should contain, by path relative to the repository root.
 const expected = new Map();
 expected.set(path.join(OUT, '.claude-plugin', 'plugin.json'), json({
@@ -44,6 +60,7 @@ expected.set(path.join(OUT, '.claude-plugin', 'plugin.json'), json({
   license: pkg.license,
   keywords: ['gojo', 'workspace', 'worktrees', 'mcp'],
 }));
+expected.set(path.join(OUT, 'hooks', 'hooks.json'), json({ hooks: PLUGIN_HOOKS }));
 expected.set(path.join(OUT, 'README.md'), [
   '# gojo plugin for Claude Code',
   '',
@@ -54,9 +71,22 @@ expected.set(path.join(OUT, 'README.md'), [
   'claude plugin install gojo@gojo',
   '```',
   '',
-  'The plugin carries skills only. It needs the gojo CLI on PATH (`brew install gouravb20/tap/gojo`',
-  'or `npm i -g @gouravb20/gojo`) and, for the hooks that enforce the rules, `gojo hooks install`.',
-  'Use it or `gojo skills install`, not both, or Claude sees each skill twice.',
+  'The plugin carries skills and gojo hooks. It needs the gojo CLI on PATH',
+  '(`brew install gouravb20/tap/gojo` or `npm i -g @gouravb20/gojo`).',
+  '',
+  'Use either this plugin or standalone `gojo skills install` plus `gojo hooks install`, not both.',
+  'When the enabled plugin is detected, explicit standalone skill installation refuses to overlap,',
+  'standalone hook installation skips, and sync skips plugin-supplied bundled skills and workspace',
+  'hooks; custom non-gojo skills still sync. An absent Claude CLI means no plugin is detected.',
+  '',
+  'Hooks included (each runs `gojo hook <event>` through the shell, so the Windows npm shim works):',
+  '',
+  '- `SessionStart`: `startup|resume|clear|compact|fork`',
+  '- `PreToolUse`: `Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit|Read`; fails closed',
+  '  (`onFailure: block`), so a guard that cannot run denies the tool call',
+  '- `Stop`: no matcher',
+  '',
+  'On Windows, commands Claude runs through the PowerShell tool are not guarded.',
   '',
   'Skills (each stops outside a gojo workspace, except `setup`):',
   '',

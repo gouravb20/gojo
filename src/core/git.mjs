@@ -116,7 +116,7 @@ export function assertGitSource(url, label) {
   if (problem === 'file') {
     if (!warnedLocalSources.has(url)) {
       warnedLocalSources.add(url);
-      warn(`${label} uses a local/file repository (${maskGitUrl(url)}); fine for tests and mirrors, not for shared workspaces`);
+      warn(`${label} uses a local/file repository (${maskGitUrl(url)}); fine for tests and mirrors, not for shared workspaces`, 'local-git-source');
     }
     return url;
   }

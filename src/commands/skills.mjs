@@ -10,6 +10,7 @@ import { domainFile } from '../domain/store.mjs';
 import { assertNoClaudeHomeShim } from '../host/guards.mjs';
 import { assertNoSymlinkBelow, simpleName } from '../core/paths.mjs';
 import { replaceTree } from '../domain/repositories.mjs';
+import { detectGojoPlugin, GOJO_PLUGIN_ID } from '../plugins/claude-code.mjs';
 export function run(opts) {
   const sub = opts.positionals[0] || 'list';
   const names = bundledSkillNames();
@@ -53,6 +54,11 @@ export function run(opts) {
       const target = scope || skillKind(n);
       if (target !== 'user' && skillKind(n) === 'user') fail(`${n} runs from the home directory; install it without --scope (Claude config home)`);
     }
+    // Detection precedes every target resolution/copy: an installed Claude CLI
+    // that cannot answer must not turn an explicit install into duplicates.
+    const plugin = (opts.detectPlugin || detectGojoPlugin)({ cwd: process.cwd() });
+    if (plugin.error) fail(`could not verify whether ${GOJO_PLUGIN_ID} is enabled: ${plugin.error}; no files were changed`);
+    if (plugin.enabled) fail(`${GOJO_PLUGIN_ID} is enabled and supplies the bundled gojo skills; disable/uninstall the plugin before standalone installation (no files were changed)`);
     for (const n of chosen) {
       const target = skillTarget(scope || skillKind(n));
       if (!simpleName(n)) fail(`skill name ${JSON.stringify(n)} must be a simple name`);

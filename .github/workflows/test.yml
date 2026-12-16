@@ -11,9 +11,12 @@ permissions:
 
 jobs:
   shell-suites:
-    # Ubuntu only: the macOS suite runs locally (bash tests/run.sh on a Mac).
-    name: suites
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    name: suites (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -27,8 +30,12 @@ jobs:
           git config --global user.name "gojo ci"
           git config --global user.email "gojo-ci@example.invalid"
           git config --global protocol.file.allow always
-      - name: Install expect
+      - name: Install expect (Ubuntu)
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y expect
+      - name: Verify expect (macOS)
+        if: runner.os == 'macOS'
+        run: command -v expect
       - name: Suites
         shell: bash
         env:
@@ -53,3 +60,18 @@ jobs:
       - run: node --check gojo.mjs
       - run: for f in src/*.mjs src/*/*.mjs; do node --check "$f"; done
       - run: python3 -m py_compile mcp/engine.py
+
+  plugin-validate:
+    name: plugin validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install Claude Code
+        run: npm install --global @anthropic-ai/claude-code@2.1.348
+      - name: Validate plugin and marketplace
+        run: |
+          claude plugin validate plugins/gojo --strict
+          claude plugin validate .claude-plugin/marketplace.json --strict

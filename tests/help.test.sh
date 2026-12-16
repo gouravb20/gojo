@@ -36,19 +36,36 @@ G help > "$R/top-help.txt" 2>&1 && G -h > "$R/top-h.txt" 2>&1 && G > "$R/top-bar
   && ok 'gojo --help, -h, help and bare gojo outside a workspace print the same short help' || fail 'short help entry points differ'
 head -1 "$R/top.txt" | grep -qx 'gojo — the multi-repo workspace for coding agents' \
   && grep -qx "Run 'gojo <command> --help' for options, 'gojo help --all' for everything." "$R/top.txt" \
-  && grep -qx 'New here? docs/onboarding.md' "$R/top.txt" && ok 'the header and footer are as specified' || fail 'header or footer'
-want_groups=$'Get started\nDaily work\nMCP servers\nAgents\nWorkspace and machine\nExperimental (may change)'
-[[ "$(grep -E '^[A-Z]' "$R/top.txt" | grep -vE '^(Usage|Run|New here)')" == "$want_groups" ]] && ok 'the groups appear in order' || { cat "$R/top.txt"; fail 'groups'; }
+  && grep -qx "Maintainers: 'gojo help --maintainer'. New here? docs/onboarding.md" "$R/top.txt" \
+  && ok 'the header and both footer lines (maintainer mode, onboarding) are as specified' || fail 'header or footer'
+# Every experimental command is maintainer-only, so its heading and the group
+# are absent rather than an empty heading left behind.
+want_groups=$'Get started\nDaily work\nMCP servers\nAgents\nWorkspace and machine'
+[[ "$(grep -E '^[A-Z]' "$R/top.txt" | grep -vE '^(Usage|Run|Maintainers)')" == "$want_groups" ]] \
+  && ok 'the member groups appear in order, with no empty Experimental heading' || { cat "$R/top.txt"; fail 'groups'; }
+grep -qx 'Experimental (may change)' "$R/top.txt" && { cat "$R/top.txt"; fail 'the short help shows the Experimental heading but no command under it'; }
+ok 'the Experimental group stays out of the short help entirely'
 
-# 2. plumbing and aliases stay off the short help but are in help --all
+# 2. plumbing, aliases and maintainer commands stay off the short help but are in help --all
 awk '/^  [a-z]/ { print $1 }' "$R/top.txt" | tr -d , > "$R/top-words"
-for hidden in hook orca repos workspace tasks help; do
+for hidden in hook orca repos workspace tasks help \
+  add-mcp agents-md shell-init plugins profile init-profile settings env run task publish wiki artifacts foreach herdr; do
   grep -qx -- "$hidden" "$R/top-words" && { cat "$R/top.txt"; fail "top-level help lists '$hidden'"; }
 done
 for phrase in 'worktree guard' 'context-path' 'mcp import' 'init <url>' '--offline' '--resume' '--strict'; do
   grep -qF -- "$phrase" "$R/top.txt" && { cat "$R/top.txt"; fail "top-level help shows '$phrase'"; }
 done
 ok 'hook, worktree guard/context-path, mcp import, orca, init <url> and the aliases are not in the short help'
+# No maintainer summary may ride along on a member row or in the footer either.
+for phrase in 'enable an MCP here and store its credentials' 'refresh the gojo section of CLAUDE.md' \
+  'the opt-in claude shell function' 'install the required APM plugins into Claude' 'manage environments' \
+  'detect tools and your MCP servers' 'show or set machine defaults' 'list credential names' \
+  'legacy task tracker' 'share the workspace as a Git superproject' 'shared docs and output repositories' \
+  'share HTML and Markdown outputs' 'run a command in each worktree of a task' 'open repositories and tasks in herdr' \
+  'summarize local pilot reliability'; do
+  grep -qF -- "$phrase" "$R/top.txt" && { cat "$R/top.txt"; fail "the short help leaks the maintainer summary '$phrase'"; }
+done
+ok 'no maintainer summary leaks into the short help'
 G help --all > "$R/all.txt" 2>&1 || { cat "$R/all.txt"; fail 'help --all'; }
 for shown in 'gojo hook session-start' 'gojo worktree guard' 'gojo worktree context-path' 'gojo mcp import' 'gojo orca' 'gojo init <url>' 'Also runs as: gojo repos' 'Also runs as: gojo workspace' 'gojo setup' 'GOJO_WORKSPACE_HOME'; do
   grep -qF -- "$shown" "$R/all.txt" || { cat "$R/all.txt"; fail "help --all lacks '$shown'"; }
@@ -57,11 +74,48 @@ ok 'help --all lists the plumbing, the aliases and the environment'
 grep -Ev '^ +set: ' "$R/all.txt" > "$R/all-fixed.txt" # set: rows echo the user's own paths
 [[ $(widest "$R/all-fixed.txt") -le 80 ]] && ok 'help --all fits 80 columns (apart from the paths you set)' || { awk 'length($0) > 80' "$R/all-fixed.txt"; fail 'help --all is wider than 80 columns'; }
 
+# 2b. gojo help --maintainer: only the maintainer commands, including the ones
+# every short list leaves out (topLevel: false)
+G help --maintainer > "$R/maint.txt" 2>&1 || { cat "$R/maint.txt"; fail 'help --maintainer'; }
+head -1 "$R/maint.txt" | grep -qx 'gojo — the multi-repo workspace for coding agents' \
+  && grep -qxF 'Usage: gojo <command> [options]' "$R/maint.txt" \
+  && grep -qx "Members: 'gojo help'. Everything, including internals: 'gojo help --all'." "$R/maint.txt" \
+  && ok 'help --maintainer has the header, usage and its own footer' || { cat "$R/maint.txt"; fail 'maintainer header or footer'; }
+awk '/^  [a-z]/ { print $1 }' "$R/maint.txt" | tr -d , > "$R/maint-words"
+# The split names these commands; the registry check below pins the exact set
+# (and its order) so a newly marked maintainer command needs no list edit here.
+missing=
+for cmd in add-mcp agents-md shell-init plugins profile init-profile settings env task publish wiki foreach herdr; do
+  grep -qx -- "$cmd" "$R/maint-words" || missing="$missing $cmd"
+done
+[[ -z $missing ]] && ok 'help --maintainer lists every maintainer command the split names' || { cat "$R/maint.txt"; fail "help --maintainer lacks:$missing"; }
+for member in clone new init doctor status start finish worktree repo sync trust mcp mcps skills hooks workspaces setup branch identity help hook orca; do
+  grep -qx -- "$member" "$R/maint-words" && { cat "$R/maint.txt"; fail "help --maintainer lists the member or internal command '$member'"; }
+done
+ok 'help --maintainer leaves every member and internal command out'
+for row in '^  add-mcp <name> +enable an MCP here and store its credentials$' \
+  '^  shell-init +add the opt-in claude shell function$' \
+  '^  init-profile +detect tools and your MCP servers into a new environment$' \
+  '^  env, run +list credential names; run a command with them$' \
+  '^  wiki, artifacts +shared docs and output repositories$' \
+  '^  task +legacy task tracker; removal planned for 0.40.0$'; do
+  grep -qE -- "$row" "$R/maint.txt" || { cat "$R/maint.txt"; fail "help --maintainer lacks the row /$row/"; }
+done
+ok 'help --maintainer shows the off-short-list rows, the shared rows and the 0.40.0 removal target'
+for group in 'Get started' 'Daily work'; do
+  grep -qx -- "$group" "$R/maint.txt" && { cat "$R/maint.txt"; fail "help --maintainer shows the member group '$group'"; }
+done
+! cmp -s "$R/maint.txt" "$R/top.txt" && ! cmp -s "$R/maint.txt" "$R/all.txt" && ok 'the three help screens are distinct' || fail 'the help screens are not distinct'
+maint_lines=$(wc -l < "$R/maint.txt" | tr -d ' ')
+[[ $maint_lines -lt 50 && $(widest "$R/maint.txt") -le 80 ]] \
+  && ok "help --maintainer is $maint_lines lines, $(widest "$R/maint.txt") columns" \
+  || { cat "$R/maint.txt"; fail 'help --maintainer is wider than 80 columns or longer than 49 lines'; }
+
 # 3. the registry against the handlers, and the rules every entry follows
-node --input-type=module - "$B/gojo.mjs" "$B/src/cli-help.mjs" "$R/top.txt" <<'JSEOF' || fail 'registry rules'
+node --input-type=module - "$B/gojo.mjs" "$B/src/cli-help.mjs" "$R/top.txt" "$R/maint.txt" "$R/all.txt" <<'JSEOF' || fail 'registry rules'
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
-const [src, mod, topFile] = process.argv.slice(2);
+const [src, mod, topFile, maintFile, allFile] = process.argv.slice(2);
 const { COMMANDS, GROUPS, findCommand, commandWords, wrapUsage } = await import(pathToFileURL(mod).href);
 const text = fs.readFileSync(src, 'utf8');
 // The code each command runs: every command now loads its src/commands/
@@ -110,6 +164,28 @@ for (const line of wrapUsage('gojo worktree create <group> <repo> <task> [--base
   if (line.length > 60 && /\s\[/.test(line.trim())) say(`wrapUsage left a long line: ${line}`);
   if ((line.match(/\[/g) || []).length !== (line.match(/\]/g) || []).length) say(`wrapUsage split a bracket: ${line}`);
 }
+// audience splits the registry into the member quickstart and the maintainer
+// screens; compare each rendered screen with the registry rather than a list
+// copied into this test.
+const rowWords = (file) => fs.readFileSync(file, 'utf8').split('\n')
+  .filter((line) => /^  [a-z]/.test(line)).map((line) => line.trim().split(/\s+/)[0].replace(/,$/, ''));
+const labelWord = (c) => (c.label || c.name).split(' ')[0].replace(/,$/, ''); // 'env, run' rows name two commands
+const memberRows = COMMANDS.filter((c) => c.group && !c.hidden && !c.coveredBy && c.topLevel !== false && c.audience !== 'maintainer').map(labelWord);
+const maintRows = COMMANDS.filter((c) => c.group && !c.hidden && !c.coveredBy && c.audience === 'maintainer').map(labelWord);
+const topRows = rowWords(topFile);
+const maintRendered = rowWords(maintFile);
+if (topRows.join(' ') !== memberRows.join(' ')) say(`short help rows ${topRows.join(' ')} != member registry ${memberRows.join(' ')}`);
+if (maintRendered.join(' ') !== maintRows.join(' ')) say(`help --maintainer rows ${maintRendered.join(' ')} != maintainer registry ${maintRows.join(' ')}`);
+if (!maintRows.length) say('no command is marked audience: maintainer');
+for (const c of COMMANDS) {
+  if (c.audience && c.audience !== 'maintainer') say(`${c.name}: unknown audience '${c.audience}'`);
+  if (c.audience === 'maintainer' && c.hidden) say(`${c.name}: maintainer but hidden, so help --maintainer never shows it`);
+  if (c.audience === 'maintainer' && !c.group) say(`${c.name}: maintainer but in no group, so help --maintainer never shows it`);
+  if (c.coveredBy && findCommand(c.coveredBy)?.audience !== c.audience) say(`${c.name}: coveredBy ${c.coveredBy} has another audience`);
+}
+// help --all keeps every command, internal and maintainer ones included
+const allText = fs.readFileSync(allFile, 'utf8');
+for (const c of COMMANDS) if (!allText.includes(`gojo ${c.name} — `)) say(`help --all lacks 'gojo ${c.name}'`);
 if (problems.length) { console.error(problems.join('\n')); process.exit(1); }
 JSEOF
 ok 'every registry command has a handler and every handler is a registry command'
@@ -136,17 +212,45 @@ for pair in repos:repo workspace:workspaces tasks:task; do
 done
 ok 'aliases print the help of the command they run'
 G task --help | grep -q '^Experimental: options and output may change.$' && ok 'experimental commands say so in their help' || fail 'experimental note'
+G task --help | grep -q '^Deprecated: removal is planned for 0.40.0\.' && ok 'the legacy task help names its 0.40.0 removal target' || { G task --help; fail 'legacy task removal target'; }
 
 # 5. help that other code reads
 G hook --help | grep -Eq '\bhook session-start\|pre-tool-use\|stop\b' && ok "gojo hook --help still matches doctor's hook probe" || fail 'hook probe line'
-G doctor --help | grep -q -- '--offline' && fail 'doctor --help advertises --offline (the TEMPORARY test gates key on its absence)'
-ok 'doctor --help does not advertise --offline'
+# --strict and --offline are real flags: each command's help names the ones it
+# accepts, and no other command's help mentions them.
+for cmd in new setup sync doctor; do
+  G "$cmd" --help | grep -q -- '--strict' || { G "$cmd" --help; fail "$cmd --help does not advertise --strict"; }
+done
+ok 'new, setup, sync and doctor advertise --strict'
+G doctor --help | grep -q -- '--offline' || { G doctor --help; fail 'doctor --help does not advertise --offline'; }
+ok 'doctor advertises --offline'
+for cmd in $(cat "$R/visible"); do
+  case " new setup sync doctor " in *" $cmd "*) continue ;; esac
+  G "$cmd" --help | grep -Eq -- '--strict|--offline' && { G "$cmd" --help; fail "$cmd --help advertises --strict or --offline"; }
+done
+ok '--strict and --offline stay out of the help of every command that does not accept them'
 G help nosuch > "$R/unknown.txt" 2>&1; rc=$?
 [[ $rc -ne 0 ]] && grep -q "unknown command: nosuch" "$R/unknown.txt" && ok 'gojo help <unknown> fails and says so' || { cat "$R/unknown.txt"; fail 'unknown help'; }
 G help worktree list extra > "$R/stray.txt" 2>&1; [[ $? -ne 0 ]] && grep -q "unexpected argument 'extra'" "$R/stray.txt" && ok 'gojo help takes at most a command and a subcommand' || { cat "$R/stray.txt"; fail 'help arity'; }
 
-# 6. docs/cli.md is generated from the registry and current
+# 5b. --maintainer belongs to gojo help alone
+for invocation in '--maintainer' 'status --maintainer' 'worktree --maintainer'; do
+  read -r -a words <<< "$invocation"
+  G "${words[@]}" > "$R/maint-bad.txt" 2>&1; rc=$?
+  [[ $rc -ne 0 ]] && grep -q -- '--maintainer is only valid with gojo help' "$R/maint-bad.txt" \
+    || { cat "$R/maint-bad.txt"; fail "gojo $invocation should fail"; }
+done
+ok 'bare gojo and every command other than help reject --maintainer'
+
+# 6. docs/cli.md is generated from the registry and current; it documents
+# the maintainer commands and internals too, since it is the full reference
 ( cd "$SOURCE" && node tools/cli-docs.mjs --check ) && ok 'docs/cli.md matches the registry (node tools/cli-docs.mjs)' || fail 'docs/cli.md is stale'
+node --input-type=module -e "import { COMMANDS } from '$B/src/cli-help.mjs'; console.log(COMMANDS.map((c) => c.name).join(' '))" > "$R/every-command"
+for cmd in $(cat "$R/every-command"); do
+  grep -qx "### gojo $cmd" "$SOURCE/docs/cli.md" || fail "docs/cli.md lacks gojo $cmd (maintainer and internal commands included)"
+done
+grep -qx '### gojo hook' "$SOURCE/docs/cli.md" && grep -q 'legacy task tracker; removal planned for 0.40.0' "$SOURCE/docs/cli.md" \
+  && ok 'docs/cli.md documents every registry command and the 0.40.0 removal target' || fail 'docs/cli.md content'
 
 # 7. bare gojo inside a workspace: three status lines, then the two everyday groups
 mkdir -p "$R/ws"; cd "$R/ws"
@@ -159,6 +263,11 @@ grep -qx 'Get started' "$R/bare.txt" && grep -qx 'Daily work' "$R/bare.txt" && !
   && tail -n +2 "$R/bare.txt" > "$R/bare-rest.txt" && [[ $(wc -l < "$R/bare.txt") -lt 25 && $(widest "$R/bare-rest.txt") -le 80 ]] \
   && ok 'then only the Get started and Daily work groups' || { cat "$R/bare.txt"; fail 'bare groups'; }
 G --help | cmp -s - "$R/top.txt" && ok 'gojo --help inside a workspace is still the full short help' || fail 'help in a workspace'
+G help --maintainer | cmp -s - "$R/maint.txt" && ok 'gojo help --maintainer inside a workspace is the same screen' || fail 'maintainer help in a workspace'
+for leak in 'add-mcp' 'shell-init' 'init-profile' 'legacy task tracker' 'manage environments' 'machine defaults'; do
+  grep -qF -- "$leak" "$R/bare.txt" && { cat "$R/bare.txt"; fail "bare gojo leaks '$leak'"; }
+done
+ok 'bare gojo in a workspace leaks no maintainer command'
 
 # 6. a flag that takes a value fails without one instead of using an empty string
 for flag in --branch --origin --ref --base --git-ssh --profile --group --task --scope --from --path --wiki --artifacts --message --workspace --team --user --env-from; do

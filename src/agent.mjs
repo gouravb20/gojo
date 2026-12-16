@@ -5,6 +5,7 @@
 // (An exception is different: `gojo hook` denies guarded tools when one is thrown.)
 // The Bash write check is a heuristic for obvious commands, not a shell sandbox.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 export const BLOCK_BEGIN = '<!-- gojo:begin (generated; edit domain.json, not this block) -->';
@@ -64,7 +65,7 @@ export const HOOK_PREFIX = 'gojo hook ';
 export const HOOK_EVENT_NAMES = { SessionStart: 'session-start', PreToolUse: 'pre-tool-use', Stop: 'stop' };
 const HOOK_SHAPE = {
   SessionStart: { matcher: 'startup|resume|clear|compact', timeout: 20 },
-  PreToolUse: { matcher: 'Edit|Write|MultiEdit|NotebookEdit|Read|Bash', timeout: 10 },
+  PreToolUse: { matcher: 'Edit|Write|MultiEdit|NotebookEdit|Read|Bash|Monitor', timeout: 10 },
   Stop: { matcher: null, timeout: 10 },
 };
 
@@ -272,6 +273,13 @@ export function mainCloneOf(info, target) {
 }
 
 const deny = (reason) => ({ deny: true, reason });
+// `gojo mcp token` hands the gateway Bearer token to Claude Code's headersHelper.
+// That helper runs out of band (not through a Bash tool call); an agent has no use for it.
+const TOKEN_HELPER = /\bgojo(?:\.mjs)?['"]?\s+(?:[^\s;&|]+\s+)*?mcp\s+token\b/;
+// The gateway Bearer token file. Read from the hook's own environment only: a guard must never fail.
+const gatewayTokenPath = () => path.resolve(process.env.GOJO_MCP_TOKEN_FILE
+  || path.join(process.env.GOJO_STATE_DIR || path.join(os.homedir(), '.local', 'share', 'gojo'), 'gateway', 'token'));
+const TOKEN_FILE_DENIAL = 'the MCP gateway token file: do not read or edit it. MCP routes are already configured for your client.';
 const createHint = (c) => `Create a task worktree first: gojo worktree create ${c.group} ${c.repo} <task>`;
 
 /** PreToolUse for file tools. `secrets` is the credentials file path. */
@@ -279,6 +287,7 @@ export function decideFileTool({ tool, input, cwd, secrets }) {
   const target = input?.file_path || input?.notebook_path;
   if (!target) return null;
   const abs = path.resolve(cwd || '.', String(target));
+  if (real(abs) === real(gatewayTokenPath())) return deny(TOKEN_FILE_DENIAL);
   const info = findWorkspace(cwd) || findWorkspace(path.dirname(abs));
   if (!info) return null;
   if (secrets && real(abs) === real(secrets)) return deny('gojo credentials file: do not read or edit it. Credentials are entered by the user through gojo add-mcp / gojo mcp import.');
@@ -513,6 +522,8 @@ function removesMainClones(info, abs) {
 export function decideBash({ command, cwd, secrets, guardDenial }) {
   const text = String(command || '');
   if (!text.trim()) return null;
+  if (text.includes(gatewayTokenPath()) || /\.local\/share\/gojo\/gateway\/token\b/.test(text)) return deny(TOKEN_FILE_DENIAL);
+  if (TOKEN_HELPER.test(text)) return deny('gojo mcp token prints the MCP gateway Bearer token for Claude Code itself (headersHelper); do not run it. Use the configured MCP routes instead.');
   const info = findWorkspace(cwd);
   if (!info) return null;
   if (/\.gojo\.json\b/.test(text) || (secrets && text.includes(secrets))) {

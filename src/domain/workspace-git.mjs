@@ -12,6 +12,7 @@ import { workspaceIdentity } from '../identity.mjs';
 import { settingsUsername } from '../core/settings.mjs';
 import { domainIgnoreRules, ensureIgnoreRules, localWorktreePath, removeIgnoreRules } from './layout.mjs';
 import { gitmodulesNamesForPaths, undeclaredGitlinks } from '../superproject.mjs';
+import { writeJson } from '../core/files.mjs';
 /**
  * Initialise workspace submodules that are not cloned yet (a fresh `git clone`
  * of a published workspace). Submodules that already exist are left alone: gojo
@@ -214,13 +215,65 @@ export function ensureWorkspaceGit(ws, domain, { username = null, selectBranch =
  * Returns the registered paths. It never pushes, never rewrites .gitmodules
  * sections it does not own, and does nothing outside a Git repository.
  */
-export function registerWorkspaceSubmodules(ws, entries, { message }) {
-  if (!entries.length || !workspaceIsGitRoot(ws)) return [];
+function pendingUnregisterFile(ws) {
+  const dir = gitText(ws, ['rev-parse', '--absolute-git-dir']);
+  return dir ? path.join(dir, 'gojo-pending-unregister.json') : null;
+}
+
+function readPendingUnregister(ws) {
+  const file = pendingUnregisterFile(ws);
+  if (!file || !fs.existsSync(file)) return null;
+  try {
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const paths = [...new Set((Array.isArray(value.paths) ? value.paths : []).filter((rel) => typeof rel === 'string'
+      && (gitText(ws, ['ls-tree', 'HEAD', '--', rel]) || '').startsWith('160000 ')))];
+    if (!paths.length) { fs.rmSync(file, { force: true }); return null; }
+    if (paths.length !== value.paths.length) writeJson(file, { paths }, true);
+    return { paths };
+  } catch { return null; }
+}
+
+function writePendingUnregister(ws, rels) {
+  const file = pendingUnregisterFile(ws);
+  if (file) writeJson(file, { paths: rels }, true);
+}
+
+function clearPendingUnregister(ws) {
+  const file = pendingUnregisterFile(ws);
+  if (file) fs.rmSync(file, { force: true });
+}
+
+function commitStagedSubmodules(ws, message, rels, commit) {
+  if (readPendingUnregister(ws)) {
+    warn('pending submodule removals must be committed before other .gitmodules changes; rerun gojo sync --commit');
+    return false;
+  }
+  const paths = ['.gitmodules', ...rels];
+  const staged = spawnSync('git', ['-C', ws, 'diff', '--cached', '--quiet', '--', ...paths], { encoding: 'utf8' });
+  if (staged.status === 0) return false;
+  if (!commit) {
+    note(`submodule changes staged, not committed: ${rels.join(', ')}; rerun gojo sync --commit or commit exactly ${paths.join(' ')}`);
+    return false;
+  }
+  const result = spawnSync('git', ['-C', ws, 'commit', '--no-verify', '-q', '-m', message, '--', ...paths], { encoding: 'utf8' });
+  if (result.status !== 0) {
+    warn(`${rels.join(', ')} ${rels.length === 1 ? 'is' : 'are'} staged as submodules but not committed; commit ${paths.join(' ')} before publishing`);
+    return false;
+  }
+  return true;
+}
+
+export function registerWorkspaceSubmodules(ws, entries, { message, commit = false }) {
+  if (!entries.length || !workspaceIsGitRoot(ws) || readPendingUnregister(ws)) return [];
   const registered = [];
   for (const entry of entries) {
     const rel = String(entry.path).replace(/^\/+|\/+$/g, ''); // relative to the workspace root
     if (!rel) continue;
-    if ((gitText(ws, ['ls-files', '--stage', '--', rel]) || '').startsWith('160000 ')) continue;
+    if ((gitText(ws, ['ls-files', '--stage', '--', rel]) || '').startsWith('160000 ')) {
+      // A previous default sync may have staged the gitlink deliberately.
+      registered.push({ rel, branch: entry.branch || null, added: false });
+      continue;
+    }
     if (gitText(ws, ['ls-files', '--', rel])) {
       warn(`${rel} is tracked as normal files in the workspace repository; refusing to turn it into a submodule`);
       continue;
@@ -228,16 +281,12 @@ export function registerWorkspaceSubmodules(ws, entries, { message }) {
     const args = ['submodule', 'add', '--force', ...(entry.branch ? ['--branch', entry.branch] : []), '--', entry.repo, rel];
     const r = spawnSync('git', ['-C', ws, ...args], { encoding: 'utf8' });
     if (r.status !== 0) { warn(`could not register ${rel} as a submodule: ${maskTextUrls((r.stderr || '').trim().slice(-300))}`); continue; }
-    registered.push({ rel, branch: entry.branch || null });
+    registered.push({ rel, branch: entry.branch || null, added: true });
   }
   if (!registered.length) return [];
   const rels = registered.map((r) => r.rel);
-  const commit = spawnSync('git', ['-C', ws, 'commit', '--no-verify', '-q', '-m', message(rels), '--', '.gitmodules', ...rels], { encoding: 'utf8' });
-  if (commit.status !== 0) {
-    warn(`${rels.join(', ')} ${rels.length === 1 ? 'is' : 'are'} staged as submodules but not committed; commit .gitmodules and ${rels.length === 1 ? 'it' : 'them'} before publishing`);
-    return rels;
-  }
-  for (const r of registered) note(`${r.rel}: registered as a submodule${r.branch ? ` on ${r.branch}` : ''}`);
+  commitStagedSubmodules(ws, message(rels), rels, commit);
+  for (const r of registered.filter((r) => r.added)) note(`${r.rel}: registered as a submodule${r.branch ? ` on ${r.branch}` : ''}`);
   return rels;
 }
 
@@ -249,13 +298,18 @@ export const sharedUntrackedText = (key, rel) => (key === 'tasks'
 
 export const artifactsUntrackedText = (rel) => sharedUntrackedText('artifacts', rel);
 
-export function registerSharedSubmodule(ws, domain, key) {
+export function registerSharedSubmodule(ws, domain, key, { commit = false } = {}) {
+  if (readPendingUnregister(ws)) return;
   const artifacts = domain[key];
   if (!artifacts?.repo) return;
   const rel = artifacts.path.replace(/^\/+|\/+$/g, '');
   if (!rel) return;
   if (gitText(ws, ['rev-parse', '--git-dir']) === null) return; // no workspace repository yet; publish initialises it
-  if ((gitText(ws, ['ls-files', '--stage', '--', rel]) || '').startsWith('160000 ')) return;
+  const message = `gojo: register ${rel} as the ${key} submodule`;
+  if ((gitText(ws, ['ls-files', '--stage', '--', rel]) || '').startsWith('160000 ')) {
+    commitStagedSubmodules(ws, message, [rel], commit);
+    return;
+  }
   if (gitText(ws, ['ls-files', '--', rel])) {
     warn(`${rel} is tracked as normal files in the workspace repository; refusing to turn it into a submodule`);
     return;
@@ -268,12 +322,7 @@ export function registerSharedSubmodule(ws, domain, key) {
     const tip = gitText(path.resolve(ws, rel), ['rev-parse', '--verify', `refs/heads/${branch}`]);
     if (tip) spawnSync('git', ['-C', ws, 'update-index', '--cacheinfo', `160000,${tip},${rel}`], { encoding: 'utf8' });
   }
-  const message = `gojo: register ${rel} as the ${key} submodule`;
-  const commit = spawnSync('git', ['-C', ws, 'commit', '--no-verify', '-q', '-m', message, '--', '.gitmodules', rel], { encoding: 'utf8' });
-  if (commit.status !== 0) {
-    warn(`${rel} submodule is staged but not committed; commit .gitmodules and ${rel} before publishing`);
-    return;
-  }
+  commitStagedSubmodules(ws, message, [rel], commit);
   note(`${rel}: registered as a submodule${branch ? ` on ${branch}` : ''}`);
 }
 
@@ -346,17 +395,20 @@ export const submoduleCommitMessage = (rels) =>
   `gojo: register ${rels.length} ${rels.length === 1 ? 'repository as a submodule' : 'repositories as submodules'}`;
 
 /** Declared repositories (those with a URL) that are cloned and not yet a gitlink in the workspace. */
-export function registerDeclaredRepositories(ws, domain) {
+export function registerDeclaredRepositories(ws, domain, { commit = false } = {}) {
   if (domain.repositories.submodules === false) return [];
   const pending = declaredRepositories(domain).filter((repo) => {
     const rel = String(repo.path).replace(/^\/+|\/+$/g, '');
     const dest = safeDomainPath(ws, repo.path, 'repository path');
-    return fs.existsSync(path.join(dest, '.git')) && !(workspaceIsGitRoot(ws) && (gitText(ws, ['ls-files', '--stage', '--', rel]) || '').startsWith('160000 '));
+    // Compare with HEAD, not the index: a default sync intentionally leaves
+    // registration staged, and a later --commit must be able to finish it.
+    return fs.existsSync(path.join(dest, '.git')) && workspaceIsGitRoot(ws)
+      && !(gitText(ws, ['ls-tree', 'HEAD', '--', rel]) || '').startsWith('160000 ');
   });
   if (!pending.length) return [];
   // Not a Git repository yet (a fresh `gojo new` workspace): nothing to register; a later sync does it.
   if (!workspaceIsGitRoot(ws)) return [];
-  return registerWorkspaceSubmodules(ws, pending.map((repo) => ({ path: repo.path, repo: repo.repo, branch: repo.ref || null })), { message: submoduleCommitMessage });
+  return registerWorkspaceSubmodules(ws, pending.map((repo) => ({ path: repo.path, repo: repo.repo, branch: repo.ref || null })), { message: submoduleCommitMessage, commit });
 }
 
 /** Gitlinks under repositories.root that no declaration claims any more (needs a Git workspace). */
@@ -403,21 +455,34 @@ export function commitPathsFromHead(ws, message, { remove = [], files = [] }) {
  * Drop the gitlink and .gitmodules section of repositories that are no longer
  * declared, in ONE path-limited local commit. The clone on disk is never touched.
  */
-export function unregisterUndeclaredRepositories(ws, domain, lockedPaths = new Set()) {
+export function unregisterUndeclaredRepositories(ws, domain, lockedPaths = new Set(), { commit = false } = {}) {
   if (domain.repositories.submodules === false) return [];
   // Only what gojo registered: a path that was locked before and is not declared now.
-  // Hand-added submodules are left alone (doctor warns about them).
-  const gone = undeclaredRepositoryGitlinks(ws, domain).filter((rel) => lockedPaths.has(rel));
+  // Hand-added submodules are left alone (doctor warns about them). Read HEAD as
+  // well as the index so `sync` followed by `sync --commit` resumes cleanly.
+  const declared = new Set([
+    ...repositoryEntries(domain).map((item) => normalizeRepo(item).path),
+    ...SHARED_FOLDERS.map((key) => domain[key].path),
+  ].map((rel) => String(rel).replace(/^\/+|\/+$/g, '')));
+  const root = String(domain.repositories.root || 'repos').replace(/^\/+|\/+$/g, '');
+  const pending = readPendingUnregister(ws);
+  const candidates = new Set([...lockedPaths, ...(pending?.paths || [])]);
+  const gone = [...candidates].map((rel) => String(rel).replace(/^\/+|\/+$/g, ''))
+    .filter((rel) => (rel === root || rel.startsWith(`${root}/`)) && !declared.has(rel)
+      && (gitText(ws, ['ls-tree', 'HEAD', '--', rel]) || '').startsWith('160000 '))
+    .sort();
   if (!gone.length) return [];
   const removed = [];
   for (const rel of gone) {
-    const r = spawnSync('git', ['-C', ws, 'rm', '--cached', '-q', '--', rel], { encoding: 'utf8' });
-    if (r.status !== 0) { warn(`could not unregister ${rel}: ${(r.stderr || '').trim().slice(-200)}`); continue; }
+    if ((gitText(ws, ['ls-files', '--stage', '--', rel]) || '').startsWith('160000 ')) {
+      const r = spawnSync('git', ['-C', ws, 'rm', '--cached', '-q', '--', rel], { encoding: 'utf8' });
+      if (r.status !== 0) { warn(`could not unregister ${rel}: ${(r.stderr || '').trim().slice(-200)}`); continue; }
+    }
     removed.push(rel);
   }
   if (!removed.length) return [];
   const modules = path.join(ws, '.gitmodules');
-  let touchedModules = false;
+  const touchedModules = fs.existsSync(modules) || Boolean(gitText(ws, ['ls-tree', 'HEAD', '--', '.gitmodules']));
   const absorbed = [];
   if (fs.existsSync(modules)) {
     const names = gitmodulesNamesForPaths(fs.readFileSync(modules, 'utf8'), removed);
@@ -428,18 +493,22 @@ export function unregisterUndeclaredRepositories(ws, domain, lockedPaths = new S
     for (const name of names) {
       spawnSync('git', ['-C', ws, 'config', '-f', '.gitmodules', '--remove-section', `submodule.${name}`], { encoding: 'utf8' });
       spawnSync('git', ['-C', ws, 'config', '--remove-section', `submodule.${name}`], { encoding: 'utf8' }); // .git/config may not have it
-      touchedModules = true;
     }
-    if (touchedModules) {
-      if (/^\[submodule /m.test(fs.readFileSync(modules, 'utf8'))) spawnSync('git', ['-C', ws, 'add', '--', '.gitmodules'], { encoding: 'utf8' });
-      else {
-        spawnSync('git', ['-C', ws, 'rm', '-q', '--cached', '--', '.gitmodules'], { encoding: 'utf8' });
-        fs.rmSync(modules, { force: true });
-      }
+    if (/^\[submodule /m.test(fs.readFileSync(modules, 'utf8'))) spawnSync('git', ['-C', ws, 'add', '--', '.gitmodules'], { encoding: 'utf8' });
+    else {
+      spawnSync('git', ['-C', ws, 'rm', '-q', '--cached', '--ignore-unmatch', '--', '.gitmodules'], { encoding: 'utf8' });
+      fs.rmSync(modules, { force: true });
     }
   }
   const message = `gojo: unregister ${removed.length} ${removed.length === 1 ? 'repository' : 'repositories'}`;
-  if (!commitPathsFromHead(ws, message, { remove: removed, files: touchedModules ? ['.gitmodules'] : [] })) warn(`${removed.join(', ')} ${removed.length === 1 ? 'is' : 'are'} unregistered in the index but not committed; commit the removal before publishing`);
+  if (commit) {
+    if (!commitPathsFromHead(ws, message, { remove: removed, files: touchedModules ? ['.gitmodules'] : [] })) {
+      warn(`${removed.join(', ')} ${removed.length === 1 ? 'is' : 'are'} unregistered in the index but not committed; commit the removal before publishing`);
+    } else clearPendingUnregister(ws);
+  } else {
+    writePendingUnregister(ws, removed);
+    note(`submodule removals staged, not committed: ${removed.join(', ')}; rerun gojo sync --commit to make "${message}" with exactly those gitlinks and .gitmodules`);
+  }
   for (const rel of removed) note(`${rel}: unregistered (clone left on disk; git status will list it as untracked until you delete it)`);
   for (const { dir } of absorbed) note(`git data: ${dir} still holds the clone's history; deleting only the clone directory leaves it, deleting it loses unpushed commits`);
   return removed;

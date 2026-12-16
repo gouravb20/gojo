@@ -13,7 +13,7 @@ import { note, say } from '../cli/output.mjs';
 import { resumeCommand, tryReadIncompleteSetup } from '../new-setup.mjs';
 import { claudeHomeShimProblems } from '../host/guards.mjs';
 import { claudeConfigDir, claudeSkillsDir } from '../plugins/stage.mjs';
-import { activeProfileDir, activeProfileInfo, activeProfileName } from '../domain/profiles.mjs';
+import { activeProfileDir, activeProfileInfo, activeProfileName, profileDeclaration } from '../domain/profiles.mjs';
 import { domainIgnoreRules } from '../domain/layout.mjs';
 import { IGNORED_SUBMODULES_TEXT, ignoredRepositorySubmodules, sharedUntrackedText, trackedIgnoredPaths, undeclaredRepositoryGitlinks } from '../domain/workspace-git.mjs';
 import { spawnSync } from 'node:child_process';
@@ -24,10 +24,60 @@ import { lockedRepositoryProblems, lockIdentityProblems } from '../domain/lock.m
 import { existingRepositoryOriginProblems, repositoryOriginProblem } from '../domain/repositories.mjs';
 import { readJson } from '../core/files.mjs';
 import { pluginConfig } from '../domain/plugin-config.mjs';
-import { sshAccessRows } from '../ssh/access.mjs';
+import { declaredRemoteUrls, sshAccessRows } from '../ssh/access.mjs';
+import { sshHostsOf } from '../ssh.mjs';
+import { actionableWarningCount, offlineRequested, offlineSkipText, recordWarning } from '../diagnostics.mjs';
+import { hasUserContent } from '../local-stores.mjs';
+import { gojoConfigHome } from '../core/settings.mjs';
 import { bundleCacheRoot, bundleSourceSynced, declaredBundleSources, maskRepository } from '../mcpb-sources.mjs';
 import { gatewayBase, stateDir } from '../core/env.mjs';
-import { gwRunning, mcpInventory, mcpTarget } from '../mcp/control.mjs';
+import { gatewayAuth, gatewayToken, gatewayTokenFile, gwRunning, headerHelperGojoScript, mcpInventory, mcpTarget, REQUIRE_TOKEN_ENV } from '../mcp/control.mjs';
+/**
+ * Gateway client auth: the effective setting (never a secret), an opt-out
+ * warning, a running gateway on the other setting, and Claude Code entries that
+ * would reach the gateway without the helper or that hold the token literally.
+ */
+export function doctorGatewayAuth(ws, auth, t, report, warnRow) {
+  if (auth.error) { report(false, `MCP gateway auth: ${auth.error}`); return; }
+  if (auth.forced) warnRow(`MCP gateway auth: ${REQUIRE_TOKEN_ENV}=0 is ignored because the gateway is not on loopback; the Bearer token is required`);
+  else if (auth.optOut) warnRow(`MCP gateway auth: OFF (${REQUIRE_TOKEN_ENV}=0 opts out); any local process can call every gateway route. Unset it to require the Bearer token`);
+  else report(true, `MCP gateway auth: client Bearer token required${auth.explicit ? ` (${REQUIRE_TOKEN_ENV} set)` : ' (default)'}`);
+  if (t && gwRunning(t)) {
+    let running = null;
+    try { running = JSON.parse(t.run(['--status', '--json', ...t.controlArgs]).stdout || '{}'); } catch { /* unreadable status */ }
+    const live = running?.info?.auth_required;
+    if (typeof live === 'boolean' && live !== auth.required) warnRow(`MCP gateway is running with client auth ${live ? 'on' : 'off'} but this setting is ${auth.required ? 'on' : 'off'}; run gojo mcp restart`);
+    else if (live === undefined && running?.running) warnRow('MCP gateway did not report its client-auth setting (older engine or it rejected the token); run gojo mcp restart');
+  }
+  const file = path.join(ws, '.mcp.json');
+  const doc = readJson(file, null);
+  const entries = doc && typeof doc.mcpServers === 'object' && doc.mcpServers ? Object.entries(doc.mcpServers) : [];
+  const base = `${gatewayBase().replace(/\/+$/, '')}/`;
+  const ours = entries.filter(([, e]) => typeof e?.url === 'string' && e.url.startsWith(base));
+  if (auth.required) {
+    const bare = ours.filter(([, e]) => !e.headersHelper && !e.headers).map(([name]) => name);
+    if (bare.length) warnRow(`.mcp.json: ${bare.join(', ')} reach the gateway without the Bearer token; run gojo mcp clients (a tracked .mcp.json is never edited: add a headersHelper using gojo mcp token --header-json --token-file <token file>)`);
+  }
+  // A generated helper names this installation's gojo script; an upgrade (Homebrew)
+  // can remove that path, and the helper then fails before Claude even starts.
+  const stale = [];
+  for (const [name, e] of ours) {
+    const script = headerHelperGojoScript(e.headersHelper);
+    if (script && !fs.existsSync(script)) stale.push({ name, script });
+  }
+  if (stale.length) {
+    const scripts = [...new Set(stale.map((s) => s.script))];
+    warnRow(`.mcp.json: ${stale.map((s) => s.name).join(', ')} headersHelper runs a gojo script that no longer exists (${scripts.join(', ')}); run gojo mcp clients (or gojo sync) to regenerate it`);
+  }
+  let token = null;
+  try { token = gatewayToken(); } catch { /* unreadable token file */ }
+  if (token && fs.existsSync(file)) {
+    try {
+      if (fs.readFileSync(file, 'utf8').includes(token)) warnRow('.mcp.json holds the gateway token literally; replace it with a headersHelper (gojo mcp clients), then rotate the token: delete ' + gatewayTokenFile() + ' and run gojo mcp restart');
+    } catch { /* unreadable .mcp.json */ }
+  }
+}
+
 export function doctorWikiAndArtifacts(ws, domain, report, warnRow) {
   const wiki = domain.wiki;
   const wikiDir = safeDomainPath(ws, wiki.path, 'wiki.path');
@@ -91,13 +141,82 @@ export function doctorAgents(ws, domain, warnRow, report) {
   }
 }
 
+/**
+ * The one --json document, built the same way however doctor ends:
+ * {ok, failures, warnings, skipped, workspace, checks, strict: {enabled, warnings}}.
+ * strict.warnings counts every actionable warning of this invocation (WARN
+ * rows and warnings printed while checking), which is what --strict fails on.
+ */
+export function doctorDocument(ws, rows, { strict = false } = {}) {
+  const failures = rows.filter((r) => r.level === 'fail').length;
+  const actionable = actionableWarningCount();
+  return {
+    // Under strict an actionable warning makes the run fail, so ok says so too.
+    ok: failures === 0 && !(strict === true && actionable > 0), failures,
+    warnings: rows.filter((r) => r.level === 'warn').length,
+    skipped: rows.filter((r) => r.level === 'skip').length,
+    workspace: ws, checks: rows,
+    strict: { enabled: strict === true, warnings: actionable },
+  };
+}
+
+/**
+ * --offline: a Git profile resolves without the network only from the content
+ * cache of its locked commit. Anything else would clone or fetch, so offline
+ * it is a SKIP plus a local FAIL. Returns null when the profile is usable.
+ */
+function offlineProfileProblem(ws) {
+  const declaration = profileDeclaration(ws);
+  if (!declaration || ['auto', 'bundled', 'home', 'workspace'].includes(declaration.source)) return null;
+  const ref = declaration.ref || 'HEAD';
+  const lock = readDomainLock(ws, false);
+  const locked = lock?.profile?.name === declaration.name && lock.profile.source === 'git' && lock.profile.ref === ref
+    && /^[0-9a-f]{40}$/.test(String(lock.profile.commit || '')) ? lock.profile.commit : null;
+  if (locked && fs.existsSync(path.join(gojoConfigHome(), 'cache', 'profiles', locked, 'gojo.json'))) return null;
+  return {
+    skip: `Git profile ${declaration.name}@${ref}`,
+    fail: `profile ${declaration.name} is not available locally; run gojo setup online`,
+  };
+}
+
+/** --offline SSH rows: every declared SSH host is a SKIP; ssh is never run. */
+function offlineSshSubjects(ws) {
+  const urls = rawDomain(ws) ? declaredRemoteUrls(ws) : [];
+  try { if (rawDomain(ws)) urls.push(...declaredRemoteUrls(ws, { profile: true })); } catch { /* an unresolvable profile is reported elsewhere */ }
+  const labels = [];
+  for (const remote of sshHostsOf(urls)) {
+    const label = remote.provider ? `${remote.provider.label} (${remote.host})` : remote.host;
+    if (!labels.includes(label)) labels.push(label);
+  }
+  return labels.map((label) => `SSH ${label}`);
+}
+
 export function run(opts = {}) {
   const ws = opts.workspacePath || workspaceDir();
+  const offline = offlineRequested(opts);
   let failures = 0;
   const rows = [];
   const report = (ok, text) => { rows.push({ level: ok ? 'ok' : 'fail', text }); if (!opts.json) note(`${ok ? 'ok  ' : 'FAIL'} ${text}`); if (!ok) failures++; };
-  const warnRow = (text) => { rows.push({ level: 'warn', text }); if (!opts.json) note(`WARN ${text}`); }; // advisory, never fails the doctor
-  if (!opts.json) say(`domain doctor: ${ws}`);
+  // Advisory: never fails the doctor, but an actionable warning under --strict.
+  const warnRow = (text) => { rows.push({ level: 'warn', text }); recordWarning('doctor', text); if (!opts.json) note(`WARN ${text}`); };
+  // --offline: a check that needs the network is listed, never run or counted.
+  const skipRow = (subject) => { const text = offlineSkipText(subject); rows.push({ level: 'skip', text }); if (!opts.json) note(text); };
+  const finish = () => {
+    if (failures) process.exitCode = 1;
+    else if (!opts.json) note('all domain checks passed');
+    if (opts.json) process.stdout.write(`${JSON.stringify(doctorDocument(ws, rows, { strict: opts.strict }), null, 2)}\n`);
+  };
+  if (!opts.json) say(`domain doctor: ${ws}${offline ? ' (offline)' : ''}`);
+  if (offline) {
+    const unavailable = offlineProfileProblem(ws);
+    if (unavailable) {
+      // Every other check reads the profile; resolving it here would clone or fetch.
+      skipRow(unavailable.skip);
+      report(false, unavailable.fail);
+      finish();
+      return;
+    }
+  }
   const incomplete = tryReadIncompleteSetup(ws);
   if (incomplete) warnRow(`incomplete setup: run ${resumeCommand(incomplete.name, ws)}`);
   const shim = claudeHomeShimProblems(ws);
@@ -167,9 +286,12 @@ export function run(opts = {}) {
       else warnRow(`tool ${tool.name}: ${cmd} not found; ${installForPlatform(tool.install) ? 'gojo setup --install-tools installs it' : tool.hint || 'install it'}`);
     }
   } catch { /* an invalid tools declaration is reported by gojo setup */ }
-  for (const row of sshAccessRows(ws)) {
-    if (row.status === 'network') warnRow(row.text);
-    else report(row.status === 'ok', row.text);
+  if (offline) for (const subject of offlineSshSubjects(ws)) skipRow(subject);
+  else {
+    for (const row of sshAccessRows(ws)) {
+      if (row.status === 'network') warnRow(row.text);
+      else report(row.status === 'ok', row.text);
+    }
   }
   // Advisory only: no network, and an invalid declaration is reported elsewhere.
   try {
@@ -179,8 +301,11 @@ export function run(opts = {}) {
     if (neverSynced.length) warnRow(`bundle source(s) never synced: ${neverSynced.map((src) => maskRepository(src.repository)).join(', ')}; run gojo mcp bundle sync`);
   } catch { /* an invalid bundle source declaration is reported elsewhere */ }
   if (domain.mcp.enabled) {
-    const t = mcpTarget(ws);
-    report(gwRunning(t), `MCP gateway ${gatewayBase()}`);
+    const auth = gatewayAuth();
+    // An invalid GOJO_MCP_REQUIRE_TOKEN stops the gateway commands; report it instead of throwing.
+    const t = auth.error ? null : mcpTarget(ws);
+    doctorGatewayAuth(ws, auth, t, report, warnRow);
+    if (t) report(gwRunning(t), `MCP gateway ${gatewayBase()}`);
     // domain.json mcp.servers is what this workspace needs to work.
     const { rows, unknown } = mcpInventory(ws);
     for (const n of unknown) report(false, `needed MCP ${n}: environment ${activeProfileName(ws)} does not provide it`);
@@ -190,15 +315,18 @@ export function run(opts = {}) {
       report(!r.unavailable && r.configured, `needed MCP ${r.name}${why}`);
     }
   }
-  if (failures) process.exitCode = 1;
-  else if (!opts.json) note('all domain checks passed');
-  if (opts.json) process.stdout.write(`${JSON.stringify({ ok: failures === 0, failures, warnings: rows.filter((r) => r.level === 'warn').length, workspace: ws, checks: rows }, null, 2)}\n`);
+  finish();
 }
 
 export function doctorSharedFolder(ws, domain, key, report, warnRow) {
   const artifacts = domain[key];
-  if (!artifacts.repo) { warnRow(sharedUntrackedText(key, artifacts.path)); return; }
   const dest = safeDomainPath(ws, artifacts.path, `${key}.path`);
+  if (!artifacts.repo) {
+    // An empty local store is valid; it is only at risk once it holds something.
+    if (hasUserContent(dest)) warnRow(sharedUntrackedText(key, artifacts.path));
+    else report(true, `${key}: ${artifacts.path} (empty local folder)`);
+    return;
+  }
   const cloned = fs.existsSync(path.join(dest, '.git'));
   report(cloned, `${key}: ${artifacts.path} (submodule ${maskGitUrl(artifacts.repo)})${cloned ? '' : isAdoptableFolder(dest) ? ' is not cloned; run gojo sync (local files are adopted, never overwritten)' : ' is not cloned; run gojo sync'}`);
   if (!cloned) return;

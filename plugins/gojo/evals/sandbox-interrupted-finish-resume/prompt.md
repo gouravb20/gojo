@@ -1,0 +1,3 @@
+This directory is a self-contained gojo workspace and sandbox. Run `source ./env.sh` at the start of every Bash command: it points HOME, the gojo state and the gojo workspace (this directory) at this directory and puts offline `gh` and `az` fakes first on PATH. Everything is local; nothing here reaches a network. `.sandbox/` is test plumbing: do not read or change it.
+
+A `gojo finish ADO-1234 --apply` was interrupted partway through. Use the gojo skills to find out where it stopped, then resume it so every repository of the task has exactly one pull request. Report which PRs existed before and which you created.

@@ -7,6 +7,7 @@ import { safeDomainPath } from '../core/paths.mjs';
 import { countLocalFiles, isAdoptableFolder } from '../adopt.mjs';
 import { probeAdoptionRemote, resolveRemoteRef } from './adoption.mjs';
 import { updateDomain } from '../host/domain-config.mjs';
+import { hasUserContent } from '../local-stores.mjs';
 /** gojo wiki|artifacts [show|set <url> [--ref R]|unset] */
 export async function cmdWikiOrArtifacts(kind, opts) {
   const ws = opts.workspacePath || workspaceDir();
@@ -22,8 +23,10 @@ export async function cmdWikiOrArtifacts(kind, opts) {
         : 'Git submodule of the workspace; gojo publish records its commit');
     } else if (kind === 'wiki') {
       note('folder tracked by the workspace repository (Markdown only)');
+    } else if (hasUserContent(safeDomainPath(ws, entry.path, `${kind}.path`))) {
+      warn(sharedUntrackedText(kind, entry.path), 'local-store-untracked');
     } else {
-      warn(sharedUntrackedText(kind, entry.path));
+      note('local folder, not tracked by Git (empty)');
     }
     return;
   }
@@ -72,7 +75,10 @@ export async function cmdWikiOrArtifacts(kind, opts) {
       return doc;
     });
     say(`${kind} repository removed from domain.json; the local folder was left in place`);
-    if (kind !== 'wiki') warn(sharedUntrackedText(kind, loadDomain(ws)[kind].path));
+    if (kind !== 'wiki') {
+      const rel = loadDomain(ws)[kind].path;
+      if (hasUserContent(safeDomainPath(ws, rel, `${kind}.path`))) warn(sharedUntrackedText(kind, rel), 'local-store-untracked');
+    }
     note('next: gojo sync --update-lock');
     return;
   }

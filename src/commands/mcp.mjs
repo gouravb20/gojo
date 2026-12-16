@@ -4,7 +4,7 @@ import { workspaceDir } from '../core/workspace.mjs';
 import { domainFile, rawDomain, readDomainLocal } from '../domain/store.mjs';
 import { fail, note, say, warn } from '../cli/output.mjs';
 import { declaredMcpServers, manifestMcps, setLocalMcpSelection } from '../mcp/selection.mjs';
-import { askMcpSelection, clearLocalMcpSelection, gatewayControl, gwRunning, mcpCheck, mcpDown, mcpStatus, mcpTarget, mcpUp, parseMcpSelection, offerMissingMcpCredentials, reportMcpSelection, syncClients } from '../mcp/control.mjs';
+import { askMcpSelection, clearLocalMcpSelection, gatewayControl, gwRunning, mcpCheck, mcpDown, mcpStatus, mcpTarget, mcpUp, parseMcpSelection, offerMissingMcpCredentials, readPrivateFile, reportMcpSelection, syncClients } from '../mcp/control.mjs';
 import { catalog, catalogServers, resolveMcp, routeKind } from '../mcp/catalog.mjs';
 import { updateSecrets } from '../core/secrets.mjs';
 import { HERE, secretsFile, winNative } from '../core/env.mjs';
@@ -91,8 +91,26 @@ export function cmdMcpImport(opts) {
   say(`imported ${added} credential(s) into ${secretsFile()}; kept ${kept} existing; ignored ${ignored} unrelated`);
 }
 
+/**
+ * `gojo mcp token --header-json --token-file FILE`: hidden helper that Claude
+ * Code runs as a `headersHelper` (an out-of-band command, not an agent tool).
+ * It reads only FILE - an absolute path to a private (0600), user-owned regular
+ * file holding a gateway token - and prints the flat header object Claude Code
+ * expects. It reads no environment, prints nothing else and never logs the token.
+ */
+export function cmdMcpToken(opts) {
+  if (!opts.headerJson) fail('gojo mcp token only supports --header-json (it exists for Claude Code headersHelper)');
+  const file = opts.tokenFile;
+  if (!file || !path.isAbsolute(file)) fail('gojo mcp token --header-json needs --token-file with an absolute path');
+  const token = readPrivateFile(file, 4096)?.trim();
+  // A gateway token is URL-safe base64; refusing anything else keeps this from echoing arbitrary private files.
+  if (!token || !/^[A-Za-z0-9_-]{16,512}$/.test(token)) fail(`${file} is not a private (0600) gateway token file owned by you`);
+  process.stdout.write(`${JSON.stringify({ Authorization: `Bearer ${token}` })}\n`);
+}
+
 export async function run(opts) {
   const sub = opts.positionals[0] || 'status';
+  if (sub === 'token') return cmdMcpToken(opts);
   if (sub === 'up') return mcpUp({ force: opts.force, verify: opts.verify });
   if (sub === 'restart') return mcpUp({ force: true, verify: opts.verify });
   if (sub === 'down') return mcpDown();

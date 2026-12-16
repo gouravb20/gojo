@@ -7,10 +7,14 @@ SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 B=$R/bundle; mkdir -p "$B" "$R/home"
 cp "$SOURCE"/{gojo.mjs,package.json,domain.example.json,domain.schema.json,domain.lock.schema.json,.env.example} "$B/"
 cp -R "$SOURCE"/{profiles,mcp,skills,src} "$B/"
-export HOME="$R/home" GOJO_WORKSPACE="$R/workspace" GOJO_STATE_DIR="$R/state" GOJO_CONFIG_HOME="$R/config" GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$R/home/.claude"
-GOJO_MCP_PORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+export HOME="$R/home" GOJO_WORKSPACE="$R/workspace" GOJO_STATE_DIR="$R/state" GOJO_CONFIG_HOME="$R/config" GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$R/home/.claude" GOJO_MCP_TOKEN_FILE="$R/state/gateway/token"
+GOJO_MCP_PORT=$(python3 -I -c 'import socket
+while True:
+ s=socket.socket(); s.bind(("127.0.0.1",0)); port=s.getsockname()[1]; s.close()
+ if port != 3100:
+  print(port); break')
 PROFILE_NAME=client-test; export GOJO_MCP_PORT GOJO_MCP_GATEWAY="http://127.0.0.1:$GOJO_MCP_PORT" XDG_CONFIG_HOME="$HOME/.config"
-unset GOJO_MCP_SYNC_CLIENTS GOJO_MCP_PACKAGES
+unset GOJO_MCP_SYNC_CLIENTS GOJO_MCP_PACKAGES GOJO_MCP_REQUIRE_TOKEN GOJO_MCP_ALLOW_REMOTE
 P="$GOJO_WORKSPACE/.gojo/profiles/$PROFILE_NAME"
 mkdir -p "$P" "$HOME/.cursor"
 case $(uname -s) in
@@ -44,23 +48,37 @@ trust_ws() { G trust --workspace "$GOJO_WORKSPACE" > "$R/trust.log" 2>&1 || { ca
 cd "$R"
 G setup -y --trust > "$R/setup.log" 2>&1 || { cat "$R/setup.log"; exit 1; }
 python3 -I - "$K" "$C" "$D" "$X" <<'PY'
-import json, os, sys, tomllib
+import json, os, shlex, subprocess, sys, tomllib
 from pathlib import Path
 code, cursor, desktop = [json.loads(Path(f).read_text()) for f in sys.argv[1:4]]
 codex_text = Path(sys.argv[4]).read_text()
 codex = tomllib.loads(codex_text)
 base = os.environ['GOJO_MCP_GATEWAY']
-assert code['mcpServers'] == {'selected': {'type': 'http', 'url': f'{base}/selected'}}
+token_path = Path(os.environ['GOJO_MCP_TOKEN_FILE'])
+token = token_path.read_text().strip()
+assert token_path.is_absolute()
+entry = code['mcpServers']['selected']
+assert entry['type'] == 'http' and entry['url'] == f'{base}/selected'
+helper = shlex.split(entry['headersHelper'])
+assert str(token_path) in helper and token not in str(code)
+assert 'headers' not in entry
+helper_env = {'PATH': os.environ['PATH'], 'HOME': os.environ['HOME'], 'LANG': 'C'}
+result = subprocess.run(helper, env=helper_env, capture_output=True, text=True, timeout=10)
+assert result.returncode == 0, result.stderr
+headers = json.loads(result.stdout)
+assert headers == {'Authorization': f'Bearer {token}'}
+assert all(type(key) is str and type(value) is str for key, value in headers.items())
 assert cursor['unrelated'] is True
 assert cursor['mcpServers']['manual']['url'] == 'https://example.invalid/manual'
-assert cursor['mcpServers']['selected'] == {'url': f'{base}/mcp/selected'}
+assert cursor['mcpServers']['selected'] == {'url': f'{base}/mcp/selected', 'headers': {'Authorization': f'Bearer {token}'}}
 assert 'mcpServers' in desktop, desktop
 assert desktop['mcpServers']['selected']['args'][-1] == f'{base}/mcp/selected'
 assert 'mcp-remote@0.17.4' in desktop['mcpServers']['selected']['args']
-assert codex['mcp_servers']['selected'] == {'url': f'{base}/mcp/selected'}
+assert codex['mcp_servers']['selected'] == {'url': f'{base}/mcp/selected', 'bearer_token_env_var': 'GOJO_MCP_GATEWAY_TOKEN'}
 assert codex['mcp_servers']['manual'] == {'command': 'manual-server'}
 assert codex['model'] == 'example-model' and codex['profiles']['review']['model'] == 'review-model'
-assert '# Preserve this comment' in codex_text and 'bearer_token_env_var' not in codex_text
+assert '# Preserve this comment' in codex_text and token not in codex_text
+assert token not in json.dumps(code)
 assert all('extra' not in x['mcpServers'] and 'marker-not-a-real-credential' not in str(x) for x in (code, cursor, desktop))
 assert 'extra' not in codex['mcp_servers'] and 'marker-not-a-real-credential' not in codex_text
 PY
@@ -89,9 +107,12 @@ trust_ws
 G mcp up > "$R/up-again.log" 2>&1 || { cat "$R/up-again.log"; exit 1; }
 grep -Fq '(already up)' "$R/up-again.log"
 grep -Fq '/mcp/selected' "$C"
+RUN_PID=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$R/state/mcp/logs/custom-mcps.pid")
+G mcp clients > "$R/clients-running.log"
+[[ $(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$R/state/mcp/logs/custom-mcps.pid") == "$RUN_PID" ]]
 G mcp down > "$R/down.log" 2>&1 || { cat "$R/down.log"; exit 1; }
 started=0
-echo 'ok 4 - mcp up registers clients even when the fixture gateway is already running'
+echo 'ok 4 - mcp up and explicit client sync register clients without restarting the fixture gateway'
 printf '%s\n' '{"preferences":{"orgRestrictions":{"off":["local_mcp"]}},"mcpServers":{}}' > "$D"
 cp "$D" "$R/managed.json"
 G mcp clients > "$R/managed.log"
@@ -137,7 +158,7 @@ routes_in() {
   python3 -I -c 'import json,sys,os,tomllib; f=sys.argv[1]; d=(tomllib.load(open(f,"rb")) if f.endswith(".toml") else json.load(open(f))) if os.path.exists(f) else {}; print(",".join(sorted(d.get("mcp_servers" if f.endswith(".toml") else "mcpServers",{}))))' "$1"
 }
 gateway_routes() {
-  python3 -I -c 'import json,sys,urllib.request; print(",".join(json.load(urllib.request.urlopen(sys.argv[1]+"/",timeout=10))["servers"]))' "$GOJO_MCP_GATEWAY"
+  python3 -I -c 'import json,os,sys,urllib.request; from pathlib import Path; token=Path(os.environ["GOJO_MCP_TOKEN_FILE"]).read_text().strip(); req=urllib.request.Request(sys.argv[1]+"/",headers={"Authorization":"Bearer "+token}); print(",".join(json.load(urllib.request.urlopen(req,timeout=10))["servers"]))' "$GOJO_MCP_GATEWAY"
 }
 reset_clients
 printf '%s\n' '{"worktrees":{"root":"/machine/only"},"mcp":{"servers":["selected"]}}' > "$L"
@@ -415,5 +436,187 @@ assert.equal(workingNode24([good], { run: () => ({ error: Object.assign(new Erro
 fs.rmSync(dir, { recursive: true, force: true });
 "
 echo 'ok 34 - the macOS node@24 auto-pick only uses a binary that runs and reports 24.x, and names one that does not'
+
+# Node and Python must resolve the same effective auth value. Invalid text fails
+# before changing any client file or creating a backup.
+K_SUM=$(SUM "$K"); C_SUM=$(SUM "$C"); D_SUM=$(SUM "$D"); X_SUM=$(SUM "$X")
+KB_SUM=$(SUM "$K.bak"); CB_SUM=$(SUM "$C.bak"); DB_SUM=$(SUM "$D.bak")
+GOJO_MCP_REQUIRE_TOKEN=garbage G --help > "$R/auth-invalid-help.log"
+grep -Fq 'Usage:' "$R/auth-invalid-help.log"
+if GOJO_MCP_REQUIRE_TOKEN=garbage G mcp clients > "$R/auth-invalid.log" 2>&1; then
+  echo 'invalid gateway auth env was accepted' >&2; exit 1
+fi
+grep -Fq 'GOJO_MCP_REQUIRE_TOKEN' "$R/auth-invalid.log"
+grep -Fq '0, false or no' "$R/auth-invalid.log"
+[[ $(SUM "$K") == "$K_SUM" && $(SUM "$C") == "$C_SUM" && $(SUM "$D") == "$D_SUM" && $(SUM "$X") == "$X_SUM" ]]
+[[ $(SUM "$K.bak") == "$KB_SUM" && $(SUM "$C.bak") == "$CB_SUM" && $(SUM "$D.bak") == "$DB_SUM" ]]
+echo 'ok 35 - Node rejects invalid gateway auth before client writes or backups'
+
+GOJO_MCP_REQUIRE_TOKEN=0 G mcp clients > "$R/auth-off.log"
+python3 -I - "$K" "$C" "$D" "$X" <<'PY'
+import json, sys, tomllib
+from pathlib import Path
+code, cursor, desktop = [json.loads(Path(f).read_text()) for f in sys.argv[1:4]]
+codex = tomllib.loads(Path(sys.argv[4]).read_text())
+base = __import__('os').environ['GOJO_MCP_GATEWAY']
+assert code['mcpServers']['selected'] == {'type': 'http', 'url': f'{base}/selected'}
+assert 'headers' not in cursor['mcpServers']['selected']
+assert not any('Authorization' in arg for arg in desktop['mcpServers']['selected']['args'])
+assert 'bearer_token_env_var' not in codex['mcp_servers']['selected']
+PY
+G mcp clients > "$R/auth-on-again.log"
+python3 -I - "$K" "$C" "$D" "$X" <<'PY'
+import json, os, sys, tomllib
+from pathlib import Path
+code, cursor, desktop = [json.loads(Path(f).read_text()) for f in sys.argv[1:4]]
+codex_text = Path(sys.argv[4]).read_text()
+codex = tomllib.loads(codex_text)
+token = Path(os.environ['GOJO_MCP_TOKEN_FILE']).read_text().strip()
+assert code['mcpServers']['selected']['headersHelper']
+assert 'headers' not in code['mcpServers']['selected'] and token not in json.dumps(code)
+assert cursor['mcpServers']['selected']['headers']['Authorization'] == f'Bearer {token}'
+assert any(f'Bearer {token}' in arg for arg in desktop['mcpServers']['selected']['args'])
+assert codex['mcp_servers']['selected']['bearer_token_env_var'] == 'GOJO_MCP_GATEWAY_TOKEN'
+assert token not in codex_text
+PY
+echo 'ok 36 - Node passes effective off/on auth through owned client migrations without exposing the Claude token'
+
+G mcp status > "$R/auth-status-on.log" 2>&1
+grep -Eq 'auth:.*client Bearer token required' "$R/auth-status-on.log"
+! grep -Eq 'auth:.*OFF' "$R/auth-status-on.log"
+GOJO_MCP_REQUIRE_TOKEN=0 G mcp status > "$R/auth-status-off.log" 2>&1
+grep -Eq 'auth:.*OFF.*GOJO_MCP_REQUIRE_TOKEN=0' "$R/auth-status-off.log"
+GOJO_MCP_HOST=0.0.0.0 GOJO_MCP_REQUIRE_TOKEN=0 G mcp status > "$R/auth-status-forced.log" 2>&1
+grep -Eq 'auth:.*client Bearer token required.*forced: non-loopback' "$R/auth-status-forced.log"
+python3 -I - "$R/auth-status-on.log" "$R/auth-status-off.log" "$R/auth-status-forced.log" <<'PY'
+import os, sys
+from pathlib import Path
+token = Path(os.environ['GOJO_MCP_TOKEN_FILE']).read_text().strip()
+assert all(token not in Path(name).read_text() for name in sys.argv[1:])
+PY
+echo 'ok 37 - mcp status reports required, explicit off, and forced auth without the token'
+
+G doctor > "$R/auth-doctor-on.log" 2>&1 || true
+! grep -Fq 'MCP gateway auth: OFF' "$R/auth-doctor-on.log"
+GOJO_MCP_REQUIRE_TOKEN=0 G doctor > "$R/auth-doctor-off.log" 2>&1 || true
+grep -Fq 'MCP gateway auth: OFF' "$R/auth-doctor-off.log"
+grep -Fq 'any local process can call every gateway route' "$R/auth-doctor-off.log"
+echo 'ok 38 - doctor warns only when effective gateway client auth is off'
+
+node --input-type=module - "$B" <<'JS'
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+const bundle = process.argv[2];
+const { gatewayAuth, withGatewayAuthEnv } = await import(
+  pathToFileURL(path.join(bundle, 'src/mcp/control.mjs')).href);
+delete process.env.GOJO_MCP_HOST;
+for (const raw of [undefined, '', '   ']) {
+  if (raw === undefined) delete process.env.GOJO_MCP_REQUIRE_TOKEN;
+  else process.env.GOJO_MCP_REQUIRE_TOKEN = raw;
+  assert.equal(gatewayAuth().required, true);
+  assert.equal(gatewayAuth().explicit, false);
+  assert.equal(withGatewayAuthEnv({}).GOJO_MCP_REQUIRE_TOKEN, '1');
+}
+for (const raw of ['1', 'TRUE', ' Yes ']) {
+  process.env.GOJO_MCP_REQUIRE_TOKEN = raw;
+  assert.deepEqual([gatewayAuth().required, gatewayAuth().explicit, gatewayAuth().error], [true, true, null]);
+  assert.equal(withGatewayAuthEnv({}).GOJO_MCP_REQUIRE_TOKEN, '1');
+}
+for (const raw of ['0', 'FALSE', ' No ']) {
+  process.env.GOJO_MCP_REQUIRE_TOKEN = raw;
+  assert.deepEqual([gatewayAuth().required, gatewayAuth().explicit, gatewayAuth().error], [false, true, null]);
+  assert.equal(withGatewayAuthEnv({}).GOJO_MCP_REQUIRE_TOKEN, '0');
+}
+for (const raw of ['on', 'off', '2', 'garbage']) {
+  process.env.GOJO_MCP_REQUIRE_TOKEN = raw;
+  assert.match(gatewayAuth().error, /GOJO_MCP_REQUIRE_TOKEN/);
+}
+process.env.GOJO_MCP_REQUIRE_TOKEN = '0';
+process.env.GOJO_MCP_HOST = '0.0.0.0';
+assert.deepEqual([gatewayAuth().required, gatewayAuth().forced], [true, true]);
+assert.equal(withGatewayAuthEnv({}).GOJO_MCP_REQUIRE_TOKEN, '1');
+process.env.GOJO_MCP_REQUIRE_TOKEN = 'garbage';
+assert.match(gatewayAuth().error, /GOJO_MCP_REQUIRE_TOKEN/);
+JS
+echo 'ok 39 - Node auth resolution matches Python for defaults, explicit values, invalid text, and forced remote auth'
+
+# ── doctor: stale generated helper from an old Homebrew Cellar ──────────────
+# A generated headersHelper naming a Cellar gojo.mjs deleted by an upgrade must
+# WARN with a repair action, offline included, without running any helper,
+# leaking the token, or complaining about an unrelated foreign helper.
+cp "$K" "$R/k-before-stale.json"
+cp "$DJ" "$R/dj-before-stale.json"
+OLD_CELLAR="$R/Cellar/gojo/1.0.0/gojo.mjs"
+FOREIGN_HELPER="$R/foreign-helper"
+FOREIGN_RAN="$R/foreign-helper-ran"
+python3 -I - "$K" "$DJ" "$PROFILE_NAME" "$OLD_CELLAR" "$FOREIGN_HELPER" "$FOREIGN_RAN" \
+  "$GOJO_MCP_TOKEN_FILE" "$GOJO_MCP_GATEWAY" <<'PY'
+import json, os, shlex, shutil, sys
+from pathlib import Path
+key, domain, profile, old_script, foreign_helper, marker, token_file, base = sys.argv[1:9]
+old_script = Path(old_script).resolve()
+old_script.parent.mkdir(parents=True, exist_ok=True)
+old_script.write_text("// old Cellar gojo\n", encoding="utf-8")
+old_script.unlink()  # a brew upgrade removed the old Cellar version
+assert not old_script.exists()
+stable_script = old_script.parents[3] / "homebrew" / "bin" / "gojo"
+stable_script.parent.mkdir(parents=True, exist_ok=True)
+stable_script.symlink_to(old_script)  # a broken unversioned Homebrew link
+foreign = Path(foreign_helper)
+foreign.write_text("#!/bin/sh\nprintf 'ran\\n' > %s\nprintf '{}\\n'\n" % shlex.quote(marker), encoding="utf-8")
+os.chmod(foreign, 0o755)
+node = shutil.which("node")
+assert node, "need node for the generated helper fixture"
+token_file = str(Path(token_file).resolve())
+stale_helper = shlex.join([node, str(old_script), "mcp", "token", "--header-json", "--token-file", token_file])
+foreign_command = shlex.join([str(foreign)])
+live_script = old_script.parent.parent / "2.0.0" / "gojo.mjs"
+live_script.parent.mkdir(parents=True, exist_ok=True)
+live_script.write_text("import fs from 'node:fs'; fs.writeFileSync(%s, 'ran'); process.exit(1);\n" % json.dumps(str(marker)), encoding="utf-8")
+live_helper = shlex.join([node, str(live_script), "mcp", "token", "--header-json", "--token-file", token_file])
+stable_helper = shlex.join([node, str(stable_script), "mcp", "token", "--header-json", "--token-file", token_file])
+token = Path(token_file).read_text(encoding="utf-8").strip()
+assert token, "fixture gateway token is missing"
+doc = {"mcpServers": {
+    "stale-route": {"type": "http", "url": base.rstrip("/") + "/stale-route", "headersHelper": stale_helper},
+    "stale-stable": {"type": "http", "url": base.rstrip("/") + "/stale-stable", "headersHelper": stable_helper},
+    "manual-foreign": {"type": "http", "url": "https://example.invalid/foreign", "headersHelper": foreign_command},
+    "live-route": {"type": "http", "url": base.rstrip("/") + "/live-route", "headersHelper": live_helper},
+}}
+Path(key).write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+assert token not in json.dumps(doc)
+Path(domain).write_text(json.dumps({
+    "schemaVersion": 1, "profile": profile, "repositories": {"submodules": False},
+    "mcp": {"enabled": True, "servers": []},
+}) + "\n", encoding="utf-8")
+PY
+G doctor --workspace "$GOJO_WORKSPACE" --offline > "$R/stale-doctor.log" 2> "$R/stale-doctor.err" || true
+python3 -I - "$R/stale-doctor.log" "$R/stale-doctor.err" "$GOJO_MCP_TOKEN_FILE" \
+  "$FOREIGN_RAN" "$OLD_CELLAR" "$FOREIGN_HELPER" <<'PY'
+import sys
+from pathlib import Path
+out = Path(sys.argv[1]).read_text(encoding="utf-8")
+err = Path(sys.argv[2]).read_text(encoding="utf-8")
+token = Path(sys.argv[3]).read_text(encoding="utf-8").strip()
+marker, old_script, foreign_helper = sys.argv[4:7]
+old_script = str(Path(old_script).resolve())
+stable_script = str(Path(old_script).parents[3] / "homebrew" / "bin" / "gojo")
+assert '(offline)' in out, out
+assert token and token not in out + err, "doctor leaked the gateway token"
+assert not Path(marker).exists(), "doctor executed a headersHelper"
+lines = out.splitlines() + err.splitlines()
+stale = [line for line in out.splitlines() if 'stale-route' in line]
+assert stale, out
+assert any('WARN' in line and 'headersHelper' in line and 'gojo mcp clients' in line and old_script in line
+           for line in stale), stale
+stable_stale = [line for line in out.splitlines() if 'stale-stable' in line]
+assert any('WARN' in line and 'headersHelper' in line and 'gojo mcp clients' in line and stable_script in line
+           for line in stable_stale), stable_stale
+assert not any('manual-foreign' in line or 'live-route' in line or foreign_helper in line for line in lines), lines
+PY
+cp "$R/k-before-stale.json" "$K"
+cp "$R/dj-before-stale.json" "$DJ"
+echo 'ok 40 - doctor --offline warns about a generated helper whose Cellar gojo.mjs was deleted, names the repair, never runs helpers, leaks no token, and ignores foreign helpers'
 
 printf '%s\n' 'PASS: MCP client tests'

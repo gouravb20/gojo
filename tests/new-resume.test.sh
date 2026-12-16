@@ -24,6 +24,11 @@ REAL_NODE=$(command -v node)
 REAL_GIT=$(command -v git)
 printf '#!/bin/bash\nexec "%s" "%s/gojo.mjs" "$@"\n' "$REAL_NODE" "$B" > "$R/bin/gojo"
 chmod +x "$R/bin/gojo"
+# syncAgentFiles asks the host's Claude CLI whether the gojo plugin already
+# supplies hooks. Keep that answer fixed so the duplicate-hook checks do not
+# depend on the developer's installed plugins.
+printf '#!/bin/bash\nprintf "[]\\n"\n' > "$R/bin/claude"
+chmod +x "$R/bin/claude"
 export PATH="$R/bin:$PATH"
 G() { gojo "$@"; }
 pass=0
@@ -243,16 +248,21 @@ mkdir -p "$R/failbin"
 printf '#!/bin/bash\nfor arg in "$@"; do if [[ "$arg" == clone ]]; then printf "clone\\n" >> "%s/git-wrapper.log"; exit 73; fi; done\nexec "%s" "$@"\n' "$R" "$REAL_GIT" > "$R/failbin/git"
 chmod +x "$R/failbin/git"
 PATH="$R/failbin:$PATH" G new retry --resume --path "$RETRY_WS" --team acme --user bob --profile retry-env \
-  --env-from "$ENV_SRC" --wiki '' --artifacts "$RETRY_URL" --no-plugins --no-mcp --yes > "$R/retry-failed.out" 2> "$R/retry-failed.err"
+  --env-from "$ENV_SRC" --artifacts "$RETRY_URL" --no-plugins --no-mcp --yes > "$R/retry-failed.out" 2> "$R/retry-failed.err"
 [[ $? -ne 0 ]] || fail 'PATH git wrapper did not interrupt resume'
+# The wrapper only fires on `git clone`, so recording it proves the failure is
+# a fallible Git operation and the asset assertions below prove copies precede it.
+grep -Fxq 'clone' "$R/git-wrapper.log" || { cat "$R/retry-failed.out" "$R/retry-failed.err"; fail 'interrupted resume failed before its git clone'; }
 [[ -f "$RETRY_WS/.gojo/incomplete-setup.json" ]] || fail 'interrupted resume removed the marker'
 [[ -f "$RETRY_WS/.gojo/profiles/retry-env/new-asset.txt" ]] || fail 'interrupted resume did not copy a missing environment asset'
+assert_eq "$(cat "$RETRY_WS/.gojo/profiles/retry-env/new-asset.txt")" 'copied on a retry only when missing' 'interrupted resume copied a partial environment asset'
+[[ ! -e "$RETRY_WS/.gojo/profiles/retry-env/mcp/.env" ]] || fail 'interrupted resume copied environment credentials before the git failure'
 assert_eq "$(file_hash "$RETRY_WS/domain.json")" "$DOMAIN_HASH" 'interrupted resume overwrote domain edits'
 assert_eq "$(file_hash "$RETRY_WS/.gojo/profiles/retry-env/keep.txt")" "$ENV_HASH" 'interrupted resume overwrote environment edits'
 assert_eq "$(file_hash "$RETRY_WS/.gojo/skills/gojo-setup/SKILL.md")" "$SKILL_HASH" 'interrupted resume overwrote skill edits'
 printf '%s\n' 'another missing asset' > "$ENV_SRC/new-asset-2.txt"
 G new retry --resume --path "$RETRY_WS" --team acme --user bob --profile retry-env \
-  --env-from "$ENV_SRC" --wiki '' --artifacts "$RETRY_URL" --no-plugins --no-mcp --yes > "$R/retry-success.out" 2> "$R/retry-success.err" || { cat "$R/retry-success.out" "$R/retry-success.err"; fail 'successful retry after PATH failure'; }
+  --env-from "$ENV_SRC" --artifacts "$RETRY_URL" --no-plugins --no-mcp --yes > "$R/retry-success.out" 2> "$R/retry-success.err" || { cat "$R/retry-success.out" "$R/retry-success.err"; fail 'successful retry after PATH failure'; }
 [[ ! -e "$RETRY_WS/.gojo/incomplete-setup.json" ]] || fail 'successful retry left a marker'
 [[ -f "$RETRY_WS/.gojo/profiles/retry-env/new-asset-2.txt" ]] || fail 'final resume did not copy a newly missing environment asset'
 [[ ! -e "$RETRY_WS/.gojo/profiles/retry-env/mcp/.env" ]] || fail 'resume copied environment credentials'
@@ -276,8 +286,12 @@ assert_eq "$(grep -c '^<!-- gojo:begin' "$RETRY_WS/CLAUDE.md")" 1 'repeated resu
 node - "$RETRY_WS/.claude/settings.local.json" <<'JS'
 const fs = require('fs');
 const s = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+// gojo writes `gojo hook <event>` or `<node> <absolute gojo.mjs> hook <event>`
+// (the PATH gojo here is a test wrapper, not this gojo.mjs), so accept both
+// generated forms while still requiring exactly one entry per event.
+const isGojoHook = (command) => /^(?:gojo hook |.*gojo\.mjs['"]? hook )(?:session-start|pre-tool-use|stop)$/.test(String(command));
 for (const event of ['SessionStart', 'PreToolUse', 'Stop']) {
-  const rows = (s.hooks?.[event] || []).filter((entry) => (entry.hooks || []).some((h) => String(h.command).startsWith('gojo hook ')));
+  const rows = (s.hooks?.[event] || []).filter((entry) => (entry.hooks || []).some((h) => isGojoHook(h.command)));
   if (rows.length !== 1) { console.error(`${event}: ${rows.length} gojo entries`); process.exit(1); }
 }
 JS
@@ -436,6 +450,9 @@ python3 -I - "$MCP_WS/domain.json" <<'PY'
 import json,sys
 p=sys.argv[1]; d=json.load(open(p)); d['mcp']={'enabled':True,'servers':['fake']}; json.dump(d,open(p,'w'),indent=2); open(p,'a').write('\n')
 PY
+# The edit changes the MCP part of the trust surface, so creation trust no
+# longer matches; record it deliberately to reach MCP reconciliation.
+G trust --workspace "$MCP_WS" < /dev/null > "$R/mcp-trust.out" 2> "$R/mcp-trust.err" || { cat "$R/mcp-trust.out" "$R/mcp-trust.err"; fail 'could not record trust after the MCP domain edit'; }
 make_remote mcp-hard-artifacts
 GOJO_MCP_PACKAGES="$R/no-packages" G new mcp-hard --resume --path "$MCP_WS" --yes > "$R/mcp-hard.out" 2> "$R/mcp-hard.err"
 [[ $? -ne 0 ]] || fail 'MCP package reconciliation failure was swallowed'
@@ -511,10 +528,12 @@ grep -q -- '--no-agents' "$R/help-new.out" || fail 'new --help omits --no-agents
 grep -q -- '--strict' "$R/help-new.out" || fail 'new --help omits --strict'
 G status --help > "$R/help-status.out" 2>&1 || fail 'status --help failed'
 grep -q 'setup' "$R/help-status.out" || fail 'status --help omits setup recovery state'
+# The status recovery guidance may name the command to run; what must not leak
+# is --resume as an option of any other command (usage syntax, not prose).
 for command in sync setup doctor publish repo init status; do
   G "$command" --help > "$R/help-$command.out" 2>&1
-  ! grep -q -- '--resume' "$R/help-$command.out" || fail "--resume leaked into $command help"
+  ! grep -Eq -- '\[--resume\]|--resume \[--path' "$R/help-$command.out" || fail "--resume leaked into $command help as an option"
 done
-ok '--resume appears only in new command help'
+ok '--resume is an option only in new command help'
 
 echo "PASS: $pass gojo-new-resume tests"

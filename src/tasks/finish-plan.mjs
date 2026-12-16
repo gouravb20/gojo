@@ -17,8 +17,9 @@ const count = (cwd, args) => {
   const text = gitText(cwd, args);
   return text !== null && /^\d+$/.test(text) ? Number(text) : null;
 };
+const MAX_SUMMARY_COMMITS = 20;
 const sameSet = (a, b) => a.length === b.length && new Set(a).size === a.length && [...a].sort().join('\0') === [...b].sort().join('\0');
-const baseBranch = (ref) => String(ref || '').replace(/^refs\/remotes\/origin\//, '').replace(/^origin\//, '').replace(/^refs\/heads\//, '') || null;
+export const baseBranch = (ref) => String(ref || '').replace(/^refs\/remotes\/origin\//, '').replace(/^origin\//, '').replace(/^refs\/heads\//, '') || null;
 
 function declarationMap(domain) {
   const root = slashTrim(domain.repositories.root || 'repos');
@@ -59,6 +60,10 @@ function normalizePr(provider, raw) {
     baseRefName: raw.baseRefName || raw.targetRefName || null,
     headRefOid: raw.headRefOid || raw.lastMergeSourceCommit?.commitId || null,
     headRepository: owner && name ? `${owner}/${name}` : null,
+    body: typeof raw.body === 'string' ? raw.body : (typeof raw.description === 'string' ? raw.description : null),
+    draft: typeof raw.isDraft === 'boolean' ? raw.isDraft : (typeof raw.draft === 'boolean' ? raw.draft : null),
+    createdAt: raw.createdAt || raw.created_at || raw.creationDate || null,
+    mergedAt: raw.mergedAt || raw.merged_at || (state === 'merged' ? raw.closedDate || raw.closed_at || null : null),
   };
 }
 
@@ -71,9 +76,9 @@ function pullRequests(provider, branch, cwd, saved, run) {
   const tool = { name: provider.tool, available };
   if (!available) return { tool, status: 'unavailable', pullRequests: saved ? [saved] : [], warning: `${provider.tool} is not available` };
   const args = provider.kind === 'github'
-    ? ['pr', 'list', '--repo', provider.repository, '--head', branch, '--state', 'all', '--json', 'number,url,state,headRefName,baseRefName,headRefOid,headRepository,headRepositoryOwner']
+    ? ['pr', 'list', '--repo', provider.repository, '--head', branch, '--state', 'all', '--json', 'number,url,state,headRefName,baseRefName,headRefOid,headRepository,headRepositoryOwner,body,isDraft,createdAt,mergedAt']
     : ['repos', 'pr', 'list', '--repository', provider.repository, '--source-branch', `refs/heads/${branch}`,
-      '--org', `https://dev.azure.com/${provider.org}`, '--project', provider.project, '-o', 'json'];
+      '--org', `https://dev.azure.com/${provider.org}`, '--project', provider.project, '--status', 'all', '-o', 'json'];
   const result = run(provider.tool, args, { cwd, env, encoding: 'utf8', timeout: 15000 });
   if (result.error || result.status !== 0) {
     return { tool, status: 'unknown', pullRequests: saved ? [saved] : [], warning: cleanText(result.stderr || result.error?.message || 'pull request query failed') };
@@ -110,6 +115,8 @@ function inspectRepository(ws, domain, record, ref) {
     unpushed: null, behindOrigin: null, behindUpstream: null,
     provider: null, tool: { name: null, available: false }, prStatus: 'unknown', pullRequests: [],
     checks: [{ name: 'tests', status: 'not-run', detail: 'gojo finish is a read-only planner' }],
+    test: null, reviewers: [], commits: [], diffStat: '', changeSummary: { commits: [], omittedCommits: 0, diffStat: '', truncated: false },
+    testResult: saved.finish?.test || null, pr: null, recordedPr: saved.pr || null,
     actions: [], problems: [], warnings: [], status: 'missing',
   };
   if (cleaned && !fs.existsSync(destination)) {
@@ -172,6 +179,22 @@ function inspectRepository(ws, domain, record, ref) {
     row.behindUpstream = 0;
   }
   if (row.unpushed === null) row.problems.push('could not count commits missing from the origin task branch');
+  const comparison = saved.baseCommit && /^[0-9a-f]{40,64}$/.test(saved.baseCommit)
+    ? saved.baseCommit
+    : (baseBranch(saved.baseRef) ? `refs/remotes/origin/${baseBranch(saved.baseRef)}` : null);
+  if (comparison && row.aheadBase) {
+    const log = gitText(destination, ['log', '--reverse', '--format=%H%x09%s', `${comparison}..HEAD`, '--']);
+    row.commits = (log || '').split('\n').filter(Boolean).map((line) => {
+      const tab = line.indexOf('\t');
+      return { commit: tab < 0 ? line : line.slice(0, tab), subject: tab < 0 ? '' : line.slice(tab + 1) };
+    });
+    row.diffStat = gitText(destination, ['diff', '--stat', '--no-renames', `${comparison}..HEAD`, '--']) || '';
+  }
+  const shown = row.commits.slice(-MAX_SUMMARY_COMMITS);
+  row.changeSummary = {
+    commits: shown.map((commit) => ({ sha: commit.commit.slice(0, 12), subject: commit.subject })),
+    omittedCommits: row.commits.length - shown.length, diffStat: row.diffStat, truncated: false,
+  };
   return row;
 }
 
@@ -182,6 +205,10 @@ function matchingPrs(row) {
     if (base && baseBranch(pr.baseRefName) !== base) return false;
     if (row.provider.kind === 'github' && pr.headRepository?.toLowerCase() !== row.provider.repository.toLowerCase()) return false;
     return true;
+  }).sort((a, b) => {
+    const time = String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+    if (time) return time;
+    return Number(b.id || 0) - Number(a.id || 0);
   });
 }
 
@@ -197,11 +224,35 @@ function planActions(row) {
     row.warnings.push('PRs returned for this branch did not match the recorded base and head repository');
     if (row.prStatus === 'found') row.prStatus = 'none';
   }
-  const open = candidates.find((pr) => pr.state === 'open');
-  const merged = candidates.find((pr) => pr.state === 'merged');
-  const closed = candidates.find((pr) => pr.state === 'closed');
+  const openCandidates = candidates.filter((pr) => pr.state === 'open');
+  const selected = candidates[0] || null;
+  row.pr = selected;
+  row.selectedPr = selected;
+  // Head-bound proof for cleanup: the newest PR merged exactly this HEAD.
+  // A squash merge whose source branch was deleted still qualifies, even
+  // though row.unpushed (kept truthful) then counts those commits.
+  row.mergedPr = selected?.state === 'merged' && selected.headRefOid && row.head && selected.headRefOid === row.head
+    ? { provider: row.provider.kind, id: selected.id, url: selected.url, head: row.head }
+    : null;
+  if (row.mergedPr) row.actions = row.actions.filter((action) => action.type !== 'push');
+  const open = selected?.state === 'open' ? selected : null;
+  const merged = selected?.state === 'merged' ? selected : null;
+  const closed = selected?.state === 'closed' ? selected : null;
   const changed = (pr) => Boolean(pr?.headRefOid && row.head && pr.headRefOid !== row.head);
   const hasWork = Boolean(row.aheadBase || row.unpushed || changed(open) || changed(merged) || changed(closed));
+  const newestTerminal = candidates.find((pr) => pr.state !== 'open');
+  const currentOpens = openCandidates.filter((pr) => !newestTerminal || candidates.indexOf(pr) < candidates.indexOf(newestTerminal));
+  if (hasWork && open && currentOpens.length > 1) {
+    row.problems.push(`multiple open PRs match this branch (${currentOpens.map((pr) => pr.id).join(', ')}); close or merge the duplicates before finishing`);
+  }
+  // Any open PR older than the newest terminal one is ambiguous, whatever head
+  // the terminal PR merged: creating another PR would duplicate the open one.
+  let ambiguous = hasWork && open && currentOpens.length > 1;
+  if (hasWork && selected && selected.state !== 'open' && openCandidates.length) {
+    ambiguous = true;
+    row.problems.push(`newest PR ${selected.id} is ${selected.state}, but older open PR ${openCandidates[0].id} also matches; reconcile them before finishing`);
+  }
+  if (hasWork && !baseBranch(row.baseRef)) row.problems.push('the task record has no usable base branch; restore baseRef before finishing');
   if (open) {
     row.actions.push({ type: row.unpushed ? 'update-pr' : 'review-pr', url: open.url, detail: row.unpushed ? 'push to update the existing PR' : 'no new commits to publish' });
     if (!row.unpushed && changed(open)) row.problems.push('the open PR tip differs from local HEAD; reconcile before finishing');
@@ -214,6 +265,7 @@ function planActions(row) {
     if (row.provider.kind === 'other') row.actions.push({ type: 'manual-pr', detail: 'open the PR with this Git host' });
     else if (['none', 'found'].includes(row.prStatus) && row.tool.available) row.actions.push({ type: 'create-pr', provider: row.provider.kind });
   }
+  if (ambiguous) row.actions = row.actions.filter((action) => !['push', 'create-pr'].includes(action.type));
   if (row.prStatus === 'unknown' && hasWork) row.problems.push(`could not determine existing PRs: ${row.warnings.at(-1) || 'query failed'}`);
   if (row.prStatus === 'unavailable' && hasWork) row.problems.push(`${row.tool.name} is required to inspect and create PRs`);
   if (!row.problems.length) row.status = row.status === 'merged' ? 'merged' : (row.actions.length ? 'ready' : 'nothing-to-ship');
@@ -239,16 +291,33 @@ export function buildFinishPlan(opts, { run = spawnSync } = {}) {
   const plan = {
     schema: 1, dryRun: true, ok: true,
     task: { id: record.id, title: record.title || null, status: record.status, branch: record.branch, workItem: record.workItem || null },
-    workspace: ws, mergeOrder, testsRun: false, repositories: [], actions: [], problems: [], warnings: [],
+    workspace: ws, mergeOrder, testsRun: false, draft: Boolean(opts.draft), repositories: [], actions: [], problems: [], warnings: [],
   };
   for (const ref of mergeOrder) {
     const saved = record.repos.find((item) => item.ref === ref);
     const row = inspectRepository(ws, domain, record, ref);
+    const declaration = declarations.get(ref);
+    row.test = typeof declaration?.test === 'string' && declaration.test.trim() ? declaration.test.trim() : null;
+    row.testCommand = row.test;
+    // load.mjs already rejected unusable reviewer handles and removed duplicates.
+    row.reviewers = Array.isArray(declaration?.reviewers) ? [...declaration.reviewers] : [];
+    row.checks = [{
+      name: 'tests', status: row.status === 'cleaned' ? 'skipped-cleaned' : 'not-run', command: row.test,
+      detail: row.test ? 'declared; runs with --apply before any push' : 'no test command declared in domain.json',
+    }];
+    if (!row.test && row.status !== 'cleaned') row.warnings.push('tests not run; no test command is declared in domain.json');
     const remote = declarations.get(ref)?.repo || (row.trusted ? gitOriginUrl(row.path) : null);
     row.provider = providerOf(remote, ref);
     if (row.trusted) {
       const savedPr = saved.pr ? normalizePr(row.provider, saved.pr) : null;
       const result = pullRequests(row.provider, record.branch, row.path, savedPr, run);
+      for (const pr of result.pullRequests) {
+        if (savedPr && pr.id === savedPr.id) {
+          if (pr.body === null) pr.body = savedPr.body || (typeof saved.prBody === 'string' ? saved.prBody : null);
+          if (pr.draft === null) pr.draft = savedPr.draft;
+          if (!pr.createdAt) pr.createdAt = savedPr.createdAt;
+        }
+      }
       Object.assign(row, { tool: result.tool, prStatus: result.status, pullRequests: result.pullRequests });
       if (result.warning) row.warnings.push(result.warning);
       planActions(row);
@@ -284,7 +353,7 @@ export function finishPlanLines(plan) {
     for (const problem of row.problems) lines.push(`  BLOCKED: ${problem}`);
     for (const warning of row.warnings) lines.push(`  warning: ${warning}`);
   }
-  lines.push('tests: not run (gojo finish is a read-only planner)');
+  lines.push('tests: not run (gojo finish is a read-only planner; --apply runs every declared test before publishing)');
   if (!plan.actions.length) lines.push('no push, PR or cleanup actions are needed');
   lines.push(plan.ok ? 'plan ready; no push or PR was made' : 'plan is blocked; fix the named repositories and re-run gojo finish');
   return lines.map(maskTextUrls);

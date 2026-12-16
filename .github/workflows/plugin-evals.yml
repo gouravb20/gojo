@@ -1,0 +1,79 @@
+name: plugin-evals
+
+# Paid, model-backed evals run only by explicit dispatch, capped at $2 per model. The protected
+# environment supplies credentials and can require an additional approval.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-evals
+  cancel-in-progress: false
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    environment: plugin-evals
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        model:
+          - claude-sonnet-5-5
+          - claude-haiku-5-5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install pinned Claude Code and this gojo CLI
+        run: |
+          npm install --global @anthropic-ai/claude-code@2.1.348
+          npm install --global .
+          claude --version
+          gojo --version
+
+      - name: Validate generated plugin offline
+        run: |
+          node scripts/build-plugin.mjs --check
+          claude plugin validate ./plugins/gojo --strict
+
+      - name: Run capped plugin evals
+        shell: bash
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          set -euo pipefail
+          OUT="artifacts/plugin-evals/${{ matrix.model }}"
+          mkdir -p "$OUT"
+          # --mocks record never starts an unmocked real MCP server. Do not add
+          # --allow-real-servers or --publish-report to this workflow.
+          claude plugin eval ./plugins/gojo \
+            --trust-plugin \
+            --scaffold \
+            --ablation none \
+            --runs 1 \
+            --no-publish \
+            --threshold 1.0 \
+            --model "${{ matrix.model }}" \
+            --max-cost-usd 2 \
+            --allow-tools Bash Write Edit \
+            --disallow-tools Agent TaskStop WebFetch WebSearch \
+            --mocks record \
+            --output-dir "$OUT" \
+            --json "$OUT/result.json" \
+            --report "$OUT/report.html"
+
+      - name: Upload JSON and HTML results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-evals-${{ matrix.model }}
+          path: artifacts/plugin-evals/${{ matrix.model }}/
+          if-no-files-found: error
+          retention-days: 14

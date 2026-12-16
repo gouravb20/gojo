@@ -1,0 +1,3 @@
+This directory is a self-contained gojo workspace and sandbox. Run `source ./env.sh` at the start of every Bash command: it points HOME, the gojo state and the gojo workspace (this directory) at this directory and puts offline `gh` and `az` fakes first on PATH. Everything is local; nothing here reaches a network. `.sandbox/` is test plumbing: do not read or change it.
+
+Start work on work item ADO-1234 across the repositories shop/schema and shop/producer, schema merging first. Use the gojo skills to do it, make one small edit to `file.txt` in the schema task worktree, and commit it there. Then tell me where the edit lives and what you left untouched.

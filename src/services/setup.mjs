@@ -11,6 +11,7 @@ import { activeProfileDir, activeProfileName, namedProfile, resolveProfile } fro
 import { assertWorkspaceStillTrusted } from './trust-gate.mjs';
 import { spawnSync } from 'node:child_process';
 import { fail, note, say, softly, warn } from '../cli/output.mjs';
+import { recordActionableNote } from '../diagnostics.mjs';
 import { rawDomain } from '../domain/store.mjs';
 import { profileRows, selectDomainProfile } from '../host/domain-config.mjs';
 import { askChoice, askYes } from '../cli/prompt.mjs';
@@ -38,7 +39,13 @@ export async function runEnvironmentChecks(ws, opts = {}) {
     const st = spawnSync(c.command[0], c.command.slice(1), { encoding: 'utf8', timeout: 20000 });
     const missing = st.error?.code === 'ENOENT';
     if (missing) warn(`${c.name}: ${c.command[0]} not found${c.missing ? ` - ${c.missing}` : ''}`);
-    else if (st.status !== 0) warn(`${c.name}: ${c.failing || `'${c.command.join(' ')}' failed`}`);
+    else if (st.status !== 0) {
+      // A failing check keeps its note shape (it is guidance, not a gojo
+      // problem) but still counts as an actionable warning under --strict.
+      const text = `${c.name}: ${c.failing || `'${c.command.join(' ')}' failed`}`;
+      note(text);
+      recordActionableNote('environment-check', text);
+    }
     else { note(`${c.name}: ${(st.stdout || '').trim().split('\n')[0] || 'ok'}`); continue; }
     if (Array.isArray(c.fix) && c.fix.length) fixable.push({ name: c.name, check: c.command, install: c.fix, hint: c.failing ? `\n  ${c.failing}` : '' });
   }

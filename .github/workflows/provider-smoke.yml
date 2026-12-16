@@ -1,0 +1,65 @@
+name: provider-smoke
+
+# Real-provider smoke test of start -> finish --apply --draft -> close -> finish.
+# It pushes a throwaway branch and opens (then closes/abandons) a draft PR in a
+# disposable sandbox repository, so it runs only by explicit manual dispatch, in
+# the protected provider-smoke environment that holds the sandbox credentials
+# and can require a reviewer's approval. It never runs on push, PR or schedule.
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: Provider to exercise
+        type: choice
+        options: [github, azure-devops]
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: provider-smoke-${{ inputs.provider }}
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    environment: provider-smoke
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install this gojo CLI
+        run: |
+          npm install --global .
+          gojo --version
+
+      - name: Install the Azure DevOps CLI extension
+        if: inputs.provider == 'azure-devops'
+        run: az extension add --name azure-devops --only-show-errors
+
+      - name: Run the provider smoke test
+        shell: bash
+        env:
+          GOJO_SMOKE_CONFIRM: mutate-sandbox
+          GOJO_SMOKE_PROVIDER: ${{ inputs.provider }}
+          GOJO_SMOKE_REPO: ${{ inputs.provider == 'github' && vars.SMOKE_GITHUB_REPO || vars.SMOKE_ADO_REPO }}
+          GOJO_SMOKE_BASE: ${{ vars.SMOKE_BASE || 'main' }}
+          GOJO_SMOKE_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          GH_TOKEN: ${{ inputs.provider == 'github' && secrets.SMOKE_GITHUB_TOKEN || '' }}
+          AZURE_DEVOPS_EXT_PAT: ${{ inputs.provider == 'azure-devops' && secrets.SMOKE_ADO_PAT || '' }}
+        run: |
+          git config --global user.name 'gojo smoke'
+          git config --global user.email 'smoke@example.invalid'
+          if [ "$GOJO_SMOKE_PROVIDER" = azure-devops ]; then
+            # Pass the PAT to git through the environment, never on a command line.
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf ':%s' "$AZURE_DEVOPS_EXT_PAT" | base64 -w0)"
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://dev.azure.com/.extraheader GIT_CONFIG_VALUE_0
+          else
+            gh auth setup-git
+          fi
+          bash scripts/provider-smoke.sh

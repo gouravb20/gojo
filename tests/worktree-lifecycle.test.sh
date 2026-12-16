@@ -171,6 +171,209 @@ grep -q 'no origin remote' "$R/without-lock.log" && ok 'CLI does not use a locke
 G worktree create group local agent/claude/132-cli-locked --locked-base > "$R/with-lock.log" 2>&1 || { cat "$R/with-lock.log"; fail 'CLI locked-base fallback'; }
 [[ "$(git -C "$WS/.worktrees/group/local/agent-claude-132-cli-locked" rev-parse HEAD)" == "$(git -C "$LOCAL" rev-parse HEAD)" ]] \
   && ok 'CLI --locked-base falls back to the validated lock when no policy remote exists' || fail 'CLI locked-base commit'
+# providerMerged attestation: a merged PR at exactly this HEAD is publication
+# proof even after a squash merge deleted the remote source branch. It waives
+# only the "every commit is on a remote" guard; ownership, dirty state and a
+# stale or foreign attestation still keep the worktree and its branch.
+SQ="$WS/repos/group/squash"; git clone -q "$REMOTE" "$SQ"
+node --input-type=module - "$B/src/worktrees/lifecycle.mjs" "$B/src/worktrees/paths.mjs" "$B/src/cli/output.mjs" "$WS" "$SQ" <<'JSEOF'
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+const { createLifecycleWorktree } = await import(process.argv[2]);
+const { removeTaskWorktree } = await import(process.argv[3]);
+const { softly } = await import(process.argv[4]);
+const [ws, source] = process.argv.slice(5);
+const git = (repo, args) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+const policy = {
+  repositoryGroups: [], masterFirstPatterns: [], developmentBranchPriority: ['develop'],
+  masterBranchPriority: ['master'], baseBranchOverrides: {},
+  taskDirectory: 'dash', contextRoot: '.gojo/context/active',
+};
+const sourceGitDir = git(source, ['rev-parse', '--absolute-git-dir']).stdout.trim();
+const identity = ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid'];
+const make = (name) => {
+  const branch = `agent/claude/${name}`;
+  const destination = `${ws}/.worktrees/direct/${name}`;
+  createLifecycleWorktree({ ws, source, sourceGitDir, group: 'group', repoName: 'squash', branch, destination, baseOverride: 'origin/develop', lockedCommit: '', policy });
+  return { branch, destination };
+};
+const commitIn = (wt, file) => {
+  fs.writeFileSync(`${wt}/${file}`, `${file}\n`);
+  assert.equal(git(wt, ['add', '.']).status, 0);
+  assert.equal(git(wt, [...identity, 'commit', '-qm', file]).status, 0);
+  return git(wt, ['rev-parse', 'HEAD']).stdout.trim();
+};
+const refExists = (branch) => git(source, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]).status === 0;
+const attempt = (destination, opts) => {
+  try { return { result: softly(() => removeTaskWorktree(source, destination, opts)) }; }
+  catch (error) { return { error }; }
+};
+const kept = (label, destination, branch, opts, pattern) => {
+  const outcome = attempt(destination, opts);
+  assert.ok(outcome.error, `${label}: removal was not refused`);
+  assert.match(outcome.error.message, pattern, `${label}: ${outcome.error.message}`);
+  assert.equal(fs.existsSync(destination), true, `${label}: the worktree was removed`);
+  assert.equal(refExists(branch), true, `${label}: the branch was deleted`);
+};
+
+// A squash merge deletes the remote source branch; the local commits are then
+// on no remote even though the provider merged the exact HEAD.
+const guarded = make('200-squash');
+const base = git(guarded.destination, ['rev-parse', 'HEAD']).stdout.trim();
+const head = commitIn(guarded.destination, 'squash.txt');
+assert.equal(git(guarded.destination, ['push', '-q', '-u', 'origin', guarded.branch]).status, 0);
+assert.equal(git(source, ['push', '-q', 'origin', '--delete', guarded.branch]).status, 0);
+assert.equal(git(source, ['fetch', '-q', '--prune']).status, 0);
+assert.notEqual(head, base);
+assert.ok(Number(git(source, ['rev-list', '--count', guarded.branch, '--not', '--remotes']).stdout.trim()) > 0);
+kept('ordinary unpushed work', guarded.destination, guarded.branch, {}, /on no remote/);
+kept('an attestation for an older tip', guarded.destination, guarded.branch,
+  { providerMerged: { branch: guarded.branch, head: base } }, /on no remote/);
+kept('an attestation for another branch', guarded.destination, guarded.branch,
+  { providerMerged: { branch: 'agent/claude/other', head } }, /on no remote/);
+fs.writeFileSync(`${guarded.destination}/uncommitted.txt`, 'dirty\n');
+kept('an attested worktree with uncommitted changes', guarded.destination, guarded.branch,
+  { providerMerged: { branch: guarded.branch, head } }, /uncommitted changes/);
+fs.rmSync(`${guarded.destination}/uncommitted.txt`);
+kept('a malformed attestation', guarded.destination, guarded.branch,
+  { providerMerged: { branch: guarded.branch, head: 'abc123' } }, /on no remote/);
+const attested = attempt(guarded.destination, { providerMerged: { branch: guarded.branch, head } });
+assert.ok(attested.result, `exact-HEAD attestation refused removal: ${attested.error?.message}`);
+assert.equal(attested.result.branchDeleted, true, 'the squash-merged branch was not deleted');
+assert.equal(attested.result.branchDeleteMode, 'provider-merged', 'the squash merge did not go through branch -D');
+assert.equal(fs.existsSync(guarded.destination), false, 'the attested worktree was not removed');
+assert.equal(refExists(guarded.branch), false, 'the attested branch still exists');
+
+// An attestation never stands in for the ownership marker.
+const unmanaged = make('201-unmanaged');
+const unmanagedHead = commitIn(unmanaged.destination, 'unmanaged.txt');
+assert.equal(git(unmanaged.destination, ['push', '-q', '-u', 'origin', unmanaged.branch]).status, 0);
+assert.equal(git(source, ['push', '-q', 'origin', '--delete', unmanaged.branch]).status, 0);
+assert.equal(git(source, ['fetch', '-q', '--prune']).status, 0);
+const markers = `${sourceGitDir}/gojo-worktrees`;
+for (const name of fs.readdirSync(markers)) {
+  const file = `${markers}/${name}`;
+  if (fs.readFileSync(file, 'utf8').includes('201-unmanaged')) fs.rmSync(file);
+}
+kept('an unmanaged worktree', unmanaged.destination, unmanaged.branch,
+  { providerMerged: { branch: unmanaged.branch, head: unmanagedHead } }, /was not created by gojo/);
+
+// Plain --force keeps its old meaning: remove the directory, never -D.
+const forced = make('202-force');
+commitIn(forced.destination, 'forced.txt');
+assert.equal(git(forced.destination, ['push', '-q', 'origin', forced.branch]).status, 0);
+const forceResult = softly(() => removeTaskWorktree(source, forced.destination, { force: true }));
+assert.equal(forceResult.branchDeleted, false, '--force deleted an unmerged branch');
+assert.equal(forceResult.branchDeleteMode, 'kept', '--force reported a branch deletion it did not make');
+assert.equal(fs.existsSync(forced.destination), false, '--force did not remove the worktree');
+assert.equal(refExists(forced.branch), true, '--force removed the unmerged branch');
+
+// A branch Git itself considers merged keeps the ordinary branch -d path.
+const ancestor = make('203-ancestor');
+commitIn(ancestor.destination, 'ancestor.txt');
+assert.equal(git(ancestor.destination, ['push', '-q', '-u', 'origin', ancestor.branch]).status, 0);
+const ancestorResult = softly(() => removeTaskWorktree(source, ancestor.destination));
+assert.equal(ancestorResult.branchDeleted, true, 'the merged branch was not deleted');
+assert.equal(ancestorResult.branchDeleteMode, 'ancestor', 'a plain merged branch did not use branch -d');
+assert.equal(refExists(ancestor.branch), false, 'the merged branch still exists');
+
+// Cleanup sends the full attestation; the extra fields must not change the result.
+const full = make('205-full-attestation');
+const fullHead = commitIn(full.destination, 'full.txt');
+assert.equal(git(full.destination, ['push', '-q', '-u', 'origin', full.branch]).status, 0);
+assert.equal(git(source, ['push', '-q', 'origin', '--delete', full.branch]).status, 0);
+assert.equal(git(source, ['fetch', '-q', '--prune']).status, 0);
+const fullResult = softly(() => removeTaskWorktree(source, full.destination, { providerMerged: {
+  provider: 'github', id: 7, url: 'https://example.invalid/group/squash/pull/7',
+  head: fullHead, branch: full.branch, mergedAt: '2026-12-16T00:00:00Z',
+} }));
+assert.equal(fullResult.branchDeleted, true, 'the full attestation did not delete the branch');
+assert.equal(fullResult.branchDeleteMode, 'provider-merged', 'the full attestation did not use branch -D');
+assert.equal(fs.existsSync(full.destination), false, 'the fully attested worktree was not removed');
+assert.equal(refExists(full.branch), false, 'the fully attested branch still exists');
+JSEOF
+[[ $? -eq 0 ]] && ok 'providerMerged waives only the unpushed guard, for exactly this HEAD and branch' || fail 'providerMerged guard'
+
+node --input-type=module - "$B/src/tasks/finish-cleanup.mjs" "$B/src/domain/load.mjs" "$B/src/worktrees/lifecycle.mjs" "$WS" "$SQ" <<'JSEOF'
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+const { cleanupFinishedTask } = await import(process.argv[2]);
+const { loadDomain } = await import(process.argv[3]);
+const { createLifecycleWorktree } = await import(process.argv[4]);
+const [ws, source] = process.argv.slice(5);
+const git = (repo, args) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+const policy = {
+  repositoryGroups: [], masterFirstPatterns: [], developmentBranchPriority: ['develop'],
+  masterBranchPriority: ['master'], baseBranchOverrides: {},
+  taskDirectory: 'dash', contextRoot: '.gojo/context/active',
+};
+const sourceGitDir = git(source, ['rev-parse', '--absolute-git-dir']).stdout.trim();
+const branch = 'agent/claude/204-cleanup';
+const destination = `${ws}/.worktrees/direct/204-cleanup`;
+createLifecycleWorktree({ ws, source, sourceGitDir, group: 'group', repoName: 'squash', branch, destination, baseOverride: 'origin/develop', lockedCommit: '', policy });
+const base = git(destination, ['rev-parse', 'HEAD']).stdout.trim();
+fs.writeFileSync(`${destination}/cleanup.txt`, 'merged work\n');
+assert.equal(git(destination, ['add', '.']).status, 0);
+assert.equal(git(destination, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'merged work']).status, 0);
+assert.equal(git(destination, ['push', '-q', '-u', 'origin', branch]).status, 0);
+const head = git(destination, ['rev-parse', 'HEAD']).stdout.trim();
+assert.equal(git(source, ['push', '-q', 'origin', '--delete', branch]).status, 0);
+assert.equal(git(source, ['fetch', '-q', '--prune']).status, 0);
+const domain = loadDomain(ws);
+fs.mkdirSync(`${ws}/.gojo/context/tasks`, { recursive: true });
+const url = 'https://example.invalid/group/squash/pull/42';
+const merged = { id: 42, url, state: 'merged', headRefOid: head, headRefName: branch };
+const row = (overrides = {}) => ({
+  ref: 'group/squash', path: destination, branch, head, exists: true, trusted: true,
+  dirty: false, unpushed: 1, behindOrigin: 0, prStatus: 'found', warnings: [],
+  pr: merged, pullRequests: [merged], actions: [], problems: [], status: 'merged',
+  ...overrides,
+});
+const cleanup = (overrides) => cleanupFinishedTask(
+  { repositories: [row(overrides)] },
+  { schema: 1, id: 'T-SQUASH', branch, status: 'active', repos: [{ ref: 'group/squash' }] },
+  ws, domain,
+);
+const refExists = () => git(source, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]).status === 0;
+const kept = (label, overrides, pattern) => {
+  const result = cleanup(overrides);
+  assert.equal(result.removed.length, 0, `${label}: the worktree was removed`);
+  assert.match(result.kept.map((item) => item.reason).join('\n'), pattern, `${label}: ${JSON.stringify(result.kept)}`);
+  assert.equal(fs.existsSync(destination), true, `${label}: the worktree is gone`);
+  assert.equal(refExists(), true, `${label}: the branch is gone`);
+};
+kept('an open PR', { status: 'ready', pr: { ...merged, state: 'open' }, pullRequests: [{ ...merged, state: 'open' }], unpushed: 0 }, /still open/);
+kept('an unknown PR state', { status: 'ready', pr: null, pullRequests: [], prStatus: 'unknown' }, /PR state is unknown/);
+kept('uncommitted changes under a valid attestation', { dirty: true, mergedPr: { provider: 'github', id: 42, url, head } }, /uncommitted changes/);
+kept('an open PR with an older merged PR beside it', {
+  status: 'ready', unpushed: 1,
+  pr: { ...merged, state: 'open' },
+  pullRequests: [{ ...merged, state: 'open' }, { ...merged, state: 'merged', headRefOid: base }],
+  mergedPr: null,
+}, /still open/);
+kept('a null unpushed count', { unpushed: null, pr: { ...merged, headRefOid: base }, pullRequests: [{ ...merged, headRefOid: base }] }, /could not count the commits missing from origin/);
+kept('a merged PR for an older tip', {
+  head, pr: { ...merged, headRefOid: base }, pullRequests: [{ ...merged, headRefOid: base }],
+  mergedPr: { provider: 'github', id: 42, url, head: base },
+}, /no merged pull request covers this exact HEAD/);
+const removed = cleanup({ mergedPr: { provider: 'github', id: 42, url, head } });
+assert.deepEqual(removed.removed, ['group/squash'], JSON.stringify(removed));
+assert.equal(fs.existsSync(destination), false, 'the attested worktree was not removed');
+assert.equal(refExists(), false, 'the attested squash-merged branch still exists');
+assert.ok(removed.branchesDeleted.includes('group/squash'), JSON.stringify(removed));
+// A malformed foreign finish value never prevents recording the provider observation.
+const malformedRecord = { schema: 1, id: 'T-MALFORMED', branch, status: 'active', repos: [{ ref: 'group/squash', finish: 'foreign' }] };
+const malformed = cleanupFinishedTask({ repositories: [row({ path: '/nonexistent/gojo-malformed', trusted: false })] }, malformedRecord, ws, domain);
+assert.deepEqual(malformed.removed, []);
+const malformedSaved = JSON.parse(fs.readFileSync(`${ws}/.gojo/context/tasks/T-MALFORMED.json`, 'utf8')).repos[0];
+assert.equal(malformedSaved.finish, 'foreign');
+assert.equal(malformedSaved.mergedPr.head, head);
+assert.equal(malformedSaved.mergedPr.mergedAt, null);
+JSEOF
+[[ $? -eq 0 ]] && ok 'cleanup removes only a provider-attested merge of the exact HEAD' || fail 'providerMerged cleanup'
+
 # P3: src/errors.mjs contract (pure, no process needed).
 node --input-type=module - "$B/src/errors.mjs" <<'JSEOF'
 import assert from 'node:assert/strict';
@@ -212,4 +415,5 @@ PY
 G repo list --workspace "$WS" 2> "$R/epipe.err" | head -1 > "$R/epipe.out"
 [[ $(wc -l < "$R/epipe.out" | tr -d ' ') == 1 ]] && grep -q '^repos/bulk/r' "$R/epipe.out" && ok 'a large listing piped into head yields its first line' || { head -2 "$R/epipe.out"; fail 'epipe first line'; }
 ! grep -q "Unhandled 'error' event" "$R/epipe.err" && ! grep -q 'EPIPE' "$R/epipe.err" && ok 'closing stdout early raises no unhandled EPIPE' || { cat "$R/epipe.err"; fail 'unhandled EPIPE'; }
+
 echo "PASS: $pass worktree lifecycle tests"

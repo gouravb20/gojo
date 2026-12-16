@@ -8,25 +8,70 @@ and its profiles as code you review before running.
 Please report vulnerabilities privately: open a draft security advisory on
 GitHub (Security → Advisories → New draft) rather than a public issue.
 
+## How to read this document
+
+This document describes what the current release does. It is checked against
+the source when it changes, and a release that changes a default also changes
+this file and the [CHANGELOG](CHANGELOG.md). Where a protection is not on by
+default, it says so; nothing here promises a hardening that has not shipped.
+
+Terms used below:
+
+| Term | Meaning |
+|---|---|
+| workspace | the directory that holds `domain.json`, its `repos/`, `.worktrees/`, `.gojo/` and `.claude/` |
+| config home | `~/.gojo` (`GOJO_CONFIG_HOME`) |
+| state dir | `~/.local/share/gojo` (`GOJO_STATE_DIR`) |
+| credential store | `~/.gojo.json` (`GOJO_SECRETS_FILE`), mode 0600 |
+| Claude home | `~/.claude` (`CLAUDE_CONFIG_DIR`) |
+
+Each write below carries one of these labels:
+
+- **Default**: happens in the normal flow of the command named, with no extra flag.
+- **Consent**: happens only after you answer yes on a terminal, or pass the flag named. `-y` never counts as consent for tool installs, SSH keys or trust.
+- **Command**: happens only when you run the command that names it.
+- **Declared**: happens only when the workspace or its environment declares the thing (plugins, tools, bundles) and it is trusted on this machine.
+
 ## Threat model (summary)
 
 - **Workspaces and profiles are trust roots.** `domain.json`, a workspace-sourced
-  profile, its hooks, its environment checks and APM plugins run with your user
-  privileges. Review them like any script. Gojo refuses path escapes and
-  symlinked destinations; it does not currently gate shared profiles behind a
-  trust prompt, so only sync workspaces and profiles you already trust.
+  profile, its hooks, its environment checks and tools, APM and Git plugins, MCP
+  routes and bundles run with your user privileges. Review them like any
+  script. Gojo refuses path escapes and symlinked destinations. It also keeps a
+  per-machine trust record in `<state>/trust.json` (mode 0600): before a
+  command runs shared content, gojo shows the list (`gojo trust --show`) and
+  asks, fails closed without a terminal, and asks again when the list changes.
+  Trust is never shared through Git and `-y` never grants it. The list covers
+  profile checks and tools, APM and Git plugins, hook and Claude assets
+  copied into `.claude/`, MCP routes, gateway hooks and bundles. Skill text
+  is shown for information only: gojo cannot tell you whether instructions
+  written for an agent are safe. Workspaces registered before the trust
+  gate existed were trusted as they were on the first run after the upgrade.
 - **Local MCP gateway.** The gateway binds loopback by default (a non-loopback
   `GOJO_MCP_HOST` requires `GOJO_MCP_ALLOW_REMOTE=1` and forces Bearer auth),
   rejects foreign `Host` and any `Origin` header (DNS-rebinding defense), and
   caps request bodies at 4 MiB. Shutdown requires a per-install Bearer token read from
-  `<state>/gateway/token` (mode 0600). Client Bearer auth is off by default;
-  enable it with `GOJO_MCP_REQUIRE_TOKEN=1` where your clients support headers.
-  Sessions are route-scoped, so a session id cannot be replayed against
-  another route.
+  `<state>/gateway/token` (mode 0600). **Client Bearer auth is on by
+  default**: every route request must carry that same token, so a local process
+  that can reach the loopback port but cannot read the 0600 token file cannot
+  call the routes with the credentials the gateway holds. This protects against
+  other users and unrelated processes that cannot read your files; it does not
+  protect against anything running as you that can read the token file.
+  `GOJO_MCP_REQUIRE_TOKEN=0` (also `false` or `no`) turns it off. Only those
+  values and `1`, `true` and `yes` are accepted; anything else is reported as an
+  error and the gateway does not start with auth off. A non-loopback gateway
+  forces auth on and ignores the opt-out.
+  `gojo doctor` and `gojo mcp status` show whether auth is on, and `gojo doctor`
+  warns when it has been turned off. Sessions are route-scoped, so a session
+  id cannot be replayed against another route.
 - **Credential scoping.** Each MCP server receives only the credentials its
   route declares, in a scrubbed, allowlisted child environment. Dotenv loading
   can be disabled with `--no-env-file`. Credentials are never written into
-  client config files in the workspace.
+  client config files in the workspace. The one exception is the gateway
+  Bearer token, which is written into user-level Cursor and Claude Desktop
+  entries while client auth is on (the default; see below). Claude Code in the
+  workspace gets a command that reads the token file when it connects, so
+  `.mcp.json` never holds the token, and Codex names an environment variable.
 - **Process supervision.** Stdio prewarm is off by default
   (`GOJO_MCP_PREWARM=1` opts in). Logs are redacted, mode 0600 and rotated at
   5 MiB with one backup. `gojo mcp down` performs a token-authenticated
@@ -42,15 +87,27 @@ GitHub (Security → Advisories → New draft) rather than a public issue.
   password) and local `file` inputs (trusted-input warning); remote-helper
   transports, option-like values and credential query parameters are rejected.
   `mcp-remote` is pinned to an exact version. Redirects never carry
-  authorization headers across origins.
+  authorization headers across origins. MCP bundles and the servers a route
+  launches are not sandboxed; they run with your user privileges.
 - **Secrets on disk.** The credential store is created atomically with mode
-  `0600`. The gateway does not keep a second copy. Shared-file
+  `0600`. The gateway does not keep a second copy. Credentials are stored in
+  that file in plain text; OS keychain storage is not implemented. Shared-file
   read-modify-write (`install/.env`, `domain.json`, `domain.lock.json`,
   `mcp-catalog.json`, secrets and settings) is cross-process locked with
   dead-owner reclaim and timeout, so concurrent gojo writers cannot lose
   updates or corrupt these files. Domain-lock writes also revalidate the
   domain and previous lock inside the critical section and fail rather than
-  overwrite a concurrent change. OS keychain storage is planned.
+  overwrite a concurrent change.
+- **Agent guards are guards, not a sandbox.** The Claude Code hooks block edits
+  inside read-only main clones, git writes there, and reads of the credential
+  store and of the gateway token file: a file tool aimed at that path is
+  denied, as is a Bash command that names it or runs the internal
+  `mcp token` helper (Claude Code itself runs that helper out of band, not
+  through a tool call). The `Monitor` tool gets the same checks as Bash. The
+  Bash check reads the command line only; a script that writes files on its
+  own is not inspected. The hooks only protect sessions that load
+  them: install them for the user scope to cover sessions started inside a
+  main clone or task worktree (`gojo hooks install --scope user`).
 - **Git.** Main clones are read-only to agents; writes happen in task
   worktrees. `gojo publish` stages new changes from an allowlisted file set,
   keeps pre-existing tracked files in the published tree, and scans planned
@@ -59,3 +116,202 @@ GitHub (Security → Advisories → New draft) rather than a public issue.
   10 MiB, never writes generated files through symlinks or symlinked parent
   directories, never force-pushes, never pushes tags and never pushes child
   repositories.
+
+## Writes outside the workspace
+
+Gojo's job is to configure a machine for agents, so it writes in places a
+normal CLI does not. This is the complete list, derived from the source of this
+release. Paths use the default locations; the environment variables above move
+them. Writes inside the workspace itself (`domain.json`, the lock, `.gojo/`,
+`.claude/`, `.worktrees/`, `.mcp.json`, `.gitignore`, `.git/info/exclude`,
+`repos/`, the wiki, artifacts and tasks folders and the Git metadata of the
+workspace and its declared repositories) are the product's purpose and are not
+repeated here.
+
+### Gojo's own config and credentials
+
+| Path | Contents | Label | Notes |
+|---|---|---|---|
+| `~/.gojo/settings.json` | workspace registry, default workspace and environment, gojo home, username, trust-migration flags | Default (`new`, `init`, `clone`, `setup`, `workspaces`, `settings`, `branch`) | atomic replace under a lock; no credentials; created with the process umask |
+| `~/.gojo/profiles/<name>/` | environments you create or extend: `gojo.json`, `mcp-catalog.json`, `bundles/*.mcpb`, `plugins.json` | Command (`gojo profile create`, `gojo mcp bundle add`, `gojo mcp move` when the active environment lives here) | never overwrites an existing destination on `profile create` |
+| `~/.gojo/cache/profiles/<commit>/` | immutable cache of a Git-backed profile | Declared (a profile with a Git source) | keyed by commit; replaced only when incomplete |
+| `~/.gojo.json` | credential values you enter or import | Default when you answer a credential prompt; Command (`add-mcp`, `mcp use`, `mcp import`, `mcp move`, `init-profile`) | mode 0600, atomic, locked; no backup copy; values are never printed or written to `domain.json` |
+| `~/gojo/tasks/` | legacy user-tier task files | Command (`gojo task ... --scope user`) | mode 0600 files; the gojo home may be moved with `defaultGojoHome` |
+
+### State directory (`~/.local/share/gojo/`)
+
+| Path | Contents | Label | Notes |
+|---|---|---|---|
+| `trust.json` (+ `trust.json.lock/`, `trust.json.corrupt-<time>-<pid>`) | the per-machine trust record | Default when you accept trust (`gojo trust`, `--trust`, a yes at the prompt, `gojo new`) | mode 0600; a corrupt or symlinked store is moved aside, never followed |
+| `gateway/engine.py` | gojo's copy of the MCP gateway engine | Default on any `gojo mcp` command and on a sync that reconciles MCP | refreshed when it differs from the packaged engine |
+| `gateway/token` | the per-install gateway Bearer token | Default when the gateway first starts, when client registration runs with auth on, or when a token is first needed | mode 0600; created atomically; read with no-follow; deleting it and running `gojo mcp restart` rotates the token |
+| `mcp/logs/custom-mcps.log` (+ `.1`), `custom-mcps.pid` | redacted gateway log and JSON pidfile | Default while the gateway runs | mode 0600; log rotates at 5 MiB with one backup |
+| `mcp/manifest.json` | names of the routes the gateway serves and which variables they need, never values | Default on every client registration pass when a catalog exists | mode 0600 |
+| `mcp/credentials.state` | salted digest used to detect changed credentials | Default while the gateway is managed | mode 0600; holds no credential values |
+| `mcp/.env` | legacy dotenv file for an engine build that still reads one | Default only for such a build, otherwise it is deleted | mode 0600 |
+| `mcp/bundles/<sha256>/` | unpacked MCP Bundles | Declared (bundle routes) | one directory per bundle hash |
+| `bundle-files/`, `bundle-sources/` | cache of `.mcpb` files and Git bundle-source checkouts | Declared (`bundleSources`), skipped by `--no-mcp` | old versions are never pruned |
+| `plugins/sources/`, `plugins/staged/` | checkouts and staging copies of Git plugins | Declared (Git plugins) | removed and recreated per run |
+| `backups/<label>-<time>-<id>/` | copies of skills, assets and trees that gojo replaced | Default when it replaces a differing managed copy | never deleted by gojo |
+| `ssh-config-backups/` | one-time copy of an SSH config file before an exclusive-pin edit | Consent (see SSH) | outside `~/.ssh` so an `Include` glob cannot read it |
+| `shims/sudo` | pass-through `sudo` for root without sudo | Consent (tool installs, only as root with no `sudo`) | mode 0755 |
+| `hook-errors.log` | event, tool and error message of a failed hook; never the hook input | Default, only when a hook errors | mode 0600; last 200 lines kept |
+| `guard-blocks/<hash>.jsonl` | one line per guard denial in a workspace: time, tool name and a fixed category, read by `gojo metrics`. The file name is a hash of the workspace's real path; no path, command or reason is stored | Default, only when the PreToolUse guard denies a call | mode 0600; newest 1000 entries kept; never sent anywhere |
+| `herdr/mapping.json`, `herdr/locks/` | ids of herdr spaces and tabs gojo created | Command (`gojo herdr sync|open`) | gojo never adopts objects it did not create |
+| `orca-serve.pid`, `orca-serve.log` | Orca server process record | Command (`gojo orca start`) | |
+
+A temporary directory (`gojo-install-*` or `gojo-check-fix-*` under the system
+temp directory) is used as the working directory of an install or a check fix
+and removed afterwards.
+
+### Tool installs and machine changes
+
+| What | Label | Notes |
+|---|---|---|
+| The `install` command of a tool the environment or workspace declares in `tools` (for example `brew install`, `apt-get` through `sudo`, or a vendor `curl ... \| bash` installer) | Consent: a yes on a terminal (default no) or `gojo setup --install-tools` | gojo runs only the command declared for this platform, as an argument array in a scratch directory, and only after the workspace is trusted. Where it writes (`/usr/local/bin`, `~/.local/bin`, `/etc/apt/...`, package manager state) is up to the declared command; review it in `gojo trust --show`. Without a terminal and without the flag, the commands are printed, not run |
+| The `fix` command of a failed environment check | Consent, as above | part of the trust review, so editing it asks again |
+| `~/.profile` and `~/.bashrc`: one marked block that puts `~/.local/bin` on `PATH` | Consent (Linux only; when a declared tool lives only in `~/.local/bin` and a new login shell would not find it) | appended once, never rewritten; without consent gojo prints the line instead |
+| `brew install herdr` and `brew install --cask stablyai/orca/orca` | Command (`gojo herdr install`, `gojo orca install`, macOS only) | never run by `setup` or `sync` |
+| `gojo shell-init` | Command | prints a shell function; it writes nothing, you place it in your shell profile |
+
+gojo never writes `~/.gitconfig` or any global Git setting and never sets a Git
+identity.
+
+### SSH
+
+| Path | Label | Notes |
+|---|---|---|
+| `~/.ssh/` (created if missing) | Consent (before a key is generated or a host key added) | mode 0700 |
+| `~/.ssh/id_ed25519_github`, `~/.ssh/id_rsa_azure_devops`, `~/.ssh/id_<type>` and their `.pub` | Consent: a yes on a terminal, or `--create-ssh-key` | only when no suitable key already exists; `ssh-keygen` runs on your terminal so you set the passphrase; gojo never overwrites, moves or deletes an existing key and never runs `ssh-add` (it prints the command) |
+| `~/.ssh/config` (or the real file a symlinked config points to): one marked block per Git provider at the top | a yes on a terminal or `--create-ssh-key`; without a terminal gojo adds the entry only for a key that already exists; `-y` adds none | makes ssh offer GitHub and Azure DevOps only their own key; an existing block is never rewritten; the file keeps its mode; its original is copied once to `~/.ssh/config.gojo-backup`; written through a temporary file `config.gojo-<pid>.tmp` that is renamed into place |
+| a line of `~/.ssh/config` or of a file it `Include`s that would offer another key to a pinned host | Consent: a yes on a terminal only | the offending `IdentityFile` line is commented out and a negated `Host` line is appended; the original is copied once to `<state>/ssh-config-backups/`; entries in `Match` blocks, `Host` lines that already negate, and conditional `Include`s are reported but never edited |
+| `~/.ssh/known_hosts` | Consent: a yes on a terminal, or `--accept-host-keys` | appends the host keys fetched with `ssh-keyscan`, shown first with their SHA256 fingerprints; a host already present is left alone so a changed key stays an alarm; mode 0600 |
+
+Checks and clones use non-interactive ssh (`BatchMode`) and never edit
+`known_hosts` on their own. gojo does not touch `authorized_keys`.
+
+### Claude, Cursor, Claude Desktop and Codex configuration
+
+MCP client registration is **Default** for `gojo setup`, for `gojo mcp clients`,
+for a sync that reconciles MCP, for `gojo add-mcp` and for `gojo mcp up`.
+Skip it with `--no-mcp` where the command takes it (`gojo setup`, `gojo sync`)
+or with `GOJO_MCP_SYNC_CLIENTS=0` in the environment. `gojo mcp clients` and
+`gojo setup` create each file below, and its parent directory, when it is
+missing, even if that client is not installed. It adds entries for the routes the workspace selects; it never
+overwrites an entry that differs from the one it would write, it reports the
+conflict instead, and it leaves unparseable, symlinked and tracked files alone.
+
+| Path | What gojo writes | Notes |
+|---|---|---|
+| `~/.cursor/mcp.json` | `mcpServers.<route>` entries pointing at `http://127.0.0.1:<port>/mcp/<route>` | the file and `~/.cursor/` are created if missing; while client auth is on (the default) each entry also carries the gateway Bearer token in an `Authorization` header and the file is set to mode 0600 |
+| Claude Desktop: `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS), `%APPDATA%\Claude\claude_desktop_config.json` (Windows), `${XDG_CONFIG_HOME:-~/.config}/Claude/claude_desktop_config.json` (Linux) | `mcpServers.<route>` entries that run `npx -y mcp-remote@<pinned version> <url>` | skipped when the file says an organization policy disables local MCPs; while client auth is on the token is part of the `mcp-remote` arguments and the file is set to mode 0600. Claude Desktop, not gojo, downloads `mcp-remote` through `npx` when it launches the entry |
+| `${CODEX_HOME:-~/.codex}/config.toml` | appended `[mcp_servers."<route>"]` tables with `url` | existing bytes, comments and unrelated settings are preserved; needs Python 3.11+, otherwise Codex is skipped; while client auth is on the table names the environment variable `GOJO_MCP_GATEWAY_TOKEN` (`bearer_token_env_var`), never the token; you export that variable yourself before launching Codex |
+| `<workspace>/.mcp.json` (Claude Code) | route entries; while client auth is on each carries a `headersHelper` command that runs gojo's internal `mcp token` command with `--header-json`, `--token-file` and the absolute path of the token file and reads the token file at connect time. The command names a stable PATH `gojo` (and `node`) when one resolves to the same installation, otherwise the script path; on Windows it keeps the gojo script path (its PATH holds `gojo.cmd`, which Node cannot run) | inside the workspace, listed for completeness; never receives the token itself, only the command and the path of the token file. The helper accepts only an absolute path to a mode 0600 file you own |
+
+Entries gojo wrote earlier are moved to the current auth setting in place: an
+older tokenless entry gains the token when auth is on, and an entry that
+carries a token loses it when auth is turned off. Only entries that match the
+shape gojo itself writes are rewritten; any other entry is reported as a
+conflict and kept.
+
+Backups of these files: the gateway's own start-up sync (`gojo mcp up`) copies
+the existing Cursor or Desktop JSON to `<file>.bak` before changing it, with
+the same mode as the original, and so does registration (`gojo mcp clients`,
+`gojo setup`, `gojo add-mcp`) when it rewrites an existing Cursor or Desktop
+file to upgrade or downgrade entries gojo wrote earlier. Registration that
+only adds new entries makes no backup. A backup made while auth was on
+contains the token.
+
+`gojo mcp move` (Command) removes entries from your hand-made client configs:
+`~/.claude.json` or `$CLAUDE_CONFIG_DIR/.claude.json` (Claude Code user scope),
+`~/.cursor/mcp.json`, the Claude Desktop file and the Codex `config.toml`. It asks on a
+terminal (`-y` accepts, and it never does this without a terminal), first
+copies each file it edits to `<file>.gojo-<time>.bak`, and moves the
+credential values into the credential store. `--from workspace` works on the
+workspace's own client files instead of your user-scope ones. `gojo init-profile` only reads
+these files. Narrowing the selection with `gojo mcp use` never removes entries gojo
+registered earlier.
+
+### Plugin, skill and hook files
+
+| Path | Label | Notes |
+|---|---|---|
+| `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json`): gojo's `SessionStart`, `PreToolUse` and `Stop` hook entries | Consent: `gojo hooks install --scope user`, or a yes (the default) at the prompt `gojo setup` shows on a terminal (`-y` and non-terminal runs only print the command) | your other settings and hooks are kept; the previous file is copied to `settings.json.bak`; `gojo hooks uninstall --scope user` removes gojo's entries. The `PreToolUse` entry that `gojo hooks install` and `gojo sync` write matches `Edit|Write|MultiEdit|NotebookEdit|Read|Bash|Monitor`, and so does the plugin's. An install made before `Monitor` was added picks up the new matcher on its next `gojo sync` or `gojo hooks install`. The workspace scope (`<workspace>/.claude/settings.local.json`) is inside the workspace and is written by `gojo sync` unless `--no-agents` is used |
+| `~/.claude/skills/<name>/` (`$CLAUDE_CONFIG_DIR/skills`) | Command: `gojo skills install` (the `gojo-setup` skill, or every skill with `--scope user`). Declared: APM and Git plugins the environment makes mandatory | a differing existing copy is backed up to `<state>/backups/` first; symlinked components are refused |
+| `~/gojo/.claude/skills/` (the gojo home) | Command: `gojo skills install --scope directory` | same backup rule |
+| The gojo Claude Code plugin (`/gojo:*`) | not written by gojo | you install it with `claude plugin marketplace add` and `claude plugin install`; gojo only prints those commands. The plugin carries the gojo skills and the same guard hooks, and Claude Code, not gojo, writes its files |
+| Plugin detection | Default, read-only | `gojo sync`, `gojo hooks install` and `gojo skills install` run `claude plugin list --json` (5 second timeout) to see whether the gojo plugin is enabled for the directory. When it is, sync skips the bundled skills and the workspace hooks, `hooks install` skips, and `skills install` refuses, so nothing is installed twice. If the Claude CLI is present but cannot answer, `hooks install` and `skills install` stop without changing files, and `sync` warns and installs the standalone workspace hooks |
+
+### APM (plugins and configuration)
+
+Mandatory plugins and APM skills are **Declared**: they run in `gojo sync`,
+`gojo setup` and `gojo plugins sync` when the environment or workspace declares
+them, the workspace is trusted and the `apm` CLI is installed. `--no-plugins`
+skips them. gojo does not write APM's configuration files itself; it runs the
+`apm` CLI, which writes its own:
+
+- `apm install <spec> -g -t claude` (with `--force` for a staged Git plugin)
+  updates APM's global manifest and lock under `~/.apm/` and deploys the skill
+  to `~/.claude/skills/<name>/`.
+- `apm marketplace add <repo> --name <name> --ref <ref>` registers the
+  marketplace APM names in its own configuration.
+- `apm uninstall <path> -g --trust-lockfile` removes a stale local entry that
+  gojo's earlier staging left in `~/.apm/apm.yml`. gojo reads that file to find
+  them and only acts on paths under its own staging directory or the system
+  temp directory.
+- A skill deployed under another name (`aliasOf`) is copied and rewritten by
+  gojo into `~/.claude/skills/<name>/`.
+- Before a differing skill is replaced, gojo copies it to
+  `<state>/backups/<name>-before-apm-<time>-<id>/`.
+
+APM registry credentials (for example `~/.apm/config.json`) are yours to
+create; gojo never writes them. Git plugin sources are staged under
+`<state>/plugins/` as listed above.
+
+### Processes gojo leaves running
+
+`gojo mcp up`, and a sync in a workspace whose environment enables MCP, starts
+the gateway as a background Python process on `127.0.0.1:3100` (**Default**
+where MCP is enabled; the bundled `base` environment does not enable it).
+It starts the MCP servers of the selected routes as child processes with their
+declared credentials. Those processes are your user and can write anywhere you
+can; gojo does not confine them. `gojo mcp down` stops only a process that
+identifies as the gojo engine.
+
+### Writes to remote systems
+
+These are network writes rather than files, all **Command**:
+
+- `gojo finish <task> --apply` pushes the task's recorded branch to `origin`
+  and opens pull requests through `gh` or `az`. It never force-pushes.
+- `gojo publish --push` pushes the workspace branch. It never force-pushes,
+  never pushes tags and never pushes child repositories.
+- `gojo task save --push` and `gojo task land --push` push the tasks repository.
+- `gojo clone`, `gojo sync` and `gojo repo update` fetch from your remotes.
+
+### Backups gojo leaves behind
+
+gojo does not prune any of the backups above. They hold whatever the replaced
+file held, so a backup of a client config or settings file can contain a
+Bearer token and a backup of a skill can contain whatever the skill contained.
+Remove them yourself once you no longer need them:
+`<file>.bak`, `<file>.gojo-<time>.bak`, `~/.ssh/config.gojo-backup`,
+`<state>/ssh-config-backups/` and `<state>/backups/`.
+
+## Defaults that are not hardened yet
+
+So that nothing here is read as stronger than it is, these are the current
+defaults:
+
+- Gateway client authentication is on by default, but the token is a shared
+  per-install secret stored in a 0600 file and written literally into the
+  user-level Cursor and Claude Desktop configs. Any process running as you can
+  read it. Opting out with `GOJO_MCP_REQUIRE_TOKEN=0` is possible for a
+  loopback gateway and `gojo doctor` warns about it.
+- Credentials live in a plain-text file with mode 0600. There is no keychain
+  integration.
+- The trust prompt covers the entry kinds listed in the threat model; it is a
+  review aid, not a verification of what the declared commands do.
+- Agent hooks are guards, not a sandbox, and protect only sessions that load them.
+- MCP servers and bundles are not sandboxed.
+- Backups are not pruned.

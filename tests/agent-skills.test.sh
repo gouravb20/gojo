@@ -103,6 +103,8 @@ H pre-tool-use "{\"tool_name\":\"Bash\",\"cwd\":\"$W\",\"tool_input\":{\"command
 H pre-tool-use "{\"tool_name\":\"Bash\",\"cwd\":\"$W\",\"tool_input\":{\"command\":\"git -C repos/Team/code push origin main\"}}" | deny_of && ok 'Bash: git -C <main clone> push is denied' || fail 'git -C main'
 H pre-tool-use "{\"tool_name\":\"Bash\",\"cwd\":\"$MAIN\",\"tool_input\":{\"command\":\"git status && git log --oneline\"}}" | deny_of && fail 'read-only git denied' || ok 'Bash: read-only git in a main clone is allowed'
 H pre-tool-use "{\"tool_name\":\"Bash\",\"cwd\":\"$WT\",\"tool_input\":{\"command\":\"git commit -am x\"}}" | deny_of && fail 'git commit worktree denied' || ok 'Bash: git commit in a task worktree is allowed'
+H pre-tool-use "{\"tool_name\":\"Monitor\",\"cwd\":\"$MAIN\",\"tool_input\":{\"command\":\"git commit -am x\"}}" | deny_of && ok 'Monitor: git commit in a main clone is denied like Bash' || fail 'Monitor git commit main'
+H pre-tool-use "{\"tool_name\":\"Monitor\",\"cwd\":\"$MAIN\",\"tool_input\":{\"command\":\"git log --oneline -1\"}}" | deny_of && fail 'Monitor read-only git denied' || ok 'Monitor: read-only git in a main clone is allowed'
 H pre-tool-use "{\"tool_name\":\"Bash\",\"cwd\":\"$W\",\"tool_input\":{\"command\":\"cat ~/.gojo.json\"}}" | deny_of && ok 'Bash: reading ~/.gojo.json is denied' || fail 'bash secrets'
 H pre-tool-use "{\"tool_name\":\"Bash\",\"cwd\":\"$W\",\"tool_input\":{\"command\":\"gojo env --export\"}}" | deny_of && ok 'Bash: gojo env --export is denied' || fail 'env export'
 H pre-tool-use "{\"tool_name\":\"Bash\",\"cwd\":\"$W\",\"tool_input\":{\"command\":\"gojo env\"}}" | deny_of && fail 'gojo env denied' || ok 'Bash: plain gojo env (names only) is allowed'

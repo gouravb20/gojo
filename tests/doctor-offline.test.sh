@@ -49,6 +49,8 @@ git -C "$W/repos/acme/service" remote add origin git@example.invalid:acme/servic
 node -e "const f='$W/domain.json',d=JSON.parse(require('fs').readFileSync(f));d.repositories={root:'repos',submodules:false,items:[{path:'repos/acme/service',repo:'git@example.invalid:acme/service.git',ref:'main'}]};require('fs').writeFileSync(f,JSON.stringify(d,null,2)+'\n')"
 check_rc 0 'locked SSH-origin fixture' G sync --workspace "$W" --update-lock --no-plugins --no-mcp >"$R/lock.out" 2>"$R/lock.err"
 [[ -s $SSH_CALLS ]] || fail 'setup stub did not prove the SSH declaration is active'
+# A declared main clone needs user-scope hooks, or doctor rightly WARNs (sandbox HOME).
+G hooks install --scope user --workspace "$W" >"$R/hooks.out" 2>&1 || { cat "$R/hooks.out"; fail 'user hooks fixture'; }
 
 # From here on, any network-bound Git operation fails the test. Local inspection
 # delegates to the real binary and is required to happen.
@@ -88,7 +90,7 @@ check_rc 0 'offline clean doctor' G doctor --workspace "$W" --offline >"$R/offli
 grep -q 'SKIP SSH example.invalid (offline)' "$R/offline.out" || { cat "$R/offline.out"; fail 'SSH SKIP row missing'; }
 [[ -s $GIT_CALLS ]] || fail 'offline did not perform local Git inspection'
 ! grep -q 'FORBIDDEN' "$GIT_CALLS" "$PYTHON_CALLS" || { cat "$GIT_CALLS" "$PYTHON_CALLS"; fail 'offline attempted a forbidden operation'; }
-! grep -q '^WARN\|^FAIL\|^strict:' "$R/offline.out" "$R/offline.err" || fail 'clean offline fixture was not clean'
+! grep -q '^  WARN\|^  FAIL\|^strict:' "$R/offline.out" "$R/offline.err" || fail 'clean offline fixture was not clean'
 : > "$SSH_CALLS"; : > "$GIT_CALLS"; : > "$PYTHON_CALLS"
 check_rc 0 'offline strict clean doctor' G doctor --workspace "$W" --offline --strict >"$R/offline-strict.out" 2>"$R/offline-strict.err"
 [[ ! -s $SSH_CALLS ]] || fail 'strict offline invoked ssh'
@@ -109,7 +111,7 @@ rm "$W/artifacts/index.html"
 mv "$W/repos/acme/service" "$R/service-away"
 : > "$SSH_CALLS"; : > "$GIT_CALLS"
 check_rc 1 'offline missing locked clone' G doctor --workspace "$W" --offline >"$R/missing.out" 2>"$R/missing.err"
-grep -q '^FAIL lock repos/acme/service: repository is missing' "$R/missing.out" || { cat "$R/missing.out"; fail 'missing clone did not FAIL'; }
+grep -q '^  FAIL lock repos/acme/service: repository is missing' "$R/missing.out" || { cat "$R/missing.out"; fail 'missing clone did not FAIL'; }
 check_rc 1 'offline hard FAIL JSON' G doctor --workspace "$W" --offline --strict --json >"$R/missing.json" 2>"$R/missing-json.err"
 node -e "const d=JSON.parse(require('fs').readFileSync('$R/missing.json','utf8'));if(d.ok||d.failures<1||d.skipped!==1||!d.strict?.enabled)throw Error(JSON.stringify(d));if(!d.checks.some(r=>r.level==='fail'&&/repository is missing/.test(r.text)))throw Error(JSON.stringify(d.checks))" || fail 'offline hard FAIL JSON has inconsistent status or rows'
 ! grep -q '^strict:' "$R/missing-json.err" || fail 'strict finalizer ran after hard FAIL'
@@ -120,13 +122,13 @@ SKILL=$(find "$W/.gojo/skills" -name SKILL.md -type f | head -1)
 cp "$SKILL" "$R/skill-backup"
 printf '\nlocal content change\n' >> "$SKILL"
 check_rc 1 'offline changed locked content hash' G doctor --workspace "$W" --offline >"$R/hash.out" 2>"$R/hash.err"
-grep -q '^FAIL lock .*sources changed' "$R/hash.out" || { cat "$R/hash.out"; fail 'changed content hash did not FAIL'; }
+grep -q '^  FAIL lock .*sources changed' "$R/hash.out" || { cat "$R/hash.out"; fail 'changed content hash did not FAIL'; }
 cp "$R/skill-backup" "$SKILL"
 check_rc 0 'offline hash restored' G doctor --workspace "$W" --offline >"$R/hash-restored.out" 2>"$R/hash-restored.err"
 printf '{}\n' > "$W/domain.local.json"
 git -C "$W" add -f domain.local.json
 check_rc 1 'offline tracked generated path' G doctor --workspace "$W" --offline >"$R/tracked.out" 2>"$R/tracked.err"
-grep -q '^FAIL .*ignored path(s) are still tracked' "$R/tracked.out" || { cat "$R/tracked.out"; fail 'tracked generated path did not FAIL'; }
+grep -q '^  FAIL .*ignored path(s) are still tracked' "$R/tracked.out" || { cat "$R/tracked.out"; fail 'tracked generated path did not FAIL'; }
 git -C "$W" rm -q --cached domain.local.json
 rm "$W/domain.local.json"
 ok 'missing locked clone, changed locked content hash, and tracked generated paths remain FAIL/1 offline'
@@ -148,14 +150,14 @@ COMMIT=$(node -p "JSON.parse(require('fs').readFileSync('$PW/domain.lock.json'))
 : > "$SSH_CALLS"; : > "$GIT_CALLS"; : > "$PYTHON_CALLS"
 check_rc 0 'cached Git profile offline' G doctor --workspace "$PW" --offline >"$R/profile-cached.out" 2>"$R/profile-cached.err"
 ! grep -q FORBIDDEN "$GIT_CALLS" "$PYTHON_CALLS" || { cat "$GIT_CALLS"; fail 'cached profile fetched offline'; }
-grep -q '^ok   profile git-env (git)' "$R/profile-cached.out" || { cat "$R/profile-cached.out"; fail 'cached Git profile was not used'; }
+grep -q '^  ok   profile git-env (git)' "$R/profile-cached.out" || { cat "$R/profile-cached.out"; fail 'cached Git profile was not used'; }
 rm -rf "$GOJO_CONFIG_HOME/cache/profiles/$COMMIT" "$GOJO_STATE_DIR/profile-sources"
 : > "$SSH_CALLS"; : > "$GIT_CALLS"; : > "$PYTHON_CALLS"
 check_rc 1 'evicted Git profile offline' G doctor --workspace "$PW" --offline >"$R/profile-evicted.out" 2>"$R/profile-evicted.err"
 grep -q 'SKIP Git profile git-env@main (offline)' "$R/profile-evicted.out" || { cat "$R/profile-evicted.out"; fail 'Git profile SKIP missing'; }
 grep -q 'FAIL profile git-env is not available locally; run gojo setup online' "$R/profile-evicted.out" || { cat "$R/profile-evicted.out"; fail 'unavailable local profile did not FAIL'; }
 ! grep -q 'no generated local paths tracked\|domain.lock.json exists' "$R/profile-evicted.out" || { cat "$R/profile-evicted.out"; fail 'unavailable profile did not return before other local checks'; }
-[[ $(grep -c '^FAIL' "$R/profile-evicted.out") == 1 ]] || { cat "$R/profile-evicted.out"; fail 'unavailable profile caused extra failures instead of only its local-profile row'; }
+[[ $(grep -c '^  FAIL' "$R/profile-evicted.out") == 1 ]] || { cat "$R/profile-evicted.out"; fail 'unavailable profile caused extra failures instead of only its local-profile row'; }
 [[ ! -s $SSH_CALLS ]] && ! grep -q FORBIDDEN "$GIT_CALLS" "$PYTHON_CALLS" || { cat "$GIT_CALLS"; fail 'evicted profile attempted network'; }
 check_rc 1 'evicted Git profile early JSON' G doctor --workspace "$PW" --offline --json >"$R/profile-evicted.json" 2>"$R/profile-evicted-json.err"
 node -e "const d=JSON.parse(require('fs').readFileSync('$R/profile-evicted.json','utf8'));if(d.ok||d.failures!==1||d.skipped!==1||d.checks.length!==2)throw Error(JSON.stringify(d));if(d.checks[0].level!=='skip'||d.checks[1].level!=='fail')throw Error(JSON.stringify(d.checks))" || fail 'early unavailable-profile JSON did not use the shared document builder'

@@ -2,7 +2,7 @@
 
 This is the task-oriented guide for installing gojo, creating and switching
 workspaces, synchronizing them, and operating MCP bundles. For the complete
-configuration reference, see [README.md](../README.md).
+configuration reference, see [docs/reference/index.md](reference/index.md).
 
 ## 1. Install or upgrade
 
@@ -92,8 +92,7 @@ If you use herdr, `gojo herdr sync` creates one space per cloned repository.
 and `gojo worktree create ... --herdr` creates a worktree and then opens it as a
 tab. Gojo reuses only the herdr objects it created itself. When a recorded
 object no longer matches, gojo reports `needs-attention` and changes nothing;
-run again with `--recreate` to replace it. See the README section "herdr spaces
-and tabs".
+run again with `--recreate` to replace it. See [herdr spaces and tabs](reference/host-tools.md#herdr-spaces-and-tabs-optional).
 
 To copy an existing environment without copying its credentials:
 
@@ -384,7 +383,7 @@ gojo task save && gojo task land          # commit on your branch, merge to the 
 `gojo task share <id>` copies a `mine` task into the workspace tier with a
 fresh id; the original keeps working and is shown as `(shared as <id>)`. Tasks
 move `in-discovery → initialized → working → completed`, with `blocked` and
-`dropped` on the side; see the README "Tasks" section for the full state
+`dropped` on the side; see [legacy tasks](reference/tasks.md) for the full state
 machine and the four tiers.
 
 ### From local to shared
@@ -470,7 +469,10 @@ documentation.
   not the workspace. Logs are mode 0600 and rotate at 5 MiB with one backup;
   `gojo mcp logs [-f]` follows them.
 - Shutdown is gated on a per-install Bearer token in `<state>/gateway/token`.
-  Client Bearer auth is optional (`GOJO_MCP_REQUIRE_TOKEN=1`, off by default).
+  Client Bearer auth is on by default: clients send the same token.
+  `GOJO_MCP_REQUIRE_TOKEN=0` (or `false`, `no`) turns it off for a loopback
+  gateway; a non-loopback gateway always requires it. See
+  [client authentication](mcp-clients.md#client-authentication).
 - Serve only some routes with `engine.py --routes R1 R2`; disable dotenv
   credential files with `--no-env-file`. Stdio prewarm is off unless
   `GOJO_MCP_PREWARM=1`.

@@ -10,6 +10,7 @@ import { SHARED_FOLDERS } from '../domain/load.mjs';
 import { spawnSync } from 'node:child_process';
 import { notClonedMessage, repositoryDestinationMissing, repositoryOriginProblem } from '../domain/repositories.mjs';
 import { askText } from '../cli/prompt.mjs';
+import { hasUserContent } from '../local-stores.mjs';
 /**
  * Artifacts are HTML and Markdown outputs shared through their own repository,
  * mounted as a submodule of the workspace. They are cloned on a branch (never
@@ -68,7 +69,12 @@ export function adoptLocalFolders(ws, domain, locks = null) {
   for (const { key, entry, dest } of found) {
     assertGitSource(entry.repo, key);
     preflightLocalFolder(dest, entry.path);
-    if (trackedInWorkspace(ws, domain, entry.path) && gitText(ws, ['status', '--porcelain', '--', entry.path])) {
+    const rel = entry.path.replace(/^\/+|\/+$/g, '');
+    const stagedGitlink = (gitText(ws, ['ls-files', '--stage', '--', rel]) || '').startsWith('160000 ')
+      && !(gitText(ws, ['ls-tree', 'HEAD', '--', rel]) || '').startsWith('160000 ');
+    // A default sync may deliberately leave only its own new gitlink staged.
+    // That must not make the next adoption look like unrelated user edits.
+    if (!stagedGitlink && trackedInWorkspace(ws, domain, entry.path) && gitText(ws, ['status', '--porcelain', '--', entry.path])) {
       fail(`cannot adopt ${entry.path}/: it has uncommitted changes in the workspace repository. Commit or stash them first, then run gojo sync`);
     }
   }
@@ -141,12 +147,13 @@ export function adoptFolder(ws, domain, { key, entry, dest }, locks) {
       : `next: commit and push from ${rel}/ (or from a worktree: gojo worktree create ${key} <task>)`);
 }
 
-export function reconcileSharedFolderCore(ws, domain, key, { deferSubmoduleRegistration = false } = {}) {
+export function reconcileSharedFolderCore(ws, domain, key, { deferSubmoduleRegistration = false, commit = false } = {}) {
   const artifacts = domain[key];
   const dest = safeDomainPath(ws, artifacts.path, `${key}.path`);
   if (!artifacts.repo) {
     fs.mkdirSync(dest, { recursive: true });
-    warn(sharedUntrackedText(key, artifacts.path));
+    // An empty local store is valid; warn only once there is something to lose.
+    if (hasUserContent(dest)) warn(sharedUntrackedText(key, artifacts.path), 'local-store-untracked');
     return;
   }
   assertGitSource(artifacts.repo, key);
@@ -158,7 +165,7 @@ export function reconcileSharedFolderCore(ws, domain, key, { deferSubmoduleRegis
     args.push('--', artifacts.repo, dest);
     const r = spawnSync('git', args, { encoding: 'utf8' });
     if (r.status !== 0) fail(`could not clone ${key} ${maskGitUrl(artifacts.repo)}: ${maskTextUrls((r.stderr || '').trim().slice(-500))}`);
-    if (!deferSubmoduleRegistration) registerSharedSubmodule(ws, domain, key);
+    if (!deferSubmoduleRegistration) registerSharedSubmodule(ws, domain, key, { commit });
     return;
   }
   if (!fs.existsSync(path.join(dest, '.git'))) {
@@ -166,7 +173,7 @@ export function reconcileSharedFolderCore(ws, domain, key, { deferSubmoduleRegis
   }
   const origin = repositoryOriginProblem(ws, artifacts, dest);
   if (origin && !origin.missing) warn(`${artifacts.path}: ${origin.text}; the remote was not changed`);
-  else if (!origin && !deferSubmoduleRegistration) registerSharedSubmodule(ws, domain, key);
+  else if (!origin && !deferSubmoduleRegistration) registerSharedSubmodule(ws, domain, key, { commit });
   if (gitText(dest, ['symbolic-ref', '-q', '--short', 'HEAD'])) return;
   // A recursive submodule update leaves the checkout detached at the gitlink;
   // commits made there would be lost, so move a clean checkout onto its branch.

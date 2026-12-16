@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { replaceTree } from '../domain/repositories.mjs';
-import { fail, note } from '../cli/output.mjs';
 import { assertNoSymlinkBelow, safeDomainPath } from '../core/paths.mjs';
 import { assertWorkspaceStillTrusted } from './trust-gate.mjs';
+import { bundledSkillNames } from '../host/skills.mjs';
+import { detectGojoPlugin, GOJO_PLUGIN_ID } from '../plugins/claude-code.mjs';
+import { fail, note, warn } from '../cli/output.mjs';
 export function materializeOne(ws, source, dest, label) {
   if (replaceTree(ws, source, dest, label)) note(`materialized ${label}`);
 }
@@ -24,7 +26,18 @@ export function preflightDomainAssetTargets(ws, domain) {
   }
 }
 
-export function materializeDomainAssets(ws, domain) {
+export function materializeDomainAssets(ws, domain, { detectPlugin = detectGojoPlugin } = {}) {
+  const bundled = new Set(bundledSkillNames());
+  let plugin;
+  const suppliedByPlugin = (name) => {
+    if (!bundled.has(name)) return false;
+    if (!plugin) plugin = detectPlugin({ cwd: ws });
+    if (plugin.error) {
+      warn(`could not verify whether ${GOJO_PLUGIN_ID} is enabled (${plugin.error}); standalone skills will be synced and may duplicate plugin skills`);
+      plugin = { ...plugin, error: null };
+    }
+    return plugin.enabled;
+  };
   if ((domain.skills || []).some((item) => item.source === 'local' && ['hooks', 'claude'].includes(item.target))) {
     assertWorkspaceStillTrusted(ws);
   }
@@ -40,6 +53,11 @@ export function materializeDomainAssets(ws, domain) {
     fs.mkdirSync(destRoot, { recursive: true });
     for (const name of fs.readdirSync(source)) {
       if (name === '.DS_Store') continue;
+      if (targetKind === 'skills' && suppliedByPlugin(name)) {
+        note(`skipped bundled skill ${name}: ${GOJO_PLUGIN_ID} supplies it`);
+        continue;
+      }
+      // Non-gojo/local custom skills continue to materialize normally.
       materializeOne(ws, path.join(source, name), path.join(destRoot, name), `${targetKind}-${name}`);
     }
   }

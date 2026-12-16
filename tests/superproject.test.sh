@@ -606,7 +606,7 @@ function lockedWorkspace(label, submodules) {
   const domain = JSON.parse(fs.readFileSync(domainFile, 'utf8'));
   domain.repositories.submodules = submodules;
   fs.writeFileSync(domainFile, `${JSON.stringify(domain, null, 2)}\n`);
-  const sync = spawnSync(process.execPath, [GOJO, 'sync', '--update-lock', '--no-plugins'], {
+  const sync = spawnSync(process.execPath, [GOJO, 'sync', '--update-lock', '--commit', '--no-plugins'], {
     encoding: 'utf8', env: { ...process.env, GOJO_WORKSPACE: ws },
   });
   assert.equal(sync.status, 0, `source sync --update-lock: ${sync.stdout}\n${sync.stderr}`);

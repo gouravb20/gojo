@@ -11,7 +11,7 @@ import { readJson, tryChmod, writeFileAtomic, writeJson } from '../core/files.mj
 import { fail, note, say, sleep, warn } from '../cli/output.mjs';
 import { activeProfileDir, activeProfileName } from '../domain/profiles.mjs';
 import { DOMAIN_LOCAL_FILE, readDomainLocal } from '../domain/store.mjs';
-import { cfg, ENV_NAME_RE, gatewayBase, hasCmd, secretsFile, stateDir, winNative } from '../core/env.mjs';
+import { cfg, ENV_NAME_RE, gatewayBase, HERE, hasCmd, posixPath, secretsFile, shellQuote, stateDir, winNative } from '../core/env.mjs';
 import { engineSource, GATEWAY_SCRIPT, gatewayHome, gatewayLogDir, gatewayManifestUrl, gatewayPidFile, gatewayRunDir, mcpPort } from './gateway.mjs';
 import { mcpManifestFile, writeMcpManifest } from './manifest.mjs';
 import { claudeConfigDir } from '../plugins/stage.mjs';
@@ -214,6 +214,159 @@ export function packagesDir() {
   return cands.find((c) => { try { return fs.statSync(c).isDirectory(); } catch { return false; } }) || null;
 }
 
+export const REQUIRE_TOKEN_ENV = 'GOJO_MCP_REQUIRE_TOKEN';
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
+const hostnameOf = (url) => { try { return new URL(url).hostname.replace(/^\[|\]$/g, '').toLowerCase(); } catch { return ''; } };
+
+/**
+ * Whether gateway clients must present the Bearer token. On by default;
+ * GOJO_MCP_REQUIRE_TOKEN=0|false|no opts out, 1|true|yes keeps it on, an empty
+ * value means unset and anything else is an error. A non-loopback gateway is
+ * always on. Same rules as the engine, which receives the effective value.
+ */
+export function gatewayAuth() {
+  const raw = cfg(REQUIRE_TOKEN_ENV, '').trim().toLowerCase();
+  let required = true;
+  let explicit = false;
+  let error = null;
+  if (['1', 'true', 'yes'].includes(raw)) explicit = true;
+  else if (['0', 'false', 'no'].includes(raw)) { explicit = true; required = false; }
+  else if (raw) error = `${REQUIRE_TOKEN_ENV} must be one of 1, true, yes, 0, false or no (client auth is on unless it is 0, false or no)`;
+  const hosts = [cfg('GOJO_MCP_HOST', '127.0.0.1').toLowerCase().replace(/^\[|\]$/g, ''), hostnameOf(gatewayBase())].filter(Boolean);
+  const remote = hosts.some((h) => !LOOPBACK_HOSTS.has(h));
+  const forced = remote && !required;
+  if (forced) required = true;
+  return { required, optOut: !required, explicit, forced, error, value: required ? '1' : '0' };
+}
+
+/** gatewayAuth(), failing on an invalid GOJO_MCP_REQUIRE_TOKEN. */
+export function effectiveGatewayAuth() {
+  const auth = gatewayAuth();
+  if (auth.error) fail(auth.error);
+  return auth;
+}
+
+/** `env` with the effective auth setting, so the engine never re-derives it differently (e.g. from .env). */
+export function withGatewayAuthEnv(env) {
+  const auth = gatewayAuth();
+  const out = { ...env };
+  if (auth.error) delete out[REQUIRE_TOKEN_ENV]; // let a stop/status control call still work
+  else out[REQUIRE_TOKEN_ENV] = auth.value;
+  const tokenFile = cfg('GOJO_MCP_TOKEN_FILE', '');
+  if (tokenFile) out.GOJO_MCP_TOKEN_FILE = path.resolve(tokenFile); // the engine and gojo must name the same file
+  return out;
+}
+
+/**
+ * The node running gojo, by a PATH name that survives an upgrade when there is one
+ * (Homebrew's bin/node rather than its versioned Cellar path); else process.execPath.
+ */
+export function stableNodePath() {
+  const exe = winNative ? 'node.exe' : 'node';
+  try {
+    const real = fs.realpathSync(process.execPath);
+    for (const dir of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+      const candidate = path.join(dir, exe);
+      try { if (path.isAbsolute(candidate) && fs.realpathSync(candidate) === real) return candidate; } catch { /* not here */ }
+    }
+  } catch { /* fall through */ }
+  return process.execPath;
+}
+
+/** Shell word for the command Claude Code runs (a POSIX shell, Git Bash on Windows). */
+const helperWord = (value) => (winNative ? `"${posixPath(value).replace(/(["\\$`])/g, '\\$1')}"` : shellQuote(value));
+
+/**
+ * The gojo script this installation runs, by a PATH name when one resolves to
+ * it (Homebrew's bin/gojo rather than its versioned Cellar path that an upgrade
+ * removes); else the script path itself. Windows keeps the script: its PATH
+ * holds gojo.cmd, which node cannot run.
+ */
+export function stableGojoPath() {
+  const script = path.join(HERE, 'gojo.mjs');
+  if (winNative) return script;
+  try {
+    const real = fs.realpathSync(script);
+    for (const dir of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+      const candidate = path.join(dir, 'gojo');
+      try { if (path.isAbsolute(candidate) && fs.realpathSync(candidate) === real) return candidate; } catch { /* not here */ }
+    }
+  } catch { /* fall through */ }
+  return script;
+}
+
+/**
+ * Words of a helper command: the generated POSIX single-quoted form (shellQuote,
+ * including its '\'' escape) and the Windows double-quoted form (helperWord).
+ * Returns null for an unterminated quote.
+ */
+function splitHelperCommand(command) {
+  const s = String(command);
+  const words = [];
+  let word = null;
+  let i = 0;
+  const end = () => { if (word !== null) { words.push(word); word = null; } };
+  while (i < s.length) {
+    const ch = s[i];
+    if (/\s/.test(ch)) { end(); i++; continue; }
+    if (ch === "'") {
+      word = word ?? '';
+      for (i++; i < s.length && s[i] !== "'"; i++) word += s[i];
+      if (i >= s.length) return null;
+      i++;
+    } else if (ch === '"') {
+      word = word ?? '';
+      for (i++; i < s.length && s[i] !== '"'; i++) {
+        if (s[i] === '\\' && i + 1 < s.length && '"\\$`'.includes(s[i + 1])) word += s[++i];
+        else word += s[i];
+      }
+      if (i >= s.length) return null;
+      i++;
+    } else if (ch === '\\' && i + 1 < s.length) {
+      word = (word ?? '') + s[i + 1];
+      i += 2;
+    } else {
+      word = (word ?? '') + ch;
+      i++;
+    }
+  }
+  end();
+  return words;
+}
+
+/**
+ * The gojo script a generated headersHelper command runs, or null when the
+ * command is not the shape headerHelperCommand() generates. Parses only; never
+ * executes the helper.
+ */
+export function headerHelperGojoScript(command) {
+  const args = Array.isArray(command) ? command.filter((a) => typeof a === 'string')
+    : typeof command === 'string' ? splitHelperCommand(command) : null;
+  if (!args || args.length !== 7) return null;
+  const [node, script, ...rest] = args;
+  if (!/(^|[\\/])node(\.exe)?$/i.test(node)) return null;
+  if (!/(^|[\\/])gojo(?:\.mjs)?$/i.test(script)) return null;
+  if (rest[0] !== 'mcp' || rest[1] !== 'token' || rest[2] !== '--header-json' || rest[3] !== '--token-file' || !rest[4]) return null;
+  return script;
+}
+
+/**
+ * The Claude Code `headersHelper` command: prints {"Authorization": "Bearer ..."}
+ * read from the one token file named here by absolute path. Claude Code runs it
+ * with a scrubbed environment, so nothing may depend on GOJO_* variables.
+ */
+export function headerHelperCommand(tokenFile = gatewayTokenFile()) {
+  return [helperWord(stableNodePath()), helperWord(stableGojoPath()), 'mcp', 'token', '--header-json',
+    '--token-file', helperWord(path.resolve(tokenFile))].join(' ');
+}
+
+/** Authorization header for gateway requests; empty when auth is off or no token exists yet. */
+function gatewayAuthHeaders() {
+  if (!gatewayAuth().required) return {};
+  const token = gatewayToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
 /**
  * Control handle for the one gateway this gojo installation runs: enough to
  * see, reach and stop it. Needs no workspace, environment or catalog, so
@@ -233,7 +386,7 @@ export function gatewayControl() {
     logDir: gatewayLogDir(),
     controlArgs: ['--log-dir', gatewayLogDir(), '--port', String(mcpPort())],
     run: (args, o = {}) => spawnSync(hostPython(), [engine, ...args], {
-      encoding: 'utf8', cwd: dir, env: process.env, timeout: 60000, ...o }) };
+      encoding: 'utf8', cwd: dir, env: withGatewayAuthEnv(process.env), timeout: 60000, ...o }) };
 }
 
 // The gateway gets a scrubbed environment: operating-system basics, gojo's own
@@ -315,13 +468,14 @@ export function workingNode24(candidates = MAC_NODE24_CANDIDATES, { run = spawnS
 
 /** The gateway with its catalogs, credentials and expected identity. */
 export function mcpTarget(ws = workspaceDir()) {
+  const auth = effectiveGatewayAuth();
   const control = gatewayControl();
   const { engine, dir } = control;
   const envPath = path.join(dir, '.env');
   const cat = catalog(ws);
   const names = [...new Set(manifestMcps(ws))].sort();
   const creds = gatewayCredentials(names, cat);
-  const env = { ...scrubbedGatewayEnv(), ...creds.values };
+  const env = withGatewayAuthEnv({ ...scrubbedGatewayEnv(), ...creds.values });
   // Kafka's Mac native addon is built for Node 24. The gateway accepts a
   // per-route runtime override, so other host tools can keep a newer Node.
   if (!env.GOJO_MCP_NODE && process.platform === 'darwin') {
@@ -363,6 +517,7 @@ export function mcpTarget(ws = workspaceDir()) {
     profileDir: activeProfileDir(ws),
     envPath,
     env,
+    auth,
     names,
     credentials: creds,
     legacyEnvFile: !noEnvFile,
@@ -432,7 +587,7 @@ export const STALE_SOCKET = new Set(['ECONNRESET', 'UND_ERR_SOCKET', 'EPIPE']);
 
 export async function gwRequest(t, method, urlPath, body, seconds = 30, extra = {}, retry = true) {
   const url = `${gatewayBase()}${urlPath}`;
-  const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...extra };
+  const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...gatewayAuthHeaders(), ...extra };
   try {
     const signal = AbortSignal.timeout(seconds * 1000);
     const res = await fetch(url, { method, headers, body, signal });
@@ -519,6 +674,14 @@ export function packagesState(t) {
   return { ok: Boolean(t.packages), target: t.packages };
 }
 
+/** Package status for the routes this workspace selects, not the whole catalog. */
+export function selectedPackagesLine(names, cat, packages) {
+  const needs = names.map((name) => cat[name]).filter(Boolean).some((d) => !d.mcpb && !d.url &&
+    (d.command || []).some((a) => /^(\.\/)?mcp-servers[\\/]/.test(String(a))));
+  if (!needs) return names.length ? 'not needed (no selected route uses mcp-servers)' : 'not needed (0 selected routes)';
+  return packages ? packages : 'MISSING (set GOJO_MCP_PACKAGES) - stdio routes may fail';
+}
+
 export function repairPackages(t, cat = catalog()) {
   const st = packagesState(t);
   if (!st.ok && needsPackages(cat)) warn(`no MCP runtime packages directory found (set GOJO_MCP_PACKAGES); stdio routes that need one will fail`);
@@ -580,8 +743,14 @@ export async function syncClients(ws, { nestedTrust = false } = {}) {
       ensureIgnoreRules(exclude.stdout.trim(), ['/.mcp.json']);
     }
   }
+  const auth = effectiveGatewayAuth();
+  // With auth on, Claude Code gets a headersHelper naming the token file by absolute
+  // path (never a literal token); Cursor and Desktop keep their 0600 literal entries
+  // and Codex its bearer_token_env_var. The engine creates the token file if absent.
+  const authArgs = auth.required ? ['--token-file', gatewayTokenFile(), '--client-header-helper', headerHelperCommand()] : [];
   const r = spawnSync(hostPython(), ['-I', engineSource(), '--client-workspace', ws,
-    '--client-base-url', gatewayBase(), ...(skipCode ? ['--skip-code-client'] : []), '--client-routes', ...names], { stdio: 'inherit' });
+    '--client-base-url', gatewayBase(), ...authArgs, ...(skipCode ? ['--skip-code-client'] : []), '--client-routes', ...names],
+  { stdio: 'inherit', env: withGatewayAuthEnv(process.env) });
   if (r.error) warn(`client config sync failed: ${r.error.message}`);
   return !skipCode && !skipped.length && r.status === 0;
 }
@@ -592,6 +761,8 @@ export async function mcpUp({ force = false, verify = false, ws = workspaceDir()
   say(`MCP gateway: ${t.dir}`);
   note(`engine:  ${t.engine}`);
   note(`profile: ${activeProfileName(ws)} (${t.profileDir})`);
+  if (t.auth.forced) warn(`${REQUIRE_TOKEN_ENV}=0 is ignored: a non-loopback gateway always requires the Bearer token`);
+  else if (t.auth.optOut) warn(`client auth is OFF (${REQUIRE_TOKEN_ENV}=0): any local process can call every gateway route; unset it to require the token`);
   const names = t.names;
   for (const warning of catalogWarnings(ws)) warn(warning);
   if (!names.length) {
@@ -609,7 +780,13 @@ export async function mcpUp({ force = false, verify = false, ws = workspaceDir()
 
   const was = gwRunning(t);
   const info = was ? await gwInfo(t) : null;
-  if (was && info && !sameGateway(info, t)) {
+  // A gateway started with the other auth setting has to be restarted: it either
+  // refuses our clients or serves them without the token the clients now send.
+  const unauthorized = was && !info && (await gwRequest(t, 'GET', '/', undefined, 10)).status === 401;
+  if (was && (unauthorized || (info && Boolean(info.auth_required) !== t.auth.required))) {
+    note('gateway is running with another client-auth setting; restarting it');
+    force = true;
+  } else if (was && info && !sameGateway(info, t)) {
     note(info.engine_sha256 === t.engineSha256
       ? 'gateway is running a different catalog; restarting it for this profile'
       : 'gateway is running another engine build; restarting it with this one');
@@ -661,7 +838,7 @@ export async function mcpCheck(t, names) {
 // (<state>/gateway/token) and a JSON pidfile {pid, started, token} in the log
 // dir, both 0600. They are read without following links, only when they are
 // private regular files owned by this user, and their contents never printed.
-export const gatewayTokenFile = () => path.join(gatewayHome(), 'token');
+export const gatewayTokenFile = () => (cfg('GOJO_MCP_TOKEN_FILE', '') ? path.resolve(cfg('GOJO_MCP_TOKEN_FILE')) : path.join(gatewayHome(), 'token'));
 
 export function readPrivateFile(file, maxBytes = 8192) {
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
@@ -758,14 +935,15 @@ export async function mcpStatus() {
   const info = running ? await gwInfo(t) : null;
   const owned = running && sameGateway(info, t);
   note(`gateway:  ${running ? (owned ? 'running (this profile)' : 'running (different catalog; gojo mcp up will restart it)') : 'stopped'} (${gatewayBase()})`);
+  note(`auth:     ${t.auth.required ? 'client Bearer token required' : `OFF (${REQUIRE_TOKEN_ENV}=0; any local process can call every route)`}${t.auth.forced ? ' (forced: non-loopback gateway)' : ''}${running && info && Boolean(info.auth_required) !== t.auth.required ? '; the running gateway uses the other setting, gojo mcp restart applies it' : ''}`);
   note(`manifest: ${running ? gatewayManifestUrl() : `${mcpManifestFile()} (served at ${gatewayManifestUrl()} while the gateway runs)`}`);
   const node = nodeMajor();
   note(`node:     ${node.version}${node.major < 20 ? ' (too old for some stdio servers; install Node 20+)' : ''}`);
   const creds = t.credentials;
   note(`credentials: ${Object.keys(creds.values).length} for ${t.names.length} selected route(s), passed at launch only${creds.missing.length ? `; missing ${creds.missing.join(', ')}` : ''}`);
   const pk = packagesState(t);
-  note(`packages: ${pk.ok ? pk.target : 'MISSING (set GOJO_MCP_PACKAGES) - stdio routes may fail'}`);
   const cat = catalog();
+  note(`packages: ${selectedPackagesLine(t.names, cat, pk.ok ? pk.target : null)}`);
   note(`catalog:  ${Object.keys(cat).length} routes in ${t.catalogs.map((c) => path.relative(os.homedir(), c) || c).join(' + ')}`);
   const unavailable = (running && owned ? info?.unavailable : t.describe({ all: true }).unavailable) || {};
   for (const [n, why] of Object.entries(unavailable)) note(`${n.padEnd(32)} unavailable here: ${why}`);

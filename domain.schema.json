@@ -322,6 +322,16 @@
         "description": {
           "type": "string",
           "description": "Optional one-line purpose of the repository; shown in the Repositories table of the managed CLAUDE.md block."
+        },
+        "test": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional trusted test command run in the task worktree by gojo finish --apply before any branch is pushed."
+        },
+        "reviewers": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Optional provider reviewer handles requested on pull requests created by gojo finish --apply; duplicates are ignored."
         }
       },
       "required": [

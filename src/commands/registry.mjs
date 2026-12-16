@@ -8,6 +8,7 @@
 //              unknown subcommand is not checked here: the command's own
 //              "unknown ... subcommand" error stays the single source of truth.
 //   group      a GROUPS title; omit for hidden entries
+//   audience   'maintainer': only in help --maintainer and help --all
 //   label      how the top-level row names it (default: name)
 //   summary    a verb phrase that says what it does for the user, <= 58 chars
 //   usage      public usage lines, without the leading "gojo "
@@ -76,7 +77,7 @@ review first (see gojo trust).`,
     usage: [
       'new [name] [--team NAME] [--user NAME] [--wiki URL] [--artifacts URL]',
       '    [--env-from DIR] [--profile NAME] [--path DIR] [--default]',
-      '    [--no-plugins] [--no-mcp] [--no-agents] [--trust]',
+      '    [--no-plugins] [--no-mcp] [--no-agents] [--trust] [--strict]',
       'new --resume [--path DIR]',
     ],
     details: `Creates ~/gojo/<name> (default ~/gojo/gojo, or --path), copies an
@@ -85,7 +86,9 @@ skills, registers the workspace and runs the first sync. It becomes the
 default when it is the first one or with --default. Asks for the wiki and
 artifacts repositories when interactive. --no-mcp, --no-plugins and
 --no-agents skip those parts of the first sync, as for gojo sync; --no-mcp
-also skips Git bundle sources (fetch them later with gojo mcp bundle sync).`,
+also skips Git bundle sources (fetch them later with gojo mcp bundle sync).
+--strict (or GOJO_STRICT=1) exits 1 when an actionable warning was printed,
+after the workspace is ready; local-file provenance notices never count.`,
     examples: ['gojo new work --team acme --user alice', 'gojo new demo --env-from ~/envs/team'],
   },
   {
@@ -116,11 +119,14 @@ terminal). Refuses your home directory and any place inside another workspace.`,
     load: () => import('./doctor.mjs'),
     arity: 0,
     summary: 'check the workspace and name the fix for each problem',
-    usage: ['doctor [--json]'],
+    usage: ['doctor [--json] [--offline] [--strict]'],
     details: `Validates the domain, the lock, repositories, hooks, MCP state and local
-ignore rules. Exits 1 when a check fails. --json prints
-{ok, failures, warnings, checks[{level, text}]}.`,
-    examples: ['gojo doctor', 'gojo doctor --json'],
+ignore rules. Exits 1 when a check fails. --offline runs only the local
+checks and lists each check that needs the network (SSH access, a Git
+profile that is not cached) as SKIP. --strict (or GOJO_STRICT=1) also exits 1
+on a WARN row. --json prints {ok, failures, warnings, skipped,
+checks[{level, text}], strict{enabled, warnings}}.`,
+    examples: ['gojo doctor', 'gojo doctor --json', 'gojo doctor --offline'],
   },
   {
     name: 'status', group: 'Get started',
@@ -131,7 +137,9 @@ ignore rules. Exits 1 when a check fails. --json prints
     details: `One call for an agent: the workspace, what the current directory is
 (workspace root, read-only main clone, task worktree), lock and repository
 drift, task worktrees, active tasks, MCP health, and whether CLAUDE.md and
-the hooks are in place. Exits 1 outside a workspace.`,
+the hooks are in place. An unfinished gojo new shows as "setup: INCOMPLETE"
+with the exact --resume command to run (JSON: setup {complete, resume}).
+Exits 1 outside a workspace.`,
     examples: ['gojo status', 'gojo status --json'],
   },
   {
@@ -139,7 +147,7 @@ the hooks are in place. Exits 1 outside a workspace.`,
     load: () => import('./help.mjs'),
     arity: 2,
     summary: 'show help for gojo or one command',
-    usage: ['help [command]', 'help --all'],
+    usage: ['help [command]', 'help --all|--maintainer'],
     hidden: true,
     examples: ['gojo help worktree', 'gojo help --all'],
   },
@@ -167,7 +175,7 @@ Legacy: gojo task start --worktrees does the same one task at a time.`,
     load: () => import('./finish.mjs'),
     arity: 1,
     summary: 'preview, push and open linked PRs for a cross-repo task',
-    usage: ['finish <task> [--apply | --cleanup] [--json]'],
+    usage: ['finish <task> [--apply [--draft] | --cleanup] [--json]'],
     details: `Preflight for a task created by gojo start. Without --apply it is
 read-only: it resolves the record and merge order, then reports each
 worktree's branch, uncommitted changes, commits ahead of its base, upstream
@@ -176,17 +184,21 @@ GitHub and Azure DevOps PR lookups use gh or az read-only; a missing tool or
 failed lookup is a blocker when work needs shipping. Tests are reported as
 not run. Exits 1 when the plan is blocked.
 
---apply re-checks the plan, then pushes each recorded branch to origin and
-opens one linked PR per repository for the recorded base branch. Cross-repo
-PR descriptions name the merge order and every sibling PR. The links are
-written into the task record. It never force-pushes, merges, removes a
+--apply re-checks the plan, runs every declared repository test before the
+first push, then pushes each recorded branch to origin and opens one linked
+PR per repository for the recorded base branch. Reviewers declared on each
+repository are requested. Multi-repo PRs start as drafts until every sibling
+exists; --draft leaves them as drafts. PR descriptions name the merge order,
+changes, tests and every sibling PR. Progress and links are written into the
+task record after each repository. It never force-pushes, merges, removes a
 worktree or edits a main clone, and it refuses a blocked, dirty or diverged
 plan.
 
 --cleanup runs after the PRs are merged. For each repository whose PR is
 merged at the worktree's current commit it removes the clean, fully pushed
-worktree and its merged local branch, records that, and marks the task
-finished once every repository is done. Open, unknown, dirty or unmerged
+worktree and its local branch when the provider confirms the merge (including a
+squash merge), records that, and marks the task finished once every
+repository is done. Open, unknown, dirty or unmerged
 repositories are kept and reported (exit 1). Notes, remote branches and main
 clones are never touched. Legacy gojo task IDs are not supported.`,
     examples: ['gojo finish ADO-1234', 'gojo finish ADO-1234 --apply', 'gojo finish ADO-1234 --cleanup', 'gojo finish ADO-1234 --json'],
@@ -241,13 +253,16 @@ After add, remove or update, run gojo sync --update-lock.`,
     load: () => import('./sync.mjs'),
     arity: 0,
     summary: 'apply domain.json (--update-lock records new commits)',
-    usage: ['sync [--update-lock|--frozen] [--no-plugins] [--no-mcp] [--no-agents] [--trust]'],
+    usage: ['sync [--update-lock|--frozen] [--commit] [--no-plugins] [--no-mcp] [--no-agents] [--trust] [--strict]'],
     details: `Reconciles the workspace with domain.json: clones, submodules, skills,
 hooks, the managed CLAUDE.md section and MCP clients. --update-lock records
 the current commits; --frozen fails instead of changing the lock. --no-mcp
 skips the gateway, client registration and Git bundle sources (fetch them
 later with gojo mcp bundle sync); --no-plugins skips APM and profile
-plugins; --no-agents skips CLAUDE.md and hooks.`,
+plugins; --no-agents skips CLAUDE.md and hooks. Submodule registration and
+removal are staged without a commit by default; --commit explicitly makes
+the path-limited local commits and never pushes. --strict (or GOJO_STRICT=1)
+exits 1 when an actionable warning was printed, after the sync is done.`,
     examples: ['gojo sync', 'gojo sync --update-lock'],
   },
   {
@@ -271,7 +286,7 @@ setup records trust for that run; -y never implies it.`,
     load: () => import('./mcp.mjs'),
     arity: {
       up: 0, restart: 0, down: 0, status: 0, clients: 0, use: Infinity, import: 0, logs: 0, check: Infinity, manifest: 0, move: Infinity,
-      bundle: { list: 0, sync: 0, inspect: 1, add: 1, remove: 1 },
+      bundle: { list: 0, sync: 0, inspect: 1, add: 1, remove: 1 }, token: 0,
     },
     summary: 'run the local gateway and register clients',
     usage: [
@@ -285,7 +300,10 @@ setup records trust for that run; -y never implies it.`,
       'mcp bundle add <file.mcpb> [--name ROUTE] [--set key=value]... [--replace]',
       'mcp bundle list|inspect <file>|remove <route>|sync',
     ],
-    internal: ['mcp import --from <file> [--overwrite]   import gateway credentials into ~/.gojo.json'],
+    internal: [
+      'mcp import --from <file> [--overwrite]   import gateway credentials into ~/.gojo.json',
+      'mcp token --header-json --token-file FILE   Claude Code headersHelper only; emits auth to its client',
+    ],
     details: `up runs the gateway on this machine; it serves only the routes this
 workspace selects, with only their credentials. clients registers the
 declared MCPs in Claude Code, Cursor, Claude Desktop and Codex without
@@ -320,7 +338,7 @@ terminal) so the gateway's routes replace them. Bare, it lists them.`,
     examples: ['gojo mcps', 'gojo mcps missing'],
   },
   {
-    name: 'add-mcp', group: 'MCP servers', label: 'add-mcp <name>',
+    name: 'add-mcp', group: 'MCP servers', audience: 'maintainer', label: 'add-mcp <name>',
     load: () => import('./add-mcp.mjs'),
     arity: 1,
     summary: 'enable an MCP here and store its credentials',
@@ -359,7 +377,7 @@ gojo doctor fails when an installed hook cannot run.`,
     examples: ['gojo hooks status', 'gojo hooks install --scope user'],
   },
   {
-    name: 'agents-md', group: 'Agents',
+    name: 'agents-md', group: 'Agents', audience: 'maintainer',
     load: () => import('./agents-md.mjs'),
     arity: 0,
     summary: 'refresh the gojo section of CLAUDE.md',
@@ -370,7 +388,7 @@ when present) from domain.json. sync does it too unless --no-agents.
     examples: ['gojo agents-md', 'gojo agents-md --check'],
   },
   {
-    name: 'shell-init', group: 'Agents', label: 'shell-init', topLevel: false,
+    name: 'shell-init', group: 'Agents', audience: 'maintainer', label: 'shell-init', topLevel: false,
     load: () => import('./shell-init.mjs'),
     arity: 1,
     summary: 'add the opt-in claude shell function',
@@ -406,7 +424,7 @@ default.`,
     load: () => import('./setup.mjs'),
     arity: 0,
     summary: 'run environment checks and required plugins',
-    usage: ['setup [--profile NAME] [-y] [--install-tools] [--create-ssh-key] [--accept-host-keys] [--no-mcp] [--trust]'],
+    usage: ['setup [--profile NAME] [-y] [--install-tools] [--create-ssh-key] [--accept-host-keys] [--no-mcp] [--trust] [--strict]'],
     internal: ['setup --git-ssh URL   deprecated: use gojo clone <url>'],
     details: `Prepares this machine for the workspace: selects and verifies the
 environment, installs the command-line tools its 'tools' list declares
@@ -416,11 +434,13 @@ and registers MCP clients. Tools are part of the trust review. Each Git
 provider's hosts are pinned to one key in ~/.ssh/config, reusing a key you
 already have when there is one; creating a key or editing your ssh config
 needs a terminal and a yes (--create-ssh-key answers it; -y does not).
-Optional compatibility tools are never prompted for.`,
+Optional compatibility tools are never prompted for. --strict (or
+GOJO_STRICT=1) exits 1 after setup when a check failed or an actionable
+warning was printed.`,
     examples: ['gojo setup', 'gojo setup -y --install-tools', 'gojo setup --no-mcp'],
   },
   {
-    name: 'plugins', group: 'Workspace and machine', topLevel: false,
+    name: 'plugins', group: 'Workspace and machine', audience: 'maintainer', topLevel: false,
     load: () => import('./plugins.mjs'),
     arity: { status: 0, list: 0, sync: 0 },
     summary: 'install the required APM plugins into Claude',
@@ -428,7 +448,7 @@ Optional compatibility tools are never prompted for.`,
     examples: ['gojo plugins status', 'gojo plugins sync'],
   },
   {
-    name: 'profile', group: 'Workspace and machine',
+    name: 'profile', group: 'Workspace and machine', audience: 'maintainer',
     load: () => import('./profile.mjs'),
     arity: { list: 0, validate: 1, use: 1, create: 1 },
     summary: 'manage environments',
@@ -439,7 +459,7 @@ use switches the workspace to another one.`,
     examples: ['gojo profile list', 'gojo profile create team --from base --in-domain'],
   },
   {
-    name: 'init-profile', group: 'Workspace and machine', topLevel: false,
+    name: 'init-profile', group: 'Workspace and machine', audience: 'maintainer', topLevel: false,
     load: () => import('./init-profile.mjs'),
     arity: 1,
     summary: 'detect tools and your MCP servers into a new environment',
@@ -461,7 +481,7 @@ move <name> then enables a moved server and replaces its client entry.`,
     examples: ['gojo init-profile', 'gojo init-profile team --from base'],
   },
   {
-    name: 'settings', group: 'Workspace and machine',
+    name: 'settings', group: 'Workspace and machine', audience: 'maintainer',
     load: () => import('./settings.mjs'),
     arity: { show: 0, set: 2 },
     summary: 'show or set machine defaults',
@@ -470,6 +490,18 @@ move <name> then enables a moved server and replaces its client entry.`,
 directory gojo clone and gojo new put workspaces in (gojo setup records
 ~/gojo). username names your <user>/<os> branch and is never shared.`,
     examples: ['gojo settings', 'gojo settings set defaultGojoHome ~/work/gojo'],
+  },
+  {
+    name: 'metrics', group: 'Workspace and machine', audience: 'maintainer', topLevel: false,
+    load: () => import('./metrics.mjs'),
+    arity: 0,
+    summary: 'summarize local pilot reliability and timing metrics',
+    usage: ['metrics [--json] [--since YYYY-MM-DD]'],
+    details: `Reads only this workspace's local task records and guard-block counter.
+Reports aggregate apply reliability, PR and cleanup progress, cross-repo and
+resume shares, and timing medians with explicit coverage. No provider calls,
+telemetry, task titles, usernames, repository names, branches or URLs.`,
+    examples: ['gojo metrics --json', 'gojo metrics --since 2026-12-01'],
   },
   {
     name: 'branch', group: 'Workspace and machine',
@@ -490,7 +522,7 @@ with --common. Never commits or pushes.`,
     examples: ['gojo identity'],
   },
   {
-    name: 'env', group: 'Workspace and machine', label: 'env, run',
+    name: 'env', group: 'Workspace and machine', audience: 'maintainer', label: 'env, run',
     load: () => import('./env.mjs'),
     arity: 0,
     summary: 'list credential names; run a command with them',
@@ -499,7 +531,7 @@ with --common. Never commits or pushes.`,
     examples: ['gojo env', 'eval "$(gojo env --export)"'],
   },
   {
-    name: 'run', group: 'Workspace and machine', coveredBy: 'env',
+    name: 'run', group: 'Workspace and machine', audience: 'maintainer', coveredBy: 'env',
     load: () => import('./run.mjs'),
     arity: Infinity,
     summary: 'run a command with stored credentials in its environment',
@@ -509,13 +541,13 @@ with --common. Never commits or pushes.`,
 
   // ── Experimental ─────────────────────────────────────────────────────────
   {
-    name: 'task', group: 'Experimental (may change)', aliases: ['tasks'], experimental: true,
+    name: 'task', group: 'Experimental (may change)', audience: 'maintainer', aliases: ['tasks'], experimental: true,
     load: () => import('./task.mjs'),
     arity: {
       status: 1, note: Infinity, list: 0, show: 1, add: Infinity, init: 1, start: 1, block: 1, unblock: 1, done: 1, drop: 1, move: 2, share: 1, save: 0, land: 0,
       repo: { show: 0, set: 1, unset: 0 },
     },
-    summary: 'track tasks across repositories (legacy)',
+    summary: 'legacy task tracker; removal planned for 0.40.0',
     usage: [
       'task add <title> [--scope user|mine|workspace|repo] [--repo group/repo] [--parent ID] [--body TEXT]',
       'task list [--all] [--scope S] [--repo group/repo] [--state S] [--tree] [--json]',
@@ -530,7 +562,10 @@ with --common. Never commits or pushes.`,
       'task land [--push]',
       'task repo [show|set <url> [--ref BRANCH]|unset]',
     ],
-    details: `States: in-discovery -> initialized -> working -> completed, plus blocked
+    details: `Deprecated: removal is planned for 0.40.0. Use gojo start and gojo finish
+for cross-repo work. Existing task files are not deleted or auto-migrated.
+
+States: in-discovery -> initialized -> working -> completed, plus blocked
 and dropped. Tiers: user (~/gojo/tasks), mine (your user branch), workspace
 (team branch), repo (the tasks repository, laid out by repo). start creates
 one worktree per repository on one branch; done --cleanup removes the
@@ -538,7 +573,7 @@ task's clean, pushed worktrees.`,
     examples: ['gojo task add "Add coupon codes" --scope workspace', 'gojo task start t-ab12cd --repo shop/api --worktrees'],
   },
   {
-    name: 'publish', group: 'Experimental (may change)', experimental: true,
+    name: 'publish', group: 'Experimental (may change)', audience: 'maintainer', experimental: true,
     load: () => import('./publish.mjs'),
     arity: 0,
     summary: 'share the workspace as a Git superproject',
@@ -549,7 +584,7 @@ the child repositories. Run gojo sync --update-lock first.`,
     examples: ['gojo publish', 'gojo publish --origin git@host:team/workspace.git --push'],
   },
   {
-    name: 'wiki', group: 'Experimental (may change)', label: 'wiki, artifacts', experimental: true,
+    name: 'wiki', group: 'Experimental (may change)', audience: 'maintainer', label: 'wiki, artifacts', experimental: true,
     load: () => import('./wiki.mjs'),
     arity: { show: 0, set: 1, unset: 0 },
     summary: 'shared docs and output repositories',
@@ -559,7 +594,7 @@ own repository (cloned and locked; set looks for a wiki branch).`,
     examples: ['gojo wiki show', 'gojo wiki set git@host:team/wiki.git'],
   },
   {
-    name: 'artifacts', group: 'Experimental (may change)', coveredBy: 'wiki', experimental: true,
+    name: 'artifacts', group: 'Experimental (may change)', audience: 'maintainer', coveredBy: 'wiki', experimental: true,
     load: () => import('./wiki.mjs'),
     arity: { show: 0, set: 1, unset: 0 },
     summary: 'share HTML and Markdown outputs through a repository',
@@ -568,7 +603,7 @@ own repository (cloned and locked; set looks for a wiki branch).`,
     examples: ['gojo artifacts set git@host:team/artifacts.git'],
   },
   {
-    name: 'foreach', group: 'Experimental (may change)', experimental: true,
+    name: 'foreach', group: 'Experimental (may change)', audience: 'maintainer', experimental: true,
     load: () => import('./foreach.mjs'),
     arity: 0,
     summary: 'run a command in each worktree of a task',
@@ -578,7 +613,7 @@ allowed. Exits 1 when any run fails.`,
     examples: ['gojo foreach --task fix-login -- git status --short'],
   },
   {
-    name: 'herdr', group: 'Experimental (may change)', experimental: true,
+    name: 'herdr', group: 'Experimental (may change)', audience: 'maintainer', experimental: true,
     load: () => import('./herdr.mjs'),
     arity: { install: 0, sync: 0, open: 3 },
     summary: 'open repositories and tasks in herdr',

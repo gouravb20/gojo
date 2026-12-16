@@ -100,6 +100,13 @@ export function startTask(opts) {
     if (!fs.existsSync(path.join(source, '.git'))) fail(`${ref}: ${source} is not cloned; run gojo sync first`);
     if (policy.repositoryGroups.length && !policy.repositoryGroups.includes(group)) fail(`${ref}: group ${group} is not allowed by worktree policy`);
     const dest = worktreeDestination(ws, domain, group, repo, branch, taskDirectoryName(branch, policy));
+    // gojo finish --cleanup already removed this repository's worktree after
+    // its PR merged: resuming the task keeps it finished instead of recreating it.
+    const previous = existing?.repos?.find((r) => r.ref === ref);
+    if (previous?.cleanedAt && !fs.existsSync(dest)) {
+      plan.push({ ref, group, repo, source, dest, adopt: false, cleaned: true, adopted: null });
+      continue;
+    }
     const branchExists = spawnSync('git', ['-C', source, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`], { encoding: 'utf8' }).status === 0;
     if (fs.existsSync(dest)) {
       const there = gitText(dest, ['branch', '--show-current']);
@@ -122,7 +129,7 @@ export function startTask(opts) {
   const created = [];
   try {
     for (const step of plan) {
-      if (step.adopt) continue;
+      if (step.adopt || step.cleaned) continue;
       const result = createTaskWorktree(ws, domain, policy, topLevel, step.group, step.repo, branch, {
         taskId: id, base: opts.base, lockedBase: opts.lockedBase });
       created.push({ ...step, result });
@@ -140,21 +147,27 @@ export function startTask(opts) {
   // The record is written last: a partial run leaves no record behind.
   const now = new Date().toISOString();
   const record = {
+    ...existing,
     schema: 1, id, slug, branch,
     title: opts.message || existing?.title || null,
     workItem: workItemOf(domain, id),
-    status: existing?.status && existing.status !== 'merged' ? existing.status : 'active',
+    status: existing?.status === 'merged' && plan.every((step) => step.cleaned)
+      ? 'merged'
+      : (existing?.status && existing.status !== 'merged' ? existing.status : 'active'),
     mergeOrder: plan.map((step) => step.ref),
     repos: plan.map((step) => {
       const previous = existing?.repos?.find((r) => r.ref === step.ref);
       const made = created.find((c) => c.ref === step.ref)?.result;
+      const kept = { ...previous };
+      // A worktree that exists again is live work: its old cleanup markers no longer apply.
+      if (!step.cleaned) { delete kept.cleanedAt; delete kept.mergedPr; }
       return {
+        ...kept,
         ref: step.ref,
         path: path.relative(ws, step.dest),
         base: made?.base ?? step.adopted?.base ?? previous?.base ?? null,
         baseRef: made?.baseRef ?? step.adopted?.baseRef ?? previous?.baseRef ?? null,
         baseCommit: made?.commit ?? step.adopted?.baseCommit ?? previous?.baseCommit ?? null,
-        pr: previous?.pr ?? null,
       };
     }),
     created: existing?.created || now,
@@ -164,12 +177,13 @@ export function startTask(opts) {
 
   if (opts.json) { process.stdout.write(`${JSON.stringify(record, null, 2)}\n`); return record; }
   say(`task ${id} - branch ${branch}`);
-  for (const step of plan) note(`${step.ref}: ${step.dest}${step.adopt ? ' (existing worktree adopted)' : ''}`);
+  for (const step of plan) note(`${step.ref}: ${step.dest}${step.adopt ? ' (existing worktree adopted)' : ''}${step.cleaned ? ' (already finished and cleaned up; not recreated)' : ''}`);
   if (plan.length > 1) note(`merge order: ${plan.map((step) => step.ref).join(' -> ')}`);
   if (record.workItem?.url) note(`work item: ${record.workItem.url}`);
-  if (plan.length > 1) {
-    const adds = plan.slice(1).map((step) => ` --add-dir ${step.dest}`).join('');
-    note(`start here, with the sibling worktrees added:\n  cd ${plan[0].dest} && claude${adds}`);
+  const live = plan.filter((step) => !step.cleaned);
+  if (live.length > 1) {
+    const adds = live.slice(1).map((step) => ` --add-dir ${step.dest}`).join('');
+    note(`start here, with the sibling worktrees added:\n  cd ${live[0].dest} && claude${adds}`);
   }
   if (!hooksState('user', ws)) warn('user-scope gojo hooks are not installed; sessions in these worktrees carry no guard or context (gojo hooks install --scope user)');
   return record;

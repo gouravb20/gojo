@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import signal
+import shlex
 import socket
 import stat
 import subprocess
@@ -135,6 +136,25 @@ def rpc_body(raw):
     return json.loads(raw.decode("utf-8")) if raw else None
 
 
+class EngineRequireTokenResolutionTests(unittest.TestCase):
+    def test_default_explicit_and_case_insensitive_values(self):
+        for raw in (None, "", "   "):
+            with self.subTest(raw=raw):
+                self.assertEqual((True, False), engine.parse_require_token(raw))
+        for raw in ("1", "TRUE", " Yes "):
+            with self.subTest(raw=raw):
+                self.assertEqual((True, True), engine.parse_require_token(raw))
+        for raw in ("0", "FALSE", " No "):
+            with self.subTest(raw=raw):
+                self.assertEqual((False, True), engine.parse_require_token(raw))
+
+    def test_invalid_values_are_errors_instead_of_implicit_on_or_off(self):
+        for raw in ("on", "off", "2", "garbage", "0x0"):
+            with self.subTest(raw=raw):
+                with self.assertRaisesRegex(engine.ConfigError, "GOJO_MCP_REQUIRE_TOKEN"):
+                    engine.parse_require_token(raw)
+
+
 class EngineBase(unittest.TestCase):
     """Shared fixture: an isolated engine module state plus a real loopback server on an ephemeral port."""
 
@@ -153,6 +173,8 @@ class EngineBase(unittest.TestCase):
         engine.TOKEN_FILE = str(self.root / "gateway" / "token")
         engine.GATEWAY_TOKEN = engine._ensure_token()
         engine.REQUIRE_TOKEN = False
+        engine.REQUIRE_TOKEN_EXPLICIT = True
+        engine.REQUIRE_TOKEN_ERROR = ""
         engine.ALLOW_REMOTE = False
         engine.PREWARM_STDIO = False
         engine.IDLE_TIMEOUT = 600
@@ -257,7 +279,7 @@ class EngineTestCase(EngineBase):
                 status, _headers, _raw = self.request("GET", "/", headers={"Host": host})
                 self.assertEqual(200, status)
 
-    def test_bearer_token_is_optional_by_default_and_enforced_when_enabled(self):
+    def test_bearer_token_explicit_opt_out_and_enforcement(self):
         self.assertEqual(200, self.request("GET", "/")[0])
         engine.REQUIRE_TOKEN = True
         self.assertEqual(401, self.request("GET", "/")[0])
@@ -609,13 +631,18 @@ class EngineTestCase(EngineBase):
         with mock.patch.object(engine.Path, "home", return_value=home), \
                 mock.patch.object(engine, "_claude_desktop_config_path", return_value=str(desktop)), \
                 mock.patch.object(engine, "_codex_config_path", return_value=str(codex)):
-            result = engine.sync_workspace_clients(workspace, f"http://127.0.0.1:{engine.PORT}", ["alpha"])
+            helper = shlex.join([sys.executable, str(ROOT / "gojo.mjs"), "mcp", "token",
+                                 "--header-json", "--token-file", engine.TOKEN_FILE])
+            result = engine.sync_workspace_clients(
+                workspace, f"http://127.0.0.1:{engine.PORT}", ["alpha"], code_helper=helper)
         self.assertEqual(0, result)
         code = json.loads((workspace / ".mcp.json").read_text(encoding="utf-8"))
         cursor = json.loads((home / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
         desktop_data = json.loads(desktop.read_text(encoding="utf-8"))
         self.assertNotIn(engine.GATEWAY_TOKEN, json.dumps(code))
         self.assertNotIn("headers", code["mcpServers"]["alpha"])
+        self.assertEqual(helper, code["mcpServers"]["alpha"]["headersHelper"])
+        self.assertIn(engine.TOKEN_FILE, code["mcpServers"]["alpha"]["headersHelper"])
         self.assertEqual(f"Bearer {engine.GATEWAY_TOKEN}",
                          cursor["mcpServers"]["alpha"]["headers"]["Authorization"])
         args = desktop_data["mcpServers"]["alpha"]["args"]
@@ -1841,9 +1868,12 @@ class EngineSubprocessTests(unittest.TestCase):
 
     @staticmethod
     def free_port():
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            return sock.getsockname()[1]
+        while True:
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+            if port != 3100:
+                return port
 
     def start(self, extra_env=None, attempts=5, extra_args=None):
         """Start the engine on an ephemeral loopback port; retry on the (rare) pick-then-bind race."""
@@ -1863,7 +1893,7 @@ class EngineSubprocessTests(unittest.TestCase):
                 if self.process.poll() is not None:
                     break
                 try:
-                    if request(port, "GET", "/", timeout=1)[0] == 200:
+                    if request(port, "GET", "/", timeout=1)[0] in (200, 401):
                         return port
                 except OSError:
                     pass
@@ -1886,9 +1916,16 @@ class EngineSubprocessTests(unittest.TestCase):
             f"log={logfile.read_text() if logfile.exists() else '<no gateway log>'}"
         )
 
+    def authenticated_request(self, port, method, path, body=None, timeout=5):
+        token = self.token.read_text(encoding="utf-8").strip()
+        return request(port, method, path, body, {"Authorization": f"Bearer {token}"}, timeout=timeout)
+
     def test_authenticated_shutdown_token_and_process_files(self):
         port = self.start()
         token = self.token.read_text(encoding="utf-8").strip()
+        self.assertEqual(401, request(port, "GET", "/")[0], "auth is required by default")
+        self.assertEqual(401, request(port, "GET", "/", headers={"Authorization": "Bearer wrong"})[0])
+        self.assertEqual(200, self.authenticated_request(port, "GET", "/")[0])
         self.assertEqual(0o600, stat.S_IMODE(self.token.stat().st_mode))
         pidfile = self.logs / "custom-mcps.pid"
         record = json.loads(pidfile.read_text(encoding="utf-8"))
@@ -1907,6 +1944,42 @@ class EngineSubprocessTests(unittest.TestCase):
         self.assertFalse(pidfile.exists())
         self.assertNotIn(token, logfile.read_text(encoding="utf-8"))
 
+    def test_explicit_loopback_opt_out_still_protects_shutdown(self):
+        port = self.start(extra_env={"GOJO_MCP_REQUIRE_TOKEN": "false"})
+        self.assertEqual(200, request(port, "GET", "/")[0])
+        self.assertEqual(404, request(port, "GET", "/manifest.json")[0])
+        self.assertEqual(401, request(port, "POST", "/__shutdown", {})[0])
+        status, _headers, _raw = self.authenticated_request(port, "POST", "/__shutdown", {})
+        self.assertEqual(200, status)
+        self.process.wait(timeout=8)
+        self.assertEqual(0, self.process.returncode)
+
+    def test_invalid_auth_env_fails_before_token_or_client_writes_but_help_works(self):
+        invalid_token = self.root / "invalid" / "token"
+        invalid_workspace = self.root / "invalid-workspace"
+        invalid_workspace.mkdir()
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.root),
+               "GOJO_MCP_REQUIRE_TOKEN": "garbage", "PYTHONDONTWRITEBYTECODE": "1"}
+        common = [sys.executable, "-I", str(ENGINE_PATH)]
+        help_result = subprocess.run(common + ["--help"], env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(0, help_result.returncode)
+        self.assertIn("usage:", help_result.stdout)
+        serve = subprocess.run(common + [
+            "--serve", "--catalog", str(self.catalog), "--host", "127.0.0.1", "--port", str(self.free_port()),
+            "--log-dir", str(self.root / "invalid-logs"), "--token-file", str(invalid_token),
+        ], env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(2, serve.returncode)
+        self.assertIn("GOJO_MCP_REQUIRE_TOKEN", serve.stderr)
+        self.assertIn("0, false or no", serve.stderr)
+        self.assertFalse(invalid_token.exists())
+        client = subprocess.run(common + [
+            "--client-workspace", str(invalid_workspace), "--client-base-url", "http://127.0.0.1:31987",
+            "--client-routes", "alpha", "--token-file", str(invalid_token),
+        ], env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(2, client.returncode)
+        self.assertFalse((invalid_workspace / ".mcp.json").exists())
+        self.assertFalse(invalid_token.exists())
+
     def test_manifest_flag_serves_the_file_and_never_the_catalog(self):
         manifest = self.root / "mcp" / "manifest.json"
         manifest.parent.mkdir()
@@ -1915,21 +1988,21 @@ class EngineSubprocessTests(unittest.TestCase):
             "command": ["server", "--token=argv-secret-marker"], "env": {"LITERAL": "catalog-secret-marker"}}}}),
             encoding="utf-8")
         port = self.start(extra_args=["--manifest", str(manifest)])
-        status, headers, raw = request(port, "GET", "/manifest.json")
+        status, headers, raw = self.authenticated_request(port, "GET", "/manifest.json")
         self.assertEqual(200, status)
         self.assertEqual("application/json", headers["content-type"])
         self.assertEqual(manifest.read_bytes(), raw)
-        self.assertEqual(200, request(port, "GET", "/.well-known/gojo-mcp-manifest.json")[0])
+        self.assertEqual(200, self.authenticated_request(port, "GET", "/.well-known/gojo-mcp-manifest.json")[0])
         for marker in (b"argv-secret-marker", b"catalog-secret-marker"):
             self.assertNotIn(marker, raw)
         manifest.unlink()
-        status, _headers, raw = request(port, "GET", "/manifest.json")
+        status, _headers, raw = self.authenticated_request(port, "GET", "/manifest.json")
         self.assertEqual(404, status)
         self.assertIn("gojo mcp manifest", json.loads(raw)["hint"])
 
     def test_without_the_flag_there_is_no_manifest(self):
         port = self.start()
-        self.assertEqual(404, request(port, "GET", "/manifest.json")[0])
+        self.assertEqual(404, self.authenticated_request(port, "GET", "/manifest.json")[0])
 
     def test_non_loopback_bind_is_refused_without_explicit_opt_in(self):
         result = subprocess.run([

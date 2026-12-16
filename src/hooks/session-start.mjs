@@ -11,16 +11,30 @@ import { activeProfileDir } from '../domain/profiles.mjs';
 import { gitText } from '../core/git.mjs';
 import { ensureActiveContext } from '../worktrees/lifecycle.mjs';
 import { fail, invocation } from '../cli/output.mjs';
-import { HOOK_GUARDED_TOOLS, hookErrorLog, logHookError, readAllStdin } from './infra.mjs';
+import { HOOK_GUARDED_TOOLS, guardCategory, hookErrorLog, logHookError, readAllStdin, recordGuardBlock } from './infra.mjs';
+
+/**
+ * Count a denial for gojo metrics: time, tool and category only. The decision
+ * is already made; nothing here may throw into the hook or change its answer.
+ */
+export function countGuardBlock(tool, args, cwd, decision) {
+  try {
+    const target = args?.file_path || args?.notebook_path;
+    const info = agent.findWorkspace(cwd) || (target ? agent.findWorkspace(path.dirname(path.resolve(cwd || '.', String(target)))) : null);
+    if (info) recordGuardBlock(info.ws, { tool, category: guardCategory(decision.reason) });
+  } catch { /* the counter is best effort; the denial stands */ }
+}
 
 export async function agentHook(event, input) {
   const cwd = input.cwd || process.cwd();
   if (event === 'pre-tool-use') {
     const tool = input.tool_name;
     const args = input.tool_input || {};
-    const decision = tool === 'Bash'
+    // Monitor runs a shell command just like Bash, so it gets the same guard.
+    const decision = tool === 'Bash' || tool === 'Monitor'
       ? agent.decideBash({ command: args.command, cwd, secrets: secretsFile(), guardDenial })
       : agent.decideFileTool({ tool, input: args, cwd, secrets: secretsFile() });
+    if (decision) countGuardBlock(tool, args, cwd, decision);
     return agent.preToolUseDecision(decision);
   }
   const info = agent.findWorkspace(cwd);

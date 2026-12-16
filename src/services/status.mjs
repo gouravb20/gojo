@@ -15,6 +15,7 @@ import { lockedRepositoryProblems, lockIdentityProblems } from '../domain/lock.m
 import { safeDomainPath } from '../core/paths.mjs';
 import { taskContext } from '../tasks/state.mjs';
 import { listTaskRecords, readTaskRecord, taskRecordsDir } from '../tasks/record.mjs';
+import { taskLifecycle } from '../tasks/lifecycle.mjs';
 import { gwRunning, mcpInventory, mcpTarget } from '../mcp/control.mjs';
 import { haveCmd } from '../plugins/stage.mjs';
 import { agentsMdState } from '../agent-files.mjs';
@@ -25,16 +26,32 @@ export function requireWorkspace(opts) {
   return ws;
 }
 
-/** What a worktree session needs from its task record: position, merge order, siblings. */
+/** How many finished tasks `status.tasks.completed` lists (newest first). */
+export const COMPLETED_TASKS_SHOWN = 10;
+
+/** Per-repository lifecycle of a task, as status reports it (local record data only). */
+function repositoryStatus(life) {
+  return life.repos.map((r) => ({
+    ref: r.ref, lifecycle: r.lifecycle, published: r.published, pr: r.pr,
+    pushedAt: r.pushedAt, prCreatedAt: r.prCreatedAt, linkedAt: r.linkedAt, readyAt: r.readyAt,
+    mergedAt: r.mergedAt, cleanedAt: r.cleanedAt, tests: r.tests }));
+}
+
+/** What a worktree session needs from its task record: position, merge order, siblings, lifecycle. */
 function currentTask(ws, record, here) {
   const order = record.mergeOrder?.length ? record.mergeOrder : record.repos.map((r) => r.ref);
   const repos = record.repos.map((r) => ({ ref: r.ref, path: path.resolve(ws, r.path) }));
   const mine = repos.find((r) => r.ref === `${here.group}/${here.repo}`) || repos.find((r) => path.resolve(r.path) === path.resolve(here.path)) || null;
   const at = mine ? order.indexOf(mine.ref) : -1;
+  const life = taskLifecycle(record);
+  const repositories = repositoryStatus(life);
   return {
     id: record.id, title: record.title || '', url: record.workItem?.url || null,
     ref: mine?.ref || `${here.group}/${here.repo}`, position: at >= 0 ? at + 1 : null, total: order.length,
     mergeOrder: order, siblings: repos.filter((r) => r !== mine && fs.existsSync(r.path)),
+    branch: record.branch, status: record.status || null, created: life.created, updated: life.updated,
+    lifecycle: life.state, counts: life.counts, firstPrAt: life.firstPrAt, mergedAt: life.mergedAt, cleanedAt: life.cleanedAt,
+    repositoryStatus: repositories, repository: repositories.find((r) => r.ref === (mine?.ref || `${here.group}/${here.repo}`)) || null,
   };
 }
 
@@ -72,16 +89,25 @@ export async function buildStatus(ws, { cwd = process.cwd(), light = false } = {
     worktrees: g.worktrees.map((w) => ({ ...w, dirty: light ? undefined : Boolean(gitText(path.resolve(ws, w.path), ['status', '--porcelain'])) })) }));
   // Cross-repo task records (gojo start) are the current model; the older
   // task tiers stay readable under `legacy` for workspaces that still use them.
-  status.tasks = { active: [], legacy: [], invalid: 0, open: 0 };
+  status.tasks = { active: [], completed: [], completedTotal: 0, legacy: [], invalid: 0, open: 0 };
   let all = [];
   try { all = softly(() => listTaskRecords(ws, { strict: false })); } catch { all = []; }
   const recordDir = taskRecordsDir(ws);
   const recordFiles = fs.existsSync(recordDir) ? fs.readdirSync(recordDir).filter((n) => n.endsWith('.json')).length : 0;
   status.tasks.invalid = Math.max(0, recordFiles - all.length);
-  const records = all.filter((r) => r.status !== 'merged');
-  status.tasks.active = records.map((r) => ({
+  // The lifecycle projection is pure and local: no gh or az call happens here.
+  const rows = all.map((r) => ({ r, life: taskLifecycle(r) }));
+  const records = rows.filter(({ r }) => r.status !== 'merged');
+  status.tasks.active = records.map(({ r, life }) => ({
     id: r.id, title: r.title || '', branch: r.branch, status: r.status, url: r.workItem?.url || null,
-    repos: r.repos.map((x) => x.ref), mergeOrder: r.mergeOrder?.length ? r.mergeOrder : r.repos.map((x) => x.ref) }));
+    repos: r.repos.map((x) => x.ref), mergeOrder: r.mergeOrder?.length ? r.mergeOrder : r.repos.map((x) => x.ref),
+    created: life.created, updated: life.updated, lifecycle: life.state, repositoryStatus: repositoryStatus(life) }));
+  const done = rows.filter(({ r }) => r.status === 'merged')
+    .sort((a, b) => String(b.life.updated || b.life.cleanedAt || '').localeCompare(String(a.life.updated || a.life.cleanedAt || '')));
+  status.tasks.completedTotal = done.length;
+  status.tasks.completed = done.slice(0, COMPLETED_TASKS_SHOWN).map(({ r, life }) => ({
+    id: r.id, title: r.title || '', branch: r.branch, url: r.workItem?.url || null, repos: r.repos.map((x) => x.ref),
+    created: life.created, updated: life.updated, lifecycle: life.state, mergedAt: life.mergedAt, cleanedAt: life.cleanedAt }));
   status.tasks.open = records.length;
   try {
     const T = await import('../tasks.mjs');
@@ -126,6 +152,7 @@ export function statusLines(s) {
       lines.push('sibling worktrees (you may edit these; never edit repos/):');
       for (const r of t.siblings) lines.push(`  ${r.ref.padEnd(width)}  ${r.path}`);
     }
+    if (t.lifecycle) lines.push(`lifecycle: ${t.lifecycle} (${t.counts.withPr} of ${t.counts.total} PRs recorded, ${t.counts.merged} merged, ${t.counts.cleaned} cleaned up)`);
     lines.push(`ship with: gojo finish ${t.id} (dry run), then gojo finish ${t.id} --apply after the user confirms`);
   } else if (!h) lines.push('here: outside any known repository of this workspace');
   else if (h.kind === 'main') lines.push(`here: ${h.agent} - READ-ONLY main clone. Do not edit or commit here; run: gojo worktree create ${h.group} ${h.repo} <task>`);
@@ -135,7 +162,8 @@ export function statusLines(s) {
   if (s.setup && !s.setup.complete) lines.push(`setup: INCOMPLETE - run ${s.setup.resume}`);
   const trees = s.worktrees.reduce((n, g) => n + g.worktrees.length, 0);
   lines.push(`repositories: ${s.repositories.length} declared, ${s.repositories.filter((r) => !r.cloned).length} not cloned; task worktrees: ${trees}`);
-  if (s.tasks.active.length) lines.push(`active tasks: ${s.tasks.active.map((t) => `${t.id}${t.title ? ` "${t.title}"` : ''}${t.repos.length ? ` [${t.repos.join(', ')}]` : ''}`).join('; ')}`);
+  if (s.tasks.active.length) lines.push(`active tasks: ${s.tasks.active.map((t) => `${t.id}${t.title ? ` "${t.title}"` : ''}${t.repos.length ? ` [${t.repos.join(', ')}]` : ''}${t.lifecycle && t.lifecycle !== 'active' ? ` (${t.lifecycle})` : ''}`).join('; ')}`);
+  if (s.tasks.completedTotal) lines.push(`completed tasks: ${s.tasks.completedTotal}${s.tasks.completed.length ? ` (latest ${s.tasks.completed.slice(0, 3).map((t) => t.id).join(', ')})` : ''}`);
   if (s.tasks.legacy?.length) lines.push(`legacy tasks: ${s.tasks.legacy.map((t) => `${t.id} "${t.title}"${t.repos.length ? ` [${t.repos.join(', ')}]` : ''}`).join('; ')}`);
   if (s.tasks.invalid) lines.push(`task records: ${s.tasks.invalid} unreadable - fix or remove .gojo/context/tasks/*.json`);
   if (s.mcp.enabled) lines.push(`mcp: ${s.mcp.needed.length} needed${s.mcp.missing.length ? `, MISSING ${s.mcp.missing.join(', ')} (gojo mcps missing; the user enters credentials)` : ', none missing'}${s.mcp.gateway === null ? '' : `, gateway ${s.mcp.gateway ? 'up' : 'down'}`}`);

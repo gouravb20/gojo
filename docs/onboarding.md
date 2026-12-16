@@ -1,9 +1,9 @@
 # Getting started with gojo
 
 This page covers the stable core only (commands that change only under the
-[deprecation policy](../README.md#deprecation-policy)): enough to join a
+[deprecation policy](deprecations.md)): enough to join a
 workspace, change code in several repositories and ship it. Everything else is in the
-[README](../README.md) and the [runbook](runbook.md).
+[reference](reference/index.md) and the [runbook](runbook.md).
 
 ## 1. Install
 
@@ -123,6 +123,6 @@ gojo repo update
 
 ## Where to go next
 
-- Everything else: the [README](../README.md) and the [runbook](runbook.md).
+- Everything else: the [reference](reference/index.md) and the [runbook](runbook.md).
 - MCP client details: [mcp-clients.md](mcp-clients.md).
 - Stuck: run `gojo doctor`, then ask the workspace maintainer with its output.

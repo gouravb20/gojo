@@ -272,7 +272,7 @@ S "$W" > "$R/v5.log" 2>&1 && fail 'bad ref accepted' || grep -q 'ref' "$R/v5.log
 
 # 10. publish plan records the artifacts gitlink at HEAD, with its branch
 W=$(ws pub "\"artifacts\":{\"path\":\"artifacts\",\"repo\":\"$ART\",\"ref\":\"trunk\"}")
-S "$W" --update-lock > /dev/null 2>&1
+S "$W" --update-lock --commit > /dev/null 2>&1
 echo "# note" > "$W/artifacts/note.md"; git -C "$W/artifacts" add . && git -C "$W/artifacts" commit -qm note
 git -C "$W/artifacts" push -q origin trunk
 HEADC=$(git -C "$W/artifacts" rev-parse HEAD)
@@ -326,15 +326,21 @@ else
 fi
 G new bad --team t --user u --artifacts "ext::sh -c evil" --profile base --no-plugins --no-mcp --yes > "$R/n3.log" 2>&1 && fail 'unsafe --artifacts accepted' || ok 'gojo new rejects an unsafe --artifacts URL'
 
-# 13. a configured artifacts repository is registered as a workspace submodule during sync
+# 13. a configured artifacts repository is registered as a workspace submodule during sync:
+# default stages it, --commit commits exactly .gitmodules and the gitlink.
 W=$(ws register "\"artifacts\":{\"path\":\"artifacts\",\"repo\":\"$ART\",\"ref\":\"trunk\"}")
 git -C "$W" init -qb main && echo '# workspace' > "$W/README.md" && git -C "$W" add README.md && git -C "$W" commit -qm init
+H=$(git -C "$W" rev-parse HEAD)
 S "$W" > "$R/r1.log" 2>&1 || { cat "$R/r1.log"; fail 'registering artifacts sync failed'; }
 grep -q 'registered as a submodule on trunk' "$R/r1.log" && ok 'sync registers configured artifacts as a submodule' || { cat "$R/r1.log"; fail 'no registration notice'; }
 grep -q 'artifacts' "$W/.gitmodules" && grep -q "branch = trunk" "$W/.gitmodules" && ok '.gitmodules records the artifacts submodule and branch' || { cat "$W/.gitmodules" 2>/dev/null; fail '.gitmodules missing artifacts'; }
 [[ $(git -C "$W" ls-files --stage -- artifacts | cut -c1-6) == 160000 ]] && ok 'the artifacts gitlink is staged in the workspace repository' || fail 'artifacts gitlink missing'
-[[ -z $(git -C "$W" status --porcelain -- .gitmodules artifacts) ]] && ok 'the registration is committed (clean tree)' || { git -C "$W" status --short; fail 'registration uncommitted'; }
+[[ $(git -C "$W" rev-parse HEAD) == "$H" ]] && grep -q 'staged, not committed: artifacts' "$R/r1.log" && grep -q 'rerun gojo sync --commit' "$R/r1.log" && ok 'a default sync stages the registration and leaves HEAD alone' || { git -C "$W" log --oneline; cat "$R/r1.log"; fail 'registration committed by default'; }
 git -C "$W" submodule status -- artifacts > /dev/null 2>&1 && ok 'git submodule status recognises the artifacts entry' || fail 'submodule status'
+S "$W" --commit > "$R/r1c.log" 2>&1 || { cat "$R/r1c.log"; fail 'registration --commit sync failed'; }
+[[ $(git -C "$W" log -1 --format=%s) == 'gojo: register artifacts as the artifacts submodule' ]] && ok 'a later sync --commit commits the staged registration' || { git -C "$W" log --oneline; fail 'registration commit'; }
+[[ -z $(git -C "$W" status --porcelain -- .gitmodules artifacts) ]] && ok 'the registration is committed (clean tree)' || { git -C "$W" status --short; fail 'registration uncommitted'; }
+[[ $(git -C "$W" show --name-only --format= HEAD | sort | tr '\n' ' ') == '.gitmodules artifacts ' ]] && ok 'the registration commit holds exactly .gitmodules and the gitlink' || { git -C "$W" show --name-only --format= HEAD; fail 'registration commit paths'; }
 S "$W" > "$R/r2.log" 2>&1 && [[ $(git -C "$W" log --oneline | wc -l | tr -d ' ') == 2 ]] && ok 'a second sync does not register twice' || { cat "$R/r2.log"; fail 'registration not idempotent'; }
 G doctor --workspace "$W" > "$R/r3.log" 2>&1
 ! grep -q 'run gojo publish to record it' "$R/r3.log" && ok 'doctor no longer asks for a publish to record the gitlink' || { cat "$R/r3.log"; fail 'doctor still asks to publish'; }

@@ -122,4 +122,90 @@ printf '{not json' > "$WS/.gojo/context/tasks/broken.json"
   && ok 'a corrupt record is skipped and counted: status still works and lists the good record' || { cat "$R/broken.err"; cat "$R/broken.json"; fail 'corrupt record'; }
 rm -f "$WS/.gojo/context/tasks/broken.json"
 
+# 7. the additive status lifecycle: old records (no status) and records in
+# every non-merged state stay listed; the lifecycle itself is derived from the
+# finish checkpoints, so status and metrics can never disagree.
+mk_lifecycle_record() { # mk_lifecycle_record ID [STATUS] [EXTRA_JSON]
+  node -e '
+    const fs = require("node:fs");
+    const [id, status, extra] = process.argv.slice(1);
+    const record = {
+      schema: 1, id, slug: id, branch: id, title: `lifecycle ${id}`,
+      workItem: { provider: "github", url: "https://github.com/acme/shop/issues/43" },
+      created: "2026-12-01T00:00:00Z", updated: "2026-12-02T00:00:00Z",
+      status: status === "-" ? undefined : status,
+      repos: [{ ref: "shop/schema", path: "repos/shop/schema", base: "refs/remotes/origin/develop",
+        baseRef: "origin/develop", baseCommit: null }],
+      mergeOrder: ["shop/schema"],
+      ...(extra ? JSON.parse(extra) : {}),
+    };
+    fs.writeFileSync(`${process.env.WS}/.gojo/context/tasks/${id}.json`, JSON.stringify(record, null, 2));
+  ' "$@"
+}
+export WS
+mk_lifecycle_record L-started started
+mk_lifecycle_record L-pushed pushed '{"repos":[{"ref":"shop/schema","path":"repos/shop/schema","baseRef":"origin/develop","baseCommit":null,"finish":{"pushedAt":"2026-12-01T03:00:00Z"}}]}'
+mk_lifecycle_record L-in-review in-review
+mk_lifecycle_record L-part-pub partially-published
+mk_lifecycle_record L-part-clean partially-cleaned '{"repos":[{"ref":"shop/schema","path":"repos/shop/schema","baseRef":"origin/develop","baseCommit":null,"cleanedAt":"2026-12-01T04:00:00Z"},{"ref":"shop/producer","path":"repos/shop/producer","baseRef":"origin/develop","baseCommit":null}],"mergeOrder":["shop/schema","shop/producer"]}'
+mk_lifecycle_record L-old -
+mk_lifecycle_record L-active active
+mk_lifecycle_record L-merged merged
+(cd "$WS/repos/shop/producer" && G status --json --workspace "$WS") > "$R/life.json" 2> "$R/life.err" \
+  || { cat "$R/life.err"; fail 'lifecycle status json'; }
+node - "$R/life.json" <<'JS' && ok 'every non-merged record stays listed with its raw status and a derived lifecycle; old records project as active' || { cat "$R/life.json"; fail 'lifecycle active'; }
+const assert = require('node:assert/strict');
+const j = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'));
+const rows = j.tasks.active.filter((t) => t.id.startsWith('L-'));
+const byId = new Map(rows.map((t) => [t.id, t]));
+for (const [id, status] of [['L-started', 'started'], ['L-pushed', 'pushed'], ['L-in-review', 'in-review'],
+  ['L-part-pub', 'partially-published'], ['L-part-clean', 'partially-cleaned'], ['L-active', 'active']]) {
+  assert.ok(byId.has(id), `${id} missing from tasks.active`);
+  assert.equal(byId.get(id).status, status, `${id} lost its status`);
+}
+// The lifecycle is derived from the record's own checkpoints, never from the raw status string.
+assert.equal(byId.get('L-old').lifecycle, 'active');
+assert.equal(byId.get('L-old').status, undefined);
+assert.equal(byId.get('L-pushed').lifecycle, 'partially-published');
+assert.equal(byId.get('L-part-clean').lifecycle, 'partially-cleaned');
+assert.equal(byId.get('L-started').lifecycle, 'active');
+assert.ok(!rows.some((t) => t.id === 'L-merged'), 'a merged record is not active');
+// A merged record lands in the bounded completed list, not nowhere.
+assert.equal(j.tasks.completedTotal, 1);
+assert.deepEqual(j.tasks.completed.map((t) => t.id), ['L-merged']);
+assert.equal(j.tasks.completed[0].lifecycle, 'merged');
+// The real record this suite started projects as a fresh active task.
+const real = j.tasks.active.find((t) => t.id === 'acme/shop#42');
+assert.ok(real, 'the started task is listed');
+assert.equal(real.lifecycle, 'active');
+JS
+
+# 8. starting again never resets a task's lifecycle status
+node -e "
+const fs = require('fs'); const f = '$WS/.gojo/context/tasks/acme-shop-42.json';
+const r = JSON.parse(fs.readFileSync(f, 'utf8')); r.status = 'in-review';
+fs.writeFileSync(f, JSON.stringify(r, null, 2));"
+G start acme/shop#42 --repos schema,producer,consumer -m "Fix login" > "$R/restart.log" 2>&1 \
+  || { cat "$R/restart.log"; fail 'restart start'; }
+grep -q '"status": *"in-review"' "$WS/.gojo/context/tasks/acme-shop-42.json" \
+  && ok 'a second gojo start preserves the task lifecycle status instead of resetting it' \
+  || fail 'lifecycle status was reset'
+
+# 9. inside the task worktree, the session's own task block carries the lifecycle
+(cd "$PRODUCER" && G status --json --workspace "$WS") > "$R/here.json" 2> "$R/here.err" \
+  || { cat "$R/here.err"; fail 'status inside the worktree'; }
+node - "$R/here.json" <<'JS' && ok 'status.task names the derived lifecycle, the per-repository progress and this repository' || { cat "$R/here.json"; fail 'current task lifecycle'; }
+const assert = require('node:assert/strict');
+const j = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'));
+assert.equal(j.task.id, 'acme/shop#42');
+assert.equal(j.task.lifecycle, 'active');
+assert.deepEqual(j.task.counts, { total: 3, published: 0, withPr: 0, merged: 0, cleaned: 0 });
+assert.equal(j.task.repositoryStatus.length, 3);
+assert.equal(j.task.repository.ref, 'shop/producer');
+assert.equal(j.task.repository.lifecycle, 'active');
+JS
+(cd "$PRODUCER" && G status --workspace "$WS") > "$R/here.txt" 2>&1 || { cat "$R/here.txt"; fail 'status text inside the worktree'; }
+grep -q 'lifecycle: active (0 of 3 PRs recorded, 0 merged, 0 cleaned up)' "$R/here.txt" \
+  && ok 'the text status shows the current task lifecycle line' || { cat "$R/here.txt"; fail 'lifecycle text line'; }
+
 echo "PASS: $pass task-context tests"
