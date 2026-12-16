@@ -9,7 +9,7 @@ Four GitHub Actions workflows live in `.github/workflows/`:
 | Workflow | Trigger | What it does |
 |---|---|---|
 | `test.yml` | push to `main`, pull requests, manual | The full shell suite (`tests/run.sh`) on `ubuntu-latest` and `macos-latest` (Node 20, Python 3.12, `fail-fast` off, one run and no retry); a `syntax` job (`node --check` on every module and a Python compile check of the gateway engine); a `plugin-validate` job that installs the pinned Claude Code and runs `claude plugin validate` with `--strict` on `plugins/gojo` and on `.claude-plugin/marketplace.json` |
-| `publish.yml` | push to `main`, manual | Version-gated release. Checks the release gate, and when the version is not on npm yet runs a **plugin eval release gate** (pinned Claude Code; `ANTHROPIC_API_KEY`; threshold 1.0, capped at `--max-cost-usd 5`, mocks recorded, no ablation baseline) and then the test suites, before it publishes. See the [release train](../maintainers/release-train.md) |
+| `publish.yml` | push to `main`, manual | Version-gated release. Checks the release gate, and when the version is not on npm yet runs the test suites on Ubuntu, publishes with provenance, tags `vX.Y.Z` and creates the GitHub release. It runs no paid model eval. See the [release train](../maintainers/release-train.md) |
 | `plugin-evals.yml` | manual dispatch only | Paid plugin evals for two models, one at a time, capped at `--max-cost-usd 2` each, in the protected `plugin-evals` environment. Never uses real MCP servers |
 | `provider-smoke.yml` | manual dispatch only | The real-provider smoke test below, in the protected `provider-smoke` environment |
 

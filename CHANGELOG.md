@@ -35,10 +35,9 @@
   closing the pull request against a real sandbox repository. It has not yet
   been run against a live provider.
 - CI: the shell suites now also run on macOS; a plugin-validate job runs
-  `claude plugin validate --strict`; the publish workflow runs a capped plugin
-  eval release gate (needs the `ANTHROPIC_API_KEY` secret); `plugin-evals.yml`
-  and `provider-smoke.yml` run only by manual dispatch in protected
-  environments.
+  `claude plugin validate --strict`; `plugin-evals.yml` and `provider-smoke.yml`
+  run only by manual dispatch in protected environments. The publish workflow
+  runs no paid eval.
 
 ### Changed
 - `gojo finish --apply` runs every declared repository `test` in merge order
@@ -112,9 +111,8 @@
   `gojo start`, `gojo status`, `gojo finish` and `gojo doctor`. All of the
   previous README material moved, unshortened, into topic pages under
   `docs/reference/` (start at `docs/reference/index.md`); the CI page describes
-  the four workflows (suites on Ubuntu and macOS, plugin validation, the
-  plugin eval release gate, and the manual plugin-eval and provider-smoke
-  workflows). The `Deprecation policy` heading stays in the README and links to the
+  the four workflows (suites on Ubuntu and macOS, plugin validation, and the
+  manual plugin-eval and provider-smoke workflows). The `Deprecation policy` heading stays in the README and links to the
   new `docs/deprecations.md`.
 - `docs/deprecations.md` sets the planned removal target of the legacy
   `gojo task` command to 0.40.0. This is a documented target only; the command

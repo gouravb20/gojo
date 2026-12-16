@@ -56,34 +56,9 @@ jobs:
             echo "published=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Install test and eval dependencies
+      - name: Install expect
         if: steps.version.outputs.published == 'false'
-        run: sudo apt-get update && sudo apt-get install -y expect bubblewrap socat
-
-      - name: Install pinned Claude Code and this gojo CLI
-        if: steps.version.outputs.published == 'false'
-        run: |
-          npm install --global @anthropic-ai/claude-code@2.1.348
-          npm install --global .
-
-      - name: Plugin eval release gate
-        if: steps.version.outputs.published == 'false'
-        shell: bash
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: |
-          set -euo pipefail
-          mkdir -p artifacts/plugin-evals
-          claude plugin eval ./plugins/gojo             --trust-plugin             --scaffold             --allow-tools Bash Write Edit --disallow-tools Agent TaskStop WebFetch WebSearch             --ablation none             --runs 1             --no-publish             --threshold 1.0             --model claude-sonnet-5-5             --judge-model claude-haiku-5-5             --max-cost-usd 5             --mocks record             --output-dir artifacts/plugin-evals             --json artifacts/plugin-evals/result.json             --report artifacts/plugin-evals/report.html
-
-      - name: Upload plugin eval results
-        if: always() && steps.version.outputs.published == 'false'
-        uses: actions/upload-artifact@v4
-        with:
-          name: plugin-evals-release
-          path: artifacts/plugin-evals/
-          if-no-files-found: error
-          retention-days: 14
+        run: sudo apt-get update && sudo apt-get install -y expect
 
       - name: Test suites
         if: steps.version.outputs.published == 'false'

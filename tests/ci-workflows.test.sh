@@ -227,16 +227,16 @@ const step = /- name: Run capped plugin evals[\s\S]*?(?=\n      - name:|\n*$)/.e
 assert.match(step, /env:\n\s+ANTHROPIC_API_KEY: \$\{\{ secrets\.ANTHROPIC_API_KEY \}\}/, 'the key is scoped to the eval step');
 assert.doesNotMatch(evals.split(/\n  eval:/)[0], /ANTHROPIC_API_KEY/, 'not workflow-level');
 assert.doesNotMatch(evals.split(/\n    steps:/)[0], /ANTHROPIC_API_KEY/, 'not job-level');
-for (const f of ['test.yml', 'provider-smoke.yml']) assert.doesNotMatch(strip(read(f)), /ANTHROPIC_API_KEY|plugin eval/, `${f}: no model credential or eval`);
+for (const f of ['test.yml', 'publish.yml', 'provider-smoke.yml']) assert.doesNotMatch(strip(read(f)), /ANTHROPIC_API_KEY|plugin eval|max-cost-usd/, `${f}: no model credential or paid eval`);
 // results are uploaded privately: artifacts only, nothing published or posted
 assert.doesNotMatch(evals, /--publish-report|--allow-real-servers|gh (pr|issue) |gh release|git push|npm publish|pull-requests:\s*write|contents:\s*write|id-token:\s*write/, 'plugin-evals.yml: no publish, push, comment or write permission');
 assert.match(evals, /uses: actions\/upload-artifact@v4[\s\S]*?retention-days: \d+/, 'results are uploaded as bounded-retention artifacts');
 assert.match(evals, /^concurrency:\n\s+group: plugin-evals\n\s+cancel-in-progress: false/m, 'one eval run at a time, never cancelled mid-spend');
 assert.match(evals, /max-parallel: 1/, 'models run one after another');
 assert.match(evals, /node scripts\/build-plugin\.mjs --check[\s\S]*?claude plugin validate \S+ --strict/, 'the plugin is validated strictly before any paid step');
-// one Claude Code version everywhere, pinned exactly
+// Claude Code is pinned once wherever a workflow installs it (none in publish.yml, which runs no paid eval)
 const versions = ['test.yml', 'publish.yml', 'plugin-evals.yml'].map((f) => [...read(f).matchAll(/@anthropic-ai\/claude-code@(\S+)/g)].map((m) => m[1])).flat();
-assert.ok(versions.length >= 3 && versions.every((v) => /^\d+\.\d+\.\d+$/.test(v)), `Claude Code is pinned to an exact version everywhere: ${versions}`);
+assert.ok(versions.length >= 2 && versions.every((v) => /^\d+\.\d+\.\d+$/.test(v)), `Claude Code is pinned to an exact version everywhere: ${versions}`);
 assert.equal(new Set(versions).size, 1, `one pinned Claude Code version across workflows: ${versions}`);
 // plain PR CI: strict validation on every PR, nothing paid
 const test = strip(read('test.yml'));
@@ -244,17 +244,9 @@ assert.match(test, /^on:[\s\S]*?pull_request/m, 'test.yml runs on pull requests'
 assert.match(test, /claude plugin validate plugins\/gojo --strict/);
 assert.match(test, /claude plugin validate \.claude-plugin\/marketplace\.json --strict/);
 assert.doesNotMatch(test, /--scaffold|--allow-tools/, 'PR CI never runs eval scaffolds or shell grants');
-// when publish.yml gates a release on an eval it runs only for an unpublished version, before npm publish, with no secrets leaking into the suites
+// publish.yml runs no paid eval: releases depend on the free gates and suites only
 const publish = strip(read('publish.yml'));
-if (/claude plugin eval/.test(publish)) {
-  const at = publish.indexOf('claude plugin eval');
-  const header = publish.slice(publish.lastIndexOf('- name:', at), at);
-  assert.match(header, /if: steps\.version\.outputs\.published == 'false'/, 'the release eval runs only for an unpublished version');
-  assert.ok(at < publish.indexOf('npm publish'), 'the release eval runs before npm publish');
-  assert.doesNotMatch(publish.split('- name: Plugin eval release gate')[0], /ANTHROPIC_API_KEY/, 'the key is not set before the eval step');
-  const suites = /- name: Test suites[\s\S]*?(?=\n      - name:)/.exec(publish)?.[0] || '';
-  assert.doesNotMatch(suites, /ANTHROPIC_API_KEY/, 'the suites never see the model key');
-}
+assert.doesNotMatch(publish, /claude plugin eval|ANTHROPIC_API_KEY|--max-cost-usd|@anthropic-ai\/claude-code/, 'publish.yml: no paid model eval');
 JS
 ok "the model key reaches only the eval step; PR CI is strict-validate-only; Claude Code is pinned once; evals are validated before they spend"
 

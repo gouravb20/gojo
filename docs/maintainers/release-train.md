@@ -50,12 +50,10 @@ and `.github/workflows/publish.yml`.
 5. **Merge to `main`.** The publish workflow runs on every push to `main` but
    only publishes when `package.json` names a version that is not on npm yet.
    It reruns the release gate, then (only for a version not yet on npm) runs
-   the **plugin eval release gate** and the suites on Ubuntu, publishes with
-   provenance, tags `vX.Y.Z` and creates the GitHub release. The eval gate
-   calls a model, so it needs the `ANTHROPIC_API_KEY` repository secret, and it
-   is capped at 5 USD with a pass threshold of 1.0 (every case must pass). Run
-   `plugin-evals.yml` by hand beforehand if you want a wider look (two models,
-   2 USD each, protected environment). The Homebrew formula is updated by
+   the suites on Ubuntu, publishes with provenance, tags `vX.Y.Z` and creates
+   the GitHub release. The publish workflow runs no paid model eval; run
+   `plugin-evals.yml` by hand when you want that check (two models, 2 USD each,
+   protected environment). The Homebrew formula is updated by
    the workflow only when a tap token is configured; otherwise the owner
    updates the formula with the new tag's source archive checksum by hand.
 6. **Verify.** The npm dist-tag shows `X.Y.Z` (the registry can lag several

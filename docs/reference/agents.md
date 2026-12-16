@@ -46,9 +46,9 @@ gate fail when it is stale or lags the package version).
 eval` format (orientation, `gojo start`, the `gojo finish` plan, apply and
 cleanup, legacy tasks, doctor, repo onboarding, setup and the
 outside-a-workspace stop), graded by an LLM judge. Running them calls a model
-and costs tokens, so they are not part of the shell suite. They run in two
-places, both in CI: as a capped release gate in the publish workflow, and by
-manual dispatch of `plugin-evals.yml` (see [CI](ci.md)). Locally:
+and costs tokens, so they are not part of the shell suite or the publish
+workflow. They run in CI by manual dispatch of `plugin-evals.yml` (see
+[CI](ci.md)). Locally:
 `claude plugin eval plugins/gojo --max-cost-usd 2` (add `--ablation none` to
 skip the no-plugin baseline). The suite checks offline that every command the
 cases name exists.
