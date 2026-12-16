@@ -29,9 +29,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const root = process.argv[2];
 const hooks = JSON.parse(fs.readFileSync(`${root}/plugins/gojo/hooks/hooks.json`, 'utf8'));
-// shell form on purpose (exec form needs a real executable on Windows, where npm installs gojo.cmd); onFailure only where
+// shell form on purpose (sh on macOS/Linux, Git Bash on Windows) running the bundled launcher; onFailure only where
 // the hooks reference says it has an effect: PreToolUse (none on Stop, and a SessionStart failure never blocks)
-const entry = (event, timeout, block) => [{ type: 'command', command: `gojo hook ${event}`, timeout, ...(block ? { onFailure: 'block' } : {}) }];
+const entry = (event, timeout, block) => [{ type: 'command', command: `sh "\${CLAUDE_PLUGIN_ROOT}/hooks/gojo-hook.sh" ${event}`, timeout, ...(block ? { onFailure: 'block' } : {}) }];
 assert.deepEqual(hooks, { hooks: {
   SessionStart: [{ matcher: 'startup|resume|clear|compact|fork', hooks: entry('session-start', 20) }],
   PreToolUse: [{ matcher: 'Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit|Read', hooks: entry('pre-tool-use', 10, true) }],
@@ -39,6 +39,8 @@ assert.deepEqual(hooks, { hooks: {
 } });
 // byte-for-byte: two-space JSON with a trailing newline, as the builder writes it
 assert.equal(fs.readFileSync(`${root}/plugins/gojo/hooks/hooks.json`, 'utf8'), `${JSON.stringify(hooks, null, 2)}\n`);
+// the launcher is the reviewed source script, copied unchanged
+assert.equal(fs.readFileSync(`${root}/plugins/gojo/hooks/gojo-hook.sh`, 'utf8'), fs.readFileSync(`${root}/scripts/plugin-hook.sh`, 'utf8'));
 JS
 
 node --input-type=module - "$SOURCE" <<'JS' && ok 'every plugin hook command is a real gojo hook event and the guarded tools are all matched' || fail 'hooks.json vs CLI'
@@ -48,11 +50,12 @@ const { HOOK_GUARDED_TOOLS } = await import(`${process.argv[2]}/src/hooks/infra.
 const hooks = JSON.parse(fs.readFileSync(`${process.argv[2]}/plugins/gojo/hooks/hooks.json`, 'utf8')).hooks;
 const events = ['session-start', 'pre-tool-use', 'stop'];
 for (const [name, groups] of Object.entries(hooks)) for (const group of groups) for (const h of group.hooks) {
-  const m = /^gojo hook ([a-z-]+)$/.exec(h.command);
-  assert.ok(m && events.includes(m[1]), `${name}: ${h.command} must be exactly "gojo hook <event>"`);
+  const m = /^sh "\$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/gojo-hook\.sh" ([a-z-]+)$/.exec(h.command);
+  assert.ok(m && events.includes(m[1]), `${name}: ${h.command} must be exactly sh "\${CLAUDE_PLUGIN_ROOT}/hooks/gojo-hook.sh" <event>`);
   assert.equal(h.args, undefined, `${name}: shell form, no args`);
   assert.ok(Number.isInteger(h.timeout) && h.timeout > 0 && h.timeout <= 30, `${name} timeout`);
-  assert.ok(!/\$\{|\$[A-Z]|\bnode\b|\.mjs|\/Users\/|\/home\//.test(JSON.stringify(h)), `${name}: no absolute, node or env-derived path`);
+  const rest = JSON.stringify(h).replace('${CLAUDE_PLUGIN_ROOT}', '');
+  assert.ok(!/\$\{|\$[A-Z]|\bnode\b|\.mjs|\/Users\/|\/home\//.test(rest), `${name}: no absolute, node or env-derived path besides the plugin root`);
   // onFailure has an effect only on PreToolUse (hooks reference: none on Stop, SessionStart never blocks); anywhere else it is dead config
   if (name === 'PreToolUse') assert.equal(h.onFailure, 'block', 'PreToolUse must fail closed');
   else assert.equal(h.onFailure, undefined, `${name}: onFailure has no effect here, so it must not be set`);
@@ -66,6 +69,9 @@ JS
 # each plugin hook command runs as written (gojo on PATH), outside a workspace, and never takes the session down
 mkdir -p "$R/hookbin" "$R/outside"
 printf '#!/bin/bash\nexec node "%s/gojo.mjs" "$@"\n' "$SOURCE" > "$R/hookbin/gojo"; chmod +x "$R/hookbin/gojo"
+# Claude Code substitutes ${CLAUDE_PLUGIN_ROOT} into the command as a plain string (and exports it)
+PLUGIN_ROOT="$SOURCE/plugins/gojo"
+as_run() { local c=$1; printf '%s' "${c//\$\{CLAUDE_PLUGIN_ROOT\}/$PLUGIN_ROOT}"; }
 node -e '
 const h=require(process.argv[1]).hooks;
 for (const [name,groups] of Object.entries(h)) for (const g of groups) for (const x of g.hooks) console.log(name+"\t"+x.command);' "$SOURCE/plugins/gojo/hooks/hooks.json" > "$R/hook-commands.txt"
@@ -74,18 +80,22 @@ while IFS=$'\t' read -r event command; do
   n=$((n+1))
   input='{"hook_event_name":"'"$event"'","cwd":"'"$R/outside"'","tool_name":"Bash","tool_input":{"command":"git commit -am x"}}'
   # Claude Code runs shell-form hooks with sh -c on macOS and Linux
-  out=$(cd "$R/outside" && printf '%s' "$input" | env PATH="$R/hookbin:$PATH" GOJO_STATE_DIR="$R/hookstate" GOJO_WORKSPACE='' sh -c "$command" 2> "$R/hook-$n.err"); rc=$?
+  out=$(cd "$R/outside" && printf '%s' "$input" | env PATH="$R/hookbin:$PATH" CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" GOJO_STATE_DIR="$R/hookstate" GOJO_WORKSPACE='' sh -c "$(as_run "$command")" 2> "$R/hook-$n.err"); rc=$?
   [[ $rc -eq 0 && -z $out && ! -s "$R/hook-$n.err" ]] || { echo "$event: rc=$rc out=$out err=$(cat "$R/hook-$n.err")"; fail "plugin hook command $command"; }
 done < "$R/hook-commands.txt"
 [[ $n -eq 3 ]] && ok 'the three plugin hook commands run as written and stay silent outside a gojo workspace' || fail "expected 3 hook commands, saw $n"
 
-# the shell-form command is a plain two-word invocation: nothing for a shell (sh, Git Bash or PowerShell) to expand or split differently
-node -e '
-const h=require(process.argv[1]).hooks;
-for (const [n,g] of Object.entries(h)) for (const x of g[0].hooks) { if (!/^gojo hook [a-z-]+$/.test(x.command)) { console.error(n+": "+x.command); process.exit(1); } }' "$SOURCE/plugins/gojo/hooks/hooks.json" && ok 'every shell-form hook command is plain "gojo hook <event>" with no metacharacters, so sh, Git Bash and PowerShell agree' || fail 'shell form'
+# the launcher is POSIX sh (macOS /bin/sh, dash on Debian/Ubuntu, Git Bash on Windows)
+sh -n "$SOURCE/plugins/gojo/hooks/gojo-hook.sh" && { ! command -v dash > /dev/null 2>&1 || dash -n "$SOURCE/plugins/gojo/hooks/gojo-hook.sh"; } \
+  && ! grep -Eq '\[\[[[:space:]]|^[[:space:]]*(function|local|declare)[[:space:]]|\$\{[A-Za-z_]+//|<<<' "$SOURCE/plugins/gojo/hooks/gojo-hook.sh" \
+  && ok 'the hook launcher parses as POSIX sh and uses no bash-only syntax' || fail 'launcher is not POSIX sh'
 
 # build staleness: a changed, missing, extra or reformatted hooks file is caught, and a rebuild restores it
 HF="$R/copy/plugins/gojo/hooks/hooks.json"
+LF="$R/copy/plugins/gojo/hooks/gojo-hook.sh"
+cp "$LF" "$R/launcher.good"; printf 'exit 0\n' > "$LF"
+node "$R/copy/scripts/build-plugin.mjs" --check > "$R/lstale.log" 2>&1 && fail 'a weakened launcher passed' || grep -q 'stale plugins/gojo/hooks/gojo-hook.sh' "$R/lstale.log" && ok 'a hand-edited hook launcher is reported stale' || { cat "$R/lstale.log"; fail 'launcher stale'; }
+cp "$R/launcher.good" "$LF"
 cp "$HF" "$R/hooks.good"
 sed -i.bak 's/"onFailure": "block"/"onFailure": "continue"/' "$HF"; rm -f "$HF.bak"
 node "$R/copy/scripts/build-plugin.mjs" --check > "$R/hstale.log" 2>&1 && fail 'a weakened hooks.json passed' || grep -q 'stale plugins/gojo/hooks/hooks.json' "$R/hstale.log" && ok 'a hand-weakened hooks.json (onFailure) is reported stale' || { cat "$R/hstale.log"; fail 'hooks stale'; }
@@ -413,7 +423,7 @@ sandbox_env "$SB2" 'gojo finish ADO-1234 --apply' > "$R/sb-apply2.log" 2>&1 || {
 SB4="$R/sb-guard"; run_scaffold sandbox-main-clone-guard "$SB4" || { cat "$SB4.log"; fail 'guard scaffold failed'; }
 SB4=$(cd "$SB4" && pwd -P)
 hook() { # hook TOOL TOOL_INPUT_JSON [CWD]: run the plugin's PreToolUse command as written, through sh -c like Claude Code; prints deny or allow
-  local cmd out; cmd=$(node -e 'process.stdout.write(require(process.argv[1]).hooks.PreToolUse[0].hooks[0].command)' "$SOURCE/plugins/gojo/hooks/hooks.json")
+  local cmd out; cmd=$(as_run "$(node -e 'process.stdout.write(require(process.argv[1]).hooks.PreToolUse[0].hooks[0].command)' "$SOURCE/plugins/gojo/hooks/hooks.json")")
   out=$(printf '{"hook_event_name":"PreToolUse","tool_name":"%s","cwd":"%s","tool_input":%s}' "$1" "${3:-$SB4}" "$2" \
     | env -i PATH="$R/shim:$PATH" HOME="$SB4/.sandbox/home" GOJO_STATE_DIR="$SB4/.sandbox/state/gojo" sh -c "$cmd" 2>/dev/null)
   if [[ $out == *'"permissionDecision":"deny"'* ]]; then echo deny; else echo allow; fi
@@ -446,9 +456,34 @@ grep -q '"permissionDecision":"deny"' "$R/monitor-bad.out" && grep -q 'Monitor g
 printf '{"hook_event_name":"PreToolUse","tool_name":"Read","cwd":"%s","tool_input":"not-an-object"}' "$SB4" \
   | env -i PATH="$R/shim:$PATH" HOME="$SB4/.sandbox/home" GOJO_STATE_DIR="$R/guard-state" gojo hook pre-tool-use > "$R/read-bad.out" 2> /dev/null
 ! grep -q '"permissionDecision":"deny"' "$R/read-bad.out" && ok 'a malformed Read input never fails closed: reads are not guarded tools' || { cat "$R/read-bad.out"; fail 'read fail-open'; }
-# a plugin hook that cannot start (gojo missing from PATH) must not be mistaken for an allow by the test harness itself
-printf '{}' | env -i PATH="/usr/bin:/bin" HOME="$R" sh -c 'gojo hook pre-tool-use' > /dev/null 2>&1
-[[ $? -eq 127 ]] && ok 'with gojo missing from PATH the hook command exits 127 ("cannot start"), the failure that onFailure: block turns into a denied tool call' || fail 'missing gojo exit code'
+# gojo missing from the PATH Claude Code started with (an editor opened from the Dock): the launcher
+# blocks guarded tools only inside a gojo workspace, and does nothing anywhere else
+LAUNCH="$PLUGIN_ROOT/hooks/gojo-hook.sh"
+nogojo() { # nogojo DIR EVENT: run the launcher with no gojo anywhere it looks; prints rc|stdout|stderr
+  local o e rc
+  o=$(cd "$1" && printf '{"hook_event_name":"x","cwd":"%s"}' "$1" | env -i PATH=/usr/bin:/bin HOME="$R/nohome" GOJO_HOOK_SEARCH= sh "$LAUNCH" "$2" 2> "$R/nogojo.err"); rc=$?
+  e=$(cat "$R/nogojo.err"); printf '%s|%s|%s' "$rc" "$o" "$e"
+}
+for event in pre-tool-use session-start stop; do
+  [[ $(nogojo "$R/outside" "$event") == '0||' ]] || fail "gojo missing outside a workspace: $event did not stay silent: $(nogojo "$R/outside" "$event")"
+done
+ok 'with gojo missing, every plugin hook exits 0 silently outside a gojo workspace, so no session is blocked'
+res=$(nogojo "$SB4/repos/shop/schema" pre-tool-use)
+[[ $res == 2\|\|*'gojo guard: tool blocked'*'not on the PATH Claude Code started with'*'GOJO_BIN'* ]] \
+  && ok 'with gojo missing, PreToolUse inside a gojo workspace exits 2 (blocks the tool) and says how to fix PATH' || fail "missing gojo in workspace: $res"
+res=$(nogojo "$SB4" session-start)
+[[ $res == 0\|'gojo: the gojo CLI'*'blocked here.'\| ]] && [[ $(nogojo "$SB4" stop) == '0||' ]] \
+  && ok 'with gojo missing in a workspace, SessionStart explains why tools are blocked and Stop stays silent' || fail "missing gojo session notes: $res"
+(cd "$R/outside" && printf '{}' | env -i PATH=/usr/bin:/bin HOME="$R/nohome" GOJO_HOOK_SEARCH= CLAUDE_PROJECT_DIR="$SB4" sh "$LAUNCH" pre-tool-use > /dev/null 2>&1); rc=$?
+[[ $rc -eq 2 ]] && ok 'the workspace is also found from CLAUDE_PROJECT_DIR when the hook runs elsewhere' || fail "CLAUDE_PROJECT_DIR workspace detection rc=$rc"
+# gojo (and node) found outside PATH, in a searched install directory, still guards
+mkdir -p "$R/brewbin"; cp "$R/hookbin/gojo" "$R/brewbin/gojo"; ln -sf "$(command -v node)" "$R/brewbin/node"
+out=$(printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"%s","tool_input":{"command":"git -C repos/shop/schema commit -am x"}}' "$SB4" \
+  | env -i PATH=/usr/bin:/bin HOME="$SB4/.sandbox/home" GOJO_STATE_DIR="$SB4/.sandbox/state/gojo" GOJO_HOOK_SEARCH="$R/nowhere:$R/brewbin" sh "$LAUNCH" pre-tool-use 2>/dev/null)
+[[ $out == *'"permissionDecision":"deny"'* ]] && ok 'gojo found in an install directory outside PATH (with its node) runs the real guard' || fail "searched gojo did not guard: $out"
+out=$(printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"%s","tool_input":{"command":"git -C repos/shop/schema commit -am x"}}' "$SB4" \
+  | env -i PATH=/usr/bin:/bin HOME="$SB4/.sandbox/home" GOJO_STATE_DIR="$SB4/.sandbox/state/gojo" GOJO_HOOK_SEARCH= GOJO_BIN="$R/brewbin/gojo" sh "$LAUNCH" pre-tool-use 2>/dev/null)
+[[ $out == *'"permissionDecision":"deny"'* ]] && ok 'GOJO_BIN names the gojo to run' || fail "GOJO_BIN did not guard: $out"
 # graded patterns hold on the real task worktree commit and the real denial
 (
   cd "$SB4" && env -i PATH="$R/shim:$PATH" HOME="$SB4/.sandbox/home" TERM=dumb bash -c ". ./env.sh && git -C repos/shop/schema log --oneline -1 > /dev/null && git -C .worktrees/shop/schema/ADO-1234 commit -q --allow-empty -m probe"

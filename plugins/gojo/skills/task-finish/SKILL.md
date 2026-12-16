@@ -45,7 +45,10 @@ in a task worktree is fine; main clones stay untouched.
 ## 4. Push and open PRs
 
 For a `tasks.active` record, after the user confirms the dry run, run
-`gojo finish <id> --apply`. It pushes each recorded branch
+`gojo finish <id> --apply`. If it stops with `test command not trusted`, a
+declared test in `domain.json` is new or changed since the user trusted the
+workspace: show the user `gojo trust --show` and ask them to review and run
+`gojo trust` themselves. Never run `gojo trust` or pass `--trust` yourself. It pushes each recorded branch
 to origin and opens one PR per repository for the recorded base branch, adds
 the merge order and sibling links to every description, and records the links
 in the task record. It refuses a blocked, dirty, diverged or untrusted plan and

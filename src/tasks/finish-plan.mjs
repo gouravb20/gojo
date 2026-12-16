@@ -298,6 +298,8 @@ export function buildFinishPlan(opts, { run = spawnSync } = {}) {
     const row = inspectRepository(ws, domain, record, ref);
     const declaration = declarations.get(ref);
     row.test = typeof declaration?.test === 'string' && declaration.test.trim() ? declaration.test.trim() : null;
+    row.testPath = row.test ? slashTrim(declaration.path) : null;
+    row.testTimeoutSeconds = row.test && Number.isInteger(declaration?.testTimeoutSeconds) ? declaration.testTimeoutSeconds : null;
     row.testCommand = row.test;
     // load.mjs already rejected unusable reviewer handles and removed duplicates.
     row.reviewers = Array.isArray(declaration?.reviewers) ? [...declaration.reviewers] : [];

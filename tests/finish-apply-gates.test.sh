@@ -213,8 +213,11 @@ PY
   git -C "$W" init -qb main
   GW start "$TASK" --repos "${repos// /,}" > "$R/start-$1.log" 2>&1 || { cat "$R/start-$1.log"; fail "start $1"; }
   RECORD="$W/.gojo/context/tasks/$TASK.json"
+  trust_ws
 }
 GW() { GOJO_WORKSPACE="$W" node "$B/gojo.mjs" "$@"; }
+# Declared test commands are part of the trust surface: accept the current domain.json, as a member would with gojo trust.
+trust_ws() { GW trust > "$R/trust.log" 2>&1 || { cat "$R/trust.log"; fail 'gojo trust'; }; }
 wt() { echo "$W/.worktrees/shop/$1/$TASK"; }
 work() { printf '%s\n' "$2" > "$(wt "$1")/$1-$2.txt"; commit "$(wt "$1")" "$1: $2"; }
 remote_has_task() { git --git-dir="$R/$(basename "$W")-$1.git" show-ref --verify --quiet "refs/heads/$TASK"; }
@@ -253,6 +256,7 @@ p = sys.argv[1]; d = json.load(open(p))
 d['repositories']['items'][1]['test'] = 'sh "$PROBE" producer signal'
 json.dump(d, open(p, 'w'), indent=2)
 PY
+trust_ws
 : > "$TESTLOG"
 GW finish ADO-1234 --apply --json > "$R/gate-signal.out" 2> "$R/gate-signal.err" && fail 'a signalled test passed the gate' || true
 # With shell:true, Linux /bin/sh may report the child's SIGTERM as exit 143
@@ -267,6 +271,7 @@ p = sys.argv[1]; d = json.load(open(p))
 d['repositories']['items'][1]['test'] = 'sh "$PROBE" producer dirty'
 json.dump(d, open(p, 'w'), indent=2)
 PY
+trust_ws
 GW finish ADO-1234 --apply --json > "$R/gate-dirty.out" 2> "$R/gate-dirty.err" && fail 'a test that dirtied the worktree passed the gate' || true
 grep -q 'left uncommitted changes' "$R/gate-dirty.err" && ! remote_has_task schema && [[ "$(mutations)" == 0 && "$G_BEFORE" == "$(sum)" ]] \
   && ok 'a test that dirties its worktree aborts before any push, PR call or record change' || { cat "$R/gate-dirty.err"; fail 'dirty-after-test gate'; }
@@ -279,11 +284,52 @@ p = sys.argv[1]; d = json.load(open(p))
 d['repositories']['items'][1]['test'] = 'sh "$PROBE" producer commit'
 json.dump(d, open(p, 'w'), indent=2)
 PY2
+trust_ws
 PRODUCER_HEAD=$(git -C "$(wt producer)" rev-parse HEAD)
 GW finish ADO-1234 --apply --json > "$R/gate-commit.out" 2> "$R/gate-commit.err" && fail 'a test that committed passed the gate' || true
 grep -q 'changed the worktree' "$R/gate-commit.err" && ! remote_has_task schema && ! remote_has_task producer && [[ "$(mutations)" == 0 && "$G_BEFORE" == "$(sum)" ]] \
   && ok 'a test that commits (moves HEAD) aborts before any push, PR call or record change' || { cat "$R/gate-commit.err"; fail 'commit-during-test gate'; }
 git -C "$(wt producer)" reset -q --hard "$PRODUCER_HEAD"
+
+# A test command that changed after the workspace was trusted never runs: a
+# teammate who can push domain.json cannot make members run it on finish.
+python3 -I - "$W/domain.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d['repositories']['items'][1]['test'] = 'sh "$PROBE" producer untrusted'
+json.dump(d, open(p, 'w'), indent=2)
+PY
+: > "$TESTLOG"
+GW finish ADO-1234 --apply --json > "$R/gate-untrusted.out" 2> "$R/gate-untrusted.err" && fail 'an untrusted test command ran' || true
+grep -q 'not trusted' "$R/gate-untrusted.err" && grep -q 'shop/producer' "$R/gate-untrusted.err" && grep -q 'producer untrusted' "$R/gate-untrusted.err" && grep -q 'gojo trust --show' "$R/gate-untrusted.err" \
+  && [[ ! -s "$TESTLOG" ]] && ! remote_has_task schema && ! remote_has_task producer && [[ "$(mutations)" == 0 && "$G_BEFORE" == "$(sum)" ]] \
+  && ok 'a new or changed test command is refused before any test runs, naming it and gojo trust; nothing is pushed, created or recorded' || { cat "$R/gate-untrusted.err"; cat "$TESTLOG"; fail 'untrusted test gate'; }
+GW trust --show > "$R/trust-show.log" 2>&1; grep -q 'Repository tests - gojo finish --apply runs' "$R/trust-show.log" && grep -q 'repos/shop/producer: sh "$PROBE" producer untrusted' "$R/trust-show.log" \
+  && ok 'gojo trust --show lists the changed test command under Repository tests' || { cat "$R/trust-show.log"; fail 'trust --show test entry'; }
+GW trust --show --json > "$R/trust-show.json" 2>/dev/null; node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if (d.status!=="changed"||!d.diff.changed.includes("repo-test:repos/shop/producer")) process.exit(1)' "$R/trust-show.json" \
+  && ok 'the trust diff reports the changed test command as repo-test:<path>' || { cat "$R/trust-show.json"; fail 'trust diff entry'; }
+GW finish ADO-1234 --apply > "$R/gate-untrusted-tty.err" 2>&1 < /dev/null && fail 'an untrusted test command ran without --json' || true
+[[ ! -s "$TESTLOG" ]] && grep -q 'not trusted' "$R/gate-untrusted-tty.err" && ok 'the gate never prompts and also refuses without --json' || { cat "$R/gate-untrusted-tty.err"; fail 'untrusted gate (text mode)'; }
+
+# A declared timeout replaces the 120 s default; a test still running at the limit fails the gate.
+python3 -I - "$W/domain.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d['repositories']['items'][0]['test'] = 'sleep 5'
+d['repositories']['items'][0]['testTimeoutSeconds'] = 1
+json.dump(d, open(p, 'w'), indent=2)
+PY
+trust_ws
+GW finish ADO-1234 --apply --json > "$R/gate-timeout.out" 2> "$R/gate-timeout.err" && fail 'a test past its testTimeoutSeconds passed the gate' || true
+grep -q 'timeout after 1 s; raise testTimeoutSeconds in domain.json' "$R/gate-timeout.err" && ! remote_has_task schema && [[ "$(mutations)" == 0 && "$G_BEFORE" == "$(sum)" ]] \
+  && ok 'testTimeoutSeconds limits the test; at the limit the gate fails, names the setting and changes nothing' || { cat "$R/gate-timeout.err"; fail 'test timeout'; }
+python3 -I - "$W/domain.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d['repositories']['items'][0]['test'] = 'sh "$PROBE" schema'
+d['repositories']['items'][0]['testTimeoutSeconds'] = 30
+json.dump(d, open(p, 'w'), indent=2)
+PY
 
 # =============================================================================
 # 2. All declared tests pass, one repository declares none. Then the full
@@ -297,6 +343,7 @@ items[1]['reviewers'] = ['carol@example.invalid', 'Dev Team']
 items[2].pop('test', None)
 json.dump(d, open(p, 'w'), indent=2)
 PY
+trust_ws
 : > "$TESTLOG"
 GW finish ADO-1234 --apply --json > "$R/pass.json" 2> "$R/pass.err" || { cat "$R/pass.err"; fail 'apply with passing tests'; }
 node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))' "$R/pass.json" \
@@ -706,6 +753,16 @@ json.dump(d, open(p, 'w'), indent=2)
 PY
 GW finish "$TASK" --json > "$R/bad-test.log" 2>&1 && fail 'array test command accepted' || true
 grep -q 'does not match domain.schema.json' "$R/bad-test.log" && ok 'test must be one command string, not an array' || { cat "$R/bad-test.log"; fail 'test type validation'; }
+for bad in 0 86401 1.5 '"60"'; do
+  python3 -I - "$W/domain.json" "$bad" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p)); i = d['repositories']['items'][0]; i['test'] = 'true'; i['testTimeoutSeconds'] = json.loads(sys.argv[2])
+json.dump(d, open(p, 'w'), indent=2)
+PY
+  GW finish "$TASK" --json > "$R/bad-timeout.log" 2>&1 && fail "testTimeoutSeconds $bad accepted" || true
+  grep -Eq 'does not match domain.schema.json|testTimeoutSeconds must be a whole number' "$R/bad-timeout.log" || { cat "$R/bad-timeout.log"; fail "testTimeoutSeconds validation: $bad"; }
+done
+ok 'testTimeoutSeconds must be a whole number of seconds from 1 to 86400'
 
 [[ $failed == 0 ]] || { echo "FAIL: $failed failing, $pass passing finish-apply-gates tests" >&2; exit 1; }
 echo "PASS: $pass finish-apply-gates tests"

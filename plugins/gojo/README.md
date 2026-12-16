@@ -15,14 +15,22 @@ When the enabled plugin is detected, explicit standalone skill installation refu
 standalone hook installation skips, and sync skips plugin-supplied bundled skills and workspace
 hooks; custom non-gojo skills still sync. An absent Claude CLI means no plugin is detected.
 
-Hooks included (each runs `gojo hook <event>` through the shell, so the Windows npm shim works):
+Hooks included (each runs `sh hooks/gojo-hook.sh <event>`, which runs `gojo hook <event>`):
 
 - `SessionStart`: `startup|resume|clear|compact|fork`
 - `PreToolUse`: `Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit|Read`; fails closed
   (`onFailure: block`), so a guard that cannot run denies the tool call
 - `Stop`: no matcher
 
-On Windows, commands Claude runs through the PowerShell tool are not guarded.
+The launcher looks for gojo on PATH, then in the usual install locations
+(`/opt/homebrew/bin`, `/usr/local/bin`, `~/.npm-global/bin`, `~/.local/bin`, ...), or at
+`GOJO_BIN`, together with the node it needs, so Claude Code opened from the Dock still finds it.
+If gojo cannot be found, guarded tools are blocked only inside a gojo workspace (a SessionStart
+note says why); everywhere else the hooks do nothing.
+
+On Windows the hooks need Git Bash, which Claude Code uses for hooks by default; without it,
+use `gojo hooks install` instead of the plugin hooks. Commands Claude runs through the
+PowerShell tool are not guarded.
 
 Skills (each stops outside a gojo workspace, except `setup`):
 

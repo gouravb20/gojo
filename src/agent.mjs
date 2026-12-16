@@ -276,6 +276,13 @@ const deny = (reason) => ({ deny: true, reason });
 // `gojo mcp token` hands the gateway Bearer token to Claude Code's headersHelper.
 // That helper runs out of band (not through a Bash tool call); an agent has no use for it.
 const TOKEN_HELPER = /\bgojo(?:\.mjs)?['"]?\s+(?:[^\s;&|]+\s+)*?mcp\s+token\b/;
+// Recording trust accepts everything a shared workspace runs on this machine
+// (declared test commands, tools, plugins, MCP routes): that is the user's
+// decision after reading `gojo trust --show`, never an agent's. `--show` and
+// `--revoke` stay allowed.
+const TRUST_RECORD = /\bgojo(?:\.mjs)?['"]?\s+(?:[^\s;&|]+\s+)*?trust(?=\s|$|[;&|)])(?![^;&|\n]*\s--(?:show|revoke)(?=\s|$|[;&|=]))/;
+const TRUST_FLAG = /\bgojo(?:\.mjs)?['"]?\s[^;&|\n]*\s--trust(?=\s|$|[;&|=])/;
+const TRUST_DENIAL = 'gojo trust (or --trust) records that the user accepts everything this workspace runs on this machine, including declared test commands; only the user may do that. Show them gojo trust --show and ask them to run gojo trust themselves.';
 // The gateway Bearer token file. Read from the hook's own environment only: a guard must never fail.
 const gatewayTokenPath = () => path.resolve(process.env.GOJO_MCP_TOKEN_FILE
   || path.join(process.env.GOJO_STATE_DIR || path.join(os.homedir(), '.local', 'share', 'gojo'), 'gateway', 'token'));
@@ -530,6 +537,7 @@ export function decideBash({ command, cwd, secrets, guardDenial }) {
     return deny('gojo credentials file: do not read it. Credentials are entered by the user through gojo add-mcp / gojo mcp import.');
   }
   if (/\bgojo\s+env\b[^;&|\n]*--export\b/.test(text)) return deny('gojo env --export prints credential values; do not run it.');
+  if (TRUST_RECORD.test(text) || TRUST_FLAG.test(text)) return deny(TRUST_DENIAL);
   const lexed = lexShell(text);
   const segments = lexed || naiveSegments(text).map((words) => ({ words, redirects: [] }));
   let dir = path.resolve(cwd || '.');

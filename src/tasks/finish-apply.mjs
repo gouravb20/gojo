@@ -16,6 +16,9 @@ import { writeTaskRecord } from './record.mjs';
 import { baseBranch } from './finish-plan.mjs';
 import { createPr, mergeManagedPrSections, readPrBody, readyPr, renderInitialPrBody, updatePrBody } from './pull-requests.mjs';
 import { fail, softly } from '../cli/output.mjs';
+import { stateDir } from '../core/env.mjs';
+import { readSecrets } from '../core/secrets.mjs';
+import { untrustedTestCommands } from '../trust.mjs';
 
 const clean = (value) => maskTextUrls(String(value || '').trim()).slice(-600);
 const digest = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');
@@ -55,13 +58,32 @@ function existingParticipant(row) {
 const siblingDigest = (plan, siblings) => digest(JSON.stringify(siblings.map((sibling) => [sibling.ref, sibling.url || null])));
 const activeRows = (plan) => plan.repositories.filter((row) => row.status !== 'cleaned');
 
-function testFailureReason(result) {
+function testFailureReason(result, seconds = DEFAULT_TEST_TIMEOUT_SECONDS) {
   const code = result?.error?.code;
-  if (code === 'ETIMEDOUT') return 'timeout';
+  if (code === 'ETIMEDOUT') return `timeout after ${seconds} s; raise testTimeoutSeconds in domain.json`;
   if (code === 'ENOBUFS') return 'spawn error (test output exceeded the 10 MiB limit)';
   if (result?.error && result?.status === null && !result?.signal) return 'spawn error';
   if (result?.signal) return `signal ${result.signal}`;
   return `exit ${result?.status ?? 'unknown'}`;
+}
+
+/** Default limit for one declared test command; domain.json testTimeoutSeconds overrides it per repository. */
+export const DEFAULT_TEST_TIMEOUT_SECONDS = 120;
+
+/**
+ * Declared test commands come from shared domain.json and run through a shell,
+ * so each must be one the user accepted with gojo trust (or a trust prompt).
+ * Never prompts: a non-interactive agent must not be able to accept it.
+ */
+function assertTestsTrusted(plan, ws, check) {
+  const tests = activeRows(plan).filter((row) => row.test).map((row) => ({ ref: row.ref, path: row.testPath || row.ref, command: row.test }));
+  const result = check({ stateDir: stateDir(), workspace: ws, tests, secrets: Object.values(readSecrets()) });
+  if (!result) return;
+  const names = result.untrusted.map((t) => {
+    const ref = tests.find((x) => (x.path || '').replace(/^\/+|\/+$/g, '') === t.path)?.ref || t.path;
+    return `${ref} (${t.command})`;
+  });
+  fail(`test command${names.length === 1 ? '' : 's'} not trusted: ${names.join(', ')}; ${result.reason}. Review with gojo trust --show, then run gojo trust; nothing was run, and ${NO_MUTATION}`);
 }
 
 /**
@@ -84,15 +106,16 @@ function runDeclaredTests(plan, run, warnings) {
       warnings.push(`${row.ref}: tests not run; no test command is declared in domain.json`);
       continue;
     }
+    const seconds = row.testTimeoutSeconds || DEFAULT_TEST_TIMEOUT_SECONDS;
     const result = run(row.test, [], {
       cwd: row.path, shell: true, env: process.env, encoding: 'utf8',
-      timeout: 120000, maxBuffer: 10 * 1024 * 1024, windowsHide: true,
+      timeout: seconds * 1000, maxBuffer: 10 * 1024 * 1024, windowsHide: true,
     });
     // Test output belongs to the user, never to the JSON result or the record.
     if (result?.stdout) process.stderr.write(String(result.stdout));
     if (result?.stderr) process.stderr.write(String(result.stderr));
     if (result?.error || result?.status !== 0) {
-      fail(`${row.ref}: test command failed (${row.test}; ${testFailureReason(result)}); ${NO_MUTATION}`);
+      fail(`${row.ref}: test command failed (${row.test}; ${testFailureReason(result, seconds)}); ${NO_MUTATION}`);
     }
     const outcome = { command: row.test, status: 'passed', ranAt: new Date().toISOString() };
     outcomes.set(row.ref, outcome);
@@ -196,7 +219,7 @@ function isUnknownOriginDraft(record, participant) {
  * completed first; if no write is needed this is a true no-op. Otherwise every
  * declared test passes before any push/create/edit/ready/record transition.
  */
-export function applyFinishPlan(plan, record, ws, { run = spawnSync } = {}) {
+export function applyFinishPlan(plan, record, ws, { run = spawnSync, trustCheck = untrustedTestCommands } = {}) {
   if (!plan.ok) fail(`refusing to apply a blocked plan:\n  - ${plan.problems.join('\n  - ')}`);
   const warnings = [];
   // Write-if-changed: the baseline is the record as loaded, and only real
@@ -294,6 +317,7 @@ export function applyFinishPlan(plan, record, ws, { run = spawnSync } = {}) {
 
   // The test gate: no record write, push or provider edit happens before this
   // whole block has succeeded, including the post-test worktree re-read.
+  assertTestsTrusted(plan, ws, trustCheck);
   const outcomes = runDeclaredTests(plan, run, warnings);
   assertWorktreesUnchanged(plan);
 

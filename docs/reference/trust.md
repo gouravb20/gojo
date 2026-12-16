@@ -3,7 +3,8 @@
 The per-machine trust gate for what a shared workspace would run. The quickstart is in the [README](../../README.md); every reference page is listed in the [index](index.md).
 
 A workspace you clone can make gojo run things on your machine: environment
-`checks`, declared `tools` (each tool's check command and install command), APM
+`checks`, declared `tools` (each tool's check command and install command),
+repository `test` commands (run by `gojo finish --apply`), APM
 and marketplace installs, Git plugins, hooks and Claude assets, MCP routes and
 bundles. Before running any of that, gojo shows what the
 workspace would run and asks:

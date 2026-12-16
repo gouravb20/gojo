@@ -25,17 +25,25 @@ is blocked.
 
 ## Declaring tests and reviewers
 
-Each repository entry in `domain.json` can carry two optional keys:
+Each repository entry in `domain.json` can carry three optional keys:
 
 ```json
 { "path": "repos/shop/api", "repo": "git@github.com:acme/api.git", "ref": "main",
-  "test": "npm test",
+  "test": "npm test", "testTimeoutSeconds": 1800,
   "reviewers": ["alice", "bob"] }
 ```
 
-- `test` is a shell command run in the task worktree by `--apply`. It is a
-  command from shared workspace content, so review it like any other command
-  a shared `domain.json` makes you run.
+- `test` is a shell command run in the task worktree by `--apply`. It comes
+  from shared workspace content, so it is part of the workspace's
+  [trust surface](trust.md): `gojo trust --show` lists it under
+  *Repository tests*, and `--apply` runs it only when this machine's trust
+  record contains exactly that command for that repository. A new or changed
+  command (someone pushed a different `test` to the workspace) stops `--apply`
+  before any test runs: `test command not trusted: <repo> (<command>) ...
+  Review with gojo trust --show, then run gojo trust`. Finish never prompts and
+  has no `--trust` flag, so an agent running it cannot accept the change.
+- `testTimeoutSeconds` is the limit for that repository's `test`, a whole number
+  of seconds from 1 to 86400. Without it the limit is 120 seconds.
 - `reviewers` are provider handles requested on the pull requests gojo
   creates. A declaration with an empty handle, a handle starting with `-`, or
   one containing a NUL or a newline is rejected when the domain loads, and
@@ -50,8 +58,11 @@ Then, in order:
 
 1. **Tests first.** Every declared `test` runs, repository by repository in
    merge order, before any branch is pushed, any pull request is touched or
-   the task record changes. The command's output goes to stderr. Each command
-   has a 2 minute limit and 10 MiB of output. The first failure stops
+   the task record changes. Each command must be trusted (above). The
+   command's output goes to stderr. Each command has a limit of 120 seconds,
+   or the repository's `testTimeoutSeconds`, and 10 MiB of output; a test
+   still running at its limit fails with `timeout after <n> s; raise
+   testTimeoutSeconds in domain.json`. The first failure stops
    everything: nothing is pushed, no pull request is created or edited, and
    the task record is not changed. A test that leaves the worktree changed (a
    new commit, a switched branch, uncommitted files) is treated as a failure

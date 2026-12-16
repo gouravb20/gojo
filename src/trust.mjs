@@ -3,10 +3,12 @@
  *
  * A shared workspace (and its profile) can make gojo run or install code on
  * this machine: profile checks, declared tools (their check and install
- * commands), APM installs, Git plugins, hooks and Claude settings copied into
- * `.claude/`, MCP routes, the gateway hooks module and `.mcpb` bundles. This module turns all of that into one canonical, redacted
- * list of entries (the "surface"), hashes it, and compares it with a
- * machine-local record of what the user last accepted.
+ * commands), repository test commands (run by gojo finish --apply), APM
+ * installs, Git plugins, hooks and Claude settings copied into `.claude/`,
+ * MCP routes, the gateway hooks module and `.mcpb` bundles. This module turns
+ * all of that into one canonical, redacted list of entries (the "surface"),
+ * hashes it, and compares it with a machine-local record of what the user
+ * last accepted.
  *
  * Guarantees:
  * - Nothing here executes anything, touches the network or imports shared
@@ -52,7 +54,7 @@ export const TRUST_FILE = 'trust.json';
 export const TRUSTED_BY = Object.freeze(['migration', 'new', 'prompt', 'flag', 'command']);
 /** Entry kinds in display order. `skill-instructions` is informational only. */
 export const KINDS = Object.freeze([
-  'profile-source', 'profile-check', 'tool', 'apm-install', 'git-plugin', 'hook-asset',
+  'profile-source', 'profile-check', 'tool', 'repo-test', 'apm-install', 'git-plugin', 'hook-asset',
   'claude-asset', 'mcp-route', 'mcp-hook', 'mcp-bundle', 'skill-instructions',
 ]);
 export const INFORMATIONAL_KINDS = Object.freeze(['skill-instructions']);
@@ -351,6 +353,7 @@ export function collectTrustSurface(context = {}) {
     collectChecks(manifest, add);
   }
   collectTools(manifest, domain, add);
+  for (const entry of repoTestEntries(domain)) add(entry);
 
   if (!options.noPlugins) collectApm(domain, profileDir, context, add, reasons);
   collectAssets(workspace, domain, add);
@@ -429,6 +432,28 @@ function collectTools(manifest, domain, add) {
   const merged = new Map();
   for (const t of [...read(manifest.tools, 'profile gojo.json', 'profile/gojo.json'), ...read(domain.tools, 'domain.json', 'workspace/domain.json')]) merged.set(t.name, t);
   for (const t of merged.values()) add({ kind: 'tool', id: t.name, source: t.source, check: t.check, install: t.install });
+}
+
+const trimSlashes = (p) => String(p).replace(/^\/+|\/+$/g, '');
+
+/**
+ * The test commands domain.json declares on repositories (repositories.items),
+ * which gojo finish --apply runs in task worktrees through a shell. Each is a
+ * trust entry keyed by the repository path, so adding or changing one asks for
+ * trust again like a changed tool does. Entries are not redacted here.
+ */
+export function repoTestEntries(domain) {
+  const items = domain?.repositories?.items;
+  if (items === undefined) return [];
+  if (!Array.isArray(items)) throw inputError('domain.json: repositories.items must be an array');
+  const out = [];
+  for (const item of items) {
+    if (!isObject(item) || item.test === undefined) continue;
+    if (!nonEmptyString(item.path)) throw inputError('domain.json: a repository that declares test needs a path');
+    if (!nonEmptyString(item.test)) throw inputError(`domain.json: repository ${item.path}: test must be a non-empty command`);
+    out.push({ kind: 'repo-test', id: trimSlashes(item.path), source: 'workspace/domain.json', command: item.test.trim() });
+  }
+  return out;
 }
 
 function collectApm(domain, profileDir, context, add, reasons) {
@@ -647,6 +672,7 @@ const GROUPS = {
   'profile-source': 'Profile (where the rest comes from)',
   'profile-check': 'Checks - commands gojo setup runs on this machine',
   tool: 'Tools - gojo setup runs each check, and the install command after you say yes',
+  'repo-test': 'Repository tests - gojo finish --apply runs each command through a shell in the task worktree',
   'apm-install': 'APM installs - installed user-global into Claude Code by gojo sync',
   'git-plugin': 'Git plugins - fetched by gojo, then installed user-global into Claude Code by APM',
   'hook-asset': 'Hooks - copied into <ws>/.claude/hooks; Claude Code runs them',
@@ -670,6 +696,7 @@ function entryDetail(e) {
           : Object.keys(e.install).sort().map((p) => `install on ${p}: ${cmd(e.install[p])}`).join('; ');
       return `check ${cmd(e.check)}; ${install}`;
     }
+    case 'repo-test': return e.command;
     case 'apm-install': return e.spec ? `apm install ${e.spec} -g -t claude${e.aliasOf ? ` (alias of ${e.aliasOf})` : ''}` : `apm marketplace add ${e.repository}${e.ref ? ` --ref ${e.ref}` : ''}`;
     case 'git-plugin': return `${e.repository} ref ${e.ref}${e.path ? ` path ${e.path}` : ''}${e.commit ? ` commit ${short(e.commit)}` : ' (not staged)'}`;
     case 'hook-asset':
@@ -1029,6 +1056,29 @@ export function assertStillTrusted(context, { stateDir }) {
   if (comparison.status === 'trusted') { allowedThisRun.set(surface.workspace, surface.digest); return { status: 'trusted', digest: surface.digest }; }
   if (comparison.status === 'unknown') throw new TrustError(unknownMessage(surface.workspace, comparison.reason), 'unknown', { comparison });
   throw new TrustError(notTrustedMessage(surface.workspace), comparison.status, { comparison });
+}
+
+/**
+ * gojo finish --apply gate for declared test commands. Never prompts, never
+ * records and resolves nothing else: every command about to run must appear,
+ * for the same repository path, in this workspace's trust record (what
+ * `gojo trust` or a trust prompt accepted). Returns null when all are trusted,
+ * otherwise the reason and the untrusted tests.
+ */
+export function untrustedTestCommands({ stateDir, workspace, tests, secrets = [] }) {
+  if (!Array.isArray(tests)) throw inputError('tests must be an array');
+  if (!tests.length) return null;
+  const ws = canonicalWorkspace(workspace);
+  const store = readTrust({ stateDir });
+  const redacted = secretList(secrets);
+  const wanted = tests.map((t) => ({ path: trimSlashes(t.path), command: redactString(String(t.command).trim(), redacted) }));
+  if (store.corrupt) return { reason: store.corrupt, untrusted: wanted };
+  if (store.invalid?.[ws]) return { reason: `the trust record is malformed: ${store.invalid[ws]}`, untrusted: wanted };
+  const record = store.records?.[ws];
+  if (!record) return { reason: 'the workspace has no trust record', untrusted: wanted };
+  const accepted = new Set(record.entries.filter((e) => e.kind === 'repo-test').map((e) => `${e.id}\0${e.command}`));
+  const untrusted = wanted.filter((t) => !accepted.has(`${t.path}\0${t.command}`));
+  return untrusted.length ? { reason: 'a test command is new or changed since the workspace was trusted', untrusted } : null;
 }
 
 // ── one-time upgrade migration ──────────────────────────────────────────────
