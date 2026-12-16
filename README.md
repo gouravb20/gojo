@@ -3,7 +3,7 @@
 **Pin every repo, give each agent its own safe worktree, and reproduce the
 whole setup with one command.**
 
-Onboarding an agent (Claude Code, Cursor, Claude Desktop) onto a team's repos
+Onboarding an agent (Claude Code, Cursor, Claude Desktop, Codex) onto a team's repos
 usually means passing around `.mcp.json` snippets, pasting tokens into JSON
 files, and ending up with a slightly different machine every time. Gojo makes
 the workspace declarative instead: describe your repositories, docs, skills,
@@ -1068,7 +1068,8 @@ state dir (`~/.local/share/gojo/mcp/`), never in the workspace, so
 travel only in the launch environment (`--no-env-file`). No resolved route or upstream
 credential is ever written into the environment, the workspace or a client
 config. (The exception is the optional gateway Bearer token: user-level
-Cursor/Desktop client entries carry it when client auth is enabled.)
+Cursor/Desktop client entries carry it when client auth is enabled; Codex
+entries name an environment variable instead.)
 
 **One combined manifest.** `gojo mcp manifest` prints every route the gateway
 serves as a single JSON document — name, kind, url/command, the **names** of
@@ -1113,7 +1114,7 @@ gojo mcps needed|configured|missing|available
 gojo add-mcp <name>            # mark it needed (domain.json), store credentials, register clients, start, verify
 gojo doctor                    # fails when a needed MCP is missing, unconfigured or unavailable here
 gojo mcp up|down|restart|status
-gojo mcp clients                # configure Claude Code, Claude Desktop and Cursor without starting
+gojo mcp clients                # configure Claude Code, Claude Desktop, Cursor and Codex without starting
 gojo mcp check [name...]       # real initialize handshakes
 gojo mcp logs [-f]
 gojo mcp import --from <gateway.env> [--overwrite]
@@ -1184,7 +1185,8 @@ declares no routes.
 - **Tokens.** Shutdown requires a per-install Bearer token from
   `<state>/gateway/token` (mode 0600). Client authentication is off by default;
   set `GOJO_MCP_REQUIRE_TOKEN=1` to require the same Bearer token from clients
-  that can send an `Authorization` header.
+  that can send an `Authorization` header. Codex entries reference the
+  `GOJO_MCP_GATEWAY_TOKEN` environment variable instead of storing the token.
 - **Scoped sessions and routes.** MCP sessions are route-scoped; a session id
   presented to a different route is rejected. `engine.py --routes R1 R2`
   serves only the named routes.

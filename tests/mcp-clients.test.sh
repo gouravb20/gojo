@@ -17,8 +17,8 @@ case $(uname -s) in
   Darwin) D="$HOME/Library/Application Support/Claude/claude_desktop_config.json" ;;
   *) D="$HOME/.config/Claude/claude_desktop_config.json" ;;
 esac
-C="$HOME/.cursor/mcp.json"; K="$GOJO_WORKSPACE/.mcp.json"
-mkdir -p "$(dirname "$D")"
+C="$HOME/.cursor/mcp.json"; K="$GOJO_WORKSPACE/.mcp.json"; X="$HOME/.codex/config.toml"
+mkdir -p "$(dirname "$D")" "$(dirname "$X")"
 cat > "$P/gojo.json" <<'JSON'
 {"schemaVersion":1,"name":"client-test","version":"1","features":{},"sync":{"mcp":false,"plugins":false}}
 JSON
@@ -28,6 +28,14 @@ JSON
 printf '%s\n' '{"profile":"client-test","repositories":{"submodules":false},"mcp":{"enabled":false,"servers":["selected"]}}' > "$GOJO_WORKSPACE/domain.json"
 printf '%s\n' '{"TEST_SECRET":"marker-not-a-real-credential"}' > "$GOJO_SECRETS_FILE"
 printf '%s\n' '{"unrelated":true,"mcpServers":{"manual":{"url":"https://example.invalid/manual"}}}' > "$C"
+cat > "$X" <<'TOML'
+# Preserve this comment and unrelated Codex configuration.
+model = "example-model"
+[mcp_servers.manual]
+command = "manual-server"
+[profiles.review]
+model = "review-model"
+TOML
 git -C "$GOJO_WORKSPACE" init -q
 G() { node "$B/gojo.mjs" "$@"; }
 # The fixture edits what the workspace runs; record trust before each gated command.
@@ -35,24 +43,32 @@ SUM() { if [[ -f $1 ]]; then shasum "$1" | cut -d" " -f1; else echo missing; fi;
 trust_ws() { G trust --workspace "$GOJO_WORKSPACE" > "$R/trust.log" 2>&1 || { cat "$R/trust.log"; exit 1; }; }
 cd "$R"
 G setup -y --trust > "$R/setup.log" 2>&1 || { cat "$R/setup.log"; exit 1; }
-python3 -I - "$K" "$C" "$D" <<'PY'
-import json, os, sys
+python3 -I - "$K" "$C" "$D" "$X" <<'PY'
+import json, os, sys, tomllib
 from pathlib import Path
-code, cursor, desktop = [json.loads(Path(f).read_text()) for f in sys.argv[1:]]
+code, cursor, desktop = [json.loads(Path(f).read_text()) for f in sys.argv[1:4]]
+codex_text = Path(sys.argv[4]).read_text()
+codex = tomllib.loads(codex_text)
 base = os.environ['GOJO_MCP_GATEWAY']
 assert code['mcpServers'] == {'selected': {'type': 'http', 'url': f'{base}/selected'}}
 assert cursor['unrelated'] is True
 assert cursor['mcpServers']['manual']['url'] == 'https://example.invalid/manual'
 assert cursor['mcpServers']['selected'] == {'url': f'{base}/mcp/selected'}
+assert 'mcpServers' in desktop, desktop
 assert desktop['mcpServers']['selected']['args'][-1] == f'{base}/mcp/selected'
 assert 'mcp-remote@0.17.4' in desktop['mcpServers']['selected']['args']
+assert codex['mcp_servers']['selected'] == {'url': f'{base}/mcp/selected'}
+assert codex['mcp_servers']['manual'] == {'command': 'manual-server'}
+assert codex['model'] == 'example-model' and codex['profiles']['review']['model'] == 'review-model'
+assert '# Preserve this comment' in codex_text and 'bearer_token_env_var' not in codex_text
 assert all('extra' not in x['mcpServers'] and 'marker-not-a-real-credential' not in str(x) for x in (code, cursor, desktop))
+assert 'extra' not in codex['mcp_servers'] and 'marker-not-a-real-credential' not in codex_text
 PY
 git -C "$GOJO_WORKSPACE" check-ignore -q .mcp.json
 [[ ! -e "$R/state/mcp/logs/custom-mcps.pid" ]]
 echo 'ok 1 - setup registers only declared routes, preserves unrelated settings, and does not launch the gateway'
 G mcp clients > "$R/clients.log"
-[[ $(grep -c '(0 added)' "$R/clients.log") == 3 ]]
+[[ $(grep -c '(0 added)' "$R/clients.log") == 4 ]]
 echo 'ok 2 - explicit client sync is idempotent'
 G trust --revoke --workspace "$GOJO_WORKSPACE" > "$R/revoke.log" 2>&1 || { cat "$R/revoke.log"; exit 1; }
 DJ_SUM=$(SUM "$GOJO_WORKSPACE/domain.json")
@@ -61,7 +77,7 @@ grep -Fq 'is not trusted' "$R/add-untrusted.log" && [[ $(SUM "$GOJO_WORKSPACE/do
 echo 'ok 3a - add-mcp refuses an untrusted workspace before writing domain.json'
 trust_ws
 G add-mcp extra --no-start > "$R/add.log" 2>&1 || { cat "$R/add.log"; exit 1; }
-for f in "$C" "$K" "$D"; do grep -Fq '/extra' "$f"; done
+for f in "$C" "$K" "$D" "$X"; do grep -Fq '/extra' "$f"; done
 [[ ! -e "$R/state/mcp/logs/custom-mcps.pid" ]]
 echo 'ok 3 - add-mcp --no-start registers the route in all clients without launching'
 started=1
@@ -84,10 +100,18 @@ cmp "$D" "$R/managed.json"
 echo 'ok 5 - managed Desktop policy is reported and its config is untouched'
 printf '%s\n' '{"mcpServers":{"selected":{"url":"https://example.invalid/manual"}}}' > "$C"
 printf '%s\n' 'invalid JSON' > "$K"
+cat > "$X" <<'TOML'
+model = "example-model"
+[mcp_servers.selected]
+url = "https://example.invalid/manual"
+TOML
+cp "$X" "$R/codex-conflict.toml"
 if G mcp clients > "$R/conflict.log"; then echo 'expected partial failure' >&2; exit 1; fi
 grep -Fq 'kept conflicting entries: selected' "$R/conflict.log"
+grep -Fq 'Codex: kept conflicting entries: selected' "$R/conflict.log"
 grep -Fq 'https://example.invalid/manual' "$C"
 grep -Fxq 'invalid JSON' "$K"
+python3 -I -c 'import sys,tomllib; d=tomllib.load(open(sys.argv[1],"rb")); assert d["model"]=="example-model" and d["mcp_servers"]["selected"]["url"]=="https://example.invalid/manual" and "extra" in d["mcp_servers"]' "$X"
 echo 'ok 6 - malformed files and conflicting entries are preserved and reported'
 if GOJO_MCP_GATEWAY='http://user:do-not-print@localhost:31987' G mcp clients > "$R/url.log" 2>&1; then echo 'expected URL rejection' >&2; exit 1; fi
 grep -Fq 'loopback HTTP gateway URL' "$R/url.log"
@@ -108,9 +132,9 @@ L="$GOJO_WORKSPACE/domain.local.json"; DJ="$GOJO_WORKSPACE/domain.json"
 printf '%s\n' '{"servers":{"selected":{"url":"http://example.invalid/mcp","requiredEnv":["TEST_SECRET"]},"extra":{"url":"http://example.invalid/mcp"},"needy":{"url":"http://example.invalid/mcp","requiredEnv":["NEEDY_SECRET"]},"disabled":{"profile":true}}}' > "$P/mcp-catalog.json"
 SHARED='{"schemaVersion":1,"profile":"client-test","repositories":{"submodules":false},"mcp":{"enabled":false,"servers":["selected","extra","needy"]}}'
 printf '%s\n' "$SHARED" > "$DJ"
-reset_clients() { rm -f "$K" "$C" "$L"; printf '%s\n' '{"mcpServers":{}}' > "$D"; }
+reset_clients() { rm -f "$K" "$C" "$L"; printf '%s\n' '{"mcpServers":{}}' > "$D"; printf '%s\n' 'model = "example-model"' > "$X"; }
 routes_in() {
-  python3 -I -c 'import json,sys,os; f=sys.argv[1]; print(",".join(sorted(json.load(open(f)).get("mcpServers",{}))) if os.path.exists(f) else "")' "$1"
+  python3 -I -c 'import json,sys,os,tomllib; f=sys.argv[1]; d=(tomllib.load(open(f,"rb")) if f.endswith(".toml") else json.load(open(f))) if os.path.exists(f) else {}; print(",".join(sorted(d.get("mcp_servers" if f.endswith(".toml") else "mcpServers",{}))))' "$1"
 }
 gateway_routes() {
   python3 -I -c 'import json,sys,urllib.request; print(",".join(json.load(urllib.request.urlopen(sys.argv[1]+"/",timeout=10))["servers"]))' "$GOJO_MCP_GATEWAY"
@@ -118,7 +142,7 @@ gateway_routes() {
 reset_clients
 printf '%s\n' '{"worktrees":{"root":"/machine/only"},"mcp":{"servers":["selected"]}}' > "$L"
 G mcp clients > "$R/local-clients.log"
-[[ $(routes_in "$K") == selected && $(routes_in "$C") == selected && $(routes_in "$D") == selected ]]
+[[ $(routes_in "$K") == selected && $(routes_in "$C") == selected && $(routes_in "$D") == selected && $(routes_in "$X") == selected ]]
 echo 'ok 9 - a local selection registers only its subset in every client'
 G mcps needed > "$R/local-needed.log"
 grep -Eq '^ *selected ' "$R/local-needed.log"
@@ -158,7 +182,7 @@ reset_clients
 printf '%s\n' '{"mcp":{"servers":[]}}' > "$L"
 G mcp clients > "$R/empty-clients.log"
 grep -Fq 'no MCPs declared by the workspace' "$R/empty-clients.log"
-[[ $(routes_in "$K") == "" && $(routes_in "$C") == "" && $(routes_in "$D") == "" ]]
+[[ $(routes_in "$K") == "" && $(routes_in "$C") == "" && $(routes_in "$D") == "" && $(routes_in "$X") == "" ]]
 G mcps needed > "$R/empty-needed.log"
 head -1 "$R/empty-needed.log" | grep -Fq ' 0 needed'
 trust_ws
@@ -175,7 +199,7 @@ if command -v expect >/dev/null 2>&1; then
   expect -c "set timeout 20; log_file -noappend $R/init-prompt.log; spawn node $B/gojo.mjs init $GOJO_WORKSPACE --no-plugins; expect \"Enable on this machine\"; send \"selected\r\"; expect eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/init-prompt.log"; exit 1; }
   grep -Fq 'declares 3 MCP connectors' "$R/init-prompt.log"
   python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d=={"mcp":{"servers":["selected"]}}, d' "$L"
-  [[ $(routes_in "$K") == selected && $(routes_in "$C") == selected && $(routes_in "$D") == selected ]]
+  [[ $(routes_in "$K") == selected && $(routes_in "$C") == selected && $(routes_in "$D") == selected && $(routes_in "$X") == selected ]]
   [[ $(gateway_routes) == selected ]]
   python3 -I -c 'import json,sys; assert json.load(open(sys.argv[1]))["mcp"]["servers"]==["selected","extra","needy"]' "$DJ"
   G mcp down > /dev/null 2>&1; started=0
@@ -237,11 +261,11 @@ grep -Fq 'missing credentials for needy: NEEDY_SECRET (run gojo add-mcp needy)' 
 echo 'ok 20 - missing credentials are reported with an add-mcp suggestion'
 # P3: `mcp clients status` is a stray argument, not a status call; configs stay byte-identical.
 G mcp clients > "$R/clients-refresh.log" 2>&1
-K_SUM=$(SUM "$K"); C_SUM=$(SUM "$C"); D_SUM=$(SUM "$D")
+K_SUM=$(SUM "$K"); C_SUM=$(SUM "$C"); D_SUM=$(SUM "$D"); X_SUM=$(SUM "$X")
 G mcp clients status > "$R/clients-status.out" 2> "$R/clients-status.err" && exit 1
 grep -Fq "unexpected argument 'status' for gojo mcp clients; use gojo mcp status (read-only) to check the gateway" "$R/clients-status.err"
 ! grep -q '==> workspace:' "$R/clients-status.err"
-[[ $(SUM "$K") == "$K_SUM" && $(SUM "$C") == "$C_SUM" && $(SUM "$D") == "$D_SUM" ]]
+[[ $(SUM "$K") == "$K_SUM" && $(SUM "$C") == "$C_SUM" && $(SUM "$D") == "$D_SUM" && $(SUM "$X") == "$X_SUM" ]]
 echo 'ok 21 - mcp clients status is rejected with a pointer to mcp status and leaves every client config untouched'
 
 # TEMPORARY gate (removed by window C1): per-route package status is not integrated yet.
@@ -252,7 +276,7 @@ if G doctor --help 2>&1 | grep -q -- '--offline'; then
   printf '%s\n' '{"schemaVersion":1,"name":"status-test","version":"1","features":{},"sync":{"plugins":false,"mcp":false}}' > "$SP/gojo.json"
   printf '%s\n' '{"servers":{"http":{"url":"http://example.invalid/mcp"},"stdio":{"command":["mcp-servers/demo/server.js"]}}}' > "$SP/mcp-catalog.json"
   printf '%s\n' '{"schemaVersion":1,"profile":"status-test","repositories":{"submodules":false},"mcp":{"enabled":false,"servers":[]}}' > "$SW/domain.json"
-  K_SUM=$(SUM "$K"); C_SUM=$(SUM "$C"); D_SUM=$(SUM "$D")
+  K_SUM=$(SUM "$K"); C_SUM=$(SUM "$C"); D_SUM=$(SUM "$D"); X_SUM=$(SUM "$X")
   G mcp status --workspace "$SW" > "$R/status-zero.log" 2>&1 || { cat "$R/status-zero.log"; exit 1; }
   grep -Fq 'packages: not needed (0 selected routes)' "$R/status-zero.log"
   ! grep -Fq 'packages: MISSING' "$R/status-zero.log"
@@ -265,7 +289,7 @@ if G doctor --help 2>&1 | grep -q -- '--offline'; then
   printf '%s\n' '{"schemaVersion":1,"profile":"status-test","repositories":{"submodules":false},"mcp":{"enabled":false,"servers":["stdio"]}}' > "$SW/domain.json"
   G mcp status --workspace "$SW" > "$R/status-stdio.log" 2>&1 || { cat "$R/status-stdio.log"; exit 1; }
   grep -Fq 'packages: MISSING (set GOJO_MCP_PACKAGES) - stdio routes may fail' "$R/status-stdio.log"
-  [[ $(SUM "$K") == "$K_SUM" && $(SUM "$C") == "$C_SUM" && $(SUM "$D") == "$D_SUM" ]]
+  [[ $(SUM "$K") == "$K_SUM" && $(SUM "$C") == "$C_SUM" && $(SUM "$D") == "$D_SUM" && $(SUM "$X") == "$X_SUM" ]]
   [[ ! -e "$R/state/mcp/logs/custom-mcps.pid" ]]
   echo 'ok 24 - selected mcp-servers stdio retains MISSING/remedy and status never writes clients or starts a gateway'
 fi

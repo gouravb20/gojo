@@ -528,6 +528,7 @@ run bundle sync and doctor. Never disable hash verification.
   repositories, or source control. Client configs get route addresses only;
   the one exception is the optional gateway Bearer token, written into
   user-level Cursor/Desktop entries when `GOJO_MCP_REQUIRE_TOKEN=1` is enabled.
+  Codex entries instead name the `GOJO_MCP_GATEWAY_TOKEN` environment variable.
 - `gojo env` lists stored credential names. Avoid `--export` in shared logs.
 - Treat `.mcpb` files as release artifacts: scan every archive member,
   including `node_modules`, for private registry URLs, credentials, user home

@@ -288,12 +288,13 @@ setup records trust for that run; -y never implies it.`,
     internal: ['mcp import --from <file> [--overwrite]   import gateway credentials into ~/.gojo.json'],
     details: `up runs the gateway on this machine; it serves only the routes this
 workspace selects, with only their credentials. clients registers the
-declared MCPs in Claude Code, Cursor and Claude Desktop without starting the
-gateway. use chooses which MCPs this machine enables: --all selects every
-route from the bundled, environment and workspace catalogs, --declared selects
-the shared domain set, and a bare terminal run picks interactively. Colliding
-catalog names are exposed with deterministic source prefixes rather than
-silently choosing a version. check runs an initialize handshake.
+declared MCPs in Claude Code, Cursor, Claude Desktop and Codex without
+starting the gateway. use chooses which MCPs this machine enables:
+--all selects every route from the bundled, environment and workspace
+catalogs, --declared selects the shared domain set, and a bare terminal run
+picks interactively. Colliding catalog names are exposed with deterministic
+source prefixes rather than silently choosing a version. check runs an
+initialize handshake.
 manifest prints one combined JSON description of every route the gateway
 serves (kind, required variable names, enabled, configured) and is also
 written to <state>/mcp/manifest.json whenever clients are registered; it
@@ -447,7 +448,8 @@ use switches the workspace to another one.`,
 az, jf, apm, claude, cursor, cursor-agent, plus any the source environment
 declares) are installed here, with the install command for this platform,
 and the MCP servers you configured yourself in your clients (user scope:
-Claude Code, Cursor, Claude Desktop; never a workspace's, never their values).
+Claude Code, Cursor, Claude Desktop, Codex; never a workspace's, never their
+values).
 With a name it creates .gojo/profiles/<name> from the current environment
 (--from picks another), writes those tools with their per-platform install
 commands into its gojo.json, and asks which of your MCP servers move into

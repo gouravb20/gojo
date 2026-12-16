@@ -1,12 +1,12 @@
 // MCP servers configured directly in a client (Claude Code, Cursor, Claude
-// Desktop), outside the gojo gateway. The gateway is bound to the user and the
+// Desktop, Codex), outside the gojo gateway. The gateway is bound to the user and the
 // environment, not to a workspace: a server someone set up by hand in a client
 // can be moved into the environment's catalog, served by the gateway, and the
 // hand-made client entry replaced by the gateway route.
 //
 // Scopes:
 //   user       ~/.claude.json mcpServers (Claude Code user scope), Cursor
-//              ~/.cursor/mcp.json, Claude Desktop's config
+//              ~/.cursor/mcp.json, Claude Desktop's config, Codex config.toml
 //   workspace  <ws>/.mcp.json, <ws>/.cursor/mcp.json and Claude Code's
 //              per-project entries (~/.claude.json projects[<ws>].mcpServers)
 //
@@ -18,7 +18,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cfg, ENV_NAME_RE } from '../core/env.mjs';
+import { cfg, ENV_NAME_RE, HERE } from '../core/env.mjs';
+import { spawnSync } from 'node:child_process';
 import { readJson, writeFileAtomic } from '../core/files.mjs';
 
 export const USER = 'user';
@@ -39,6 +40,7 @@ export function claudeDesktopConfigFile() {
 }
 
 export const cursorUserConfigFile = () => path.join(os.homedir(), '.cursor', 'mcp.json');
+export const codexUserConfigFile = () => path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'config.toml');
 
 /**
  * Where each scope's client servers live. `keys` is the path to the
@@ -51,6 +53,7 @@ export function clientSources(ws, scope) {
       { client: 'Claude Code', file: claudeUserConfigFile(), keys: ['mcpServers'] },
       { client: 'Cursor', file: cursorUserConfigFile(), keys: ['mcpServers'] },
       { client: 'Claude Desktop', file: claudeDesktopConfigFile(), keys: ['mcpServers'] },
+      { client: 'Codex', file: codexUserConfigFile(), keys: ['mcpServers'], format: 'codex' },
     ];
   }
   const abs = path.resolve(ws);
@@ -87,10 +90,28 @@ export function isGatewayEntry(name, def) {
   });
 }
 
+function codexAdapter(file, operation, name = '') {
+  const engine = path.join(HERE, 'mcp', 'engine.py');
+  const args = ['-I', engine, '--codex-config', file, operation];
+  if (name) args.push(name);
+  for (const python of process.platform === 'win32' ? ['python', 'py'] : ['python3', 'python']) {
+    const result = spawnSync(python, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    if (!result.error) return result;
+  }
+  return null;
+}
+
 /** `{ ok, doc }` for a client config file; a missing or unreadable file is skipped. */
-function readClientFile(file) {
+function readClientFile(source) {
+  const { file } = source;
   try {
     if (!fs.existsSync(file) || fs.lstatSync(file).isSymbolicLink()) return { ok: false };
+    if (source.format === 'codex') {
+      const result = codexAdapter(file, '--codex-list');
+      if (result?.status !== 0) return { ok: false };
+      const doc = JSON.parse(result.stdout);
+      return doc && typeof doc === 'object' && !Array.isArray(doc) ? { ok: true, doc } : { ok: false };
+    }
     const doc = readJson(file, null);
     return doc && typeof doc === 'object' && !Array.isArray(doc) ? { ok: true, doc } : { ok: false };
   } catch { return { ok: false }; }
@@ -105,7 +126,7 @@ function readClientFile(file) {
 export function discoverClientServers(ws, scope = USER) {
   const byName = new Map();
   for (const source of clientSources(ws, scope)) {
-    const { ok, doc } = readClientFile(source.file);
+    const { ok, doc } = readClientFile(source);
     if (!ok) continue;
     const servers = dig(doc, source.keys);
     if (!servers || typeof servers !== 'object' || Array.isArray(servers)) continue;
@@ -253,7 +274,7 @@ export function removeClientEntries(row) {
   const edited = [];
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   for (const source of row.clients) {
-    const { ok, doc } = readClientFile(source.file);
+    const { ok, doc } = readClientFile(source);
     if (!ok) continue;
     const servers = dig(doc, source.keys);
     if (!servers || !Object.hasOwn(servers, row.name)) continue;
@@ -262,9 +283,14 @@ export function removeClientEntries(row) {
       fs.copyFileSync(source.file, backup);
       fs.chmodSync(backup, fs.statSync(source.file).mode & 0o777);
     }
-    delete servers[row.name];
     const mode = fs.statSync(source.file).mode & 0o777;
-    writeFileAtomic(source.file, `${JSON.stringify(doc, null, 2)}\n`, { mode });
+    if (source.format === 'codex') {
+      const result = codexAdapter(source.file, '--codex-remove', row.name);
+      if (result?.status !== 0) throw new Error(`could not update Codex config ${source.file}; it was left untouched`);
+    } else {
+      delete servers[row.name];
+      writeFileAtomic(source.file, `${JSON.stringify(doc, null, 2)}\n`, { mode });
+    }
     edited.push({ file: source.file, backup, client: source.client });
   }
   return edited;

@@ -605,8 +605,10 @@ class EngineTestCase(EngineBase):
         workspace = self.root / "workspace"
         (home / ".cursor").mkdir(parents=True)
         desktop = home / "claude_desktop_config.json"
+        codex = home / ".codex" / "config.toml"
         with mock.patch.object(engine.Path, "home", return_value=home), \
-                mock.patch.object(engine, "_claude_desktop_config_path", return_value=str(desktop)):
+                mock.patch.object(engine, "_claude_desktop_config_path", return_value=str(desktop)), \
+                mock.patch.object(engine, "_codex_config_path", return_value=str(codex)):
             result = engine.sync_workspace_clients(workspace, f"http://127.0.0.1:{engine.PORT}", ["alpha"])
         self.assertEqual(0, result)
         code = json.loads((workspace / ".mcp.json").read_text(encoding="utf-8"))
@@ -620,6 +622,13 @@ class EngineTestCase(EngineBase):
         self.assertIn(engine.MCP_REMOTE_PACKAGE, args)
         self.assertTrue(any(engine.GATEWAY_TOKEN in arg for arg in args))
         self.assertNotIn("mcp-remote", args, "mcp-remote must be pinned to an exact package version")
+        codex_text = codex.read_text(encoding="utf-8")
+        import tomllib
+        codex_data = tomllib.loads(codex_text)
+        self.assertEqual(engine.CODEX_TOKEN_ENV,
+                         codex_data["mcp_servers"]["alpha"]["bearer_token_env_var"])
+        self.assertNotIn(engine.GATEWAY_TOKEN, codex_text,
+                         "Codex receives an environment variable name, never the bearer itself")
 
     def test_config_write_preserves_conflicts_modes_and_symlink_targets(self):
         target = self.root / "cursor.json"
@@ -1668,6 +1677,50 @@ class EngineClientConfigSecurityTests(EngineBase):
         self.assertFalse(backup.is_symlink())
         leftovers = [p.name for p in self.root.iterdir() if p.name.startswith(".cursor.json")]
         self.assertEqual([], leftovers, "no temporary files are left next to the config")
+
+    def test_codex_toml_preserves_settings_and_refuses_unsafe_writes(self):
+        import tomllib
+        cfg = self.root / "codex.toml"
+        original = ('# retain this comment\nmodel = "example"\n'
+                    '[mcp_servers.manual]\ncommand = "manual"\n')
+        cfg.write_text(original, encoding="utf-8")
+        os.chmod(cfg, 0o640)
+        added, conflicts = engine._sync_codex_config(cfg, "http://127.0.0.1:3100", ["alpha"])
+        self.assertEqual((1, []), (added, conflicts))
+        text = cfg.read_text(encoding="utf-8")
+        data = tomllib.loads(text)
+        self.assertTrue(text.startswith(original))
+        self.assertEqual("example", data["model"])
+        self.assertEqual("http://127.0.0.1:3100/mcp/alpha", data["mcp_servers"]["alpha"]["url"])
+        self.assertEqual(0o640, self.mode(cfg))
+        # Extra native Codex options are not conflicts on a later sync.
+        cfg.write_text(text + 'startup_timeout_sec = 30\n', encoding="utf-8")
+        self.assertEqual((0, []), engine._sync_codex_config(cfg, "http://127.0.0.1:3100", ["alpha"]))
+        self.assertEqual(30, tomllib.loads(cfg.read_text(encoding="utf-8"))["mcp_servers"]["alpha"]["startup_timeout_sec"])
+
+        malformed = self.root / "malformed.toml"
+        malformed.write_text("not valid TOML =", encoding="utf-8")
+        before = malformed.read_bytes()
+        with self.assertRaises(ValueError):
+            engine._sync_codex_config(malformed, "http://127.0.0.1:3100", ["alpha"])
+        self.assertEqual(before, malformed.read_bytes())
+
+        inline = self.root / "inline.toml"
+        inline.write_text('mcp_servers = { manual = { url = "https://m.invalid" } }\n', encoding="utf-8")
+        before = inline.read_bytes()
+        with self.assertRaises(ValueError):
+            engine._sync_codex_config(inline, "http://127.0.0.1:3100", ["alpha"])
+        self.assertEqual(before, inline.read_bytes(), "an inline parent cannot be extended by a subtable")
+
+        real = self.root / "real.toml"
+        real.write_text(original, encoding="utf-8")
+        link = self.root / "linked.toml"
+        link.symlink_to(real)
+        before = real.read_bytes()
+        with self.assertRaises(ValueError):
+            engine._sync_codex_config(link, "http://127.0.0.1:3100", ["alpha"])
+        self.assertEqual(before, real.read_bytes())
+        self.assertTrue(link.is_symlink())
 
     def test_without_a_token_requirement_modes_are_preserved(self):
         for mode in (0o644, 0o640):

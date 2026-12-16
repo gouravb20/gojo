@@ -76,7 +76,7 @@ gojo worktree remove <group> <repo> <task>   # after the PR is merged
 ## 5. Connect the MCP servers
 
 ```bash
-gojo mcp clients                   # register the workspace's MCPs in Claude Code, Cursor, Claude Desktop
+gojo mcp clients                   # register MCPs in Claude Code, Cursor, Claude Desktop and Codex
 gojo mcp up                        # start the local gateway
 gojo add-mcp <name>                # a needed MCP that is missing credentials
 ```

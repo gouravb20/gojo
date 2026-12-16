@@ -101,6 +101,7 @@ REAP_INTERVAL = 60
 PREWARM_STDIO = os.environ.get("GOJO_MCP_PREWARM", "0").lower() in ("1", "true", "yes")
 MAX_BODY_BYTES = 4 * 1024 * 1024
 MCP_REMOTE_PACKAGE = "mcp-remote@0.17.4"
+CODEX_TOKEN_ENV = "GOJO_MCP_GATEWAY_TOKEN"
 LOG_MAX_BYTES = 5 * 1024 * 1024
 LOG_DIR = os.environ.get("GOJO_MCP_LOG_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs"))
 LOG_FILE = ""
@@ -2119,6 +2120,11 @@ def _claude_desktop_config_path() -> str | None:
     return os.path.join(base, "Claude", "claude_desktop_config.json")
 
 
+def _codex_config_path() -> str:
+    home = os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+    return os.path.join(home, "config.toml")
+
+
 def _client_targets() -> list:
     hook = _hook("client_targets")
     if callable(hook):
@@ -2247,6 +2253,135 @@ def _sync_one_config(path: str, kind: str, create_if_missing: bool) -> None:
     log.info("synced MCP routes into %s", path)
 
 
+def _read_codex_config(path: Path) -> tuple[str, dict, dict, int]:
+    """Read Codex TOML without following links or blocking on special files."""
+    import tomllib
+    if path.is_symlink():
+        raise ValueError("config is a symbolic link; left untouched")
+    fd = os.open(path, os.O_RDONLY | NO_FOLLOW | NONBLOCK)
+    with os.fdopen(fd, "r", encoding="utf-8-sig") as fh:
+        info = os.fstat(fh.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("config is not a regular file; left untouched")
+        text = fh.read()
+        mode = stat.S_IMODE(info.st_mode)
+    data = tomllib.loads(text)
+    servers = data.get("mcp_servers", {})
+    if not isinstance(servers, dict) or any(not isinstance(entry, dict) for entry in servers.values()):
+        raise ValueError("expected mcp_servers to contain TOML tables; left untouched")
+    return text, data, servers, mode
+
+
+def _codex_client_definition(entry: dict) -> dict:
+    """Translate Codex's TOML keys to the client-definition shape used by mcp move."""
+    out = {}
+    for key in ("url", "command", "args", "env", "cwd"):
+        if key in entry:
+            out[key] = entry[key]
+    headers = dict(entry.get("http_headers") or {})
+    for header, variable in (entry.get("env_http_headers") or {}).items():
+        if isinstance(variable, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", variable):
+            headers[header] = "${" + variable + "}"
+    if isinstance(entry.get("bearer_token_env_var"), str):
+        headers["Authorization"] = "Bearer ${" + entry["bearer_token_env_var"] + "}"
+    if headers:
+        out["headers"] = headers
+    return out
+
+
+def _sync_codex_config(path: Path, base: str, names: list[str]) -> tuple[int, list[str]]:
+    """Append missing Codex tables, preserving every existing byte and conflict."""
+    try:
+        text, _data, servers, mode = _read_codex_config(path)
+    except FileNotFoundError:
+        text, servers, mode = "", {}, None
+    additions = []
+    conflicts = []
+    for name in names:
+        desired = {"url": f"{base}/mcp/{name}"}
+        if REQUIRE_TOKEN:
+            desired["bearer_token_env_var"] = CODEX_TOKEN_ENV
+        if name in servers:
+            existing = servers[name]
+            # Codex options such as enabled and startup_timeout_sec belong to
+            # the user. Only gojo's URL and optional auth reference define a
+            # matching route; any other existing values remain untouched.
+            if any(existing.get(key) != value for key, value in desired.items()):
+                conflicts.append(name)
+            continue
+        # JSON strings are also TOML basic strings. Quoting the key handles
+        # every route character accepted by the client-sync argument parser.
+        table = f"[mcp_servers.{json.dumps(name, ensure_ascii=False)}]\n"
+        table += f"url = {json.dumps(desired['url'], ensure_ascii=False)}\n"
+        if REQUIRE_TOKEN:
+            table += f"bearer_token_env_var = {json.dumps(CODEX_TOKEN_ENV)}\n"
+        additions.append(table)
+    if not additions:
+        return 0, conflicts
+    rendered = text
+    if rendered and not rendered.endswith("\n"):
+        rendered += "\n"
+    if rendered.strip():
+        rendered += "\n"
+    rendered += "\n".join(additions)
+    try:
+        import tomllib
+        parsed = tomllib.loads(rendered)
+    except (ImportError, ValueError) as exc:
+        raise ValueError(f"could not append Codex MCP tables safely: {exc}; left untouched") from exc
+    if any(name not in parsed.get("mcp_servers", {}) for name in names if name not in conflicts):
+        raise ValueError("Codex MCP tables would not be distinct; left untouched")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_text(path, rendered, mode if mode is not None else 0o644)
+    return len(additions), conflicts
+
+
+def _codex_header_path(line: str) -> list[str] | None:
+    """Parse one TOML table header into its key path (or None)."""
+    import tomllib
+    if not re.match(r"^\s*\[[^\[]", line):
+        return None
+    try:
+        value = tomllib.loads(line)
+    except ValueError:
+        return None
+    path = []
+    while isinstance(value, dict) and len(value) == 1:
+        key, value = next(iter(value.items()))
+        path.append(key)
+        if value == {}:
+            return path
+    return None
+
+
+def _remove_codex_route(path: Path, name: str) -> None:
+    """Remove one standard [mcp_servers.<name>] table, including child tables."""
+    import copy
+    text, data, servers, mode = _read_codex_config(path)
+    if name not in servers:
+        return
+    expected = copy.deepcopy(data)
+    del expected["mcp_servers"][name]
+    lines = text.splitlines(keepends=True)
+    headers = [(i, _codex_header_path(line)) for i, line in enumerate(lines)]
+    headers = [(i, value) for i, value in headers if value is not None]
+    import tomllib
+    for start, key_path in headers:
+        if key_path != ["mcp_servers", name]:
+            continue
+        ends = [i for i, _ in headers if i > start] + [len(lines)]
+        for end in ends:
+            candidate = "".join(lines[:start] + lines[end:])
+            try:
+                actual = tomllib.loads(candidate)
+                actual.setdefault("mcp_servers", {})
+                if actual == expected:
+                    _atomic_write_text(path, candidate, mode)
+                    return
+            except ValueError:
+                pass
+    raise ValueError(f"Codex route {name} is not a standalone table; left untouched")
+
 def sync_workspace_clients(workspace: Path, base: str, names: list[str], skip_code: bool = False) -> int:
     """Configure the standard clients without launching a gateway or a profile hook."""
     from urllib.parse import urlsplit
@@ -2265,12 +2400,24 @@ def sync_workspace_clients(workspace: Path, base: str, names: list[str], skip_co
     desktop = Path(_claude_desktop_config_path())
     targets = [("Claude Code", workspace / ".mcp.json", "code"),
                ("Cursor", Path.home() / ".cursor" / "mcp.json", "url"),
-               ("Claude Desktop", desktop, "desktop")]
+               ("Claude Desktop", desktop, "desktop"),
+               ("Codex", Path(_codex_config_path()), "codex")]
     failures = 0
     for label, path, kind in targets:
         if kind == "code" and skip_code:
             continue
         try:
+            if kind == "codex":
+                changed, conflicts = _sync_codex_config(path, base, names)
+                print(f"{label}: {len(names) - len(conflicts)}/{len(names)} routes configured "
+                      f"({changed} added) — {path}")
+                if REQUIRE_TOKEN:
+                    print(f"{label}: set {CODEX_TOKEN_ENV} to the gateway Bearer token before launching Codex "
+                          "(the token is not written to config.toml)")
+                if conflicts:
+                    failures += 1
+                    print(f"{label}: kept conflicting entries: {', '.join(conflicts)}")
+                continue
             try:
                 data, mode = _read_client_config(path)
             except FileNotFoundError:
@@ -2307,6 +2454,8 @@ def sync_workspace_clients(workspace: Path, base: str, names: list[str], skip_co
             if conflicts:
                 failures += 1
                 print(f"{label}: kept conflicting entries: {', '.join(conflicts)}")
+        except ImportError:
+            print(f"{label}: skipped (Codex TOML support needs Python 3.11 or newer)")
         except (OSError, ValueError) as exc:
             failures += 1
             print(f"{label}: could not configure {path}: {exc}")
@@ -2382,6 +2531,11 @@ def main() -> int:
     ap.add_argument("--skip-code-client", action="store_true")
     ap.add_argument("--client-base-url", default="http://127.0.0.1:3100")
     ap.add_argument("--client-routes", nargs="+", metavar="ROUTE")
+    # Internal transport for the Node client's Codex TOML
+    # discovery/removal adapter. These never load or launch a gateway catalog.
+    ap.add_argument("--codex-config", type=Path, help=argparse.SUPPRESS)
+    ap.add_argument("--codex-list", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--codex-remove", metavar="ROUTE", help=argparse.SUPPRESS)
     ap.add_argument("--catalog", action="append", default=None,
                     help="catalog JSON; repeat to add routes (default: GOJO_MCP_CATALOG, os.pathsep-separated)")
     ap.add_argument("--route-alias", action="append", default=None, metavar="CATALOG:OLD=NEW",
@@ -2416,6 +2570,22 @@ def main() -> int:
         MANIFEST_FILE = os.path.abspath(args.manifest)
     if HOST.lower() not in LOOPBACK_HOSTS and ALLOW_REMOTE:
         REQUIRE_TOKEN = True
+
+    if args.codex_config is not None:
+        if args.codex_list == bool(args.codex_remove):
+            fail("Codex config adapter requires exactly one of list or remove")
+        try:
+            if args.codex_list:
+                _text, _data, servers, _mode = _read_codex_config(args.codex_config)
+                print(json.dumps({"mcpServers": {name: _codex_client_definition(entry)
+                                                  for name, entry in servers.items()}}))
+            else:
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.codex_remove):
+                    fail("invalid Codex route name")
+                _remove_codex_route(args.codex_config, args.codex_remove)
+        except (OSError, ValueError, TypeError) as exc:
+            fail(f"Codex config was left untouched: {exc}")
+        return 0
 
     if args.client_workspace is not None:
         names = sorted(set(args.client_routes or []))

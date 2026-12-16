@@ -566,7 +566,7 @@ export async function syncClients(ws, { nestedTrust = false } = {}) {
   if (nestedTrust) assertWorkspaceStillTrusted(ws);
   else await gateWorkspaceTrust(ws);
   // For Git workspaces, keep new machine-local Claude Code settings out of Git.
-  // A tracked .mcp.json is user-managed; still configure the two GUI clients.
+  // A tracked .mcp.json is user-managed; still configure the other clients.
   const git = (...args) => spawnSync('git', ['-C', ws, ...args], { encoding: 'utf8' });
   let skipCode = false;
   if (fs.existsSync(path.join(ws, '.git'))) {

@@ -1,10 +1,11 @@
-# Set up MCPs in Claude Code, Claude Desktop, and Cursor
+# Set up MCPs in Claude Code, Claude Desktop, Cursor, and Codex
 
 Gojo registers the MCP names in your workspace’s `domain.json` (`mcp.servers`)
 with each client. All clients point to the same loopback gateway. You enter
-route credentials once; Gojo does not put them in the client files. (One
-exception: with optional gateway client auth enabled, user-level Cursor and
-Desktop entries carry the gateway Bearer token — see below.)
+route credentials once; Gojo does not put them in the client files. With
+optional gateway client auth enabled, user-level Cursor and Desktop entries
+carry the gateway Bearer token, while Codex carries only an environment
+variable name — see below.
 
 ## Register and verify
 
@@ -85,11 +86,15 @@ selection. `gojo new` never prompts — its scaffold declares no routes.
 | Claude Code | `<workspace>/.mcp.json` (locally Git-ignored) | `/<route>` via HTTP |
 | Cursor | `~/.cursor/mcp.json` (user-wide) | `/mcp/<route>` via HTTP |
 | Claude Desktop | `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS; `%APPDATA%\Claude\claude_desktop_config.json` on Windows | `/mcp/<route>` through the `mcp-remote` stdio bridge |
+| Codex | `${CODEX_HOME:-~/.codex}/config.toml` (user-wide) | `/mcp/<route>` via streamable HTTP |
 
 On Linux the Desktop config path, for compatible clients, is under
 `${XDG_CONFIG_HOME:-$HOME/.config}/Claude/`. Claude Desktop must be able to run
-`npx` to launch the bridge. Reopen the Claude Code workspace and reload Cursor
-or restart Claude Desktop if the clients do not pick up the entries.
+`npx` to launch the bridge. Codex registration uses Python's standard TOML
+parser and therefore needs Python 3.11 or newer; older Python versions skip
+Codex without affecting the other clients. Reopen the Claude Code workspace,
+reload Cursor, or restart Claude Desktop or Codex if the clients do not pick
+up the entries.
 
 Gojo leaves another entry with the same name untouched and reports the conflict.
 It also leaves malformed files and tracked Claude Code configs untouched. It
@@ -108,7 +113,10 @@ an approved managed deployment. Gojo does not change organization policy.
 Registration writes route addresses, and — only when
 `GOJO_MCP_REQUIRE_TOKEN=1` is enabled — the gateway Bearer token into
 user-level Cursor (`headers`) and Desktop (`mcp-remote` arguments) entries.
-Workspace Claude Code config never receives the token. If a client cannot
+Codex entries instead contain `bearer_token_env_var =
+"GOJO_MCP_GATEWAY_TOKEN"`; neither the token nor a literal Authorization
+header is written to TOML. Workspace Claude Code config never receives the
+token. If a client cannot
 connect, check `gojo mcp status` and `gojo mcp check <name>` for gateway,
 runtime, credential, and upstream problems. A successful gateway handshake
 does not prove that a specific app has loaded its config or granted approval.
@@ -124,6 +132,21 @@ token into the user-level Cursor and Desktop entries it manages; other
 clients must send an `Authorization: Bearer …` header themselves or they will
 no longer connect. The Desktop bridge (`mcp-remote`) is pinned to an exact
 version by gojo.
+
+For Codex, launch from a shell whose environment contains the same token. This
+loads it without printing it (adjust the state path if you set one explicitly):
+
+```bash
+export GOJO_MCP_GATEWAY_TOKEN="$(cat "${GOJO_STATE_DIR:-$HOME/.local/share/gojo}/gateway/token")"
+codex
+```
+
+Codex uses native streamable HTTP, so it does not need the `mcp-remote` bridge.
+Gojo preserves existing TOML settings and comments, appends missing
+`[mcp_servers."<route>"]` tables, and leaves conflicting route definitions
+untouched. Direct Codex servers also appear in `gojo mcp move` discovery;
+`bearer_token_env_var` and `env_http_headers` remain environment references
+when moved into a catalog.
 
 ## Google Cloud authenticated routes
 
