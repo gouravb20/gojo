@@ -23,6 +23,17 @@ printf 'ok\n'
 SCRIPT
   chmod +x "$R/bin/$name"
 done
+# `gojo setup` reads the gojo plugin state through Claude's public CLI
+# (`claude plugin list --json`). That read-only probe is not an optional-tool
+# probe, so the fake claude answers it with an empty list and records it apart
+# from CALLS, which asserts what the optional-tool paths run.
+cat > "$R/bin/claude" <<'SCRIPT'
+#!/bin/sh
+if [ "$1 $2" = "plugin list" ]; then printf '%s\n' "$*" >> "$CALLS.plugin"; printf '[]\n'; exit 0; fi
+printf '%s %s\n' "${0##*/}" "$*" >> "$CALLS"
+printf 'ok\n'
+SCRIPT
+chmod +x "$R/bin/claude"
 G() { node "$B/gojo.mjs" "$@"; }
 G setup --trust --no-mcp > "$R/setup.log" 2>&1 || { cat "$R/setup.log"; exit 1; }
 [[ $(cat "$CALLS") == 'setup-check status' ]]
@@ -30,11 +41,14 @@ grep -Fq 'Orca (gojo orca install), herdr (gojo herdr)' "$R/setup.log"
 echo 'ok 1 - setup lists optional tools without probing them and runs only the declared environment check'
 node -e 'const p=require("path");const v=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).defaultGojoHome;process.exit(v&&p.resolve(v)===p.resolve(process.argv[2],"gojo")?0:1)' "$GOJO_CONFIG_HOME/settings.json" "$HOME" && grep -Fq 'gojo home: ' "$R/setup.log" \
   && echo 'ok 1b - setup records the gojo home (~/gojo) in settings.json' || { cat "$R/setup.log"; ls -la "$GOJO_CONFIG_HOME"; cat "$GOJO_CONFIG_HOME/settings.json"; echo 'setup did not record defaultGojoHome' >&2; exit 1; }
+# The expect-driven cases below run `gojo setup` on a pseudo-terminal, where the
+# gojo Claude Code plugin offer would also ask a question. They test the tool and
+# check prompts, so they pass --no-plugins (tests/plugin-install.test.sh covers the offer).
 if command -v expect >/dev/null 2>&1; then
   export B
   expect <<'EXPECT'
 set timeout 15
-spawn node $env(B)/gojo.mjs setup --no-mcp
+spawn node $env(B)/gojo.mjs setup --no-mcp --no-plugins
 expect {
     -re {Set up (Orca|herdr)} { exit 1 }
     timeout { exit 1 }
@@ -143,7 +157,7 @@ if command -v expect >/dev/null 2>&1; then
   expect <<'EXPECT'
 set timeout 30
 log_file -noappend $env(R)/tools-y.log
-spawn node $env(B)/gojo.mjs setup --trust --no-mcp -y
+spawn node $env(B)/gojo.mjs setup --trust --no-mcp -y --no-plugins
 expect {
     -re {install them now\? \[y/N\]} { send "\r" }
     timeout { exit 8 }
@@ -162,7 +176,7 @@ EXPECT
   expect <<'EXPECT'
 set timeout 30
 log_file -noappend $env(R)/tools-flag.log
-spawn node $env(B)/gojo.mjs setup --trust --no-mcp --install-tools
+spawn node $env(B)/gojo.mjs setup --trust --no-mcp --install-tools --no-plugins
 expect {
     -re {install them now} { exit 9 }
     timeout { exit 8 }
@@ -179,7 +193,7 @@ EXPECT
   expect <<'EXPECT'
 set timeout 30
 log_file -noappend $env(R)/tools-ask.log
-spawn node $env(B)/gojo.mjs setup --trust --no-mcp
+spawn node $env(B)/gojo.mjs setup --trust --no-mcp --no-plugins
 expect {
     -re {install them now} { send "y\r" }
     timeout { exit 8 }
@@ -199,7 +213,7 @@ EXPECT
   expect <<'EXPECT'
 set timeout 30
 log_file -noappend $env(R)/tools-no.log
-spawn node $env(B)/gojo.mjs setup --trust --no-mcp
+spawn node $env(B)/gojo.mjs setup --trust --no-mcp --no-plugins
 expect {
     -re {install them now} { send "n\r" }
     timeout { exit 8 }
