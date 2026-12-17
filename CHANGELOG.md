@@ -11,6 +11,9 @@
   complete. `--no-plugins`, `--no-agents` and `--frozen` skip the offer. A
   deleted local gojo marketplace registration is removed through Claude's CLI
   and the GitHub install retried; a live or different source is left alone.
+- `docs/reference/plugin.md`: one page for the Claude Code plugin (install,
+  update, skills and hooks it carries, how it relates to standalone copies in
+  `~/.claude/skills` and in a workspace, removing duplicates, troubleshooting).
 
 
 ## [0.33.0] - 2026-12-17

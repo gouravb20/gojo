@@ -8,73 +8,26 @@ them, and JSON commands it can parse.
 
 ## The gojo plugin for Claude Code
 
-The simplest way to get every gojo skill in every session, including sessions
-started inside a task worktree or a main clone, is the `gojo` plugin. This
-repository is its marketplace:
+The simplest way to get every gojo skill and the gojo hooks in every session,
+including sessions started inside a task worktree or a main clone, is the
+`gojo@gojo` Claude Code plugin. This repository is its marketplace:
 
 ```bash
 claude plugin marketplace add gouravb20/gojo
 claude plugin install gojo@gojo           # --scope project|local to limit it
 ```
 
-`gojo sync` and `gojo setup` also offer to install this official plugin after
-the workspace trust check. On a terminal they ask first; in automation pass
-`--install-plugin` to consent explicitly (`-y` alone never installs it). They
-run `claude plugin install gojo --marketplace gouravb20/gojo --scope user` and
-verify that Claude enabled it. `--no-plugins`, `--no-agents` and `--frozen`
-skip the offer. If Claude is unavailable, the marketplace source conflicts, or
-Claude asks for a separate command confirmation, gojo warns and retains the
-standalone skills and hooks instead of forcing the install. If Claude reports
-that the old `gojo` marketplace source conflicts and its local directory no
-longer exists, gojo removes only that stale registration through Claude's CLI
-and retries; a live or different source is never replaced implicitly.
+`gojo setup` and `gojo sync` also offer to install it after the workspace trust
+check (on a terminal they ask; in automation pass `--install-plugin`; `-y` alone
+never installs it). Its skills are namespaced `/gojo:workspace`,
+`/gojo:task-start`, `/gojo:mcp` and so on. Use either the plugin or the
+standalone `gojo skills install` plus `gojo hooks install`, not both.
 
-The skills are then namespaced by the plugin: `/gojo:workspace`,
-`/gojo:task-start`, `/gojo:cross-repo-change`, `/gojo:task-finish`,
-`/gojo:repo-onboard`, `/gojo:mcp`, `/gojo:doctor`, `/gojo:outputs`,
-`/gojo:publish` and `/gojo:setup`. Claude also picks them up from their
-descriptions without the slash command. Everything except `setup` checks
-`gojo status --json` first and stops outside a gojo workspace, so a user-wide
-install is inert elsewhere. `claude plugin update gojo@gojo` follows gojo
-releases: the plugin's version is the package version.
-
-The plugin carries the skills and the gojo hooks (`SessionStart`, `PreToolUse`
-and `Stop`; `PreToolUse` has `onFailure: block`). Each runs the plugin's
-launcher, `sh hooks/gojo-hook.sh <event>`, which runs `gojo hook <event>`. The
-launcher finds gojo and its node on PATH, then in the usual install directories
-(`/opt/homebrew/bin`, `/usr/local/bin`, `/home/linuxbrew/.linuxbrew/bin`,
-`~/.npm-global/bin`, `~/.local/bin`, `~/.volta/bin`, `~/bin`), or at
-`GOJO_BIN` if you set it in Claude Code's settings `env`. So Claude Code opened
-from the Dock, with a minimal PATH, still runs the guard. If gojo cannot be
-found, `PreToolUse` blocks tools only inside a gojo workspace (found from the
-session directory or `CLAUDE_PROJECT_DIR`, or `GOJO_WORKSPACE`) and
-`SessionStart` says why. Everywhere else the hooks do nothing, so a missing
-gojo no longer blocks every session. On Windows the plugin hooks need Git
-Bash, which Claude Code uses for shell-form hooks by default. Without Git Bash,
-use the standalone `gojo hooks install` instead. Use either the plugin or the
-standalone `gojo skills install` plus `gojo hooks install`, not both, or Claude
-sees each skill and each hook twice. gojo checks for you: it runs `claude
-plugin list --json` (read-only, 5 second timeout; no Claude CLI means no plugin
-is detected) and, when the enabled plugin applies to the directory,
-`gojo skills install` refuses, `gojo hooks install` skips, and `gojo sync`
-skips the bundled skills and the workspace hooks (custom non-gojo skills still
-sync). If the Claude CLI is present but cannot answer, `skills install` and
-`hooks install` stop without changing anything, and `sync` warns that standalone
-hooks may duplicate the plugin's.
-`plugins/gojo` is generated from `skills/` by `node scripts/build-plugin.mjs`
-(edit `skills/`, rebuild, commit both; `tests/plugin.test.sh` and the release
-gate fail when it is stale or lags the package version).
-
-`plugins/gojo/evals/` holds hand-written eval cases in the `claude plugin
-eval` format (orientation, `gojo start`, the `gojo finish` plan, apply and
-cleanup, legacy tasks, doctor, repo onboarding, setup and the
-outside-a-workspace stop), graded by an LLM judge. Running them calls a model
-and costs tokens, so they are not part of the shell suite or the publish
-workflow. They run in CI by manual dispatch of `plugin-evals.yml` (see
-[CI](ci.md)). Locally:
-`claude plugin eval plugins/gojo --max-cost-usd 2` (add `--ablation none` to
-skip the no-plugin baseline). The suite checks offline that every command the
-cases name exists.
+The [plugin reference](plugin.md) covers installing, updating and removing it,
+every skill and hook it carries, how it relates to the standalone copies in
+`~/.claude/skills` and in a workspace, cleaning up duplicates, troubleshooting
+(including the `extraKnownMarketplaces` source conflict) and how the plugin is
+built and evaluated.
 
 ## Skills, scoped to a workspace
 

@@ -101,6 +101,8 @@ expected.set(path.join(OUT, 'README.md'), [
   'use `gojo hooks install` instead of the plugin hooks. Commands Claude runs through the',
   'PowerShell tool are not guarded.',
   '',
+  'Full documentation: https://github.com/gouravb20/gojo/blob/main/docs/reference/plugin.md',
+  '',
   'Skills (each stops outside a gojo workspace, except `setup`):',
   '',
   ...names.map((n) => `- \`/gojo:${short(n)}\``),

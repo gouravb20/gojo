@@ -69,7 +69,7 @@ too (default yes). Without a terminal, or to do it later:
 
 If you use the gojo plugin for Claude Code, it already supplies these hooks and
 the skills; gojo detects it and skips its own hook install, so you do not end up
-with both.
+with both. See the [plugin reference](docs/reference/plugin.md).
 
 ### 4. Start a task
 
@@ -118,8 +118,8 @@ commit. Notes, remote branches and main clones are never touched. Details:
 `--json` to feed it to an agent, `--offline` to skip the checks that need the
 network, and `--strict` (or `GOJO_STRICT=1`, also on `new`, `setup` and `sync`)
 to exit 1 on warnings too; see [diagnostics](docs/reference/diagnostics.md). The `/gojo:doctor` skill sorts its output into
-what the agent can fix and what needs you; see the Claude Code plugin in
-[agents](docs/reference/agents.md#the-gojo-plugin-for-claude-code).
+what the agent can fix and what needs you; see the
+[Claude Code plugin](docs/reference/plugin.md).
 
 `gojo help` lists the commands members use day to day; `gojo help --maintainer`
 lists the rest, and `gojo help --all` everything. Maintainers measure a pilot

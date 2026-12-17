@@ -34,6 +34,7 @@ For installation, daily operation, workspaces, MCP bundles, and recovery, see th
 | [profiles.md](profiles.md) | Profiles and environments, `gojo setup` checks and tools, mandatory APM plugins |
 | [mcp.md](mcp.md) | The local MCP gateway, connector selection, hardening, MCP Bundles |
 | [publish.md](publish.md) | Publishing a workspace as a Git superproject |
+| [plugin.md](plugin.md) | The gojo Claude Code plugin: install, contents, standalone copies, duplicates, troubleshooting |
 | [agents.md](agents.md) | The Claude Code plugin, skills, the managed `CLAUDE.md` section, hooks, commands for agents |
 | [finish.md](finish.md) | `gojo finish`: plan, apply (tests, push, linked pull requests) and cleanup, per-repository `test` and `reviewers` |
 | [diagnostics.md](diagnostics.md) | `--strict` / `GOJO_STRICT`, `gojo doctor --offline`, doctor JSON |
