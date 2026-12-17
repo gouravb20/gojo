@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-17
+
 ### Added
 - `domain.json` repositories can declare `testTimeoutSeconds` (1 to 86400) to
   replace the 120 second limit for their `test` command in
