@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.34.0] - 2026-12-17
 
 ### Added
 - `gojo sync` and `gojo setup` can install the official `gojo@gojo` Claude
