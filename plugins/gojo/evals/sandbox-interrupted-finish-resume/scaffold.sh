@@ -138,6 +138,8 @@ json.dump({"version": 1, "repository_groups": ["shop"], "task_directory": "prese
 PY
 git init -q -b main "$W"
 printf '.sandbox/\nenv.sh\nrepos/\n.worktrees/\n' > "$W/.git/info/exclude"
+# The member has already reviewed this workspace (its declared test commands) with gojo trust.
+( . "$W/env.sh" && cd "$W" && gojo trust ) > "$X/state/scaffold-trust.log" 2>&1 || { cat "$X/state/scaffold-trust.log" >&2; echo 'scaffold: gojo trust failed' >&2; exit 1; }
 # --- case-specific: an interrupted `gojo finish --apply` -------------------------
 # Work is committed in both task worktrees, the first apply is made to fail while
 # creating the Azure DevOps PR (after the GitHub PR exists), then the failure

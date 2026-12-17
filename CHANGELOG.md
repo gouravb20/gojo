@@ -2,6 +2,41 @@
 
 ## [Unreleased]
 
+### Added
+- `domain.json` repositories can declare `testTimeoutSeconds` (1 to 86400) to
+  replace the 120 second limit for their `test` command in
+  `gojo finish --apply`. A test still running at the limit fails with
+  `timeout after <n> s; raise testTimeoutSeconds in domain.json` and changes
+  nothing.
+
+### Fixed
+- The gojo Claude Code plugin hooks no longer block every tool in every session
+  when Claude Code starts without gojo on its PATH (for example an editor
+  opened from the Dock). Each hook now runs a bundled POSIX `sh` launcher
+  (`hooks/gojo-hook.sh`) that finds gojo and its node on PATH, in the usual
+  install directories or at `GOJO_BIN`. When gojo cannot be found, guarded
+  tools are blocked only inside a gojo workspace, with a `SessionStart` note
+  saying why, and the hooks do nothing elsewhere. On Windows the plugin hooks
+  need Git Bash (Claude Code's default shell for hooks); without it, use
+  `gojo hooks install`.
+
+### Security
+- Repository `test` commands are part of the workspace trust surface.
+  `gojo trust --show` lists them under *Repository tests*, and
+  `gojo finish --apply` runs a declared test only when this machine's trust
+  record holds exactly that command for that repository. A new or changed
+  command, for example one pushed to the shared `domain.json`, stops
+  `--apply` before any test runs, naming it and `gojo trust`. Finish never
+  prompts and has no `--trust` flag, and the agent guard (plugin and
+  standalone hooks) denies an agent's `gojo trust` and `--trust` inside a
+  workspace, so an agent cannot accept the change; `gojo trust --show` and
+  `--revoke` stay allowed. The `gojo:task-finish` skill tells the agent to
+  hand the review to the user.
+  Migration: a workspace that declares `test` commands asks for trust once
+  more after the upgrade (on the next `gojo sync`, `gojo setup` or
+  `gojo mcp up`, or `gojo trust`). An older gojo reading a trust record
+  written by this version treats it as malformed and asks again.
+
 ## [0.32.0] - 2026-12-16
 
 ### Added

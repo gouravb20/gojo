@@ -42,7 +42,7 @@ Each write below carries one of these labels:
   command runs shared content, gojo shows the list (`gojo trust --show`) and
   asks, fails closed without a terminal, and asks again when the list changes.
   Trust is never shared through Git and `-y` never grants it. The list covers
-  profile checks and tools, APM and Git plugins, hook and Claude assets
+  profile checks and tools, repository `test` commands, APM and Git plugins, hook and Claude assets
   copied into `.claude/`, MCP routes, gateway hooks and bundles. Skill text
   is shown for information only: gojo cannot tell you whether instructions
   written for an agent are safe. Workspaces registered before the trust
@@ -170,6 +170,7 @@ and removed afterwards.
 |---|---|---|
 | The `install` command of a tool the environment or workspace declares in `tools` (for example `brew install`, `apt-get` through `sudo`, or a vendor `curl ... \| bash` installer) | Consent: a yes on a terminal (default no) or `gojo setup --install-tools` | gojo runs only the command declared for this platform, as an argument array in a scratch directory, and only after the workspace is trusted. Where it writes (`/usr/local/bin`, `~/.local/bin`, `/etc/apt/...`, package manager state) is up to the declared command; review it in `gojo trust --show`. Without a terminal and without the flag, the commands are printed, not run |
 | The `fix` command of a failed environment check | Consent, as above | part of the trust review, so editing it asks again |
+| A repository's declared `test` command (`domain.json`), run through a shell in the task worktree | Command (`gojo finish --apply`) and declared | runs only when this machine's trust record holds exactly that command for that repository; a new or changed command stops `--apply` before any test runs and says to run `gojo trust --show` and `gojo trust`. Finish never prompts and has no `--trust` flag. Each command has a limit of 120 seconds or its `testTimeoutSeconds` |
 | `~/.profile` and `~/.bashrc`: one marked block that puts `~/.local/bin` on `PATH` | Consent (Linux only; when a declared tool lives only in `~/.local/bin` and a new login shell would not find it) | appended once, never rewritten; without consent gojo prints the line instead |
 | `brew install herdr` and `brew install --cask stablyai/orca/orca` | Command (`gojo herdr install`, `gojo orca install`, macOS only) | never run by `setup` or `sync` |
 | `gojo shell-init` | Command | prints a shell function; it writes nothing, you place it in your shell profile |
@@ -239,7 +240,7 @@ registered earlier.
 | `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json`): gojo's `SessionStart`, `PreToolUse` and `Stop` hook entries | Consent: `gojo hooks install --scope user`, or a yes (the default) at the prompt `gojo setup` shows on a terminal (`-y` and non-terminal runs only print the command) | your other settings and hooks are kept; the previous file is copied to `settings.json.bak`; `gojo hooks uninstall --scope user` removes gojo's entries. The `PreToolUse` entry that `gojo hooks install` and `gojo sync` write matches `Edit|Write|MultiEdit|NotebookEdit|Read|Bash|Monitor`, and so does the plugin's. An install made before `Monitor` was added picks up the new matcher on its next `gojo sync` or `gojo hooks install`. The workspace scope (`<workspace>/.claude/settings.local.json`) is inside the workspace and is written by `gojo sync` unless `--no-agents` is used |
 | `~/.claude/skills/<name>/` (`$CLAUDE_CONFIG_DIR/skills`) | Command: `gojo skills install` (the `gojo-setup` skill, or every skill with `--scope user`). Declared: APM and Git plugins the environment makes mandatory | a differing existing copy is backed up to `<state>/backups/` first; symlinked components are refused |
 | `~/gojo/.claude/skills/` (the gojo home) | Command: `gojo skills install --scope directory` | same backup rule |
-| The gojo Claude Code plugin (`/gojo:*`) | not written by gojo | you install it with `claude plugin marketplace add` and `claude plugin install`; gojo only prints those commands. The plugin carries the gojo skills and the same guard hooks, and Claude Code, not gojo, writes its files |
+| The gojo Claude Code plugin (`/gojo:*`) | not written by gojo | you install it with `claude plugin marketplace add` and `claude plugin install`; gojo only prints those commands. The plugin carries the gojo skills and the same guard hooks, and Claude Code, not gojo, writes its files. Its hooks run a bundled POSIX `sh` launcher that looks for gojo on PATH, in the usual install directories, or at `GOJO_BIN`; when gojo cannot be found it blocks guarded tools only inside a gojo workspace |
 | Plugin detection | Default, read-only | `gojo sync`, `gojo hooks install` and `gojo skills install` run `claude plugin list --json` (5 second timeout) to see whether the gojo plugin is enabled for the directory. When it is, sync skips the bundled skills and the workspace hooks, `hooks install` skips, and `skills install` refuses, so nothing is installed twice. If the Claude CLI is present but cannot answer, `hooks install` and `skills install` stop without changing files, and `sync` warns and installs the standalone workspace hooks |
 
 ### APM (plugins and configuration)
@@ -313,5 +314,8 @@ defaults:
 - The trust prompt covers the entry kinds listed in the threat model; it is a
   review aid, not a verification of what the declared commands do.
 - Agent hooks are guards, not a sandbox, and protect only sessions that load them.
+  The guard denies an agent's `gojo trust` and `--trust`, but a user can still
+  accept a malicious change by running `gojo trust` without reading
+  `gojo trust --show`.
 - MCP servers and bundles are not sandboxed.
 - Backups are not pruned.

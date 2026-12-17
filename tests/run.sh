@@ -4,6 +4,10 @@
 # whole, in the order below, followed by per-suite wall times (slowest first).
 #   GOJO_TEST_JOBS=1 bash tests/run.sh       # serial, like the old runner
 #   bash tests/run.sh security herdr          # only the named suites
+#   GOJO_TEST_SUITE_TIMEOUT=600 bash tests/run.sh  # per-suite limit in seconds (default 1200)
+# A suite still running at its limit is stopped (with its child processes) and
+# fails. One line per finished suite goes to stderr as it finishes, so a CI log
+# shows progress even while a suite hangs.
 # Compatible with macOS /bin/bash 3.2 (no wait -n, no associative arrays).
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
@@ -12,17 +16,36 @@ SUITES=(release-version help command-contract color new-workspace clone parallel
 cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
 jobs_max=${GOJO_TEST_JOBS:-$cpus}
 [[ $jobs_max =~ ^[1-9][0-9]*$ ]] || { echo "GOJO_TEST_JOBS must be a positive integer" >&2; exit 2; }
+suite_timeout=${GOJO_TEST_SUITE_TIMEOUT:-1200}
+[[ $suite_timeout =~ ^[1-9][0-9]*$ ]] || { echo "GOJO_TEST_SUITE_TIMEOUT must be a positive integer (seconds)" >&2; exit 2; }
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/gojo-run.XXXXXX")
 trap 'rm -rf "$OUT"' EXIT
 now() { python3 -I -c 'import time; print(f"{time.time():.1f}")'; }
 start_all=$(now)
 
+kill_tree() { # kill_tree PID SIGNAL: the process and every descendant, children first
+  local child
+  for child in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$child" "$2"; done
+  kill "-$2" "$1" 2>/dev/null
+}
+
 run_one() { # run_one SUITE: output, exit status and duration into $OUT
-  local suite=$1 t0 rc
+  local suite=$1 t0 rc pid watchdog
   t0=$(now)
-  bash "./$suite.test.sh" > "$OUT/$suite.log" 2>&1 < /dev/null; rc=$?
+  bash "./$suite.test.sh" > "$OUT/$suite.log" 2>&1 < /dev/null &
+  pid=$!
+  ( sleep "$suite_timeout"; : > "$OUT/$suite.timedout"; kill_tree "$pid" TERM; sleep 5; kill_tree "$pid" KILL ) > /dev/null 2>&1 &
+  watchdog=$!
+  wait "$pid"; rc=$?
+  kill_tree "$watchdog" TERM
+  wait "$watchdog" 2> /dev/null # reap it quietly (no "Terminated" job notice)
+  if [[ -e $OUT/$suite.timedout ]]; then
+    rc=124
+    printf '\nnot ok - %s timed out after %s s (GOJO_TEST_SUITE_TIMEOUT) and was stopped\n' "$suite" "$suite_timeout" >> "$OUT/$suite.log"
+  fi
   printf '%s\n' "$rc" > "$OUT/$suite.rc"
   python3 -I -c 'import sys,time; print(f"{time.time()-float(sys.argv[1]):.1f}")' "$t0" > "$OUT/$suite.secs"
+  printf '[run] %-22s %s (%s s)\n' "$suite" "$([[ $rc == 0 ]] && echo ok || echo "FAILED exit $rc")" "$(cat "$OUT/$suite.secs")" >&2
 }
 
 running() { jobs -rp | wc -l | tr -d ' '; }

@@ -558,6 +558,8 @@ git -C "$PRODUCER" fetch -q origin || true
 git -C "$PRODUCER" rev-parse --verify --quiet origin/ADO-1234 >/dev/null && git -C "$PRODUCER" reset -q --hard origin/ADO-1234 || true
 printf 'apply\n' > "$SCHEMA/apply.txt"; commit "$SCHEMA" 'apply schema'
 printf 'apply\n' > "$PRODUCER/apply.txt"; commit "$PRODUCER" 'apply producer'
+# declared test commands run only once the member has trusted the workspace
+G trust > "$R/trust-main.log" 2>&1 || { cat "$R/trust-main.log"; fail 'trust main workspace'; }
 before=$(checksum)
 G finish ADO-1234 --apply --json > "$R/apply-out.json" 2>&1 || { cat "$R/apply-out.json"; fail 'apply'; }
 node - "$R/apply-out.json" <<'JS' && ok '--apply pushes each branch and opens one linked PR per repository' || fail 'apply result'
@@ -782,6 +784,7 @@ json.dump({'version': 1, 'repository_groups': ['shop'], 'task_directory': 'prese
 PY
 git -C "$W3" init -qb main
 GOJO_WORKSPACE=$W3 G start AB#321 --repos schema,producer,consumer > "$R/r-start.log" 2>&1 || { cat "$R/r-start.log"; fail 'reliability start'; }
+GOJO_WORKSPACE=$W3 G trust > "$R/trust-w3.log" 2>&1 || { cat "$R/trust-w3.log"; fail 'trust reliability workspace'; }
 R3RECORD="$W3/.gojo/context/tasks/AB-321.json"
 [[ -f "$R3RECORD" ]] || R3RECORD="$W3/.gojo/context/tasks/AB#321.json"
 R3SCHEMA="$W3/.worktrees/shop/schema/AB-321"
@@ -942,6 +945,7 @@ new_finish_ws() {
   local ws=$1; mkdir -p "$ws/.gojo" "$ws/repos/shop"
   for repo in schema producer consumer; do git -C "$SEED" clone -q "$R/shared-$repo.git" "$ws/repos/shop/$repo"; done
   cp "$W3/domain.json" "$ws/domain.json"; cp "$W3/.gojo/worktree-policy.json" "$ws/.gojo/worktree-policy.json"; git -C "$ws" init -qb main
+  GOJO_WORKSPACE=$ws G trust > "$R/trust-new.log" 2>&1 || { cat "$R/trust-new.log"; fail "trust $ws"; }
 }
 
 # 31. managed body updates preserve human text and retry link/ready failures.
@@ -1053,8 +1057,10 @@ python3 -I - "$W6/domain.json" "$C6DIR" <<'PY'
 import json,sys
 p,tasks=sys.argv[1:];d=json.load(open(p));d['repositories']['items'][0]['test'] += f"; chmod 500 {tasks}";json.dump(d,open(p,'w'),indent=2)
 PY
+GOJO_WORKSPACE=$W6 G trust > "$R/trust-w6.log" 2>&1 || { cat "$R/trust-w6.log"; fail 'trust checkpoint workspace'; }
 GOJO_WORKSPACE=$W6 G finish CHECKPOINT-1 --apply --json > "$R/test-checkpoint.out" 2> "$R/test-checkpoint.err" && fail 'test checkpoint failure apply passed' || true
 chmod 700 "$C6DIR"; mv "$R/c6-domain.json" "$W6/domain.json"
+GOJO_WORKSPACE=$W6 G trust > "$R/trust-w6b.log" 2>&1 || { cat "$R/trust-w6b.log"; fail 'trust restored checkpoint workspace'; }
 [[ "$before" == "$(cksum "$C6RECORD")" && -s "$R/reliability-tests" ]] && ! git --git-dir="$R/shared-schema.git" show-ref --verify --quiet refs/heads/CHECKPOINT-1 && ok 'finish.test checkpoint failure follows tests but causes zero push or record mutation' || { cat "$R/test-checkpoint.err"; fail 'finish.test checkpoint gate'; }
 rm -rf "$C6RECORD.apply.lock"
 RECORD_CHMOD_ON_CREATE="$C6DIR" GOJO_WORKSPACE=$W6 G finish CHECKPOINT-1 --apply --json > "$R/create-checkpoint.out" 2> "$R/create-checkpoint.err" && fail 'create checkpoint failure passed' || true

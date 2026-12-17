@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "gojo hook session-start",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/gojo-hook.sh\" session-start",
             "timeout": 20
           }
         ]
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "gojo hook pre-tool-use",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/gojo-hook.sh\" pre-tool-use",
             "timeout": 10,
             "onFailure": "block"
           }
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "gojo hook stop",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/gojo-hook.sh\" stop",
             "timeout": 10
           }
         ]

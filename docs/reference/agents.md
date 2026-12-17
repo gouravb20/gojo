@@ -27,8 +27,19 @@ install is inert elsewhere. `claude plugin update gojo@gojo` follows gojo
 releases: the plugin's version is the package version.
 
 The plugin carries the skills and the gojo hooks (`SessionStart`, `PreToolUse`
-and `Stop`, each running `gojo hook <event>` from PATH with `onFailure:
-block`), and needs the gojo CLI on PATH. Use either the plugin or the
+and `Stop`; `PreToolUse` has `onFailure: block`). Each runs the plugin's
+launcher, `sh hooks/gojo-hook.sh <event>`, which runs `gojo hook <event>`. The
+launcher finds gojo and its node on PATH, then in the usual install directories
+(`/opt/homebrew/bin`, `/usr/local/bin`, `/home/linuxbrew/.linuxbrew/bin`,
+`~/.npm-global/bin`, `~/.local/bin`, `~/.volta/bin`, `~/bin`), or at
+`GOJO_BIN` if you set it in Claude Code's settings `env`. So Claude Code opened
+from the Dock, with a minimal PATH, still runs the guard. If gojo cannot be
+found, `PreToolUse` blocks tools only inside a gojo workspace (found from the
+session directory or `CLAUDE_PROJECT_DIR`, or `GOJO_WORKSPACE`) and
+`SessionStart` says why. Everywhere else the hooks do nothing, so a missing
+gojo no longer blocks every session. On Windows the plugin hooks need Git
+Bash, which Claude Code uses for shell-form hooks by default. Without Git Bash,
+use the standalone `gojo hooks install` instead. Use either the plugin or the
 standalone `gojo skills install` plus `gojo hooks install`, not both, or Claude
 sees each skill and each hook twice. gojo checks for you: it runs `claude
 plugin list --json` (read-only, 5 second timeout; no Claude CLI means no plugin
@@ -106,7 +117,7 @@ ignored by Git; other settings and hooks are kept). `gojo hooks
 |---|---|
 | `SessionStart` | injects `gojo status` (identity, lock drift, active tasks, MCP health) |
 | `PreToolUse` Edit/Write/MultiEdit/NotebookEdit | blocks paths inside `repos/<group>/<repo>`, with the exact `gojo worktree create` command; also blocks the gateway token file |
-| `PreToolUse` Bash and Monitor | blocks git writes in a main clone (same allowlist as `worktree guard`, follows `cd` and `git -C`) and any route to `~/.gojo.json` or `gojo env --export`; also blocks commands that name the MCP gateway token file and running the internal `mcp token` command. `Monitor` gets the same rules as `Bash` |
+| `PreToolUse` Bash and Monitor | blocks git writes in a main clone (same allowlist as `worktree guard`, follows `cd` and `git -C`) and any route to `~/.gojo.json` or `gojo env --export`; also blocks commands that name the MCP gateway token file and running the internal `mcp token` command. Inside a workspace it also blocks recording trust (`gojo trust`, or `--trust` on any gojo command; `gojo trust --show` and `--revoke` stay allowed), which is the user's decision. `Monitor` gets the same rules as `Bash` |
 | `PreToolUse` Read | blocks reading the credentials file and the gateway token file |
 | `Stop` | once per stop, when a task worktree has changes newer than its notes |
 

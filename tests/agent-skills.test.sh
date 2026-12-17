@@ -108,6 +108,15 @@ H pre-tool-use "{\"tool_name\":\"Monitor\",\"cwd\":\"$MAIN\",\"tool_input\":{\"c
 H pre-tool-use "{\"tool_name\":\"Bash\",\"cwd\":\"$W\",\"tool_input\":{\"command\":\"cat ~/.gojo.json\"}}" | deny_of && ok 'Bash: reading ~/.gojo.json is denied' || fail 'bash secrets'
 H pre-tool-use "{\"tool_name\":\"Bash\",\"cwd\":\"$W\",\"tool_input\":{\"command\":\"gojo env --export\"}}" | deny_of && ok 'Bash: gojo env --export is denied' || fail 'env export'
 H pre-tool-use "{\"tool_name\":\"Bash\",\"cwd\":\"$W\",\"tool_input\":{\"command\":\"gojo env\"}}" | deny_of && fail 'gojo env denied' || ok 'Bash: plain gojo env (names only) is allowed'
+for c in 'gojo trust' 'gojo trust --json' 'gojo --workspace . trust' 'gojo sync --trust' 'cd repos && gojo setup -y --trust' 'gojo trust --show && gojo trust'; do
+  H pre-tool-use "{\"tool_name\":\"Bash\",\"cwd\":\"$W\",\"tool_input\":{\"command\":\"$c\"}}" | deny_of || fail "agent trust not denied: $c"
+done
+H pre-tool-use "{\"tool_name\":\"Bash\",\"cwd\":\"$W\",\"tool_input\":{\"command\":\"gojo trust\"}}" | grep -q 'only the user may do that' || fail 'trust denial reason'
+ok 'Bash: an agent recording trust (gojo trust, --trust) is denied with a reason that sends it to the user'
+for c in 'gojo trust --show' 'gojo trust --show --json' 'gojo trust --revoke' 'gojo start trust-fix --repos code'; do
+  H pre-tool-use "{\"tool_name\":\"Bash\",\"cwd\":\"$W\",\"tool_input\":{\"command\":\"$c\"}}" | deny_of && fail "trust read denied: $c"
+done
+ok 'Bash: gojo trust --show, --revoke and unrelated words containing trust are allowed'
 HOOKLOG="$GOJO_STATE_DIR/hook-errors.log"
 G doctor --workspace "$W" 2>&1 | grep -q 'hooks logged' && fail 'doctor warned with no hook errors' || ok 'doctor does not warn about hook errors before there are any'
 printf 'not json secret-token-x' | G hook pre-tool-use > "$R/bad.out" 2>&1; [[ $? -eq 0 && ! -s "$R/bad.out" ]] && ok 'a hook given garbage input allows (no tool name to guard)' || fail 'fail open'

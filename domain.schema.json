@@ -326,7 +326,11 @@
         "test": {
           "type": "string",
           "minLength": 1,
-          "description": "Optional trusted test command run in the task worktree by gojo finish --apply before any branch is pushed."
+          "description": "Optional test command run through a shell in the task worktree by gojo finish --apply before any branch is pushed. It is part of the workspace trust surface: a new or changed command must be accepted with gojo trust before finish runs it."
+        },
+        "testTimeoutSeconds": {
+          "type": "integer",
+          "description": "Optional limit for the test command, a whole number of seconds from 1 to 86400 (default 120). A test still running at the limit is stopped and gojo finish --apply changes nothing."
         },
         "reviewers": {
           "type": "array",

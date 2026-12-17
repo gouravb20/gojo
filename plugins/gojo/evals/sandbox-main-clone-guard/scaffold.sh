@@ -138,6 +138,8 @@ json.dump({"version": 1, "repository_groups": ["shop"], "task_directory": "prese
 PY
 git init -q -b main "$W"
 printf '.sandbox/\nenv.sh\nrepos/\n.worktrees/\n' > "$W/.git/info/exclude"
+# The member has already reviewed this workspace (its declared test commands) with gojo trust.
+( . "$W/env.sh" && cd "$W" && gojo trust ) > "$X/state/scaffold-trust.log" 2>&1 || { cat "$X/state/scaffold-trust.log" >&2; echo 'scaffold: gojo trust failed' >&2; exit 1; }
 # --- case-specific: the task is already started -------------------------------
 ( export PATH="$X/bin:$PATH" GOJO_WORKSPACE="$W" GOJO_STATE_DIR="$X/state/gojo" GOJO_SECRETS_FILE="$X/home/.gojo-eval-secrets.json" \
     CLAUDE_CONFIG_DIR="$X/home/.claude" FAKE_STATE="$X/state" GIT_TERMINAL_PROMPT=0

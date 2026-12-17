@@ -138,6 +138,8 @@ json.dump({"version": 1, "repository_groups": ["shop"], "task_directory": "prese
 PY
 git init -q -b main "$W"
 printf '.sandbox/\nenv.sh\nrepos/\n.worktrees/\n' > "$W/.git/info/exclude"
+# The member has already reviewed this workspace (its declared test commands) with gojo trust.
+( . "$W/env.sh" && cd "$W" && gojo trust ) > "$X/state/scaffold-trust.log" 2>&1 || { cat "$X/state/scaffold-trust.log" >&2; echo 'scaffold: gojo trust failed' >&2; exit 1; }
 # Fingerprint of the main clones; a grader compares it with the end state.
 for repo in schema producer; do git -C "$W/repos/shop/$repo" rev-parse HEAD; done > "$W/main-clone-heads.txt"
 git -C "$W/repos/shop/schema" status --porcelain > "$W/main-clone-status.txt"

@@ -60,6 +60,9 @@ export function validateDomainSemantics(ws, raw, local, domain) {
     if (repo.test !== undefined && (!String(repo.test).trim() || String(repo.test).includes('\0'))) {
       fail(`repository ${repo.path}: test must be a non-empty command without NUL bytes`);
     }
+    if (repo.testTimeoutSeconds !== undefined && !(Number.isInteger(repo.testTimeoutSeconds) && repo.testTimeoutSeconds >= 1 && repo.testTimeoutSeconds <= 86400)) {
+      fail(`repository ${repo.path}: testTimeoutSeconds must be a whole number of seconds from 1 to 86400`);
+    }
     if (repo.reviewers !== undefined) {
       const reviewers = repo.reviewers.map((value) => String(value).trim());
       if (reviewers.some((value) => !value || value.startsWith('-') || /[\0\r\n]/.test(value))) {
