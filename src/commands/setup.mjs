@@ -20,6 +20,7 @@ import { installHerdr, installOrca } from '../host/orca.mjs';
 import { syncDomainApmPackages, syncPlugins } from '../services/sync.mjs';
 import { loadDomain } from '../domain/load.mjs';
 import { builtInGojoHome } from '../core/home.mjs';
+import { offerGojoPlugin } from '../plugins/gojo-install.mjs';
 export async function run(opts) {
   if (inMsys) fail('Git Bash/MSYS is not supported; use WSL2 or PowerShell/cmd.');
   const ws = workspaceDir();
@@ -95,6 +96,8 @@ export async function run(opts) {
   // command only; the checks below stay advisory.
   await setupDeclaredTools(ws, opts);
   await runEnvironmentChecks(ws, opts);
+  // Run after declared tools: a fresh setup may have just installed Claude.
+  if (rawDomain(ws)) await offerGojoPlugin(ws, { ...opts, command: 'setup' });
 
   // The compatibility flags are explicit opt-ins; normal setup never probes or installs these tools.
   if (opts.orca) installOrca();

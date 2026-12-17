@@ -348,7 +348,8 @@ if command -v expect >/dev/null 2>&1; then
   reset_clients
   printf '%s\n' '{"mcp":{"servers":["needy","selected"]}}' > "$L"
   trust_ws; started=1
-  expect -c "set timeout 60; log_file -noappend $R/cred4.log; spawn node $B/gojo.mjs setup --trust; expect -timeout 60 \"needy NEEDY_SECRET (input hidden\" {send \"setup-secret\\r\"} timeout {exit 8}; expect -timeout 90 eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/cred4.log"; exit 1; }
+  # This case is about credential entry, not the separate plugin consent prompt.
+  expect -c "set timeout 60; log_file -noappend $R/cred4.log; spawn node $B/gojo.mjs setup --trust --no-plugins; expect -timeout 60 \"needy NEEDY_SECRET (input hidden\" {send \"setup-secret\\r\"} timeout {exit 8}; expect -timeout 90 eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/cred4.log"; exit 1; }
   python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["NEEDY_SECRET"]=="setup-secret", d' "$GOJO_SECRETS_FILE"
   echo 'ok 28 - gojo setup offers missing credentials before registering clients'
 

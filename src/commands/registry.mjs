@@ -253,17 +253,20 @@ After add, remove or update, run gojo sync --update-lock.`,
     load: () => import('./sync.mjs'),
     arity: 0,
     summary: 'apply domain.json (--update-lock records new commits)',
-    usage: ['sync [--update-lock|--frozen] [--commit] [--no-plugins] [--no-mcp] [--no-agents] [--trust] [--strict]'],
+    usage: ['sync [--update-lock|--frozen] [--commit] [--no-plugins] [--no-mcp] [--no-agents] [--install-plugin] [--trust] [--strict]'],
     details: `Reconciles the workspace with domain.json: clones, submodules, skills,
 hooks, the managed CLAUDE.md section and MCP clients. --update-lock records
 the current commits; --frozen fails instead of changing the lock. --no-mcp
 skips the gateway, client registration and Git bundle sources (fetch them
 later with gojo mcp bundle sync); --no-plugins skips APM and profile
-plugins; --no-agents skips CLAUDE.md and hooks. Submodule registration and
+plugins and the gojo Claude Code plugin; --no-agents skips CLAUDE.md and hooks.
+The official gojo Claude Code plugin is offered after the trust gate;
+--install-plugin explicitly installs it without a terminal (-y alone never
+does). Submodule registration and
 removal are staged without a commit by default; --commit explicitly makes
 the path-limited local commits and never pushes. --strict (or GOJO_STRICT=1)
 exits 1 when an actionable warning was printed, after the sync is done.`,
-    examples: ['gojo sync', 'gojo sync --update-lock'],
+    examples: ['gojo sync', 'gojo sync --update-lock', 'gojo sync --install-plugin'],
   },
   {
     name: 'trust', group: 'Daily work',
@@ -424,20 +427,22 @@ default.`,
     load: () => import('./setup.mjs'),
     arity: 0,
     summary: 'run environment checks and required plugins',
-    usage: ['setup [--profile NAME] [-y] [--install-tools] [--create-ssh-key] [--accept-host-keys] [--no-mcp] [--trust] [--strict]'],
+    usage: ['setup [--profile NAME] [-y] [--install-tools] [--install-plugin] [--create-ssh-key] [--accept-host-keys] [--no-mcp] [--trust] [--strict]'],
     internal: ['setup --git-ssh URL   deprecated: use gojo clone <url>'],
     details: `Prepares this machine for the workspace: selects and verifies the
 environment, installs the command-line tools its 'tools' list declares
 (one confirmation, default no; -y never installs; without a terminal only
 --install-tools installs), runs its declared checks, syncs mandatory plugins
-and registers MCP clients. Tools are part of the trust review. Each Git
+and registers MCP clients. The official gojo Claude Code plugin is offered
+interactively; --install-plugin explicitly installs it without a terminal
+(-y alone never does). Tools are part of the trust review. Each Git
 provider's hosts are pinned to one key in ~/.ssh/config, reusing a key you
 already have when there is one; creating a key or editing your ssh config
 needs a terminal and a yes (--create-ssh-key answers it; -y does not).
 Optional compatibility tools are never prompted for. --strict (or
 GOJO_STRICT=1) exits 1 after setup when a check failed or an actionable
 warning was printed.`,
-    examples: ['gojo setup', 'gojo setup -y --install-tools', 'gojo setup --no-mcp'],
+    examples: ['gojo setup', 'gojo setup -y --install-tools', 'gojo setup --install-plugin', 'gojo setup --no-mcp'],
   },
   {
     name: 'plugins', group: 'Workspace and machine', audience: 'maintainer', topLevel: false,

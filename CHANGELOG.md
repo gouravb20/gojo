@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+- `gojo sync` and `gojo setup` can install the official `gojo@gojo` Claude
+  Code plugin after the workspace trust check. Interactive runs ask first;
+  automation must pass `--install-plugin` (`-y` alone never installs it).
+  Installation uses Claude's own CLI without `--yes`, verifies that the plugin
+  is enabled, and falls back to standalone skills and hooks when it cannot
+  complete. `--no-plugins`, `--no-agents` and `--frozen` skip the offer. A
+  deleted local gojo marketplace registration is removed through Claude's CLI
+  and the GitHub install retried; a live or different source is left alone.
+
+
 ## [0.33.0] - 2026-12-17
 
 ### Added

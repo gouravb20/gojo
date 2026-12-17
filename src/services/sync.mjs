@@ -19,6 +19,7 @@ import { existingRepositoryOriginProblems } from '../domain/repositories.mjs';
 import { ensureDomainLayout } from '../domain/layout.mjs';
 import { ensureDomainSchemas } from '../domain/schema-files.mjs';
 import { syncAgentFiles } from '../agent-files.mjs';
+import { offerGojoPlugin } from '../plugins/gojo-install.mjs';
 import { mcpUp } from '../mcp/control.mjs';
 import { installForPlatform, mergeTools } from '../core/tools.mjs';
 export function syncDomainApmPackages(domain, ws = workspaceDir()) {
@@ -62,6 +63,10 @@ export async function syncDomain(opts = {}) {
     ? preparePlugins({ ws, lock: updateLock ? null : previous }) : null;
   preflightDomainAssetTargets(ws, domain);
   await gateWorkspaceTrust(ws, opts);
+  // The official gojo plugin is installed only after trust, and only with
+  // interactive consent or an explicit --install-plugin. --no-plugins,
+  // --no-agents and --frozen retain the standalone agent-file behavior.
+  if (opts.offerPlugin) await offerGojoPlugin(ws, { ...opts, command: 'sync' });
 
   if (previous && !updateLock) {
     const problems = lockIdentityProblems(ws, domain, previous);

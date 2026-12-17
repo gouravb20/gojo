@@ -20,6 +20,7 @@ import { setDefaultProfile } from '../domain/workspaces.mjs';
 import { mainCloneDirs } from '../worktrees/paths.mjs';
 import { loadDomain } from '../domain/load.mjs';
 import { hooksFile, hooksState, manageHooks } from '../hooks/infra.mjs';
+import { detectGojoPlugin, GOJO_PLUGIN_ID } from '../plugins/claude-code.mjs';
 /**
  * Checks an environment declares in its gojo.json, e.g.
  *   "checks": [{"name": "vpn", "command": ["vpnctl", "status"],
@@ -227,6 +228,11 @@ export async function setupProfile(ws, opts) {
  * runs only print the command (user settings are never written silently).
  */
 export async function offerUserScopeHooks(ws, opts) {
+  const plugin = detectGojoPlugin({ cwd: ws });
+  if (plugin.enabled) {
+    note(`${GOJO_PLUGIN_ID} supplies gojo hooks; skipping the separate user-scope hook offer`);
+    return;
+  }
   let clones = 0;
   // An advisory hint must never abort setup: fail() exits unless run softly.
   try { if (rawDomain(ws)) clones = softly(() => mainCloneDirs(ws, loadDomain(ws)).length); } catch { return; }

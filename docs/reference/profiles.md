@@ -70,7 +70,7 @@ gojo settings set defaultProfile <name>
 into `.gojo/profiles/<name>/` and updates `domain.json` with `--in-domain`.
 Existing destinations are never overwritten.
 
-`gojo setup [--profile NAME] [-y] [--install-tools]` is the one-step
+`gojo setup [--profile NAME] [-y] [--install-tools] [--install-plugin]` is the one-step
 way to prepare a machine and workspace around the profile:
 
 - With a `domain.json`, it reports the domain's profile (resolving and caching

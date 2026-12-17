@@ -17,6 +17,18 @@ claude plugin marketplace add gouravb20/gojo
 claude plugin install gojo@gojo           # --scope project|local to limit it
 ```
 
+`gojo sync` and `gojo setup` also offer to install this official plugin after
+the workspace trust check. On a terminal they ask first; in automation pass
+`--install-plugin` to consent explicitly (`-y` alone never installs it). They
+run `claude plugin install gojo --marketplace gouravb20/gojo --scope user` and
+verify that Claude enabled it. `--no-plugins`, `--no-agents` and `--frozen`
+skip the offer. If Claude is unavailable, the marketplace source conflicts, or
+Claude asks for a separate command confirmation, gojo warns and retains the
+standalone skills and hooks instead of forcing the install. If Claude reports
+that the old `gojo` marketplace source conflicts and its local directory no
+longer exists, gojo removes only that stale registration through Claude's CLI
+and retries; a live or different source is never replaced implicitly.
+
 The skills are then namespaced by the plugin: `/gojo:workspace`,
 `/gojo:task-start`, `/gojo:cross-repo-change`, `/gojo:task-finish`,
 `/gojo:repo-onboard`, `/gojo:mcp`, `/gojo:doctor`, `/gojo:outputs`,

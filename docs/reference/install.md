@@ -109,6 +109,7 @@ npm install -g @gouravb20/gojo
 gojo clone <workspace-ssh-url> --team <team> --trust
 cd ~/gojo/<team>
 gojo setup --install-tools        # the tools the environment and workspace declare, then the plugins
+gojo setup --install-plugin       # optionally install the official gojo Claude plugin without a prompt
 gojo hooks install --scope user
 gojo doctor
 ```
@@ -117,7 +118,9 @@ gojo doctor
   not installed yet, it stages the mandatory plugins and leaves their install,
   and the workspace's APM skills, to `gojo setup`.
 - `gojo setup --install-tools` installs each declared tool that is missing,
-  then the plugins. It installs only what the environment or the workspace
+  then the plugins. `gojo setup --install-plugin` also installs the official
+  `gojo@gojo` Claude Code plugin; without that flag, a terminal setup offers it
+  and a non-interactive setup only prints the install command. It installs only what the environment or the workspace
   declares, so APM must be declared there (or installed by hand). It exits 1
   when an install failed or left its tool missing, or when a plugin failed. A
   tool with no install command for this platform only gets a warning.
