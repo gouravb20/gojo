@@ -44,8 +44,8 @@ PY
   git -C "$1" init -qb main
 }
 ADO=$R/ado; GH=$R/gh
-mk "$ADO" 'git@ssh.dev.azure.com:v3/acme/Shop/api.git'
-mk "$GH" 'git@github.com:acme/api.git'
+mk "$ADO" 'https://dev.azure.com/acme/Shop/_git/api'
+mk "$GH" 'https://github.com/acme/api.git'
 
 # 1. doctor warns, naming the command
 rm -f "$AZ_EXT" "$AZ_CALLS"
