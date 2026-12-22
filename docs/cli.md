@@ -836,12 +836,19 @@ share HTML and Markdown outputs through a repository
 ```
 
 Usage:
-  gojo artifacts [show|set <url> [--ref BRANCH]|unset]
+  gojo artifacts [show|set <url> [--ref BRANCH]|unset|url|open]
 
 Without a repository, artifacts stay local to this machine and may be lost.
+The MCP gateway serves the artifacts folder read-only at /artifacts on its own
+port (gojo artifacts url prints the address). Every teammate who clones the
+artifacts repository sees the same files on their own gateway; gojo sync keeps
+the clone current. gojo artifacts open signs a browser in with the gateway
+token (a cookie scoped to /artifacts; the token is never printed). Dotfiles,
+symlinks and anything outside the folder are never served.
 
 Examples:
   gojo artifacts set git@host:team/artifacts.git
+  gojo artifacts open
 ```
 
 ### gojo foreach

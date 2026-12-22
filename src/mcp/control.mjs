@@ -10,7 +10,8 @@ import { readSecrets, updateSecrets } from '../core/secrets.mjs';
 import { readJson, tryChmod, writeFileAtomic, writeJson } from '../core/files.mjs';
 import { fail, note, say, sleep, warn } from '../cli/output.mjs';
 import { activeProfileDir, activeProfileName } from '../domain/profiles.mjs';
-import { DOMAIN_LOCAL_FILE, readDomainLocal } from '../domain/store.mjs';
+import { DOMAIN_LOCAL_FILE, rawDomain, readDomainLocal } from '../domain/store.mjs';
+import { safeDomainPath } from '../core/paths.mjs';
 import { cfg, ENV_NAME_RE, gatewayBase, HERE, hasCmd, posixPath, secretsFile, shellQuote, stateDir, winNative } from '../core/env.mjs';
 import { engineSource, GATEWAY_SCRIPT, gatewayHome, gatewayLogDir, gatewayManifestUrl, gatewayPidFile, gatewayRunDir, mcpPort } from './gateway.mjs';
 import { mcpManifestFile, writeMcpManifest } from './manifest.mjs';
@@ -466,6 +467,25 @@ export function workingNode24(candidates = MAC_NODE24_CANDIDATES, { run = spawnS
   return { file: null, broken };
 }
 
+/** Where a running gateway serves the workspace's artifacts (the engine mounts them at /artifacts). */
+export const ARTIFACTS_URL_PATH = '/artifacts/';
+export const gatewayArtifactsUrl = () => `${gatewayBase()}${ARTIFACTS_URL_PATH}`;
+
+/**
+ * The artifacts folder the gateway serves read-only, or null: the workspace
+ * declares (or defaults) an artifacts folder, it exists, and it is a real
+ * directory rather than a symlink.
+ */
+export function artifactsServeDir(ws = workspaceDir()) {
+  try {
+    const domain = rawDomain(ws);
+    if (!domain) return null;
+    const dir = safeDomainPath(ws, domain.artifacts?.path || 'artifacts', 'artifacts.path');
+    const info = fs.lstatSync(dir);
+    return info.isDirectory() && !info.isSymbolicLink() ? dir : null;
+  } catch { return null; }
+}
+
 /** The gateway with its catalogs, credentials and expected identity. */
 export function mcpTarget(ws = workspaceDir()) {
   const auth = effectiveGatewayAuth();
@@ -502,7 +522,10 @@ export function mcpTarget(ws = workspaceDir()) {
   // The gateway serves the combined manifest gojo writes (already redacted) at
   // /manifest.json; it only reads the file, never builds it.
   const manifestArgs = engineSupports('--manifest') ? ['--manifest', mcpManifestFile()] : [];
-  const serveArgs = [...baseArgs, ...routeArgs, ...(noEnvFile ? ['--no-env-file'] : []), ...manifestArgs];
+  // The same gateway also serves the workspace's artifacts folder read-only at /artifacts.
+  const artifactsDir = engineSupports('--artifacts') ? artifactsServeDir(ws) : null;
+  const artifactsArgs = artifactsDir ? ['--artifacts', artifactsDir] : [];
+  const serveArgs = [...baseArgs, ...routeArgs, ...(noEnvFile ? ['--no-env-file'] : []), ...manifestArgs, ...artifactsArgs];
   // Control and describe calls are short-lived; they see the same scrubbed
   // environment, and a describe sees only the credentials of the routes it
   // describes (whether a required value is present decides "unavailable").
@@ -936,6 +959,8 @@ export async function mcpStatus() {
   const owned = running && sameGateway(info, t);
   note(`gateway:  ${running ? (owned ? 'running (this profile)' : 'running (different catalog; gojo mcp up will restart it)') : 'stopped'} (${gatewayBase()})`);
   note(`auth:     ${t.auth.required ? 'client Bearer token required' : `OFF (${REQUIRE_TOKEN_ENV}=0; any local process can call every route)`}${t.auth.forced ? ' (forced: non-loopback gateway)' : ''}${running && info && Boolean(info.auth_required) !== t.auth.required ? '; the running gateway uses the other setting, gojo mcp restart applies it' : ''}`);
+  const artifactsDir = artifactsServeDir();
+  note(`artifacts: ${artifactsDir ? `${running && info?.artifacts ? 'served' : 'served when the gateway runs'} at ${gatewayArtifactsUrl()} (read-only, ${path.relative(workspaceDir(), artifactsDir) || '.'}/; gojo artifacts open signs a browser in)${running && info && !info.artifacts ? '; the running gateway predates it, gojo mcp restart applies it' : ''}` : 'no artifacts folder to serve'}`);
   note(`manifest: ${running ? gatewayManifestUrl() : `${mcpManifestFile()} (served at ${gatewayManifestUrl()} while the gateway runs)`}`);
   const node = nodeMajor();
   note(`node:     ${node.version}${node.major < 20 ? ' (too old for some stdio servers; install Node 20+)' : ''}`);

@@ -25,6 +25,14 @@
   list with `[y/N]`; `--trust` or `GOJO_TRUST=1` answers for scripts and CI.
   `-y` still never answers, and a clone without a terminal still fails closed.
   An accepted clone is put in source mode (above).
+- The MCP gateway serves the workspace's `artifacts/` folder read-only at
+  `/artifacts/` on its own port and token (`--artifacts DIR`, passed by
+  `gojo mcp up` when the folder exists). Each teammate's gateway serves their
+  clone of the shared artifacts repository, kept current by `gojo sync`.
+  Directory listings and `index.html`, Bearer or a cookie scoped to `/artifacts`
+  (`gojo artifacts open` signs a browser in without printing the token),
+  sandboxed HTML, and no dotfiles, symlinks or traversal. `gojo artifacts url|open`
+  and `gojo mcp status` show it. See `docs/reference/mcp.md`.
 - `gojo clone` continues into `gojo setup` in the same process, so one command
   takes a fresh machine to a working workspace. On a terminal it asks one
   combined question (`install N missing tools (a, b) and the gojo Claude Code
