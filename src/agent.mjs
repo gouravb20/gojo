@@ -284,6 +284,8 @@ const TRUST_RECORD = /\bgojo(?:\.mjs)?['"]?\s+(?:[^\s;&|]+\s+)*?trust(?=\s|$|[;&
 // --mode source records trust, so anything but strict is the user's to run; so is GOJO_TRUST (consent in the environment).
 const TRUST_MODE = /\bgojo(?:\.mjs)?['"]?\s+(?:[^\s;&|]+\s+)*?trust(?=\s)[^;&|\n]*\s--mode(?:=|\s+)(?!strict(?=\s|$|[;&|)]))/;
 const TRUST_ENV = /\bGOJO_TRUST=|\bexport\s+GOJO_TRUST\b/;
+// Scheduling a job that keeps running after the session ends is the user's decision.
+const AUTOUPDATE_ON = /\bgojo(?:\.mjs)?['"]?\s+autoupdate\s+on(?=\s|$|[;&|)])/;
 const TRUST_FLAG = /\bgojo(?:\.mjs)?['"]?\s[^;&|\n]*\s--trust(?=\s|$|[;&|=])/;
 const TRUST_DENIAL = 'gojo trust (or --trust) records that the user accepts everything this workspace runs on this machine, including declared test commands; only the user may do that. Show them gojo trust --show and ask them to run gojo trust themselves.';
 // The gateway Bearer token file. Read from the hook's own environment only: a guard must never fail.
@@ -540,6 +542,7 @@ export function decideBash({ command, cwd, secrets, guardDenial }) {
     return deny('gojo credentials file: do not read it. Credentials are entered by the user through gojo add-mcp / gojo mcp import.');
   }
   if (/\bgojo\s+env\b[^;&|\n]*--export\b/.test(text)) return deny('gojo env --export prints credential values; do not run it.');
+  if (AUTOUPDATE_ON.test(text)) return deny('gojo autoupdate on installs a scheduled job that keeps running after this session; only the user may turn it on. Tell them to run gojo autoupdate on, or rely on the session-start refresh.');
   if (TRUST_RECORD.test(text) || TRUST_FLAG.test(text) || TRUST_MODE.test(text) || TRUST_ENV.test(text)) return deny(TRUST_DENIAL);
   const lexed = lexShell(text);
   const segments = lexed || naiveSegments(text).map((words) => ({ words, redirects: [] }));

@@ -7,6 +7,8 @@ import { activeProfileDir, activeProfileName, refreshProfilesFromSource } from '
 import { loadDomain, normalizeRepo, repositoryEntries, SHARED_FOLDERS, slashTrim } from '../domain/load.mjs';
 import { cloneRepositories, ensureDomainIgnores, ensureWorkspaceGit, IGNORED_SUBMODULES_TEXT, ignoredRepositorySubmodules, planRepository, registerDeclaredRepositories, syncSubmodules, unregisterUndeclaredRepositories } from '../domain/workspace-git.mjs';
 import { VERSION } from '../core/env.mjs';
+import { followedItems, runFollowUpdate } from '../repo-follow.mjs';
+import { maskTextUrls } from '../core/git.mjs';
 import { usernameOverride } from '../core/settings.mjs';
 import { ensureSshAccess } from '../ssh/access.mjs';
 import { domainFile, domainLockFile, jsonSha256, rawDomain, readDomainLock } from '../domain/store.mjs';
@@ -80,7 +82,7 @@ export async function syncDomain(opts = {}) {
     assertLockableRepositories(ws, domain, true, { adopted });
   }
   if (opts.frozen) {
-    const problems = lockedRepositoryProblems(ws, domain, previous, true);
+    const problems = lockedRepositoryProblems(ws, domain, previous, true, { strict: true });
     if (problems.length) fail(`frozen domain check failed:\n  - ${problems.join('\n  - ')}`);
   }
 
@@ -102,6 +104,8 @@ export async function syncDomain(opts = {}) {
     .map((item) => planRepository(ws, item, updateLock ? null : previous?.repositories?.[normalizeRepo(item).path], item === domain.wiki ? 'wiki' : null))
     .filter(Boolean);
   await cloneRepositories(clones);
+  // Main clones follow origin (fast-forward only); --frozen and --update-lock leave them where they are.
+  if (!opts.frozen && !updateLock && followedItems(domain).length) await followClones(ws, domain);
   if (!opts.frozen && !opts.deferSubmoduleRegistration) {
     unregisterUndeclaredRepositories(ws, domain, new Set(Object.keys(previous?.repositories || {}).map(slashTrim)), { commit: Boolean(opts.commit) });
     registerDeclaredRepositories(ws, domain, { commit: Boolean(opts.commit) });
@@ -151,7 +155,7 @@ export async function syncDomain(opts = {}) {
     note('no lock written; rerun gojo sync with plugins enabled to complete the replication contract');
   }
   if (opts.frozen) {
-    const problems = lockedRepositoryProblems(ws, domain, previous);
+    const problems = lockedRepositoryProblems(ws, domain, previous, false, { strict: true });
     if (problems.length) fail(`frozen domain verification failed:\n  - ${problems.join('\n  - ')}`);
     note('frozen lock verified');
   } else if (previous && !updateLock) {
@@ -159,6 +163,16 @@ export async function syncDomain(opts = {}) {
     if (drift.length) warn(`repository drift remains (gojo doctor will fail):\n  - ${drift.join('\n  - ')}`);
   }
   note('domain sync complete');
+}
+
+async function followClones(ws, domain) {
+  try {
+    const result = await runFollowUpdate(ws, domain, { source: 'sync', mask: maskTextUrls });
+    if (!result.ran) return;
+    const { current, updated, skipped, errors } = result.summary;
+    const bad = skipped + errors;
+    if (updated || bad) note(`main clones: ${current + updated} current${updated ? ` (${updated} updated)` : ''}${bad ? `, ${bad} skipped (gojo repo update shows why)` : ''}`);
+  } catch (e) { warn(`could not update the main clones: ${e.message}`); }
 }
 
 export function syncPlugins(opts = {}) {

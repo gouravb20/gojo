@@ -56,6 +56,10 @@
           "type": "boolean",
           "description": "true (default): declared repositories are submodules of the workspace repository, registered by gojo sync. false: inventory-only superproject, nothing is registered."
         },
+        "follow": {
+          "enum": ["origin", "lock"],
+          "description": "origin: gojo keeps the main clones of declared repositories at the tip of their branch by fast-forward only (gojo start, gojo sync, gojo repo update and a throttled background refresh when a session starts); a dirty, diverged, wrong-branch or busy clone is skipped and reported. lock: clones stay where they are and gojo doctor reports drift from domain.lock.json. Default: origin when teamName is set, otherwise lock. gojo sync --frozen always enforces the locked commits."
+        },
         "wiki": {
           "type": "array",
           "items": {
@@ -322,6 +326,10 @@
         "description": {
           "type": "string",
           "description": "Optional one-line purpose of the repository; shown in the Repositories table of the managed CLAUDE.md block."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "true: gojo never moves this clone while repositories.follow is origin; it stays at the commit domain.lock.json records (update it with gojo repo update <path> and gojo sync --update-lock)."
         },
         "test": {
           "type": "string",

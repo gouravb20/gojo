@@ -8,6 +8,7 @@ import { workspaceDir } from '../core/workspace.mjs';
 import { declaredRepositories, loadDomain } from '../domain/load.mjs';
 import { readDomainLock } from '../domain/store.mjs';
 import { lockIdentityProblems } from '../domain/lock.mjs';
+import { fastForwardFetched } from '../repo-follow.mjs';
 import { gitRefProblem, gitText } from '../core/git.mjs';
 import { loadWorktreePolicy, taskDirectoryName } from '../worktrees/policy.mjs';
 import { activeProfileDir } from '../domain/profiles.mjs';
@@ -143,6 +144,9 @@ export function startTask(opts) {
     }
     throw new UserError(`task ${id}: nothing was created - ${e.message}`);
   }
+
+  // Creating the worktrees fetched origin; the followed main clones catch up to it.
+  fastForwardFetched(ws, domain, created.map((step) => step.source));
 
   // The record is written last: a partial run leaves no record behind.
   const now = new Date().toISOString();

@@ -18,6 +18,7 @@ import { domainIgnoreRules } from '../domain/layout.mjs';
 import { IGNORED_SUBMODULES_TEXT, ignoredRepositorySubmodules, sharedUntrackedText, trackedIgnoredPaths, undeclaredRepositoryGitlinks } from '../domain/workspace-git.mjs';
 import { spawnSync } from 'node:child_process';
 import { rawDomain, readDomainLock } from '../domain/store.mjs';
+import { followStatusLine, followedItems, readFollowState } from '../repo-follow.mjs';
 import { findOnPath, installForPlatform, mergeTools, pathWith, userToolDirs } from '../core/tools.mjs';
 import { schemaDoctorRows } from '../domain/schema-files.mjs';
 import { lockedRepositoryProblems, lockIdentityProblems } from '../domain/lock.mjs';
@@ -267,6 +268,7 @@ export function run(opts = {}) {
   for (const problem of existingRepositoryOriginProblems(ws, domain)) {
     if (problem.missing || !lock) report(problem.missing, `${problem.path}: ${problem.text}`);
   }
+  reportFollow(ws, rawDomain(ws) || {}, report, warnRow);
   const profile = readJson(path.join(activeProfileDir(ws), 'gojo.json'), {});
   if (profile.sync?.plugins) {
     for (const p of pluginConfig().plugins || []) {
@@ -343,4 +345,20 @@ export function doctorSharedFolder(ws, domain, key, report, warnRow) {
     const recorded = gitText(ws, ['ls-tree', 'HEAD', '--', artifacts.path]) || '';
     if (!recorded.startsWith('160000 ')) warnRow(`${artifacts.path} is not recorded in the workspace repository yet; run gojo publish to record it`);
   }
+}
+
+/** Main clones that follow origin: when they were last current, and why they could not be. */
+function reportFollow(ws, raw, report, warnRow) {
+  if (!followedItems(raw).length) return;
+  const state = readFollowState(ws);
+  const line = followStatusLine(ws, raw);
+  const summary = state?.summary;
+  if (!summary) { report(true, line); return; }
+  if (summary.auth) {
+    warnRow(`${line.replace(/; some fetches.*$/, '')}; fetches were refused for authentication. Load your SSH key (ssh-add; on macOS ssh-add --apple-use-keychain ~/.ssh/<key>) and run gojo repo update. A Claude session opened from the Dock often has no SSH agent`);
+    return;
+  }
+  const age = Date.now() - Date.parse(state.lastRunAt || '');
+  if (Number.isFinite(age) && age > 24 * 3600 * 1000) { warnRow(`${line}; run gojo repo update`); return; }
+  report(true, line);
 }

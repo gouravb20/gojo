@@ -29,6 +29,7 @@ For installation, daily operation, workspaces, MCP bundles, and recovery, see th
 | [ssh.md](ssh.md) | One SSH key per Git provider, `~/.ssh/config` pin blocks, host keys |
 | [trust.md](trust.md) | The per-machine trust gate for shared workspace content |
 | [domain.md](domain.md) | `domain.json` versus `gojo.json`, workspace layout, wiki and artifacts, what `gojo sync` does, local overrides |
+| [follow.md](follow.md) | Main clones follow origin: when and how they are fast-forwarded, `pinned`, `gojo autoupdate`, the status line |
 | [lock.md](lock.md) | `domain.lock.json`: what it records and how it changes |
 | [worktrees.md](worktrees.md) | Workspace identity and branches, task worktrees, agent identity, declaring repositories |
 | [profiles.md](profiles.md) | Profiles and environments, `gojo setup` checks and tools, mandatory APM plugins |

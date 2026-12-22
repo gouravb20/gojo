@@ -3,7 +3,7 @@ import { currentDirectory, resolveWorkspace, samePlace, workspaceLabel } from '.
 import { fail } from '../cli/output.mjs';
 import { readGojoSettings } from '../core/settings.mjs';
 import { workspaceContaining, workspaceEntries } from '../workspaces.mjs';
-export const NO_ANNOUNCE = new Set([undefined, 'help', 'new', 'init', 'clone', 'trust', 'workspaces', 'workspace', 'settings', 'skills', 'identity', 'env', 'run', 'orca', 'shell-init', 'hook']);
+export const NO_ANNOUNCE = new Set([undefined, 'help', 'new', 'init', 'clone', 'trust', 'workspaces', 'workspace', 'settings', 'skills', 'identity', 'env', 'run', 'orca', 'shell-init', 'hook', 'autoupdate']);
 
 export const READ_ONLY_SUBCOMMANDS = {
   worktree: ['list', 'path', 'context-path', 'whoami', 'guard'],

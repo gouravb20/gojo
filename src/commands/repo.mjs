@@ -7,7 +7,8 @@ import { loadDomain, normalizeRepo, reservedDestinationProblem, slashTrim } from
 import { AGENT_NAME_RE, isWithin, realpathLoose, safeDomainPath } from '../core/paths.mjs';
 import { assertGitSource, gitRefProblem, gitText, maskGitUrl, maskTextUrls } from '../core/git.mjs';
 import { fail, note, say } from '../cli/output.mjs';
-import { formatUpdateRow, needsAttention, updateMainClone } from '../repo-update.mjs';
+import { formatUpdateRow, needsAttention } from '../repo-update.mjs';
+import { followedItems, runFollowUpdate, updateRepositories } from '../repo-follow.mjs';
 import { cfg } from '../core/env.mjs';
 import { remoteLocation, resolveRemoteRef } from '../services/adoption.mjs';
 import { updateDomain } from '../host/domain-config.mjs';
@@ -38,12 +39,29 @@ export async function run(opts) {
     const chosen = items.filter((item) => !only || slashTrim(item.path) === only || slashTrim(item.path) === `${rootRel}/${only}`);
     if (!chosen.length) fail(only ? `${only} is not a declared repository (gojo repo list)` : 'no repositories declared');
     // One row per repository, in declaration order: { path, status, reason, from, to }.
-    const results = chosen.map((item) => ({ path: item.path, ...updateMainClone(safeDomainPath(ws, item.path, 'repository path'), item.ref, { mask: maskTextUrls }) }));
-    const attention = results.filter(needsAttention).length;
+    // Fetches run in parallel; fast-forwards are serial. A whole-workspace run
+    // of a following workspace also records its result for status and doctor.
+    const followed = followedItems(domain);
+    const wholeFollowed = !only && followed.length > 0;
+    let rows;
+    if (wholeFollowed) {
+      // A pinned clone only moves when it is named: gojo repo update <path>.
+      const result = await runFollowUpdate(ws, domain, { source: process.env.GOJO_FOLLOW_SOURCE || 'manual', items: chosen.filter((item) => !item.pinned), mask: maskTextUrls });
+      if (!result.ran) { if (!opts.quiet) note(`${result.reason}; try again in a minute`); return; }
+      const byPath = new Map(result.rows.map((r) => [r.path, r]));
+      rows = chosen.map((item) => byPath.get(item.path) || { path: item.path, status: 'pinned', reason: `gojo repo update ${slashTrim(item.path)} moves it`, from: null, to: null });
+    } else {
+      rows = await updateRepositories(ws, chosen, { mask: maskTextUrls });
+    }
+    const attention = rows.filter(needsAttention).length;
+    if (opts.quiet) return;
     if (attention) process.exitCode = 1; // main clones are read-only: any skip is an anomaly
-    if (opts.json) { process.stdout.write(`${JSON.stringify(results, null, 2)}\n`); return; }
-    for (const r of results) note(formatUpdateRow(r));
-    if (results.some((r) => r.status === 'updated')) note('next: gojo sync --update-lock (pins the new commits; ask before committing a shared lock)');
+    if (opts.json) { process.stdout.write(`${JSON.stringify(rows, null, 2)}\n`); return; }
+    for (const r of rows) note(formatUpdateRow(r));
+    // A workspace that follows origin does not need its lock re-pinned after every update.
+    if (rows.some((r) => r.status === 'updated' && !followed.some((f) => f.path === r.path))) {
+      note('next: gojo sync --update-lock (pins the new commits; ask before committing a shared lock)');
+    }
     if (attention) note(`${attention} ${attention === 1 ? 'repository needs' : 'repositories need'} attention (gojo repo update --json for details)`);
     return;
   }

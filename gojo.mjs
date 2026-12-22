@@ -172,6 +172,8 @@ async function main(argv) {
     else if (a === '--team') opts.team = value('--team', { noDash: true });
     else if (a === '--mode') opts.mode = value('--mode', { noDash: true });
     else if (a === '--review') opts.review = true;
+    else if (a === '--quiet') opts.quiet = true;
+    else if (a === '--minutes') opts.minutes = value('--minutes', { noDash: true });
     else if (a === '--wiki') opts.wiki = value('--wiki');
     else if (a === '--artifacts') opts.artifacts = value('--artifacts');
     else if (a === '--ref') opts.ref = value('--ref');
@@ -232,6 +234,8 @@ async function main(argv) {
   }
   if (opts.mode !== undefined && cmd !== 'trust') fail('--mode is only valid with gojo trust');
   if (opts.review && cmd !== 'clone') fail('--review is only valid with gojo clone');
+  if (opts.quiet && cmd !== 'repo') fail('--quiet is only valid with gojo repo update');
+  if (opts.minutes !== undefined && cmd !== 'autoupdate') fail('--minutes is only valid with gojo autoupdate on');
   // Scripts and CI: GOJO_TRUST=1 is --trust for gojo clone only (the one command whose input is a repository you chose to fetch).
   if (cmd === 'clone' && process.env.GOJO_TRUST === '1') opts.trust = true;
   if (opts.trust && !['new', 'init', 'clone', 'sync', 'setup'].includes(cmd)) {

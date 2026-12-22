@@ -43,7 +43,10 @@ holds only those paths, and nothing is ever pushed. Nested submodules inside a d
 are not supported and never initialized. Set `repositories.submodules` to
 `false` for an inventory-only superproject: existing empty gitlink directories
 are cloned into independently, and gojo registers nothing.
-Gojo does **not** pull, reset, or clean existing repository clones.
+Gojo does **not** pull, reset, or clean existing repository clones. In a workspace
+that follows origin (`repositories.follow`, default `origin` with a `teamName`;
+per-repository `"pinned": true`) it fast-forwards them and nothing else; see
+[follow.md](follow.md).
 
 ## `domain.json` versus `gojo.json`
 

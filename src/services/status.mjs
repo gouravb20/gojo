@@ -12,6 +12,7 @@ import { activeProfileName } from '../domain/profiles.mjs';
 import { resumeCommand, tryReadIncompleteSetup } from '../new-setup.mjs';
 import { groupedWorktrees, worktreeIdentity } from '../worktrees/identity.mjs';
 import { lockedRepositoryProblems, lockIdentityProblems } from '../domain/lock.mjs';
+import { followStatusLine, isFollowed } from '../repo-follow.mjs';
 import { safeDomainPath } from '../core/paths.mjs';
 import { taskContext } from '../tasks/state.mjs';
 import { listTaskRecords, readTaskRecord, taskRecordsDir } from '../tasks/record.mjs';
@@ -82,8 +83,10 @@ export async function buildStatus(ws, { cwd = process.cwd(), light = false } = {
       path: item.path, ref: item.ref || null, description: item.description || null, cloned,
       branch: cloned ? gitText(dest, ['branch', '--show-current']) || null : null,
       dirty: cloned ? Boolean(gitText(dest, ['status', '--porcelain'])) : null,
-      commit, locked, drift: Boolean(commit && locked && commit !== locked) };
+      commit, locked, drift: Boolean(commit && locked && commit !== locked && !isFollowed(domain, item.path)) };
   });
+  // Main clones that follow origin: the last run's result, no Git call here.
+  status.follow = followStatusLine(ws, raw);
   status.worktrees = groupedWorktrees(ws, domain).map((g) => ({
     group: g.group, repo: g.repo, declared: g.declared,
     worktrees: g.worktrees.map((w) => ({ ...w, dirty: light ? undefined : Boolean(gitText(path.resolve(ws, w.path), ['status', '--porcelain'])) })) }));
@@ -159,6 +162,7 @@ export function statusLines(s) {
   else if (h.kind === 'worktree') lines.push(`here: ${h.agent} (task worktree, branch ${h.branch || 'detached'})`);
   else lines.push(`here: ${h.agent} (workspace root)`);
   lines.push(s.lock.present ? (s.lock.ok ? 'lock: ok' : `lock: DRIFT (${s.lock.problems.length}) - ${s.lock.problems.slice(0, 3).join('; ')}${s.lock.problems.length > 3 ? '; ...' : ''}. Ask the user before gojo sync --update-lock`) : 'lock: none (domain.lock.json missing)');
+  if (s.follow) lines.push(s.follow);
   if (s.setup && !s.setup.complete) lines.push(`setup: INCOMPLETE - run ${s.setup.resume}`);
   const trees = s.worktrees.reduce((n, g) => n + g.worktrees.length, 0);
   lines.push(`repositories: ${s.repositories.length} declared, ${s.repositories.filter((r) => !r.cloned).length} not cloned; task worktrees: ${trees}`);

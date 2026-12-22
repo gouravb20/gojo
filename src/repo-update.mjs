@@ -4,14 +4,15 @@
 // the declared branch, and only by fast-forward. It never checks out another
 // branch, merges, rebases, resets, stashes, touches task worktrees, recurses into
 // submodules, or writes the lock.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
 export const FETCH_TIMEOUT_MS = 120000;
 const DIAGNOSTIC_LIMIT = 200;
 
-const git = (dest, args, options = {}) => spawnSync('git', ['-C', dest, ...args], { encoding: 'utf8', ...options });
+// --no-optional-locks: a status read must never take (or race for) .git/index.lock.
+const git = (dest, args, options = {}) => spawnSync('git', ['--no-optional-locks', '-C', dest, ...args], { encoding: 'utf8', ...options });
 const gitText = (dest, args) => {
   const r = git(dest, args);
   return r.status === 0 ? (r.stdout || '').trim() : null;
@@ -55,7 +56,52 @@ export function fetchOrigin(dest, { timeout = FETCH_TIMEOUT_MS, mask = (s) => s,
   return { ok: true };
 }
 
+/** The async twin of fetchOrigin, so many clones can fetch at once. */
+export function fetchOriginAsync(dest, { timeout = FETCH_TIMEOUT_MS, mask = (s) => s, env = process.env } = {}) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn('git', ['--no-optional-locks', '-C', dest, '-c', 'submodule.recurse=false', 'fetch', '--no-recurse-submodules', 'origin', '--prune'], {
+        env: nonInteractiveGitEnv(dest, env), stdio: ['ignore', 'ignore', 'pipe'],
+      });
+    } catch (e) { resolve({ ok: false, reason: `fetch failed: ${gitDiagnostic(e.message, mask)}` }); return; }
+    let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill('SIGTERM'); }, timeout);
+    child.stderr.on('data', (d) => { if (stderr.length < 64 * 1024) stderr += d; });
+    child.on('error', (e) => { clearTimeout(timer); resolve({ ok: false, reason: `fetch failed: ${gitDiagnostic(e.message, mask)}` }); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut) resolve({ ok: false, reason: `fetch timed out after ${Math.round(timeout / 1000)} s` });
+      else if (code !== 0) resolve({ ok: false, reason: `fetch failed: ${gitDiagnostic(stderr, mask, 'git fetch failed')}` });
+      else resolve({ ok: true });
+    });
+  });
+}
+
 const row = (status, extra = {}) => ({ status, reason: null, from: null, to: null, ...extra });
+
+/** Whether another Git process holds this clone's index. */
+export const indexLocked = (dest) => fs.existsSync(path.join(dest, '.git', 'index.lock'));
+
+/**
+ * Everything checked before a fetch: a clone that fails here is never fetched.
+ * Returns { skip: row } or { ref, onBranch, head }.
+ */
+export function preflightMainClone(dest, declaredRef, { mask = (s) => s } = {}) {
+  if (!fs.existsSync(path.join(dest, '.git'))) return { skip: row('skipped', { reason: 'not cloned; run gojo sync' }) };
+  if (indexLocked(dest)) return { skip: row('skipped', { reason: 'another Git process is using it (index.lock)' }) };
+  const status = git(dest, ['status', '--porcelain', '--untracked-files=normal']);
+  if (status.status !== 0) return { skip: row('error', { reason: `cannot read the working tree: ${gitDiagnostic(status.stderr, mask, 'git status failed')}` }) };
+  if ((status.stdout || '').trim()) return { skip: row('skipped', { reason: 'uncommitted changes' }) };
+  const onBranch = gitText(dest, ['symbolic-ref', '-q', '--short', 'HEAD']) || '';
+  if (onBranch && declaredRef && onBranch !== declaredRef) return { skip: row('skipped', { reason: `on branch ${onBranch}, declared ref ${declaredRef}` }) };
+  if (!onBranch && !declaredRef) return { skip: row('skipped', { reason: 'no declared ref and a detached HEAD' }) };
+  const ref = declaredRef || onBranch;
+  const head = gitText(dest, ['rev-parse', '--verify', '-q', 'HEAD^{commit}']);
+  if (!head) return { skip: row('skipped', { reason: `${onBranch || 'HEAD'} has no commits` }) };
+  return { ref, onBranch, head };
+}
 
 /**
  * Fast-forward one main clone. `declaredRef` is the branch domain.json declares
@@ -64,17 +110,9 @@ const row = (status, extra = {}) => ({ status, reason: null, from: null, to: nul
  * status up-to-date | updated | skipped | error.
  */
 export function updateMainClone(dest, declaredRef, { fetch = fetchOrigin, mask = (s) => s } = {}) {
-  if (!fs.existsSync(path.join(dest, '.git'))) return row('skipped', { reason: 'not cloned; run gojo sync' });
-  const status = git(dest, ['status', '--porcelain', '--untracked-files=normal']);
-  if (status.status !== 0) return row('error', { reason: `cannot read the working tree: ${gitDiagnostic(status.stderr, mask, 'git status failed')}` });
-  if ((status.stdout || '').trim()) return row('skipped', { reason: 'uncommitted changes' });
-  const onBranch = gitText(dest, ['symbolic-ref', '-q', '--short', 'HEAD']) || '';
-  if (onBranch && declaredRef && onBranch !== declaredRef) return row('skipped', { reason: `on branch ${onBranch}, declared ref ${declaredRef}` });
-  if (!onBranch && !declaredRef) return row('skipped', { reason: 'no declared ref and a detached HEAD' });
-  const ref = declaredRef || onBranch;
-  const head = gitText(dest, ['rev-parse', '--verify', '-q', 'HEAD^{commit}']);
-  if (!head) return row('skipped', { reason: `${onBranch || 'HEAD'} has no commits` });
-
+  const pre = preflightMainClone(dest, declaredRef, { mask });
+  if (pre.skip) return pre.skip;
+  const { ref, onBranch, head } = pre;
   const fetched = fetch(dest, { mask });
   if (!fetched.ok) return row('error', { reason: fetched.reason });
   const target = gitText(dest, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${ref}^{commit}`]);
@@ -96,4 +134,4 @@ export function formatUpdateRow(r) {
   return `${r.path}: ${r.status}${r.reason ? ` (${r.reason})` : ''}${r.from ? ` ${r.from.slice(0, 9)}..${r.to.slice(0, 9)}` : ''}`;
 }
 
-export const needsAttention = (r) => r.status !== 'up-to-date' && r.status !== 'updated';
+export const needsAttention = (r) => r.status !== 'up-to-date' && r.status !== 'updated' && r.status !== 'pinned';

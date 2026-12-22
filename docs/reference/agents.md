@@ -146,7 +146,10 @@ different ref. A detached clone moves only when its commit is an ancestor of the
 new tip. Dirty clones are skipped. Git runs non-interactively with a 120-second
 limit. Any skip or error makes the command exit 1 with a reason per repository;
 `--json` prints one array of `{path, status, reason, from, to}`. It never writes
-the lock: re-pinning is `gojo sync --update-lock`.
+the lock: re-pinning is `gojo sync --update-lock`. A workspace that follows origin
+(see [follow.md](follow.md)) runs the same update on `gojo start`, `gojo sync`
+and, throttled, at session start; fetches run in parallel, `--quiet` prints nothing,
+and a pinned repository only moves when named.
 
 Exit codes: `0` success; `1` an error or a failed check (`doctor` with a FAIL
 row, `status`/`worktree whoami` outside a workspace, `foreach` with a failing

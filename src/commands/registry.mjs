@@ -246,7 +246,7 @@ reached their base. list shows each worktree's agent name (<repo>/<task>).`,
       'repo list [--json]',
       'repo add <url|group/repo> [--ref BRANCH] [--path PATH] [--group G]',
       'repo remove <path|group/repo> [--force]',
-      'repo update [group/repo] [--ff-only] [--json]',
+      'repo update [group/repo] [--ff-only] [--quiet] [--json]',
     ],
     details: `add declares a repository in domain.json without cloning it; the path
 comes from the URL and the branch is develop, else master, else main. remove
@@ -382,6 +382,24 @@ The workspace must already be trusted.`,
 skills install into the current workspace (--scope workspace) or the gojo
 directory ~/gojo (--scope directory), never the config home.`,
     examples: ['gojo skills list', 'gojo skills install'],
+  },
+  {
+    name: 'autoupdate', group: 'Workspace and machine', topLevel: false,
+    load: () => import('./autoupdate.mjs'),
+    arity: { on: 0, off: 0, status: 0, run: 0 },
+    summary: 'keep main clones current from the system scheduler',
+    usage: ['autoupdate on [--minutes N]|off|status'],
+    details: `Main clones of a workspace that follows origin (repositories.follow, the
+default for a team workspace) are fast-forwarded by gojo start, gojo sync,
+gojo repo update and, at most every 30 minutes, when a Claude session starts
+(GOJO_AUTO_UPDATE_MINUTES, 0 turns that off). autoupdate on adds the system
+scheduler: a launchd agent on macOS or a systemd user timer on Linux runs the
+same update for every registered workspace every 30 minutes (--minutes 5..1440),
+even with no session open. It only fast-forwards; a dirty, diverged,
+wrong-branch or busy clone is skipped. SSH must work without a prompt: load
+your key with ssh-add (macOS: ssh-add --apple-use-keychain). off removes the
+job. GOJO_FOLLOW=0 disables following everywhere.`,
+    examples: ['gojo autoupdate on', 'gojo autoupdate status'],
   },
   {
     name: 'hooks', group: 'Agents',

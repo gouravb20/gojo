@@ -10,6 +10,7 @@ import { readJson } from '../core/files.mjs';
 import { pluginConfig } from './plugin-config.mjs';
 import { repositoryDirty, repositoryHead } from '../core/git.mjs';
 import { declaredRepositories } from './load.mjs';
+import { isFollowed } from '../repo-follow.mjs';
 import { VERSION } from '../core/env.mjs';
 export function domainAssetLocks(ws, domain) {
   const assets = (domain.skills || []).filter((item) => item.source === 'local').map((item) => ({
@@ -136,7 +137,12 @@ export function assertLockableRepositories(ws, domain, allowMissing = true, { ad
   }
 }
 
-export function lockedRepositoryProblems(ws, domain, lock, allowMissing = false) {
+/**
+ * What differs between the declared repositories and the lock. A repository
+ * the workspace follows (repositories.follow origin) is allowed to be ahead of
+ * its locked commit; `strict` (sync --frozen) never allows it.
+ */
+export function lockedRepositoryProblems(ws, domain, lock, allowMissing = false, { strict = false } = {}) {
   const problems = [];
   const entries = lock?.repositories || {};
   for (const repo of declaredRepositories(domain)) {
@@ -151,7 +157,7 @@ export function lockedRepositoryProblems(ws, domain, lock, allowMissing = false)
       problems.push(`${repo.path}: ${repo.path === domain.wiki?.path ? notClonedMessage('wiki', repo.path) : 'exists but is not a Git repository'}`);
       continue;
     }
-    if (repositoryHead(dest) !== entry.commit) problems.push(`${repo.path}: HEAD differs from domain.lock.json`);
+    if (repositoryHead(dest) !== entry.commit && (strict || !isFollowed(domain, repo.path))) problems.push(`${repo.path}: HEAD differs from domain.lock.json`);
     if (repositoryDirty(dest)) problems.push(`${repo.path}: uncommitted changes`);
     // A clean HEAD from another repository is still the wrong content: fail
     // closed so --frozen cannot bless a clone whose origin was repointed.

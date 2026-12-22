@@ -4,6 +4,8 @@ import path from 'node:path';
 import { secretsFile } from '../core/env.mjs';
 import { buildStatus, statusLines } from '../services/status.mjs';
 import { loadDomain } from '../domain/load.mjs';
+import { rawDomain } from '../domain/store.mjs';
+import { startBackgroundUpdate } from '../repo-follow.mjs';
 import { findWorktreeMarker, guardDenial, worktreeIdentity } from '../worktrees/identity.mjs';
 import { spawnSync } from 'node:child_process';
 import { loadWorktreePolicy } from '../worktrees/policy.mjs';
@@ -41,6 +43,8 @@ export async function agentHook(event, input) {
   if (!info) return null; // outside a gojo workspace the hooks do nothing
   if (event === 'session-start') {
     const status = await buildStatus(info.ws, { cwd, light: true });
+    // Keep followed main clones current without making the session wait: a detached, throttled refresh.
+    startBackgroundUpdate(info.ws, rawDomain(info.ws) || {});
     const text = [...statusLines(status), 'Rules: see the gojo section of CLAUDE.md; the gojo-workspace skill explains the layout.'].join('\n');
     return { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } };
   }

@@ -54,8 +54,8 @@ advance behind main
 OLD=$(sha "$C/behind")
 U T/behind > "$R/b1.err" 2>&1; rc=$?
 [[ $rc -eq 0 && $(sha "$C/behind") == $(sha "$R/behind.git" main) && $(git -C "$C/behind" branch --show-current) == main ]] \
-  && grep -q "^  repos/T/behind: updated ${OLD:0:9}\.\." "$R/b1.err" && grep -q '^  next: gojo sync --update-lock (pins the new commits; ask before committing a shared lock)$' "$R/b1.err" \
-  && ok 'a clone one commit behind is fast-forwarded (exit 0) with the lock reminder' || { cat "$R/b1.err"; fail 'behind'; }
+  && grep -q "^  repos/T/behind: updated ${OLD:0:9}\.\." "$R/b1.err" && ! grep -q '^  next:' "$R/b1.err" \
+  && ok 'a clone one commit behind is fast-forwarded (exit 0); a following workspace gets no lock reminder' || { cat "$R/b1.err"; fail 'behind'; }
 cmp -s "$W/domain.lock.json" "$R/lock.before" && ok 'repo update never writes the lock' || fail 'lock written'
 G sync --frozen --workspace "$W" --no-plugins --no-mcp --no-agents > "$R/frozen.log" 2>&1 && fail 'frozen sync accepted a moved clone'
 grep -v 'uses a local/file repository' "$R/frozen.log" | grep -q 'repos/T/behind' && ! grep -q 'domain.json changed' "$R/frozen.log" && cmp -s "$W/domain.lock.json" "$R/lock.before" \

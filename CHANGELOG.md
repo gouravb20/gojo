@@ -18,6 +18,22 @@
   list with `[y/N]`; `--trust` or `GOJO_TRUST=1` answers for scripts and CI.
   `-y` still never answers, and a clone without a terminal still fails closed.
   An accepted clone is put in source mode (above).
+- Main clones follow origin. In a workspace with a `teamName` (or
+  `repositories.follow: "origin"`), `gojo start`, `gojo sync`, `gojo repo update`
+  and a throttled background refresh at session start fast-forward the main
+  clones; a dirty, diverged, wrong-branch, pinned (`"pinned": true`) or busy
+  (`index.lock`) clone is skipped and reported, never touched. Fetches run in
+  parallel and non-interactively. A followed clone ahead of `domain.lock.json`
+  is no longer reported as drift and the `next: gojo sync --update-lock` reminder
+  is gone for it; `sync --frozen` still enforces the lock. `gojo status` and
+  `gojo doctor` show when the clones were last current and name
+  authentication failures (`ssh-add`). `repositories.follow: "lock"` or
+  `GOJO_FOLLOW=0` keeps the old behaviour; `GOJO_AUTO_UPDATE_MINUTES=0` turns
+  the session-start refresh off. Behaviour change: an existing workspace that has a
+  `teamName` now follows origin by default.
+- `gojo autoupdate on|off|status`: optional launchd agent (macOS) or systemd
+  user timer (Linux) that runs the same update for every registered workspace.
+  The agent guard denies `autoupdate on`.
 - Downgrade note: source acceptances are stored as `trustedBy: source`; an older
   gojo reads such a row as malformed and asks once.
 

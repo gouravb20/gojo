@@ -65,8 +65,10 @@ provider.
 
 ## Current limits
 
-- `gojo sync` never fetches, pulls, resets or cleans existing repositories;
-  `gojo repo update` is the explicit, fast-forward-only way to move them.
+- `gojo sync` never pulls, resets or cleans existing repositories. In a
+  workspace that follows origin (the default with a `teamName`, see
+  [follow.md](follow.md)) it fetches and fast-forwards the main clones; `--frozen`
+  and `GOJO_FOLLOW=0` leave them alone, and `gojo repo update` does the same on demand.
 - Closing herdr tabs on `worktree remove`, `sync --dry-run --json`, and exposing
   status/whoami/task tools through the MCP gateway are not implemented.
 - `runtime.target` is reserved; MCP supervision is host-only in this bundle.

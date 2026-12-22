@@ -266,7 +266,7 @@ Usage:
   gojo repo list [--json]
   gojo repo add <url|group/repo> [--ref BRANCH] [--path PATH] [--group G]
   gojo repo remove <path|group/repo> [--force]
-  gojo repo update [group/repo] [--ff-only] [--json]
+  gojo repo update [group/repo] [--ff-only] [--quiet] [--json]
 
 add declares a repository in domain.json without cloning it; the path
 comes from the URL and the branch is develop, else master, else main. remove
@@ -500,6 +500,30 @@ Examples:
 ```
 
 ## Workspace and machine
+
+### gojo autoupdate
+
+keep main clones current from the system scheduler
+
+```
+Usage:
+  gojo autoupdate on [--minutes N]|off|status
+
+Main clones of a workspace that follows origin (repositories.follow, the
+default for a team workspace) are fast-forwarded by gojo start, gojo sync,
+gojo repo update and, at most every 30 minutes, when a Claude session starts
+(GOJO_AUTO_UPDATE_MINUTES, 0 turns that off). autoupdate on adds the system
+scheduler: a launchd agent on macOS or a systemd user timer on Linux runs the
+same update for every registered workspace every 30 minutes (--minutes 5..1440),
+even with no session open. It only fast-forwards; a dirty, diverged,
+wrong-branch or busy clone is skipped. SSH must work without a prompt: load
+your key with ssh-add (macOS: ssh-add --apple-use-keychain). off removes the
+job. GOJO_FOLLOW=0 disables following everywhere.
+
+Examples:
+  gojo autoupdate on
+  gojo autoupdate status
+```
 
 ### gojo workspaces
 
