@@ -10,6 +10,7 @@ import { updateSecrets } from '../core/secrets.mjs';
 import { HERE, secretsFile, winNative } from '../core/env.mjs';
 import { gatewayLogDir } from '../mcp/gateway.mjs';
 import { spawnSync } from 'node:child_process';
+import { buildBundle } from '../mcp/bundle-build.mjs';
 import { bundleEnvironment, bundleEnvVar, bundleFileName, inspectBundle, parseSets, pruneBundleFiles, syncDeclaredBundleSources, userConfigFromEnv } from '../mcp/bundles.mjs';
 import { ensureSshAccess } from '../ssh/access.mjs';
 import { buildMcpManifest, manifestText } from '../mcp/manifest.mjs';
@@ -190,6 +191,28 @@ export async function cmdMcpMove(opts) {
 
 export async function cmdMcpBundle(opts) {
   const sub = opts.positionals[1] || 'list';
+  if (sub === 'build') {
+    const src = opts.positionals[2] || fail('usage: gojo mcp bundle build <source-dir> [--out DIR]');
+    let built;
+    try { built = buildBundle(src, opts.out || '.', { fileName: bundleFileName }); } catch (e) { return fail(e.message); }
+    // The engine is the judge of what a valid bundle is: reject what it would refuse at load time.
+    const checked = gatewayControl().run(['--inspect-bundle', built.file]);
+    if (checked.status !== 0) {
+      if (!built.unchanged) fs.rmSync(built.file, { force: true });
+      return fail(`${path.basename(built.file)} was not kept: ${(checked.stderr || checked.stdout || 'not a valid .mcpb bundle').trim().replace(/^gojo-mcp: /, '')}`);
+    }
+    const info = JSON.parse(checked.stdout);
+    if (info.sha256 !== built.sha256) return fail(`the engine read a different hash (${info.sha256}) than the one built (${built.sha256}); nothing to pin`);
+    const shown = path.relative(process.cwd(), built.file) || built.file;
+    say(`${built.unchanged ? 'already built' : 'built'} ${shown}`);
+    note(`${info.display_name || built.name} ${built.version} (${built.name}, ${info.server_type}); ${built.files} files, ${(built.bytes / 1024).toFixed(1)} KiB`);
+    note(`sha256:    ${built.sha256}`);
+    note('pin it in the environment catalog (mcp-catalog.json), under the route that uses it:');
+    note(`  "mcpb": "./bundles/${path.basename(built.file)}", "sha256": "${built.sha256}"`);
+    note(`or add it to this environment now: gojo mcp bundle add ${shown} --name ROUTE`);
+    note('a bundle repository: commit the file, open the pull request, then bump the commit pin of its bundleSources entry (gojo sync --update-lock)');
+    return;
+  }
   if (sub === 'inspect') {
     const file = opts.positionals[2] || fail('usage: gojo mcp bundle inspect <file.mcpb>');
     const b = inspectBundle(path.resolve(file));
@@ -364,5 +387,5 @@ export async function cmdMcpBundle(opts) {
     if (gwRunning(gatewayControl())) await mcpUp();
     return;
   }
-  return fail(`unknown bundle subcommand: ${sub} (add|list|inspect|remove)`);
+  return fail(`unknown bundle subcommand: ${sub} (add|build|list|inspect|remove)`);
 }

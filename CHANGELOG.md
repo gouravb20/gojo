@@ -3,6 +3,13 @@
 ## [Unreleased]
 
 ### Added
+- `gojo mcp bundle build <source-dir> [--out DIR]` packs a bundle source
+  directory (`manifest.json` plus the server files) into
+  `<name>-<version>-<sha8>.mcpb` with a deterministic archive (sorted entries,
+  fixed timestamps, normalized permissions, no symlinks), has the engine read it
+  back, and prints the `mcpb`/`sha256` pin for `mcp-catalog.json`. The docs
+  describe the team workflow: a bundle repository declared as a workspace
+  repository and delivered through `mcp.bundleSources` with a commit pin.
 - Trust modes. `gojo trust --mode source` makes a workspace accept a change
   without asking when the files that decide what runs are byte-identical to the
   team branch on `origin` (freshly fetched), printing one

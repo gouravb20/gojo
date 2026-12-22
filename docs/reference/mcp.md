@@ -199,11 +199,36 @@ Maintainers add them to the environment; workspaces then pick them with
 `gojo add-mcp`.
 
 ```bash
+gojo mcp bundle build ./mongodb-src --out ./bundles
 gojo mcp bundle inspect ./mongodb.mcpb
 gojo mcp bundle add ./mongodb.mcpb --name mongo-qa [--set key=value]... [--replace]
 gojo mcp bundle list
 gojo mcp bundle remove ROUTE
 ```
+
+`bundle build SOURCE_DIR [--out DIR]` packs an unpacked bundle (a directory with
+`manifest.json` at its root plus the server files, `node_modules` included when
+the bundle ships them) into `DIR/<name>-<version>-<sha8>.mcpb` (default: the
+current directory) and prints the `mcpb` / `sha256` pair to pin in
+`mcp-catalog.json`. The archive is written the same way every time: entries in
+byte order, a fixed timestamp, permissions normalized to 0644 (0755 for an
+executable), `.git` and `.DS_Store` left out, symlinks refused. Rebuilding
+unchanged content on the same Node gives the same bytes, and a changed file gives a
+new hash and file name (the old file stays for routes that still pin it). The
+engine reads the result back before the command succeeds, so a manifest it
+would refuse at load time is refused here and no file is kept. The compressed
+bytes depend on the zlib of the Node that ran the build, so always pin the hash
+of the file you built and committed, not of a rebuild on another machine.
+
+**Editing bundles as a team.** Keep the bundle sources and the built `.mcpb`
+files in their own Git repository, declare it as a repository of the workspace
+(`gojo repo add <url>`) and change it like any other: `gojo start <work-item>
+--repos <group>/mcp-bundles`, edit and `gojo mcp bundle build` in the worktree,
+`gojo finish`. Point `mcp.bundleSources` at the same repository with a `commit`
+pin (below) so teammates fetch exactly the reviewed bundles, read-only, from
+gojo's cache; after the merge, bump that commit and the route's `sha256` with
+`gojo sync --update-lock`. A Git submodule is not needed for delivery and
+would add a second pin that can disagree with the first.
 
 `bundle add`:
 
