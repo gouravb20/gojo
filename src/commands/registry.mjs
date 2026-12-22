@@ -320,7 +320,7 @@ the current content and switches to source; --mode strict switches back.`,
     load: () => import('./mcp.mjs'),
     arity: {
       up: 0, restart: 0, down: 0, status: 0, clients: 0, use: Infinity, import: 0, logs: 0, check: Infinity, manifest: 0, move: Infinity,
-      bundle: { list: 0, sync: 0, inspect: 1, add: 1, remove: 1 }, token: 0,
+      bundle: { list: 0, sync: 0, inspect: 1, add: 1, remove: 1, build: 1 }, token: 0,
     },
     summary: 'run the local gateway and register clients',
     usage: [
@@ -332,6 +332,7 @@ the current content and switches to source; --mode strict switches back.`,
       'mcp move [name...] [--from user|workspace] [--to profile] [--replace] [-y]',
       'mcp logs [-f]',
       'mcp bundle add <file.mcpb> [--name ROUTE] [--set key=value]... [--replace]',
+      'mcp bundle build <source-dir> [--out DIR]',
       'mcp bundle list|inspect <file>|remove <route>|sync',
     ],
     internal: [
@@ -353,7 +354,8 @@ written to <state>/mcp/manifest.json whenever clients are registered; it
 works with the gateway stopped and never contains credential values. A
 running gateway serves that file at http://127.0.0.1:<port>/manifest.json
 (same client auth as its routes). bundle manages MCP Bundles (.mcpb)
-pinned by sha256.
+pinned by sha256; bundle build packs a source directory (manifest.json plus
+the server files) into <name>-<version>-<sha8>.mcpb and prints the pin.
 move takes MCP servers you configured directly in a client (user scope by
 default; --from workspace for this workspace's own client configs) into the
 active environment's catalog: credential values go to ~/.gojo.json and the

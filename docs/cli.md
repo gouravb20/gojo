@@ -373,6 +373,7 @@ Usage:
   gojo mcp logs [-f]
   gojo mcp bundle add <file.mcpb> [--name ROUTE] [--set key=value]...
            [--replace]
+  gojo mcp bundle build <source-dir> [--out DIR]
   gojo mcp bundle list|inspect <file>|remove <route>|sync
 
 Internal:
@@ -396,7 +397,8 @@ written to <state>/mcp/manifest.json whenever clients are registered; it
 works with the gateway stopped and never contains credential values. A
 running gateway serves that file at http://127.0.0.1:<port>/manifest.json
 (same client auth as its routes). bundle manages MCP Bundles (.mcpb)
-pinned by sha256.
+pinned by sha256; bundle build packs a source directory (manifest.json plus
+the server files) into <name>-<version>-<sha8>.mcpb and prints the pin.
 move takes MCP servers you configured directly in a client (user scope by
 default; --from workspace for this workspace's own client configs) into the
 active environment's catalog: credential values go to ~/.gojo.json and the
