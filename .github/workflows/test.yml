@@ -61,6 +61,21 @@ jobs:
       - run: for f in src/*.mjs src/*/*.mjs; do node --check "$f"; done
       - run: python3 -m py_compile mcp/engine.py
 
+  console-ui:
+    name: console ui
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install the console UI toolchain
+        run: npm ci --prefix ui --no-audit --no-fund
+      - name: Committed bundle matches a fresh build
+        run: node ui/build.mjs --check
+      - name: Render tests
+        run: node ui/test/run.mjs
+
   plugin-validate:
     name: plugin validation
     runs-on: ubuntu-latest

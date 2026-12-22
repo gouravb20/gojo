@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "gateway": {
+    "running": true,
+    "pid": 48213,
+    "started_at": "2026-12-22T09:14:03Z",
+    "port": 3100,
+    "fingerprint": "a3f09c51e2d7b46890c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3",
+    "auth_required": true,
+    "mcp_routes": 4,
+    "unavailable": {
+      "jira": "missing credentials: JIRA_API_TOKEN"
+    },
+    "legacy_aliases": true
+  },
+  "artifacts": {
+    "mounted": true,
+    "url": "/artifacts/",
+    "enabled_pref": "enabled",
+    "folder": "artifacts"
+  },
+  "workspaces": [
+    {
+      "name": "gojo",
+      "path": "/home/dev/work/gojo",
+      "team": "platform",
+      "default": true,
+      "serving": true,
+      "profile": "base",
+      "valid": true
+    },
+    {
+      "name": "shop",
+      "path": "/home/dev/work/shop",
+      "team": "payments",
+      "default": false,
+      "serving": false,
+      "profile": "team",
+      "valid": true
+    },
+    {
+      "name": "old-sandbox",
+      "path": "/home/dev/scratch/old sandbox",
+      "team": null,
+      "default": false,
+      "serving": false,
+      "profile": null,
+      "valid": false
+    }
+  ],
+  "profiles": [
+    {
+      "name": "base",
+      "kind": "bundled",
+      "dir": "/usr/local/lib/node_modules/@gouravb20/gojo/profiles/base",
+      "used_by": ["gojo"]
+    },
+    {
+      "name": "team",
+      "kind": "workspace",
+      "dir": "/home/dev/work/shop/.gojo/profiles/team",
+      "used_by": ["shop"]
+    },
+    {
+      "name": "personal",
+      "kind": "home",
+      "dir": "/home/dev/.gojo/profiles/personal",
+      "used_by": []
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { workspaceDir } from '../core/workspace.mjs';
-import { domainFile, rawDomain, readDomainLocal } from '../domain/store.mjs';
+import { DOMAIN_LOCAL_FILE, domainFile, rawDomain, readDomainLocal } from '../domain/store.mjs';
 import { fail, note, say, warn } from '../cli/output.mjs';
 import { declaredMcpServers, manifestMcps, setLocalMcpSelection } from '../mcp/selection.mjs';
 import { askMcpSelection, clearLocalMcpSelection, gatewayControl, gwRunning, mcpCheck, mcpDown, mcpStatus, mcpTarget, mcpUp, parseMcpSelection, offerMissingMcpCredentials, readPrivateFile, reportMcpSelection, syncClients } from '../mcp/control.mjs';
@@ -19,6 +19,8 @@ import { updateDomain } from '../host/domain-config.mjs';
 import { activeProfileName, namedProfile } from '../domain/profiles.mjs';
 import { USER, WORKSPACE, discoverClientServers } from '../mcp/client-servers.mjs';
 import { assertWritableProfile, moveClientServers } from '../mcp/move.mjs';
+import { CLIENT_IDS, CLIENT_LABELS, CLIENT_SCOPES, clientPlan, clientRegistrations, parseClientIds, setClientsEnabled } from '../mcp/client-state.mjs';
+import { workspaceName } from '../mcp/manifest.mjs';
 export async function cmdMcpUse(opts) {
   const ws = opts.workspacePath || workspaceDir();
   if (!rawDomain(ws)) fail(`${domainFile(ws)} is missing; create the workspace first`);
@@ -114,14 +116,17 @@ export async function run(opts) {
   if (sub === 'token') return cmdMcpToken(opts);
   if (sub === 'up') return mcpUp({ force: opts.force, verify: opts.verify });
   if (sub === 'restart') return mcpUp({ force: true, verify: opts.verify });
-  if (sub === 'down') return mcpDown();
+  if (sub === 'down') return mcpDown({ explain: true });
   if (sub === 'status') return mcpStatus();
   if (sub === 'clients') {
     const ws = opts.workspacePath || workspaceDir();
     if (!rawDomain(ws)) fail(`no domain.json in ${ws}`);
+    // --json only ever reports: a script asking for JSON never gets a write.
+    if (opts.status || opts.json) return cmdMcpClientsStatus(ws, opts);
     if (!(await syncClients(ws))) process.exitCode = 1;
     return;
   }
+  if (sub === 'enable' || sub === 'disable') return cmdMcpClientToggle(opts, sub === 'enable');
   if (sub === 'use') return cmdMcpUse(opts);
   if (sub === 'manifest') return cmdMcpManifest(opts);
   if (sub === 'import') return cmdMcpImport(opts);
@@ -148,7 +153,64 @@ export async function run(opts) {
   }
   if (sub === 'bundle') return cmdMcpBundle(opts);
   if (sub === 'move') return cmdMcpMove(opts);
-  return fail(`unknown mcp subcommand: ${sub} (up|down|restart|status|use|clients|check|logs|import|bundle|move|manifest)`);
+  return fail(`unknown mcp subcommand: ${sub} (up|down|restart|status|use|enable|disable|clients|check|logs|import|bundle|move|manifest)`);
+}
+
+/**
+ * `gojo mcp enable|disable <name...> [--client ID]...`: per-client intent for
+ * routes this workspace selects, kept in domain.local.json (mcp.clients, a
+ * denylist), then the named clients' configs are synced. No --client means all
+ * four. The served route set does not change, so the gateway keeps running.
+ */
+export async function cmdMcpClientToggle(opts, enabled) {
+  const ws = opts.workspacePath || workspaceDir();
+  if (!rawDomain(ws)) fail(`${domainFile(ws)} is missing; run this inside a workspace`);
+  const verb = enabled ? 'enable' : 'disable';
+  const names = opts.positionals.slice(1);
+  if (!names.length) fail(`usage: gojo mcp ${verb} <name...> [--client ID]... (clients: ${CLIENT_IDS.join(', ')})`);
+  const clients = parseClientIds(opts.clients);
+  const { changes } = setClientsEnabled(ws, names, clients, enabled);
+  const where = clients.length === CLIENT_IDS.length ? 'every client' : clients.map((id) => CLIENT_LABELS[id]).join(', ');
+  if (changes.length) say(`${enabled ? 'enabled' : 'disabled'} ${names.join(', ')} for ${where} (${DOMAIN_LOCAL_FILE}, this machine only)`);
+  else note(`${names.join(', ')} already ${enabled ? 'enabled' : 'disabled'} for ${where}`);
+  if (!enabled && clients.some((id) => CLIENT_SCOPES[id] === 'user')) {
+    note('Cursor, Claude Desktop and Codex are shared by every workspace on this machine; the last workspace to sync them wins');
+  }
+  // Re-sync the named clients even when nothing changed: it repairs a config
+  // edited by hand since. Only gojo's own entries are ever removed.
+  if (!(await syncClients(ws, { clients }))) process.exitCode = 1;
+}
+
+/** `gojo mcp clients --status [--json]`: per-client intent against what each client config holds. Read-only. */
+export function cmdMcpClientsStatus(ws, opts) {
+  const plan = clientPlan(ws);
+  const registered = clientRegistrations(ws);
+  const servers = plan.selected.map((name) => ({
+    name,
+    enabled: { ...plan.servers[name] },
+    registered: Object.fromEntries(CLIENT_IDS.map((id) => [id, Boolean(registered[id][name])])),
+  }));
+  if (opts.json) {
+    process.stdout.write(`${JSON.stringify({
+      schema: 1,
+      workspace: { name: workspaceName(ws), path: ws },
+      clients: CLIENT_IDS.map((id) => ({ id, label: CLIENT_LABELS[id], scope: CLIENT_SCOPES[id] })),
+      servers,
+    }, null, 2)}\n`);
+    return;
+  }
+  say(`MCP clients of ${workspaceName(ws)} (${servers.length} selected route${servers.length === 1 ? '' : 's'})`);
+  if (!servers.length) { note('this workspace selects no MCP servers (gojo mcp use <name...>)'); return; }
+  const cell = (s, id) => (s.enabled[id] ? (s.registered[id] ? 'on' : 'on, not synced') : (s.registered[id] ? 'off, still listed' : 'off'));
+  const width = Math.max(4, ...servers.map((s) => s.name.length)) + 2;
+  const colWidth = Math.max(...CLIENT_IDS.map((id) => CLIENT_LABELS[id].length), ...servers.flatMap((s) => CLIENT_IDS.map((id) => cell(s, id).length))) + 2;
+  note(`${'name'.padEnd(width)}${CLIENT_IDS.map((id) => CLIENT_LABELS[id].padEnd(colWidth)).join('').trimEnd()}`);
+  for (const s of servers) note(`${s.name.padEnd(width)}${CLIENT_IDS.map((id) => cell(s, id).padEnd(colWidth)).join('').trimEnd()}`);
+  const drift = servers.some((s) => CLIENT_IDS.some((id) => s.enabled[id] !== s.registered[id]));
+  note(drift
+    ? "'not synced' and 'still listed' are fixed by gojo mcp clients (a hand-made entry is never removed)"
+    : 'every client matches this workspace\'s choices');
+  note('change a client: gojo mcp disable <name> --client cursor; gojo mcp enable <name> re-enables it everywhere');
 }
 
 /**

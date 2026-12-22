@@ -10,6 +10,7 @@
     "gojo.mjs",
     "src/",
     "mcp/engine.py",
+    "mcp/console/",
     "profiles/",
     "skills/",
     "domain.example.json",

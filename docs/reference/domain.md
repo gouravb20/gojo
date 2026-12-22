@@ -220,6 +220,10 @@ these machine overrides are allowed:
 - `mcp.servers` — this machine's connector subset; it fully replaces the
   shared list here (client registration, gateway routes, doctor and
   credentials all follow the local subset);
+- `mcp.clients` — per-client denylist,
+  `{"<client id>": {"disabled": ["<route>", ...]}}` with client ids
+  `claude-code`, `cursor`, `claude-desktop` and `codex`; written by
+  `gojo mcp disable <name> --client <id>` (see [MCP](mcp.md#per-client-registration));
 - `mcp.gateway`.
 
 Malformed JSON or shared repository/skill declarations in the local override

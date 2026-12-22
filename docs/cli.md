@@ -364,7 +364,8 @@ run the local gateway and register clients
 ```
 Usage:
   gojo mcp up|down|restart|status
-  gojo mcp clients
+  gojo mcp clients [--status] [--json]
+  gojo mcp enable|disable <name...> [--client ID]...
   gojo mcp use [name...]|--all|--declared|--none|--reset
   gojo mcp check [name...]
   gojo mcp manifest [--all] [--out FILE]
@@ -383,9 +384,21 @@ Internal:
       Claude Code headersHelper only; emits auth to its client
 
 up runs the gateway on this machine; it serves only the routes this
-workspace selects, with only their credentials. clients registers the
+workspace selects, with only their credentials, at
+http://127.0.0.1:<port>/mcp/<name> (the older /<name> address still works
+but is deprecated). The same process serves the artifacts folder and the
+console (gojo console open); down stops all three. clients registers the
 declared MCPs in Claude Code, Cursor, Claude Desktop and Codex without
-starting the gateway. use chooses which MCPs this machine enables:
+starting the gateway; --status shows, without writing, which route each
+client should list and which it does (--json for scripts). enable and
+disable choose that per client (--client claude-code, cursor,
+claude-desktop or codex; repeatable, default all) for routes the workspace
+selects, kept in domain.local.json on this machine; disable removes only
+entries gojo wrote. Cursor, Claude Desktop and Codex are shared by every
+workspace, so the last one to sync them wins. Claude Code's .mcp.json uses
+/mcp/<name> too; GOJO_MCP_CLAUDE_CODE_URLS=legacy keeps /<name> for a
+managed allowlist that matches one path segment. use chooses which MCPs
+this machine enables:
 --all selects every route from the bundled, environment and workspace
 catalogs, --declared selects the shared domain set, and a bare terminal run
 picks interactively. Colliding catalog names are exposed with deterministic
@@ -410,6 +423,65 @@ terminal) so the gateway's routes replace them. Bare, it lists them.
 Examples:
   gojo mcp status
   gojo mcp use github jira
+  gojo mcp disable github --client cursor
+  gojo mcp clients --status
+```
+
+### gojo console
+
+open the gateway console in your browser
+
+```
+Usage:
+  gojo console [open|url]
+
+Internal:
+  gojo console api <op> --api N --name WS
+      JSON on stdin; run by the gateway for the console, not by you
+
+The gateway serves a local console at http://127.0.0.1:<port>/: the
+workspaces and environments on this machine, each workspace's MCP servers
+with a switch per client (Claude Code, Cursor, Claude Desktop, Codex),
+doctor results and a Refresh that runs gojo sync without touching the
+gateway, plugins or agent files. Anything that needs credentials or an
+install is shown as the command to run instead. open signs your browser in
+with a one-time code (single use, 60 seconds; the gateway token is never
+put in a URL or printed) and needs a running gateway: gojo mcp up, or gojo
+artifacts up for artifacts and the console alone. url prints the address.
+The console is off when client auth is off (GOJO_MCP_REQUIRE_TOKEN=0) or the
+gateway does not listen on loopback.
+
+Examples:
+  gojo console open
+  gojo console url
+```
+
+### gojo artifacts
+
+serve your HTML and Markdown outputs at /artifacts
+
+```
+Usage:
+  gojo artifacts [show|set <url> [--ref BRANCH]|unset|url|open|up|down|status]
+
+Without a repository, artifacts stay local to this machine and may be lost.
+The MCP gateway serves the artifacts folder read-only at /artifacts on its own
+port (gojo artifacts url prints the address). Every teammate who clones the
+artifacts repository sees the same files on their own gateway; gojo sync keeps
+the clone current. gojo artifacts open signs a browser in with a one-time
+code (single use, 60 seconds; the gateway token never leaves gojo) and mounts
+the folder first when the running gateway lacks it. up serves the folder now:
+it is mounted on a running gateway without a restart, or a gateway starts
+for artifacts and the console alone (no MCP routes, no credentials). down
+unmounts it (a gateway with MCP routes keeps running; an artifacts-only one
+stops). Both are remembered on this machine; status shows the folder, that
+choice and the live mount. Dotfiles, symlinks and anything outside the
+folder are never served.
+
+Examples:
+  gojo artifacts up
+  gojo artifacts open
+  gojo artifacts set git@host:team/artifacts.git
 ```
 
 ### gojo mcps
@@ -814,7 +886,7 @@ Examples:
 
 ### gojo wiki
 
-shared docs and output repositories
+the shared Markdown wiki: a folder or its own repository
 
 ```
 
@@ -827,28 +899,6 @@ own repository (cloned and locked; set looks for a wiki branch).
 Examples:
   gojo wiki show
   gojo wiki set git@host:team/wiki.git
-```
-
-### gojo artifacts
-
-share HTML and Markdown outputs through a repository
-
-```
-
-Usage:
-  gojo artifacts [show|set <url> [--ref BRANCH]|unset|url|open]
-
-Without a repository, artifacts stay local to this machine and may be lost.
-The MCP gateway serves the artifacts folder read-only at /artifacts on its own
-port (gojo artifacts url prints the address). Every teammate who clones the
-artifacts repository sees the same files on their own gateway; gojo sync keeps
-the clone current. gojo artifacts open signs a browser in with the gateway
-token (a cookie scoped to /artifacts; the token is never printed). Dotfiles,
-symlinks and anything outside the folder are never served.
-
-Examples:
-  gojo artifacts set git@host:team/artifacts.git
-  gojo artifacts open
 ```
 
 ### gojo foreach

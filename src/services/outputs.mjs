@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { workspaceDir } from '../core/workspace.mjs';
 import { loadDomain, normalizeRepo } from '../domain/load.mjs';
 import { fail, note, say, warn } from '../cli/output.mjs';
@@ -83,36 +84,142 @@ export async function cmdWikiOrArtifacts(kind, opts) {
     return;
   }
   if (kind === 'artifacts' && (sub === 'url' || sub === 'open')) return artifactsAccess(ws, sub);
-  fail(`unknown ${kind} subcommand: ${sub} (show|set|unset${kind === 'artifacts' ? '|url|open' : ''})`);
+  if (kind === 'artifacts' && sub === 'up') return artifactsUp(ws);
+  if (kind === 'artifacts' && sub === 'down') return artifactsDown(ws);
+  if (kind === 'artifacts' && sub === 'status') return artifactsStatus(ws);
+  fail(`unknown ${kind} subcommand: ${sub} (show|set|unset${kind === 'artifacts' ? '|url|open|up|down|status' : ''})`);
+}
+
+const NO_FOLDER = 'this workspace has no artifacts folder to serve (gojo artifacts set <git-url>, then gojo sync)';
+
+/** The shared browser opener (gojo artifacts open, gojo console open); resolves true when the opener ran. */
+export async function openInBrowser(url) {
+  return (await import('../mcp/control.mjs')).openInBrowser(url);
+}
+
+/**
+ * gojo artifacts up: serve the folder at /artifacts and remember that choice
+ * on this machine. A running gateway mounts it in place (no restart, its MCP
+ * routes keep serving); otherwise a gateway starts for artifacts and the
+ * console alone, with no MCP route, credential or trust prompt.
+ */
+async function artifactsUp(ws) {
+  const { artifactsGatewayUp, artifactsServeDir, gatewayArtifactsUrl, gatewayConsoleUrl } = await import('../mcp/control.mjs');
+  const { setArtifactsPreference } = await import('../mcp/features.mjs');
+  const dir = artifactsServeDir(ws);
+  if (!dir) fail(NO_FOLDER);
+  setArtifactsPreference('enabled');
+  const r = await artifactsGatewayUp(ws, dir, { keepFullGateway: true });
+  if (!r.mounted) {
+    warn(r.message || 'the gateway did not report the artifacts mount (gojo mcp logs)');
+    note('artifacts stay turned on for this machine; the next gojo mcp up or gojo artifacts up applies it');
+    process.exitCode = 1;
+    return;
+  }
+  say(`artifacts: serving ${path.relative(ws, dir) || '.'}/ at ${gatewayArtifactsUrl()}`);
+  note(r.started ? 'started a gateway for artifacts and the console only (no MCP routes; gojo mcp up adds them)' : 'mounted on the running gateway (no restart)');
+  note(`gojo artifacts open signs a browser in; the console is at ${gatewayConsoleUrl()} (gojo console open)`);
+}
+
+/**
+ * gojo artifacts down: stop serving /artifacts and remember that choice on
+ * this machine. A gateway that serves MCP routes keeps running; one that served
+ * only artifacts (and the console) stops.
+ */
+async function artifactsDown(ws) {
+  const { artifactsGatewayDown } = await import('../mcp/control.mjs');
+  const { setArtifactsPreference } = await import('../mcp/features.mjs');
+  setArtifactsPreference('disabled');
+  const r = await artifactsGatewayDown();
+  if (!r.ok) {
+    warn(`artifacts: ${r.message}`);
+    note('artifacts stay turned off for this machine; the next gojo mcp up applies it');
+    process.exitCode = 1;
+    return;
+  }
+  say(r.stopped ? 'artifacts: unmounted; the artifacts-only gateway (and its console) stopped'
+    : r.running ? 'artifacts: unmounted; the gateway keeps serving its MCP routes and the console'
+      : 'artifacts: turned off on this machine (the gateway is not running)');
+  note('gojo artifacts up serves them again');
+}
+
+/** gojo artifacts status: folder, this machine's choice, live mount, gateway, URL, auth. Read-only; exits 0. */
+async function artifactsStatus(ws) {
+  const { artifactsOnlyGateway, artifactsServeDir, artifactsStatusText, gatewayArtifactsUrl, gatewayAuth, gatewayControl, gwInfo, gwRunning, REQUIRE_TOKEN_ENV } = await import('../mcp/control.mjs');
+  const { artifactsPreference, featuresFile } = await import('../mcp/features.mjs');
+  const dir = artifactsServeDir(ws);
+  const t = gatewayControl();
+  const running = gwRunning(t);
+  const info = running ? await gwInfo(t, 5) : null;
+  const pref = artifactsPreference();
+  const auth = gatewayAuth();
+  say(`artifacts: ${artifactsStatusText(ws, { running, info })}`);
+  note(`folder:     ${dir ? `${path.relative(ws, dir) || '.'}/ (${dir})` : 'none'}`);
+  note(`preference: ${pref === 'default' ? 'default (served whenever a gateway with MCP routes runs)' : pref} (${featuresFile()})`);
+  const routes = Array.isArray(info?.servers) ? info.servers.length : 0;
+  note(`gateway:    ${!running ? 'stopped' : !info ? 'running (did not answer with this client-auth setting; gojo mcp restart)'
+    : artifactsOnlyGateway(info) ? 'running for artifacts and the console only' : `running with ${routes} MCP route${routes === 1 ? '' : 's'}`}`);
+  note(`mounted:    ${running && info ? (info.artifacts ? 'yes' : 'no') : 'no'}`);
+  note(`url:        ${gatewayArtifactsUrl()}`);
+  note(`auth:       ${auth.error ? auth.error : auth.required ? 'Bearer token or a signed-in browser (gojo artifacts open)' : `OFF (${REQUIRE_TOKEN_ENV}=0)`}`);
 }
 
 /**
  * gojo artifacts url|open: the gateway serves the artifacts folder read-only at
  * /artifacts, so a teammate's browser reaches what is in the shared artifacts
  * repository (their own clone, kept current by gojo sync). `url` prints the
- * address; `open` signs the browser in with the gateway token (a short-lived
- * cookie scoped to /artifacts) and never prints the token.
+ * address. `open` asks the gateway for a one-time sign-in code (single use,
+ * 60 seconds) and opens /_console/login?code=... with it; the gateway sets a
+ * session cookie and moves the browser on to /artifacts/. The gateway token
+ * never goes on a command line, into a URL or onto the screen. When the gateway
+ * runs without the mount, `open` mounts it first (no restart).
  */
 async function artifactsAccess(ws, sub) {
-  const { artifactsServeDir, gatewayArtifactsUrl, gatewayToken, gwInfo, gwRunning, mcpTarget } = await import('../mcp/control.mjs');
+  const { artifactsServeDir, gatewayArtifactsUrl, gatewayControl, gwControl, gwInfo, gwRunning, gwSetArtifacts, openInBrowser } = await import('../mcp/control.mjs');
+  const { artifactsPreference } = await import('../mcp/features.mjs');
+  const { gatewayBase } = await import('../core/env.mjs');
   const dir = artifactsServeDir(ws);
-  if (!dir) fail('this workspace has no artifacts folder to serve (gojo artifacts set <git-url>, then gojo sync)');
+  if (!dir) fail(NO_FOLDER);
   const url = gatewayArtifactsUrl();
   if (sub === 'url') {
     say(url);
     note('needs the gateway Bearer token: gojo artifacts open signs a browser in; curl callers send Authorization: Bearer <token>');
     return;
   }
-  const target = mcpTarget(ws);
-  if (!gwRunning(target)) fail('the MCP gateway is not running (gojo mcp up starts it)');
-  const info = await gwInfo(target);
-  if (!info?.artifacts) fail('the running gateway does not serve artifacts yet; gojo mcp restart applies it');
-  const token = info.auth_required === false ? '' : gatewayToken();
-  if (info.auth_required !== false && !token) fail('the gateway token is not readable; gojo mcp restart creates one');
-  const opener = process.platform === 'darwin' ? ['open'] : process.platform === 'win32' ? ['cmd', '/c', 'start', ''] : ['xdg-open'];
-  const { spawnSync } = await import('node:child_process');
-  const target_url = token ? `${url}?token=${encodeURIComponent(token)}` : url;
-  const r = spawnSync(opener[0], [...opener.slice(1), target_url], { stdio: 'ignore' });
-  if (r.error || r.status !== 0) { warn(`could not open a browser; open ${url} yourself`); process.exitCode = 1; return; }
+  const target = gatewayControl();
+  if (!gwRunning(target)) fail('the MCP gateway is not running (gojo mcp up starts it; gojo artifacts up starts one for artifacts alone)');
+  let info = await gwInfo(target);
+  if (!info) fail('the running gateway did not answer with this client-auth setting; gojo mcp restart applies it');
+  const signIn = info.auth_required !== false;
+  // An older gateway can only take the raw token in the URL; that never goes on an opener's command line.
+  if (signIn && !info.features?.console_login_bounce) fail('the running gateway predates safe sign-in; gojo mcp restart updates it');
+  if (!info.artifacts) {
+    if (artifactsPreference() === 'disabled') fail('artifacts are turned off on this machine (gojo artifacts up turns them on)');
+    const r = await gwSetArtifacts(dir);
+    if (!r.ok) fail(`the running gateway does not serve artifacts: ${r.message}`);
+    note(`mounted ${path.relative(ws, dir) || '.'}/ on the running gateway (no restart)`);
+    info = await gwInfo(target) || info;
+  }
+  let opened = url; // client auth off: /artifacts needs no sign-in
+  if (signIn) {
+    const r = await gwControl('/__control/console-login', { dest: 'artifacts' });
+    const reason = typeof r.json?.error?.message === 'string' ? r.json.error.message.slice(0, 300) : '';
+    if (r.noToken) fail('the gateway token is not readable; gojo mcp restart creates one');
+    if (r.status === 403) fail(`the gateway cannot sign a browser in${reason ? ` (${reason})` : ''}; curl callers send Authorization: Bearer <token>`);
+    // The gateway advertised safe sign-in, so a 404 with a reason is a refusal (e.g. the mount went away meanwhile).
+    if (r.restartNeeded) fail(reason ? `the gateway refused a sign-in: ${reason}` : 'the running gateway predates safe sign-in; gojo mcp restart updates it');
+    if (r.status !== 200) fail(`the gateway refused a sign-in (${r.status ? `HTTP ${r.status}` : r.error || 'no answer'}); gojo mcp logs says why`);
+    const code = r.json?.code;
+    // Only URL-safe characters: the code goes on an opener's command line (cmd /c start on Windows).
+    if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{16,256}$/.test(code)) fail('the gateway answered without a usable sign-in code; gojo mcp restart, then try again');
+    opened = `${gatewayBase().replace(/\/+$/, '')}/_console/login?code=${code}`;
+  }
+  if (!(await openInBrowser(opened))) { // control.mjs's sync opener (destructured above); await keeps the async wrapper safe too
+    warn(signIn
+      ? `could not open a browser here. The one-time sign-in link is never printed: run gojo artifacts open in a desktop session on this machine (artifacts: ${url})`
+      : `could not open a browser; open ${url} yourself`);
+    process.exitCode = 1;
+    return;
+  }
   say(`opened ${url}`);
 }

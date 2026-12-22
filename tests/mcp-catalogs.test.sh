@@ -94,8 +94,9 @@ const assert = require('node:assert/strict');
 const p = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'));
 const names = Object.keys(p.mcpServers).sort();
 assert.deepEqual(names, ['base-only', 'base-shared', 'catalog-test-shared', 'catalog-test-shared-2', 'env-only', 'shared', 'ws-only']);
-assert.equal(p.mcpServers.shared.url, 'http://127.0.0.1:39177/shared');
-assert.equal(p.mcpServers['catalog-test-shared-2'].url, 'http://127.0.0.1:39177/catalog-test-shared-2');
+// Claude Code now gets the canonical /mcp/<name> URL like every other client.
+assert.equal(p.mcpServers.shared.url, 'http://127.0.0.1:39177/mcp/shared');
+assert.equal(p.mcpServers['catalog-test-shared-2'].url, 'http://127.0.0.1:39177/mcp/catalog-test-shared-2');
 assert.ok(names.every((name) => !name.includes('/')));
 JS
 [[ ! -e "$R/state/mcp/logs/custom-mcps.pid" ]] && ok 'catalog merging and client registration never start the gateway' || fail 'gateway started'

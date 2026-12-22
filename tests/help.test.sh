@@ -3,6 +3,8 @@
 # the short top-level help, per-command help, help --all, docs/cli.md and bare
 # gojo inside a workspace. Checks the registry against the command handlers too.
 set -uo pipefail
+# Never the user's real gateway (default port 3100): a port of our own, no inherited gateway URL.
+export GOJO_MCP_PORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'); unset GOJO_MCP_GATEWAY
 
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-help.XXXXXX")
@@ -49,13 +51,18 @@ ok 'the Experimental group stays out of the short help entirely'
 # 2. plumbing, aliases and maintainer commands stay off the short help but are in help --all
 awk '/^  [a-z]/ { print $1 }' "$R/top.txt" | tr -d , > "$R/top-words"
 for hidden in hook orca repos workspace tasks help \
-  add-mcp agents-md shell-init plugins profile init-profile settings env run task publish wiki artifacts foreach herdr; do
+  add-mcp agents-md shell-init plugins profile init-profile settings env run task publish wiki foreach herdr; do
   grep -qx -- "$hidden" "$R/top-words" && { cat "$R/top.txt"; fail "top-level help lists '$hidden'"; }
 done
 for phrase in 'worktree guard' 'context-path' 'mcp import' 'init <url>' '--offline' '--resume' '--strict'; do
   grep -qF -- "$phrase" "$R/top.txt" && { cat "$R/top.txt"; fail "top-level help shows '$phrase'"; }
 done
 ok 'hook, worktree guard/context-path, mcp import, orca, init <url> and the aliases are not in the short help'
+# artifacts left the Experimental group (lead decision, Contract changes 2026-12-22): it is
+# a member command in "MCP servers", after mcp and console.
+[[ "$(sed -n '/^MCP servers$/,/^$/p' "$R/top.txt" | awk '/^  [a-z]/ { print $1 }' | tr '\n' ' ')" == "mcp console artifacts " ]] \
+  && grep -Eq '^  artifacts +serve your HTML and Markdown outputs at /artifacts$' "$R/top.txt" \
+  && ok 'the MCP servers group lists mcp, console, then artifacts' || { cat "$R/top.txt"; fail 'MCP servers group'; }
 # No maintainer summary may ride along on a member row or in the footer either.
 for phrase in 'enable an MCP here and store its credentials' 'refresh the gojo section of CLAUDE.md' \
   'the opt-in claude shell function' 'install the required APM plugins into Claude' 'manage environments' \
@@ -89,7 +96,7 @@ for cmd in add-mcp agents-md shell-init plugins profile init-profile settings en
   grep -qx -- "$cmd" "$R/maint-words" || missing="$missing $cmd"
 done
 [[ -z $missing ]] && ok 'help --maintainer lists every maintainer command the split names' || { cat "$R/maint.txt"; fail "help --maintainer lacks:$missing"; }
-for member in clone new init doctor status start finish worktree repo sync trust mcp mcps skills hooks workspaces setup branch identity help hook orca; do
+for member in clone new init doctor status start finish worktree repo sync trust mcp console artifacts mcps skills hooks workspaces setup branch identity help hook orca; do
   grep -qx -- "$member" "$R/maint-words" && { cat "$R/maint.txt"; fail "help --maintainer lists the member or internal command '$member'"; }
 done
 ok 'help --maintainer leaves every member and internal command out'
@@ -97,7 +104,7 @@ for row in '^  add-mcp <name> +enable an MCP here and store its credentials$' \
   '^  shell-init +add the opt-in claude shell function$' \
   '^  init-profile +detect tools and your MCP servers into a new environment$' \
   '^  env, run +list credential names; run a command with them$' \
-  '^  wiki, artifacts +shared docs and output repositories$' \
+  '^  wiki +the shared Markdown wiki: a folder or its own repository$' \
   '^  task +legacy task tracker; removal planned for 0.40.0$'; do
   grep -qE -- "$row" "$R/maint.txt" || { cat "$R/maint.txt"; fail "help --maintainer lacks the row /$row/"; }
 done
@@ -270,11 +277,21 @@ done
 ok 'bare gojo in a workspace leaks no maintainer command'
 
 # 6. a flag that takes a value fails without one instead of using an empty string
-for flag in --branch --origin --ref --base --git-ssh --profile --group --task --scope --from --path --wiki --artifacts --message --workspace --team --user --env-from; do
+for flag in --branch --origin --ref --base --git-ssh --profile --group --task --scope --from --path --wiki --artifacts --message --workspace --team --user --env-from --client --api; do
   G sync "$flag" > "$R/novalue.txt" 2>&1 && { cat "$R/novalue.txt"; fail "$flag without a value was accepted"; }
   grep -q -- "needs a value" "$R/novalue.txt" || { cat "$R/novalue.txt"; fail "$flag without a value gave no 'needs a value' error"; }
 done
 ok 'value flags reject a missing value'
 G sync --team --yes > "$R/novalue.txt" 2>&1; grep -q -- '--team needs a value' "$R/novalue.txt" && ok 'a flag-looking value is not taken for --team' || { cat "$R/novalue.txt"; fail '--team swallowed the next flag'; }
+# the console/per-client flags are refused outside their commands, before any work
+G sync --client cursor > "$R/scope.txt" 2>&1 && fail 'sync accepted --client'
+grep -q -- '--client is only valid with gojo mcp enable or disable' "$R/scope.txt" || { cat "$R/scope.txt"; fail '--client scope error'; }
+G mcp status --status > "$R/scope.txt" 2>&1 && fail 'mcp status accepted --status'
+grep -q -- '--status is only valid with gojo mcp clients' "$R/scope.txt" || { cat "$R/scope.txt"; fail '--status scope error'; }
+G status --api 1 > "$R/scope.txt" 2>&1 && fail 'status accepted --api'
+grep -q -- '--api is only valid with gojo console api' "$R/scope.txt" || { cat "$R/scope.txt"; fail '--api scope error'; }
+G mcp disable alpha --client vscode > "$R/scope.txt" 2>&1 && fail 'an unknown client id was accepted'
+grep -qi 'vscode' "$R/scope.txt" || { cat "$R/scope.txt"; fail 'unknown client id error does not name it'; }
+ok '--client, --status and --api are refused outside their commands; an unknown client id fails'
 
 echo "PASS: $pass help tests"

@@ -1,0 +1,308 @@
+// Read-side of the console bridge: which workspaces and environments this
+// machine has, and what one workspace looks like. Every document is built by
+// an allowlist serializer (fixed keys, plain values); nothing is copied from a
+// catalog, a domain file or CLI output as is. Paths are local paths the user
+// already owns; credential values, env values, tokens, upstream URLs and
+// bundle hashes never appear.
+//
+// Workspaces are resolved BY NAME from the registry (~/.gojo/settings.json via
+// readGojoSettings()); a request never carries a path.
+import fs from 'node:fs';
+import path from 'node:path';
+import { gojoConfigHome, readGojoSettings } from '../core/settings.mjs';
+import { gitText } from '../core/git.mjs';
+import { tryReadIncompleteSetup } from '../new-setup.mjs';
+import { listTaskRecords } from '../tasks/record.mjs';
+import { invocation } from '../cli/output.mjs';
+import { looksLikeWorkspace, workspaceEntries } from '../workspaces.mjs';
+import { profileRows } from '../host/domain-config.mjs';
+import { activeProfileName, bundledProfileDir, homeProfileDir, namedProfile, profileDeclaration } from '../domain/profiles.mjs';
+import { rawDomain, readDomainLock } from '../domain/store.mjs';
+import { safeDomainPath } from '../core/paths.mjs';
+import { readJson } from '../core/files.mjs';
+import { stateDir } from '../core/env.mjs';
+import { manifestMcps } from '../mcp/selection.mjs';
+import { catalog } from '../mcp/catalog.mjs';
+import { mcpManifestFile } from '../mcp/manifest.mjs';
+import { CLIENT_IDS, clientPlan, clientRegistrations } from '../mcp/client-state.mjs';
+import { artifactsPreference } from '../mcp/features.mjs';
+
+export const SCHEMA = 1;
+
+/** Same shape as an MCP route name and a registry workspace name (engine validates with the same regex). */
+export const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+export const validName = (value) => typeof value === 'string' && value.length <= 128 && NAME_RE.test(value);
+
+/**
+ * A request error the bridge reports as {"error":{code,message}}. Codes are the
+ * console API's: bad_request, not_found, bridge_unavailable, internal.
+ */
+export class BridgeError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+const samePath = (a, b) => {
+  const left = path.resolve(a);
+  const right = path.resolve(b);
+  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
+};
+
+// ── client state (src/mcp/client-state.mjs) ────────────────────────────────
+export const clientIds = () => [...CLIENT_IDS];
+
+/**
+ * Per selected server, per client: `enabled` (intent: selected and not in the
+ * client's denylist, clientPlan) and `registered` (the client's config holds
+ * an entry for this gateway under either URL form, clientRegistrations; read
+ * only). Plain booleans only, so nothing else from those files can leak.
+ */
+export function clientMatrix(ws) {
+  const plan = clientPlan(ws);
+  const held = clientRegistrations(ws);
+  const servers = new Map();
+  for (const name of plan.selected || []) {
+    if (!validName(name)) continue;
+    const enabled = {};
+    const registered = {};
+    for (const id of CLIENT_IDS) {
+      enabled[id] = plan.servers?.[name]?.[id] === true;
+      registered[id] = held?.[id]?.[name] === true;
+    }
+    servers.set(name, { enabled, registered });
+  }
+  return { ids: clientIds(), servers, held };
+}
+
+// ── registry ────────────────────────────────────────────────────────────────
+export function registry() {
+  const settings = readGojoSettings();
+  return { settings, entries: workspaceEntries(settings) };
+}
+
+/**
+ * The registered workspace called `name`: exact name match only (never a path,
+ * never findWorkspace's path fallback), and it must still be a workspace.
+ */
+export function workspaceByName(name) {
+  if (!validName(name)) throw new BridgeError('bad_request', 'workspace name must be one simple name segment');
+  const { entries } = registry();
+  const entry = entries.find((candidate) => candidate.name === name);
+  if (!entry) throw new BridgeError('not_found', `no registered workspace is called ${name} (gojo workspaces list)`);
+  if (!looksLikeWorkspace(entry.path)) throw new BridgeError('not_found', `workspace ${name} has no readable domain.json at ${entry.path}`);
+  return { name: entry.name, path: entry.path, teamName: entry.teamName || null };
+}
+
+/** Make every library call that defaults to workspaceDir() work on this workspace. */
+export function useWorkspace(entry) {
+  invocation.workspaceOverride = entry.path;
+  invocation.resolvedWorkspace = null;
+}
+
+/** The workspace the gateway's manifest describes (cli writes workspace.name into it), or null. */
+export function servingWorkspaceName() {
+  try {
+    const name = readJson(mcpManifestFile(), null)?.workspace?.name;
+    return validName(name) ? name : null;
+  } catch { return null; }
+}
+
+// ── overview ────────────────────────────────────────────────────────────────
+/** Which profile directory a workspace uses, resolved without the network (a Git profile is named, not fetched). */
+function usedProfile(ws) {
+  const declaration = profileDeclaration(ws) || { name: activeProfileName(ws), source: 'auto' };
+  const name = declaration.name;
+  if (!validName(name)) return null;
+  if (declaration.source === 'auto') {
+    const found = namedProfile(ws, name);
+    return found ? { name, kind: found.info.kind, dir: found.dir } : { name, kind: 'missing', dir: null };
+  }
+  if (declaration.source === 'bundled') return { name, kind: 'bundled', dir: bundledProfileDir(name) };
+  if (declaration.source === 'home') return { name, kind: 'home', dir: homeProfileDir(name) };
+  if (declaration.source === 'workspace') return { name, kind: 'workspace', dir: safeDomainPath(ws, declaration.path || '.gojo/profile', 'profile.path') };
+  return { name, kind: 'git', dir: null };
+}
+
+const profileKey = (row) => `${row.kind}\0${row.dir || row.name}`;
+
+/** The artifacts folder a workspace would serve, relative to it, or null. */
+function artifactsFolder(ws) {
+  try {
+    const rel = rawDomain(ws)?.artifacts?.path || 'artifacts';
+    const dir = safeDomainPath(ws, rel, 'artifacts.path');
+    const info = fs.lstatSync(dir);
+    return info.isDirectory() && !info.isSymbolicLink() ? rel : null;
+  } catch { return null; }
+}
+
+/** The machine's artifacts preference (features.json): 'enabled', 'disabled', or null when never chosen. */
+function artifactsPref() {
+  const value = artifactsPreference();
+  return value === 'enabled' || value === 'disabled' ? value : null;
+}
+
+/**
+ * Bridge op `overview`: the registry, every environment on this machine and
+ * which workspaces use it, and the artifacts preference. The engine adds the
+ * live `gateway` object and artifacts mounted/url.
+ */
+export async function overviewDocument() {
+  const { settings, entries } = registry();
+  const serving = servingWorkspaceName();
+  const profiles = new Map();
+  const addProfile = (row, user) => {
+    if (!row || !validName(row.name)) return;
+    const key = profileKey(row);
+    if (!profiles.has(key)) profiles.set(key, { name: row.name, kind: row.kind, dir: row.dir || null, used_by: [] });
+    if (user && !profiles.get(key).used_by.includes(user)) profiles.get(key).used_by.push(user);
+  };
+  const workspaces = entries.map((entry) => {
+    const row = {
+      name: entry.name, path: entry.path, team: entry.teamName || null,
+      default: Boolean(settings.workspace && samePath(settings.workspace, entry.path)),
+      serving: entry.name === serving, profile: null, valid: false };
+    if (!looksLikeWorkspace(entry.path)) return row;
+    try {
+      const raw = rawDomain(entry.path) || {};
+      if (!row.team && typeof raw.teamName === 'string' && validName(raw.teamName)) row.team = raw.teamName;
+      for (const profile of profileRows(entry.path)) addProfile(profile, null);
+      const used = usedProfile(entry.path);
+      row.profile = used?.name || null;
+      if (used && used.kind !== 'missing') addProfile(used, entry.name);
+      row.valid = true;
+    } catch { row.valid = false; }
+    return row;
+  });
+  // Environments that exist without any workspace (bundled, ~/.gojo/profiles).
+  for (const profile of profileRows(stateDir())) if (profile.kind !== 'workspace') addProfile(profile, null);
+  const kindOrder = { workspace: 0, bundled: 1, home: 2, git: 3 };
+  const profileList = [...profiles.values()].sort((a, b) => a.name.localeCompare(b.name)
+    || (kindOrder[a.kind] ?? 9) - (kindOrder[b.kind] ?? 9) || String(a.dir).localeCompare(String(b.dir)));
+  const folderOf = workspaces.find((w) => w.serving && w.valid) || workspaces.find((w) => w.default && w.valid);
+  return {
+    schema: SCHEMA,
+    workspaces,
+    profiles: profileList,
+    artifacts: {
+      enabled_pref: artifactsPref(),
+      folder: folderOf ? artifactsFolder(folderOf.path) : null },
+  };
+}
+
+// ── one workspace ───────────────────────────────────────────────────────────
+/** The catalog's route-kind vocabulary (GET /mcp uses command|url|mcpb). */
+const KIND = { stdio: 'command', http: 'url', mcpb: 'mcpb' };
+
+/** group/repo of a declared repository: its path below the repositories root. */
+function repositoryRef(item, root) {
+  const rel = String(item.path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const base = String(root || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  return base && rel.startsWith(`${base}/`) ? rel.slice(base.length + 1) : rel;
+}
+
+/**
+ * Doctor's --offline rule: a Git profile resolves without the network only
+ * from the content cache of its locked commit. Every other source is local.
+ */
+export function profileAvailableOffline(ws) {
+  const declaration = profileDeclaration(ws);
+  if (!declaration || ['auto', 'bundled', 'home', 'workspace'].includes(declaration.source)) return true;
+  const ref = declaration.ref || 'HEAD';
+  const lock = readDomainLock(ws, false);
+  const locked = lock?.profile?.name === declaration.name && lock.profile.source === 'git' && lock.profile.ref === ref
+    && /^[0-9a-f]{40}$/.test(String(lock.profile.commit || '')) ? lock.profile.commit : null;
+  return Boolean(locked && fs.existsSync(path.join(gojoConfigHome(), 'cache', 'profiles', locked, 'gojo.json')));
+}
+
+/**
+ * The workspace page when its Git profile is not on this machine: everything
+ * that loading the domain would need the profile for (lock check, MCP
+ * catalog) would clone or fetch, which a page read must never do. Built from
+ * domain.json and the file system only; Refresh (gojo sync) fetches the profile.
+ */
+function workspaceWithoutProfile(entry) {
+  const ws = entry.path;
+  const raw = rawDomain(ws) || {};
+  const root = raw.repositories?.root || 'repos';
+  const items = Array.isArray(raw.repositories?.items) ? raw.repositories.items : [];
+  const cloned = (rel) => { try { return fs.existsSync(path.join(safeDomainPath(ws, rel, 'repository path'), '.git')); } catch { return false; } };
+  let active = 0;
+  try { active = listTaskRecords(ws, { strict: false }).filter((record) => record.status !== 'merged').length; } catch { active = 0; }
+  const name = profileDeclaration(ws)?.name || null;
+  return {
+    schema: SCHEMA,
+    workspace: {
+      name: entry.name, path: ws, team: entry.teamName || (validName(raw.teamName) ? raw.teamName : null),
+      branch: gitText(ws, ['branch', '--show-current']) || null, profile: validName(name) ? name : null },
+    setup: { complete: !tryReadIncompleteSetup(ws) },
+    lock: {
+      present: Boolean(readDomainLock(ws, false)), ok: false,
+      problems: [`profile ${validName(name) ? name : ''} comes from Git and is not on this machine yet; Refresh (gojo sync) fetches it`] },
+    repositories: items.map((item) => (typeof item === 'string' ? { path: item } : item))
+      .filter((item) => typeof item?.path === 'string')
+      .map((item) => ({ ref: repositoryRef(item, root), cloned: cloned(item.path), dirty: null, drift: false })),
+    tasks: { active },
+    mcp: { servers: [], unknown: [] },
+    doctor: null,
+  };
+}
+
+/**
+ * Bridge op `workspace`: status summary, lock, repositories, task count and the
+ * MCP x client matrix. `doctor` is null here; the engine fills in its cached run.
+ */
+export async function workspaceDocument(entry) {
+  const ws = entry.path;
+  if (!profileAvailableOffline(ws)) return workspaceWithoutProfile(entry);
+  const { buildStatus } = await import('../services/status.mjs');
+  const { mcpInventory } = await import('../mcp/control.mjs');
+  const status = await buildStatus(ws, { light: true });
+  const root = rawDomain(ws)?.repositories?.root || 'repos';
+  const doc = {
+    schema: SCHEMA,
+    workspace: {
+      name: entry.name, path: ws, team: status.workspace?.team || entry.teamName || null,
+      branch: status.workspace?.branch || null, profile: status.workspace?.profile || null },
+    setup: { complete: status.setup?.complete !== false },
+    lock: {
+      present: Boolean(status.lock?.present), ok: Boolean(status.lock?.ok),
+      problems: (status.lock?.problems || []).slice(0, 200).map(String) },
+    repositories: (status.repositories || []).map((repo) => ({
+      ref: repositoryRef(repo, root), cloned: Boolean(repo.cloned),
+      dirty: typeof repo.dirty === 'boolean' ? repo.dirty : null, drift: Boolean(repo.drift) })),
+    tasks: { active: Number(status.tasks?.open) || 0 },
+    mcp: { servers: [], unknown: [] },
+    doctor: null,
+  };
+  if (status.mcp?.enabled) {
+    const { rows, unknown } = mcpInventory(ws);
+    const matrix = clientMatrix(ws);
+    doc.mcp.unknown = (unknown || []).filter(validName);
+    doc.mcp.servers = rows.filter((row) => validName(row.name)).map((row) => {
+      // A route the workspace does not select is enabled nowhere; it may still
+      // be registered (a client entry left from an earlier selection).
+      const clients = matrix.servers.get(row.name) || {
+        enabled: Object.fromEntries(matrix.ids.map((id) => [id, false])),
+        registered: Object.fromEntries(matrix.ids.map((id) => [id, matrix.held?.[id]?.[row.name] === true])) };
+      return {
+        name: row.name, kind: KIND[row.kind] || row.kind, needed: Boolean(row.needed), configured: Boolean(row.configured),
+        missing: (row.missing || []).filter((v) => typeof v === 'string'), unavailable: row.unavailable || null,
+        enabled: clients.enabled, registered: clients.registered };
+    });
+  }
+  return doc;
+}
+
+/**
+ * The server a client toggle names, re-validated: a route of this workspace's
+ * catalog that the workspace selects. Returns the name.
+ */
+export function selectedRoute(ws, server) {
+  if (!validName(server)) throw new BridgeError('bad_request', 'server must be an MCP route name');
+  const cat = catalog(ws);
+  if (!Object.hasOwn(cat, server)) throw new BridgeError('not_found', `${server} is not a route of this workspace's catalog`);
+  if (!manifestMcps(ws).includes(server)) throw new BridgeError('bad_request', `${server} is not selected in this workspace (gojo mcp use ${server}, then gojo mcp restart)`);
+  return server;
+}

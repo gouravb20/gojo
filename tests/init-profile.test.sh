@@ -4,6 +4,8 @@
 # into the new profile on request. Stub binaries only; isolated HOME/state,
 # no network, no gateway.
 set -uo pipefail
+# Never the user's real gateway (default port 3100): a port of our own, no inherited gateway URL.
+export GOJO_MCP_PORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'); unset GOJO_MCP_GATEWAY
 
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-init-profile.XXXXXX")

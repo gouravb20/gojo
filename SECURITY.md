@@ -61,9 +61,14 @@ Each write below carries one of these labels:
   strict`, asks for every change.
 - **Local MCP gateway.** The gateway binds loopback by default (a non-loopback
   `GOJO_MCP_HOST` requires `GOJO_MCP_ALLOW_REMOTE=1` and forces Bearer auth),
-  rejects foreign `Host` and any `Origin` header (DNS-rebinding defense), and
-  caps request bodies at 4 MiB. Shutdown requires a per-install Bearer token read from
-  `<state>/gateway/token` (mode 0600). **Client Bearer auth is on by
+  rejects foreign `Host` and any `Origin` header (DNS-rebinding defense; while
+  the console below is on, its paths accept the gateway's own origin only),
+  caps request bodies at 4 MiB, and closes the connection whenever it answers
+  before reading a request's body, so a refused request cannot carry a second
+  one past those checks. Shutdown and the control endpoints
+  (`/__control/artifacts`, `/__control/console-login`) require a per-install
+  Bearer token read from `<state>/gateway/token` (mode 0600), also while client
+  auth is off, and never accept a cookie. **Client Bearer auth is on by
   default**: every route request must carry that same token, so a local process
   that can reach the loopback port but cannot read the 0600 token file cannot
   call the routes with the credentials the gateway holds. This protects against
@@ -76,6 +81,44 @@ Each write below carries one of these labels:
   `gojo doctor` and `gojo mcp status` show whether auth is on, and `gojo doctor`
   warns when it has been turned off. Sessions are route-scoped, so a session
   id cannot be replayed against another route.
+- **Gateway console (browser-facing).** The gateway also serves a local web
+  console at `http://127.0.0.1:<port>/` ([reference](docs/reference/console.md)).
+  It is off while client auth is off or the gateway is not on loopback.
+  `gojo console open` and `gojo artifacts open` sign a browser in with a
+  single-use code that expires after 60 seconds; the gateway token is never
+  put in a URL, on a command line or in a browser cookie. The sign-in address
+  refuses cross-site and same-site requests before it looks at the code, so a
+  link on a web page can neither sign you in nor spend your code. The browser
+  gets an `HttpOnly`, `SameSite=Strict` session cookie that holds a random id
+  and lasts 8 hours (30 minutes idle); a gateway restart ends every session.
+  The cookie opens the console, its API, the JSON at `/` and `/mcp`, and
+  `/artifacts/`, never an MCP route, the manifest or a control endpoint. A
+  console sign-in hands its tab a write token once, in the address fragment
+  of the sign-in page; the gateway never serves it again, so a tab opened any
+  other way is read-only. An artifacts sign-in gets no write token: it is
+  read-only. Every write also needs `X-Requested-With`, a JSON body and an
+  `Origin` equal to the gateway's own; the gateway answers no preflight.
+  Pages carry a strict Content-Security-Policy (scripts and styles from the
+  gateway only, no framing), and the console files are checked against their
+  SHA-256 hashes at start. Every file, listing and error under `/artifacts`,
+  of any type, is served with `Content-Security-Policy: sandbox` (an opaque
+  origin) and `nosniff`, and without `Cross-Origin-Resource-Policy`; the
+  page an old `?token=` link answers has no script and the console's stricter
+  policy instead. Answers are built
+  from allowlisted fields and scrubbed of the token, route credentials and
+  every value in the credential store. A console write runs `gojo` as a child
+  of the gateway with a fixed argument list, no shell, a non-secret
+  environment and stdin closed: per-client MCP switches, client registration,
+  an offline `gojo doctor`, and Refresh, which is
+  `gojo sync --no-plugins --no-mcp --no-agents` and can clone and fetch
+  repositories with your Git credentials. One change runs at a time. It never
+  installs, asks for credentials, changes the route selection or grants
+  trust; the trust gate and every prompt fail closed. Residual risks:
+  - Cookies by port: browsers do not separate cookies by port, so the console cookie is also
+    sent to other `127.0.0.1` servers you open. A process of another local
+    user listening there could take a session until its idle limit. A stolen
+    cookie gives read access to console data and artifacts, no writes.
+  - Sign-in code on a command line: the browser opener's command line briefly contains a one-time login code; whoever redeems that code first gets the console session, and a console sign-in includes write access. Artifacts sign-ins are read-only.
 - **Credential scoping.** Each MCP server receives only the credentials its
   route declares, in a scrubbed, allowlisted child environment. Dotenv loading
   can be disabled with `--no-env-file`. Credentials are never written into
@@ -158,8 +201,10 @@ repeated here.
 | `trust.json` (+ `trust.json.lock/`, `trust.json.corrupt-<time>-<pid>`) | the per-machine trust record | Default when you accept trust (`gojo trust`, `--trust`, a yes at the prompt, `gojo new`) | mode 0600; a corrupt or symlinked store is moved aside, never followed |
 | `gateway/engine.py` | gojo's copy of the MCP gateway engine | Default on any `gojo mcp` command and on a sync that reconciles MCP | refreshed when it differs from the packaged engine |
 | `gateway/token` | the per-install gateway Bearer token | Default when the gateway first starts, when client registration runs with auth on, or when a token is first needed | mode 0600; created atomically; read with no-follow; deleting it and running `gojo mcp restart` rotates the token |
+| `gateway/console-bridge.json` | how the gateway runs gojo for the console: the Node and gojo paths, the allowlisted non-secret environment (proxy settings included), the state directory and the gojo version | Default on every gateway start where the engine supports it | mode 0600; written to a temporary file and renamed; passed to the engine as a path, never on its command line; the engine refuses a link, a foreign owner or any group or other permission |
 | `mcp/logs/custom-mcps.log` (+ `.1`), `custom-mcps.pid` | redacted gateway log and JSON pidfile | Default while the gateway runs | mode 0600; log rotates at 5 MiB with one backup |
-| `mcp/manifest.json` | names of the routes the gateway serves and which variables they need, never values | Default on every client registration pass when a catalog exists | mode 0600 |
+| `mcp/manifest.json` | names of the routes the gateway serves and which variables they need, the workspace name and the per-client choices, never values | Default on every client registration pass when a catalog exists | mode 0600 |
+| `mcp/features.json` | this machine's artifacts choice: `{"artifacts": "enabled"}` or `"disabled"` | Command (`gojo artifacts up`, `gojo artifacts down`) | mode 0600; absent means the default |
 | `mcp/credentials.state` | salted digest used to detect changed credentials | Default while the gateway is managed | mode 0600; holds no credential values |
 | `mcp/.env` | legacy dotenv file for an engine build that still reads one | Default only for such a build, otherwise it is deleted | mode 0600 |
 | `mcp/bundles/<sha256>/` | unpacked MCP Bundles | Declared (bundle routes) | one directory per bundle hash |
@@ -214,6 +259,17 @@ or with `GOJO_MCP_SYNC_CLIENTS=0` in the environment. `gojo mcp clients` and
 missing, even if that client is not installed. It adds entries for the routes the workspace selects; it never
 overwrites an entry that differs from the one it would write, it reports the
 conflict instead, and it leaves unparseable, symlinked and tracked files alone.
+Every entry points at `http://127.0.0.1:<port>/mcp/<route>`; Claude Code
+entries use the deprecated `/<route>` instead when
+`GOJO_MCP_CLAUDE_CODE_URLS=legacy` is set.
+
+`gojo mcp disable <route> [--client ID]` (Command, also a client switch in the
+gateway console) removes entries: only the named clients' entries for that
+route, and only when the entry has exactly the shape gojo writes (at either
+address form). Any other entry with that name is kept and reported. The choice
+is kept in the workspace's Git-ignored `domain.local.json`, and later
+registration passes leave the route out of those clients until
+`gojo mcp enable <route>` turns it back on.
 
 | Path | What gojo writes | Notes |
 |---|---|---|
@@ -232,9 +288,9 @@ Backups of these files: the gateway's own start-up sync (`gojo mcp up`) copies
 the existing Cursor or Desktop JSON to `<file>.bak` before changing it, with
 the same mode as the original, and so does registration (`gojo mcp clients`,
 `gojo setup`, `gojo add-mcp`) when it rewrites an existing Cursor or Desktop
-file to upgrade or downgrade entries gojo wrote earlier. Registration that
-only adds new entries makes no backup. A backup made while auth was on
-contains the token.
+file to upgrade or downgrade entries gojo wrote earlier, or to remove one
+(`gojo mcp disable <route>`). Registration that only adds new entries makes no backup,
+and `.mcp.json` gets none. A backup made while auth was on contains the token.
 
 `gojo mcp move` (Command) removes entries from your hand-made client configs:
 `~/.claude.json` or `$CLAUDE_CONFIG_DIR/.claude.json` (Claude Code user scope),
@@ -292,6 +348,23 @@ declared credentials. Those processes are your user and can write anywhere you
 can; gojo does not confine them. `gojo mcp down` stops only a process that
 identifies as the gojo engine.
 
+`gojo artifacts up` (**Command**) starts the same gateway for the artifacts
+folder and the console alone when none runs: no MCP route, no credential and
+no trust prompt, because it serves only a folder of the workspace read-only.
+After `gojo artifacts up`, a `gojo mcp up` in a workspace that selects no
+route keeps that gateway running instead of stopping it.
+
+While a browser uses the console, the gateway starts `gojo` child processes:
+at most two that read, and one change at a time (a client switch, client sync
+or Refresh) across all workspaces. Each is stopped with its children after its
+time limit (600 seconds for Refresh), and `gojo mcp down` or `gojo mcp
+restart` stops them all. They run as your user with an allowlisted,
+non-secret environment that includes your SSH agent socket, so a Refresh can
+fetch and clone from your remotes. The gateway reads that environment from
+`<state>/gateway/console-bridge.json` (mode 0600), not from its command line.
+Known limit: a child killed with SIGKILL without a SIGTERM first leaves the
+commands it started running until they finish.
+
 ### Writes to remote systems
 
 These are network writes rather than files, all **Command**:
@@ -301,7 +374,8 @@ These are network writes rather than files, all **Command**:
 - `gojo publish --push` pushes the workspace branch. It never force-pushes,
   never pushes tags and never pushes child repositories.
 - `gojo task save --push` and `gojo task land --push` push the tasks repository.
-- `gojo clone`, `gojo sync` and `gojo repo update` fetch from your remotes.
+- `gojo clone`, `gojo sync` and `gojo repo update` fetch from your remotes, and
+  so does Refresh in the gateway console (it runs `gojo sync`).
 
 ### Backups gojo leaves behind
 
@@ -322,6 +396,12 @@ defaults:
   user-level Cursor and Claude Desktop configs. Any process running as you can
   read it. Opting out with `GOJO_MCP_REQUIRE_TOKEN=0` is possible for a
   loopback gateway and `gojo doctor` warns about it.
+- Browser sessions for the console and the artifacts share one cookie that
+  browsers send to every `127.0.0.1` port. It holds a random id, never the
+  token, and a stolen one cannot write, but it can read console data and
+  artifacts until the session ends. The one-time sign-in code is briefly on
+  the browser opener's command line (see the console entry in the threat
+  model).
 - Credentials live in a plain-text file with mode 0600. There is no keychain
   integration.
 - The trust prompt covers the entry kinds listed in the threat model; it is a

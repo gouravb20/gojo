@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "ok": true,
+  "lines": [
+    "Claude Code: 4/4 routes configured (0 added) - /home/dev/work/gojo/.mcp.json",
+    "Cursor: 3/3 routes configured (1 added) - /home/dev/.cursor/mcp.json",
+    "Claude Desktop: 3/3 routes configured (0 added) - /home/dev/.config/Claude/claude_desktop_config.json",
+    "Codex: 4/4 routes configured (1 added) - /home/dev/.codex/config.toml"
+  ]
+}

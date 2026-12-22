@@ -31,9 +31,10 @@ import { actionableWarningCount, offlineRequested, offlineSkipText, recordWarnin
 import { hasUserContent } from '../local-stores.mjs';
 import { gojoConfigHome } from '../core/settings.mjs';
 import { bundleCacheRoot, bundleSourceSynced, declaredBundleSources, maskRepository } from '../mcpb-sources.mjs';
-import { gatewayBase, stateDir } from '../core/env.mjs';
+import { cfg, gatewayBase, stateDir } from '../core/env.mjs';
 import { AZ_EXTENSION, AZ_EXTENSION_COMMAND, needsAzExtension } from '../host/az-extension.mjs';
-import { gatewayAuth, gatewayToken, gatewayTokenFile, gwRunning, headerHelperGojoScript, mcpInventory, mcpTarget, REQUIRE_TOKEN_ENV } from '../mcp/control.mjs';
+import { engineSupports, gatewayAuth, gatewayToken, gatewayTokenFile, gwRunning, headerHelperGojoScript, mcpInventory, mcpTarget, REQUIRE_TOKEN_ENV } from '../mcp/control.mjs';
+import { CLAUDE_CODE_URLS_ENV, clientPlan } from '../mcp/client-state.mjs';
 /**
  * Gateway client auth: the effective setting (never a secret), an opt-out
  * warning, a running gateway on the other setting, and Claude Code entries that
@@ -60,6 +61,7 @@ export function doctorGatewayAuth(ws, auth, t, report, warnRow) {
     const bare = ours.filter(([, e]) => !e.headersHelper && !e.headers).map(([name]) => name);
     if (bare.length) warnRow(`.mcp.json: ${bare.join(', ')} reach the gateway without the Bearer token; run gojo mcp clients (a tracked .mcp.json is never edited: add a headersHelper using gojo mcp token --header-json --token-file <token file>)`);
   }
+  doctorClaudeCodeUrls(ws, ours, report, warnRow);
   // A generated helper names this installation's gojo script; an upgrade (Homebrew)
   // can remove that path, and the helper then fails before Claude even starts.
   const stale = [];
@@ -78,6 +80,27 @@ export function doctorGatewayAuth(ws, auth, t, report, warnRow) {
       if (fs.readFileSync(file, 'utf8').includes(token)) warnRow('.mcp.json holds the gateway token literally; replace it with a headersHelper (gojo mcp clients), then rotate the token: delete ' + gatewayTokenFile() + ' and run gojo mcp restart');
     } catch { /* unreadable .mcp.json */ }
   }
+}
+
+/**
+ * Claude Code's gateway address form: /mcp/<name> (default, like every other
+ * client) or the deprecated /<name> alias (GOJO_MCP_CLAUDE_CODE_URLS=legacy,
+ * for a managed allowlist that matches one path segment). Flags entries in
+ * the other form; only once the bundled engine can write the wanted one, and
+ * only for routes Claude Code keeps (a sync removes the others, it does not move them).
+ */
+export function doctorClaudeCodeUrls(ws, ours, report, warnRow) {
+  const raw = cfg(CLAUDE_CODE_URLS_ENV, 'mcp').trim().toLowerCase();
+  if (!['mcp', 'legacy'].includes(raw)) { report(false, `${CLAUDE_CODE_URLS_ENV} must be mcp or legacy (got '${raw}')`); return; }
+  if (!engineSupports('--client-code-urls')) return;
+  const kept = clientPlan(ws).servers;
+  const pathOf = (url) => { try { return new URL(url).pathname.replace(/\/+$/, ''); } catch { return ''; } };
+  const other = ours.filter(([name, e]) => kept[name]?.['claude-code'] && pathOf(e.url) === (raw === 'mcp' ? `/${name}` : `/mcp/${name}`)).map(([name]) => name);
+  if (!other.length) return;
+  const [use, them] = other.length === 1 ? ['uses', 'it'] : ['use', 'them'];
+  warnRow(raw === 'mcp'
+    ? `.mcp.json: ${other.join(', ')} ${use} the deprecated gateway address /<name>; gojo mcp clients moves ${them} to /mcp/<name> (a tracked .mcp.json is never edited; ${CLAUDE_CODE_URLS_ENV}=legacy keeps /<name> for a managed allowlist)`
+    : `.mcp.json: ${other.join(', ')} ${use} /mcp/<name> but ${CLAUDE_CODE_URLS_ENV}=legacy; gojo mcp clients moves ${them} to /<name> (a tracked .mcp.json is never edited)`);
 }
 
 export function doctorWikiAndArtifacts(ws, domain, report, warnRow) {

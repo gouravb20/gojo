@@ -11,6 +11,9 @@ import { workspaceDir } from '../core/workspace.mjs';
 import { domainSchemaProblems } from './schema.mjs';
 import { bundleSourceProblems } from '../mcpb-sources.mjs';
 import { toolsProblems } from '../core/tools.mjs';
+// Used only at call time (validateDomainLocal), so the import cycle through
+// client-state -> selection -> load is harmless.
+import { CLIENT_IDS, ROUTE_NAME_RE } from '../mcp/client-state.mjs';
 
 // Paths a declared repository/context/root may never occupy: gojo's own state
 // and the domain contract files.
@@ -108,12 +111,31 @@ export function validateDomainLocal(local) {
   if (!local || typeof local !== 'object' || Array.isArray(local)) fail(`${DOMAIN_LOCAL_FILE} must contain a JSON object`);
   // mcp.servers is the per-machine connector selection; arrays replace whole
   // (deepMerge), so a local subset becomes the effective selection everywhere.
-  const allowed = { worktrees: ['root'], runtime: ['target'], mcp: ['enabled', 'gateway', 'servers'] };
+  // mcp.clients is the per-client denylist (src/mcp/client-state.mjs).
+  const allowed = { worktrees: ['root'], runtime: ['target'], mcp: ['enabled', 'gateway', 'servers', 'clients'] };
   for (const [key, value] of Object.entries(local)) {
     if (!allowed[key]) fail(`${DOMAIN_LOCAL_FILE}: '${key}' is shared state; put it in domain.json`);
     if (!value || typeof value !== 'object' || Array.isArray(value)) fail(`${DOMAIN_LOCAL_FILE}: '${key}' must be an object`);
     for (const nested of Object.keys(value)) {
       if (!allowed[key].includes(nested)) fail(`${DOMAIN_LOCAL_FILE}: '${key}.${nested}' is not an allowed machine override`);
+    }
+  }
+  if (local.mcp && Object.hasOwn(local.mcp, 'clients')) validateMcpClients(local.mcp.clients);
+}
+
+/** domain.local.json mcp.clients: { <client id>: { disabled: [<route name>...] } } and nothing else. */
+function validateMcpClients(clients) {
+  const where = `${DOMAIN_LOCAL_FILE}: 'mcp.clients`;
+  if (!clients || typeof clients !== 'object' || Array.isArray(clients)) fail(`${where}' must be an object`);
+  for (const [id, entry] of Object.entries(clients)) {
+    if (!CLIENT_IDS.includes(id)) fail(`${where}.${id}' is not a client (one of ${CLIENT_IDS.join(', ')})`);
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) fail(`${where}.${id}' must be an object`);
+    for (const k of Object.keys(entry)) if (k !== 'disabled') fail(`${where}.${id}.${k}' is not allowed (only 'disabled')`);
+    const list = entry.disabled;
+    if (list === undefined) continue;
+    if (!Array.isArray(list)) fail(`${where}.${id}.disabled' must be an array of route names`);
+    for (const name of list) {
+      if (typeof name !== 'string' || !ROUTE_NAME_RE.test(name)) fail(`${where}.${id}.disabled' holds an invalid route name: ${JSON.stringify(name)}`);
     }
   }
 }

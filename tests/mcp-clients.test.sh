@@ -58,7 +58,8 @@ token_path = Path(os.environ['GOJO_MCP_TOKEN_FILE'])
 token = token_path.read_text().strip()
 assert token_path.is_absolute()
 entry = code['mcpServers']['selected']
-assert entry['type'] == 'http' and entry['url'] == f'{base}/selected'
+# Claude Code now gets the same /mcp/<name> URL as every other client.
+assert entry['type'] == 'http' and entry['url'] == f'{base}/mcp/selected'
 helper = shlex.split(entry['headersHelper'])
 assert str(token_path) in helper and token not in str(code)
 assert 'headers' not in entry
@@ -460,7 +461,7 @@ from pathlib import Path
 code, cursor, desktop = [json.loads(Path(f).read_text()) for f in sys.argv[1:4]]
 codex = tomllib.loads(Path(sys.argv[4]).read_text())
 base = __import__('os').environ['GOJO_MCP_GATEWAY']
-assert code['mcpServers']['selected'] == {'type': 'http', 'url': f'{base}/selected'}
+assert code['mcpServers']['selected'] == {'type': 'http', 'url': f'{base}/mcp/selected'}
 assert 'headers' not in cursor['mcpServers']['selected']
 assert not any('Authorization' in arg for arg in desktop['mcpServers']['selected']['args'])
 assert 'bearer_token_env_var' not in codex['mcp_servers']['selected']

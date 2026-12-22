@@ -450,8 +450,29 @@ or start the gateway. When you intend to use it:
 ```bash
 gojo mcp up
 gojo mcp status
-gojo mcp down
+gojo mcp down          # also stops the artifacts mount and the console
 ```
+
+Routes are at `http://127.0.0.1:3100/mcp/<name>` for every client; the old
+`/<name>` address is deprecated (see [deprecations](deprecations.md)). Per
+client:
+
+```bash
+gojo mcp clients --status                  # what each client should list and what it does
+gojo mcp disable <name> --client cursor    # take a route out of one client on this machine
+gojo mcp enable <name> --client cursor     # put it back
+```
+
+The same gateway serves the artifacts folder and a local console:
+
+```bash
+gojo artifacts up      # serve artifacts now (no restart; starts an artifacts-only gateway if none runs)
+gojo artifacts down    # stop serving them (an artifacts-only gateway stops)
+gojo artifacts status
+gojo console open      # sign a browser in to http://127.0.0.1:3100/
+```
+
+See [MCP](reference/mcp.md) and [the gateway console](reference/console.md).
 
 To register a route without prompts, put its credentials in the environment
 and pass `--no-start` so no gateway work happens:
@@ -619,6 +640,12 @@ workspace's `.claude/settings.json` is machine-local and not published — copy
 | Bundle SHA mismatch | Restore the exact pinned artifact or deliberately update the catalog file name and hash; never bypass verification. |
 | `... is not trusted: review with gojo trust --show ...` | The workspace would run commands, plugins, hooks or MCPs this machine has not approved. Review `gojo trust --show`, then `gojo trust` (or pass `--trust` to new/init/sync/setup). Nothing ran yet. |
 | Unexpected old CLI after upgrade | Check `command -v gojo`, `gojo --version`, and competing brew/npm/pnpm installations. |
+| `gojo doctor` warns that `.mcp.json` entries use the deprecated gateway address `/<name>` | Run `gojo mcp clients` to move them to `/mcp/<name>`. If Claude Code then stops loading gojo's servers because of a managed allowlist, see [MCP client setup](mcp-clients.md#the-mcproute-address-and-claude-code). |
+| `gojo console open` fails | Follow the message: start the gateway (`gojo mcp up` or `gojo artifacts up`), turn client auth back on, or `gojo mcp restart` for a gateway older than the console. See [console troubleshooting](reference/console.md#troubleshooting). |
+| The console shows a "Read-only" banner | Only the tab `gojo console open` opened can make changes. Run `gojo console open` again. |
+| `gojo artifacts open` says `the running gateway predates safe sign-in` | `gojo mcp restart`, then `gojo artifacts open`. |
+| `/artifacts/` answers 404 | `gojo artifacts status` shows the folder, this machine's choice and the live mount; `gojo artifacts up` mounts the folder on the running gateway without a restart, or starts a gateway for it. |
+| An HTML artifact shows broken images or no styling | The page loads CSS, JavaScript or images from separate files. Artifacts are sandboxed and those requests carry no sign-in, so they do not load. Make the page self-contained: CSS in `<style>`, scripts in `<script>`, images as `data:` URLs. A PDF artifact opens in the browser's built-in viewer (checked in Chrome and Edge). See [MCP servers](reference/mcp.md). |
 
 Finish recovery with:
 

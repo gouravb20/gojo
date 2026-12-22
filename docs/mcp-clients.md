@@ -17,7 +17,13 @@ gojo mcp clients          # write client entries; does not start the gateway
 gojo mcp bundle sync      # fetch pinned bundles if the environment declares Git sources
 gojo mcp up               # start the local gateway when you intend to use it
 gojo mcp check            # verify initialize handshakes for the declared routes
+gojo mcp clients --status # read-only: which client lists which route
+gojo console open         # the same view in a browser, with a switch per client
 ```
+
+Every client reaches a route at `http://127.0.0.1:3100/mcp/<route>` (your
+`GOJO_MCP_PORT`). See [the gateway console](reference/console.md) for the
+browser view.
 
 If the shell sets `GOJO_WORKSPACE`, it takes precedence over the selected
 workspace. To target one workspace without changing the default, run
@@ -53,9 +59,11 @@ Two things to keep apart:
   MCP reconciliation. `mcp.enabled` (with `--no-mcp` as the per-run opt-out)
   controls whether `gojo sync` starts and reconciles the gateway, and whether
   `gojo doctor` checks it.
-- **`gojo mcp status` is the read-only check.** `gojo mcp clients` (re)writes
-  the client registrations; it is not a status command and takes no arguments —
+- **`gojo mcp status` is the read-only gateway check.** `gojo mcp clients`
+  (re)writes the client registrations and takes no positional argument —
   `gojo mcp clients status` is rejected with a pointer at `gojo mcp status`.
+  `gojo mcp clients --status` (or `--json`) only reads: per route and client,
+  whether it should be listed and whether it is.
 
 ## Per-machine selection
 
@@ -75,16 +83,43 @@ gojo mcp use --reset   # remove the local override, back to shared
 
 Missing credentials are reported with `gojo add-mcp <name>` suggestions.
 Narrowing the selection does **not** remove previously registered client
-entries; delete those by hand if you want them gone. Interactive `gojo init`
+entries. To take a route out of one client, turn it off there before you
+deselect it (`gojo mcp disable <route> --client <id>`, next section), or delete
+the entry by hand. Interactive `gojo init`
 on a workspace that declares MCP routes asks which connectors to enable
 (default: all) before the first sync; non-interactive flows keep the shared
 selection. `gojo new` never prompts — its scaffold declares no routes.
+
+## Per-client choices
+
+Every selected route is registered in every client by default. Turn one off
+for a single client, or several, on this machine:
+
+```bash
+gojo mcp disable bigquery --client cursor            # remove gojo's Cursor entry
+gojo mcp disable bigquery --client cursor,codex      # several clients (or repeat --client)
+gojo mcp enable bigquery --client cursor             # register it again
+gojo mcp disable bigquery                            # every client
+```
+
+Client ids are `claude-code`, `cursor`, `claude-desktop` and `codex`. The
+choice is a denylist in `domain.local.json` (`mcp.clients.<id>.disabled`,
+Git-ignored); `gojo sync` and `gojo mcp use` keep it. The command then
+registers the named clients again; it does not restart the gateway. Disabling
+removes only an entry gojo wrote (at either address form); an entry you wrote
+yourself with the same name stays and is reported as
+`kept entry <client>:<route> (not written by gojo)`. A name must be a route the
+workspace selects.
+
+Cursor, Claude Desktop and Codex use one file each for the whole machine, so
+every workspace shares them: the workspace that registers a shared client last
+decides what it lists. Claude Code's `.mcp.json` belongs to one workspace.
 
 ## Client config locations
 
 | Client | Where Gojo adds entries | Gateway path |
 |---|---|---|
-| Claude Code | `<workspace>/.mcp.json` (locally Git-ignored) | `/<route>` via HTTP |
+| Claude Code | `<workspace>/.mcp.json` (locally Git-ignored) | `/mcp/<route>` via HTTP (`/<route>` with `GOJO_MCP_CLAUDE_CODE_URLS=legacy`) |
 | Cursor | `~/.cursor/mcp.json` (user-wide) | `/mcp/<route>` via HTTP |
 | Claude Desktop | `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS; `%APPDATA%\Claude\claude_desktop_config.json` on Windows | `/mcp/<route>` through the `mcp-remote` stdio bridge |
 | Codex | `${CODEX_HOME:-~/.codex}/config.toml` (user-wide) | `/mcp/<route>` via streamable HTTP |
@@ -102,6 +137,34 @@ It also leaves malformed files and tracked Claude Code configs untouched. It
 merges new entries into existing config, so switching workspaces does not remove
 older user-wide entries. The clients share one gateway; entries left by another
 workspace are usable only if the current gateway profile serves those routes.
+
+### The `/mcp/<route>` address and Claude Code
+
+Claude Code used `http://127.0.0.1:3100/<route>` before 0.37.0. That
+address still works but is deprecated: the gateway answers it with a
+`Deprecation: true` header. The next registration pass (`gojo sync`,
+`gojo setup`, `gojo mcp up`, `gojo mcp clients`) moves every `.mcp.json` entry
+gojo wrote to `/mcp/<route>` in place; until then `gojo doctor` warns about the
+routes Claude Code keeps. A
+tracked `.mcp.json` and entries you wrote yourself are left as they are.
+
+If your organization manages Claude Code with an allowlist of MCP server URLs
+that only matches one path segment, Claude Code may refuse the `/mcp/<route>`
+entries. This has not been verified against Claude Code. If Claude Code stops
+loading gojo's servers after the upgrade, keep the old form for Claude Code
+only:
+
+```bash
+export GOJO_MCP_CLAUDE_CODE_URLS=legacy   # put it in your shell profile
+gojo mcp restart                          # the console uses the gateway's environment
+gojo mcp clients
+```
+
+Every gojo run must see the variable: a run without it moves the entries back
+to `/mcp/<route>`. The [console](reference/console.md) registers clients with
+the environment the gateway started with, hence the restart. Cursor, Claude Desktop and Codex keep `/mcp/<route>`, and a
+route named `mcp`, `artifacts` or `manifest.json` always uses `/mcp/<route>`.
+The value is `mcp` (default) or `legacy`; any other value is an error.
 
 ## Claude Desktop organization policy
 
@@ -137,7 +200,9 @@ loopback gateway; the next registration pass then removes the token from
 Cursor and Desktop entries gojo wrote. Any other value than `1`, `true`, `yes`,
 `0`, `false` or `no` is an error. Check the state with `gojo mcp status` (the
 `auth:` line) or `gojo doctor`. A running gateway keeps the setting it started with: `gojo mcp status`
-says so when it differs, and `gojo mcp restart` applies a change.
+says so when it differs, and `gojo mcp restart` applies a change. With client
+auth off the [console](reference/console.md) is off too: it needs a signed-in
+browser.
 
 How each client gets the token:
 
@@ -155,7 +220,8 @@ How each client gets the token:
   mode 0600. The Desktop bridge (`mcp-remote`) is pinned to an exact version
   by gojo. Entries gojo wrote earlier without a token are upgraded in place
   (and downgraded when auth is off); the existing file is first copied to
-  `<file>.bak`, which also holds the token. Entries you wrote yourself are
+  `<file>.bak`, which also holds the token; the same copy is made before
+  `gojo mcp disable <route>` removes an entry. Entries you wrote yourself are
   kept and reported as conflicts.
 - **Codex**: see below.
 - **Any other client** must send an `Authorization: Bearer …` header itself or

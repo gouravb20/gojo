@@ -2,6 +2,8 @@
 # Stage 6 gateway authentication. Every process, token and client config below
 # belongs to this temporary fixture; no user's gateway or configuration is used.
 set -euo pipefail
+# Never the user's real gateway (default port 3100): a port of our own, no inherited gateway URL.
+export GOJO_MCP_PORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'); unset GOJO_MCP_GATEWAY
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 python3 -I - "$SOURCE" <<'PY'
 import http.client
@@ -149,14 +151,14 @@ def stop_gateway(process, port):
     assert process.returncode == 0, process.returncode
 
 
-def run_client_sync(ws, port, expected=0, require=None):
+def run_client_sync(ws, port, expected=0, require=None, extra=()):
     env = dict(base_env)
     if require is not None:
         env["GOJO_MCP_REQUIRE_TOKEN"] = require
     result = subprocess.run([
         sys.executable, "-I", str(engine), "--client-workspace", str(ws),
         "--client-base-url", "http://127.0.0.1:%d" % port,
-        "--token-file", str(token_file), "--client-routes", "alpha",
+        "--token-file", str(token_file), *extra, "--client-routes", "alpha",
         "--client-header-helper", header_helper,
     ], env=env, capture_output=True, text=True, timeout=20)
     if result.returncode != expected:
@@ -176,6 +178,19 @@ try:
     status, _headers, raw = request(port, "POST", "/alpha", init, auth=bearer())
     assert status == 200, status
     assert json.loads(raw)["result"]["serverInfo"]["name"] == "stage6-fake"
+    # /mcp/<name> is the canonical route; the single-segment /<name> alias still
+    # answers, flagged deprecated with a Link to its successor.
+    status, canonical_headers, raw = request(port, "POST", "/mcp/alpha", init, auth=bearer())
+    assert status == 200, status
+    assert json.loads(raw)["result"]["serverInfo"]["name"] == "stage6-fake"
+    assert "deprecation" not in canonical_headers, canonical_headers
+    assert request(port, "POST", "/mcp/alpha", init)[0] == 401
+    alias_headers = _headers
+    assert alias_headers.get("deprecation") == "true", alias_headers
+    link = alias_headers.get("link", "")
+    assert "/mcp/alpha>" in link and 'rel="successor-version"' in link, link
+    assert request(port, "POST", "/mcp/alpha", init, auth=bearer(),
+                   headers={"Origin": "http://127.0.0.1:%d" % port})[0] == 403, "an MCP route accepted an Origin"
     assert request(port, "GET", "/", auth=bearer(), headers={"Host": "attacker.example"})[0] == 403
     assert request(port, "GET", "/", auth=bearer(), headers={"Origin": "https://attacker.example"})[0] == 403
     assert request(port, "POST", "/__shutdown", {})[0] == 401
@@ -371,8 +386,11 @@ try:
         },
     }
     code_path.write_text(json.dumps(legacy, indent=4) + "\n", encoding="utf-8")
-    run_client_sync(workspace, port)
+    legacy_result = run_client_sync(workspace, port)
+    assert "kept conflicting entries" not in legacy_result.stdout, safe_text(legacy_result.stdout)
     upgraded = json.loads(code_path.read_text(encoding="utf-8"))
+    # Upgrade trap: the old /<name> entry is gojo's and moves to /mcp/<name>.
+    assert upgraded["mcpServers"]["alpha"]["url"] == base_url + "/mcp/alpha", upgraded["mcpServers"]["alpha"]
     assert upgraded["preserved"] == legacy["preserved"]
     assert upgraded["mcpServers"]["manual"] == legacy["mcpServers"]["manual"]
     assert upgraded["mcpServers"]["alpha"].get("headersHelper")
@@ -392,6 +410,7 @@ try:
     literal_result = run_client_sync(workspace, port)
     assert "Claude Code: kept conflicting entries" not in literal_result.stdout
     literal_upgraded = json.loads(code_path.read_text(encoding="utf-8"))
+    assert literal_upgraded["mcpServers"]["alpha"]["url"] == base_url + "/mcp/alpha"
     assert literal_upgraded["mcpServers"]["alpha"].get("headersHelper")
     assert "headers" not in literal_upgraded["mcpServers"]["alpha"]
     assert literal_upgraded["mcpServers"]["manual"] == legacy["mcpServers"]["manual"]
@@ -439,7 +458,7 @@ try:
     off_result = run_client_sync(workspace, port, require="0")
     assert "kept conflicting entries" not in off_result.stdout
     off_code = json.loads(code_path.read_text(encoding="utf-8"))
-    assert off_code["mcpServers"]["alpha"] == {"type": "http", "url": base_url + "/alpha"}
+    assert off_code["mcpServers"]["alpha"] == {"type": "http", "url": base_url + "/mcp/alpha"}
     off_cursor = json.loads(cursor_path.read_text(encoding="utf-8"))
     assert "headers" not in off_cursor["mcpServers"]["alpha"]
     off_desktop = json.loads(desktop_path.read_text(encoding="utf-8"))
@@ -485,6 +504,7 @@ try:
     # Same-URL entries with custom fields or a stdio transport are not gojo-owned.
     for foreign_entry in (
         {"type": "http", "url": base_url + "/alpha", "custom": True},
+        {"type": "http", "url": base_url + "/mcp/alpha", "custom": True},
         {"type": "stdio", "command": "manual-server", "args": []},
     ):
         code_path.write_text(json.dumps({"mcpServers": {"alpha": foreign_entry}}, indent=2) + "\n", encoding="utf-8")
@@ -493,6 +513,34 @@ try:
         assert "Claude Code: kept conflicting entries: alpha" in result.stdout
         assert code_path.read_bytes() == before
     print("ok 6 - owned clients migrate on/off/on idempotently; every foreign conflict is byte-preserved")
+
+    # Escape hatch: --client-code-urls legacy writes the single-segment URL for
+    # Claude Code only; the other clients stay on /mcp/<name>. Switching back and
+    # forth rewrites the owned entry and is never a conflict.
+    code_path.write_text(json.dumps({"mcpServers": {"alpha": {"type": "http", "url": base_url + "/mcp/alpha"}}}) + "\n",
+                         encoding="utf-8")
+    cursor_path.write_text('{"mcpServers":{}}\n', encoding="utf-8")
+    desktop_path.write_text('{"mcpServers":{}}\n', encoding="utf-8")
+    legacy_style = run_client_sync(workspace, port, extra=("--client-code-urls", "legacy"))
+    assert "kept conflicting entries" not in legacy_style.stdout, safe_text(legacy_style.stdout)
+    assert json.loads(code_path.read_text(encoding="utf-8"))["mcpServers"]["alpha"]["url"] == base_url + "/alpha"
+    assert json.loads(cursor_path.read_text(encoding="utf-8"))["mcpServers"]["alpha"]["url"] == base_url + "/mcp/alpha"
+    assert json.loads(desktop_path.read_text(encoding="utf-8"))["mcpServers"]["alpha"]["args"][-1] == base_url + "/mcp/alpha"
+    back = run_client_sync(workspace, port, extra=("--client-code-urls", "mcp"))
+    assert "kept conflicting entries" not in back.stdout, safe_text(back.stdout)
+    assert json.loads(code_path.read_text(encoding="utf-8"))["mcpServers"]["alpha"]["url"] == base_url + "/mcp/alpha"
+    bad_style = subprocess.run([
+        sys.executable, "-I", str(engine), "--client-workspace", str(workspace),
+        "--client-base-url", base_url, "--token-file", str(token_file),
+        "--client-code-urls", "auto", "--client-routes", "alpha",
+    ], env=dict(base_env), capture_output=True, text=True, timeout=20)
+    assert bad_style.returncode != 0, "an unknown --client-code-urls value was accepted"
+    assert json.loads(code_path.read_text(encoding="utf-8"))["mcpServers"]["alpha"]["url"] == base_url + "/mcp/alpha"
+    # ok 7 relies on the JSON clients still holding the foreign conflicts from ok 6.
+    for config_path, content in ((code_path, foreign_code), (cursor_path, foreign_cursor),
+                                 (desktop_path, foreign_desktop)):
+        config_path.write_bytes(content)
+    print("ok 6b - --client-code-urls legacy|mcp switches only Claude Code between /<name> and /mcp/<name>, never a conflict")
 
     # Codex stores only an environment variable name. Legacy gojo routes migrate;
     # custom bearer names and foreign URLs remain byte-identical conflicts.

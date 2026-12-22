@@ -33,7 +33,8 @@ For installation, daily operation, workspaces, MCP bundles, and recovery, see th
 | [lock.md](lock.md) | `domain.lock.json`: what it records and how it changes |
 | [worktrees.md](worktrees.md) | Workspace identity and branches, task worktrees, agent identity, declaring repositories |
 | [profiles.md](profiles.md) | Profiles and environments, `gojo setup` checks and tools, mandatory APM plugins |
-| [mcp.md](mcp.md) | The local MCP gateway, connector selection, hardening, MCP Bundles |
+| [mcp.md](mcp.md) | The local MCP gateway, route addresses, artifacts, connector selection, per-client choices, hardening, MCP Bundles |
+| [console.md](console.md) | The gateway's local web console: opening it, pages, what it can change, routes and API, sessions, limits, threats |
 | [publish.md](publish.md) | Publishing a workspace as a Git superproject |
 | [plugin.md](plugin.md) | The gojo Claude Code plugin: install, contents, standalone copies, duplicates, troubleshooting |
 | [agents.md](agents.md) | The Claude Code plugin, skills, the managed `CLAUDE.md` section, hooks, commands for agents |
@@ -53,4 +54,5 @@ Related documents:
 - Maintainer process: [release train](../maintainers/release-train.md),
   [1.0 criteria](../maintainers/one-point-oh.md),
   [second-reviewer policy](../maintainers/review-policy.md),
-  [pilot measurement](../maintainers/pilot-measurement.md).
+  [pilot measurement](../maintainers/pilot-measurement.md),
+  [console UI build](../maintainers/console-ui.md).

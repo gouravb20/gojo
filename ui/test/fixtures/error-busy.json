@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "busy",
+    "message": "a refresh is already running for this workspace"
+  }
+}

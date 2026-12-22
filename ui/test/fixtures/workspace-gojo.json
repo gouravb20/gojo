@@ -1,0 +1,107 @@
+{
+  "schema": 1,
+  "workspace": {
+    "name": "gojo",
+    "path": "/home/dev/work/gojo",
+    "team": "platform",
+    "branch": "main",
+    "profile": "base"
+  },
+  "setup": {
+    "complete": true
+  },
+  "lock": {
+    "present": true,
+    "ok": true,
+    "problems": []
+  },
+  "repositories": [
+    {"ref": "platform/gojo", "cloned": true, "dirty": false, "drift": false},
+    {"ref": "platform/engine-tools", "cloned": true, "dirty": true, "drift": false},
+    {"ref": "shop/api", "cloned": true, "dirty": false, "drift": true},
+    {"ref": "shop/web", "cloned": false, "dirty": false, "drift": false}
+  ],
+  "tasks": {
+    "active": 2
+  },
+  "mcp": {
+    "servers": [
+      {
+        "name": "artifacts",
+        "kind": "command",
+        "needed": true,
+        "configured": true,
+        "missing": [],
+        "unavailable": null,
+        "enabled": {"claude-code": true, "cursor": true, "claude-desktop": true, "codex": true},
+        "registered": {"claude-code": true, "cursor": true, "claude-desktop": true, "codex": true}
+      },
+      {
+        "name": "bigquery",
+        "kind": "mcpb",
+        "needed": true,
+        "configured": true,
+        "missing": [],
+        "unavailable": null,
+        "enabled": {"claude-code": true, "cursor": false, "claude-desktop": true, "codex": true},
+        "registered": {"claude-code": true, "cursor": false, "claude-desktop": true, "codex": false}
+      },
+      {
+        "name": "github",
+        "kind": "command",
+        "needed": true,
+        "configured": true,
+        "missing": [],
+        "unavailable": null,
+        "enabled": {"claude-code": true, "cursor": true, "claude-desktop": true, "codex": true},
+        "registered": {"claude-code": true, "cursor": true, "claude-desktop": true, "codex": true}
+      },
+      {
+        "name": "jira",
+        "kind": "url",
+        "needed": true,
+        "configured": false,
+        "missing": ["JIRA_API_TOKEN"],
+        "unavailable": null,
+        "enabled": {"claude-code": true, "cursor": true, "claude-desktop": false, "codex": true},
+        "registered": {"claude-code": false, "cursor": false, "claude-desktop": false, "codex": false}
+      },
+      {
+        "name": "slack",
+        "kind": "command",
+        "needed": false,
+        "configured": false,
+        "missing": ["SLACK_BOT_TOKEN"],
+        "unavailable": null,
+        "enabled": {"claude-code": false, "cursor": false, "claude-desktop": false, "codex": false},
+        "registered": {"claude-code": false, "cursor": false, "claude-desktop": false, "codex": false}
+      },
+      {
+        "name": "sqlite",
+        "kind": "mcpb",
+        "needed": false,
+        "configured": true,
+        "missing": [],
+        "unavailable": "bundle sqlite-mcp needs python >= 3.11",
+        "enabled": {"claude-code": false, "cursor": false, "claude-desktop": false, "codex": false},
+        "registered": {"claude-code": false, "cursor": false, "claude-desktop": false, "codex": false}
+      }
+    ],
+    "unknown": ["confluence"]
+  },
+  "doctor": {
+    "ran_at": "2026-12-22T09:20:41Z",
+    "ok": true,
+    "failures": 0,
+    "warnings": 1,
+    "skipped": 2,
+    "checks": [
+      {"level": "ok", "text": "git 2.47.1"},
+      {"level": "ok", "text": "node 20.18.0"},
+      {"level": "ok", "text": "domain.json valid; lock matches"},
+      {"level": "warn", "text": "repository platform/engine-tools has uncommitted changes"},
+      {"level": "skip", "text": "remote reachability (offline)"},
+      {"level": "skip", "text": "plugin marketplace (offline)"}
+    ]
+  }
+}

@@ -13,7 +13,11 @@ set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
 # gojo start reads a work item's title with az or gh; a suite must never reach a real tracker.
 export GOJO_TITLE_LOOKUP=0
-SUITES=(release-version help command-contract color new-workspace clone parallel-clone init trust trust-cli trust-source clone-consent clone-setup az-extension artifacts-gateway repo-follow autoupdate ci-workflows workspace-branches worktree-lifecycle task-start finish-plan task-context mcpb-sources bundle-build repo-update workspaces-registry mcp-clients mcp-catalogs setup-optional-tools init-profile mcp-move schema-files herdr git-state superproject publish-json security ssh ssh-per-host ssh-reuse-keys wiki-artifacts agent-identity artifacts-worktrees repo-declaration submodule-default tasks agent-skills plugin plugin-install engine gateway-auth pilot-metrics provider-smoke new-resume finish-apply-gates strict doctor-offline plugin-hooks)
+# A suite must never reach the user's real gateway (default port 3100): every
+# suite gets its own ephemeral GOJO_MCP_PORT below (suites that pick their own
+# override it), and no inherited gateway URL.
+unset GOJO_MCP_GATEWAY
+SUITES=(release-version help command-contract color new-workspace clone parallel-clone init trust trust-cli trust-source clone-consent clone-setup az-extension artifacts-gateway repo-follow autoupdate ci-workflows workspace-branches worktree-lifecycle task-start finish-plan task-context mcpb-sources bundle-build repo-update workspaces-registry mcp-clients mcp-catalogs setup-optional-tools init-profile mcp-move schema-files herdr git-state superproject publish-json security ssh ssh-per-host ssh-reuse-keys wiki-artifacts agent-identity artifacts-worktrees repo-declaration submodule-default tasks agent-skills plugin plugin-install engine gateway-auth pilot-metrics provider-smoke new-resume finish-apply-gates strict doctor-offline plugin-hooks console-gateway console-bridge mcp-client-state artifacts-control console-ui)
 [[ $# -gt 0 ]] && SUITES=("$@")
 cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
 jobs_max=${GOJO_TEST_JOBS:-$cpus}
@@ -23,6 +27,12 @@ suite_timeout=${GOJO_TEST_SUITE_TIMEOUT:-1200}
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/gojo-run.XXXXXX")
 trap 'rm -rf "$OUT"' EXIT
 now() { python3 -I -c 'import time; print(f"{time.time():.1f}")'; }
+free_port() { # a bound-then-closed loopback port, never 3100
+  python3 -I -c 'import socket
+while True:
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
+    if p != 3100: print(p); break'
+}
 start_all=$(now)
 
 kill_tree() { # kill_tree PID SIGNAL: the process and every descendant, children first
@@ -34,9 +44,11 @@ kill_tree() { # kill_tree PID SIGNAL: the process and every descendant, children
 run_one() { # run_one SUITE: output, exit status and duration into $OUT
   local suite=$1 t0 rc pid watchdog
   t0=$(now)
-  bash "./$suite.test.sh" > "$OUT/$suite.log" 2>&1 < /dev/null &
+  GOJO_MCP_PORT=$(free_port) bash "./$suite.test.sh" > "$OUT/$suite.log" 2>&1 < /dev/null &
   pid=$!
-  ( sleep "$suite_timeout"; : > "$OUT/$suite.timedout"; kill_tree "$pid" TERM; sleep 5; kill_tree "$pid" KILL ) > /dev/null 2>&1 &
+  # `&&`, not `;`: kill_tree stops children first, so cancelling the watchdog kills its sleep before
+  # the subshell; with `;` the subshell could still mark a suite that finished in seconds as timed out.
+  ( sleep "$suite_timeout" && { : > "$OUT/$suite.timedout"; kill_tree "$pid" TERM; sleep 5; kill_tree "$pid" KILL; } ) > /dev/null 2>&1 &
   watchdog=$!
   wait "$pid"; rc=$?
   kill_tree "$watchdog" TERM

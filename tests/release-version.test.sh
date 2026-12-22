@@ -1,6 +1,8 @@
 #!/bin/bash
 # Verify release metadata against the source tree and what npm really ships.
 set -euo pipefail
+# Never the user's real gateway (default port 3100): a port of our own, no inherited gateway URL.
+export GOJO_MCP_PORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'); unset GOJO_MCP_GATEWAY
 
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-version.XXXXXX")
@@ -88,10 +90,17 @@ echo 'ok - CLI rejects missing, malformed or blank package metadata with reinsta
 node - "$R/dry.json" <<'JS'
 const assert = require('node:assert/strict');
 const { files } = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'))[0];
-for (const expected of ['package.json', 'gojo.mjs', 'src/version.mjs', 'CHANGELOG.md']) {
+for (const expected of ['package.json', 'gojo.mjs', 'src/version.mjs', 'CHANGELOG.md',
+  'mcp/console/index.html', 'mcp/console/build-info.json']) {
   assert.ok(files.some(({ path }) => path === expected), `${expected} missing from npm pack`);
 }
+// The prebuilt console bundle ships; its sources and toolchain do not.
+assert.ok(files.some(({ path }) => /^mcp\/console\/assets\/[^/]+\.js$/.test(path)), 'console JS bundle missing from npm pack');
+assert.ok(files.some(({ path }) => /^mcp\/console\/assets\/[^/]+\.css$/.test(path)), 'console CSS bundle missing from npm pack');
+const leaked = files.filter(({ path }) => path.startsWith('ui/') || path.includes('node_modules/'));
+assert.deepEqual(leaked.map(({ path }) => path), [], 'ui/ sources or node_modules are in npm pack');
 JS
+echo 'ok - npm pack ships the prebuilt console bundle and nothing from ui/'
 (cd "$SOURCE" && npm pack --json --offline --ignore-scripts --loglevel=error --pack-destination "$R/pack") >"$R/pack.json"
 ARCHIVE=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"))[0].filename' "$R/pack.json")
 tar -xzf "$R/pack/$ARCHIVE" -C "$R/extract"

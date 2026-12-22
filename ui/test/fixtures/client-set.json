@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "server": "bigquery",
+  "client": "cursor",
+  "enabled": false,
+  "registered": false,
+  "changed": true,
+  "notes": ["kept entry cursor:bigquery (not written by gojo)"]
+}

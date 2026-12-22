@@ -77,8 +77,10 @@ function definitionUrls(def) {
 
 /**
  * True for an entry gojo's gateway wrote: a loopback http URL whose path is
- * /<name> (Claude Code) or /mcp/<name> (Cursor, Claude Desktop through
- * mcp-remote). Those are already gateway routes, not servers to move.
+ * /mcp/<name> (every client, Claude Desktop through mcp-remote) or the
+ * deprecated /<name> alias (Claude Code before 0.37, or
+ * GOJO_MCP_CLAUDE_CODE_URLS=legacy). Those are already gateway routes, not
+ * servers to move.
  */
 export function isGatewayEntry(name, def) {
   return definitionUrls(def).some((value) => {
@@ -88,6 +90,33 @@ export function isGatewayEntry(name, def) {
       return url.protocol === 'http:' && LOOPBACK.has(url.hostname) && (p === `/${name}` || p === `/mcp/${name}`);
     } catch { return false; }
   });
+}
+
+/**
+ * True for an entry that points at THIS gateway (`base`, e.g.
+ * http://127.0.0.1:3100) under either route form: /<name> (legacy Claude Code
+ * alias) or /mcp/<name>. Stricter than isGatewayEntry, which accepts any
+ * loopback port; used to report what a client really has registered.
+ */
+export function isGatewayEntryAt(name, def, base) {
+  let want;
+  try { want = new URL(base); } catch { return false; }
+  const port = (u) => u.port || (u.protocol === 'https:' ? '443' : '80');
+  return definitionUrls(def).some((value) => {
+    try {
+      const url = new URL(value);
+      const p = url.pathname.replace(/\/+$/, '');
+      return url.protocol === 'http:' && LOOPBACK.has(url.hostname) && port(url) === port(want)
+        && (p === `/${name}` || p === `/mcp/${name}`);
+    } catch { return false; }
+  });
+}
+
+/** Codex's MCP servers (config.toml) as client definitions; {} when the file is absent or unreadable. */
+export function readCodexServers(file = codexUserConfigFile()) {
+  const { ok, doc } = readClientFile({ file, format: 'codex' });
+  const servers = ok ? doc.mcpServers : null;
+  return servers && typeof servers === 'object' && !Array.isArray(servers) ? servers : {};
 }
 
 function codexAdapter(file, operation, name = '') {

@@ -1,0 +1,92 @@
+{
+  "schema": 1,
+  "gateway": {
+    "base": "http://127.0.0.1:3100",
+    "endpoint_template": "http://127.0.0.1:3100/mcp/<name>",
+    "auth_required": true,
+    "fingerprint": "a3f09c51e2d7b46890c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3",
+    "engine_sha256": "4b1c9e7f02a35d68c0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7"
+  },
+  "workspace": {
+    "name": "gojo"
+  },
+  "clients": [
+    {"id": "claude-code", "label": "Claude Code", "scope": "workspace"},
+    {"id": "cursor", "label": "Cursor", "scope": "user"},
+    {"id": "claude-desktop", "label": "Claude Desktop", "scope": "user"},
+    {"id": "codex", "label": "Codex", "scope": "user"}
+  ],
+  "servers": [
+    {
+      "name": "artifacts",
+      "url": "http://127.0.0.1:3100/mcp/artifacts",
+      "legacy_url": null,
+      "kind": "command",
+      "served": true,
+      "unavailable": null,
+      "selected": true,
+      "configured": true,
+      "required_env": [],
+      "tools": {"count": null, "restricted": false},
+      "bundle": null,
+      "clients": {"claude-code": true, "cursor": true, "claude-desktop": true, "codex": true}
+    },
+    {
+      "name": "bigquery",
+      "url": "http://127.0.0.1:3100/mcp/bigquery",
+      "legacy_url": "http://127.0.0.1:3100/bigquery",
+      "kind": "mcpb",
+      "served": true,
+      "unavailable": null,
+      "selected": true,
+      "configured": true,
+      "required_env": ["BQ_PROJECT"],
+      "tools": {"count": 7, "restricted": true},
+      "bundle": {"name": "bigquery-mcp", "version": "1.2.0", "type": "node"},
+      "clients": {"claude-code": true, "cursor": false, "claude-desktop": true, "codex": true}
+    },
+    {
+      "name": "github",
+      "url": "http://127.0.0.1:3100/mcp/github",
+      "legacy_url": "http://127.0.0.1:3100/github",
+      "kind": "command",
+      "served": true,
+      "unavailable": null,
+      "selected": true,
+      "configured": true,
+      "required_env": ["GITHUB_TOKEN"],
+      "tools": {"count": null, "restricted": false},
+      "bundle": null,
+      "clients": {"claude-code": true, "cursor": true, "claude-desktop": true, "codex": true}
+    },
+    {
+      "name": "jira",
+      "url": "http://127.0.0.1:3100/mcp/jira",
+      "legacy_url": "http://127.0.0.1:3100/jira",
+      "kind": "url",
+      "served": false,
+      "unavailable": "missing credentials: JIRA_API_TOKEN",
+      "selected": true,
+      "configured": false,
+      "required_env": ["JIRA_API_TOKEN", "JIRA_URL"],
+      "tools": {"count": null, "restricted": false},
+      "bundle": null,
+      "clients": {"claude-code": true, "cursor": true, "claude-desktop": false, "codex": true}
+    },
+    {
+      "name": "wiki",
+      "url": "http://127.0.0.1:3100/mcp/wiki",
+      "legacy_url": "http://127.0.0.1:3100/wiki",
+      "kind": "command",
+      "served": true,
+      "unavailable": null,
+      "selected": false,
+      "configured": true,
+      "required_env": [],
+      "tools": {"count": 3, "restricted": true},
+      "bundle": null,
+      "clients": {"claude-code": false, "cursor": false, "claude-desktop": false, "codex": false}
+    }
+  ],
+  "warnings": []
+}

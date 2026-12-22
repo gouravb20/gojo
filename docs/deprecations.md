@@ -42,3 +42,26 @@ defaultProfile`), `gojo clone --home` (since 0.17.0; the gojo home is the defaul
 `gojo setup --git-ssh` with the `GOJO_GIT_SSH` and `AGENT_WORKSPACE_GIT_SSH`
 settings (since 0.16.1; use `gojo clone <url>`) and the `experimental` block
 in `domain.json` (ignored; remove it).
+
+### The single-segment gateway address `/<name>`
+
+| Item | Replacement | Target |
+|---|---|---|
+| `http://127.0.0.1:<port>/<name>`, the MCP gateway's single-segment route address (deprecated as of 0.37.0, kept as an alias) | `http://127.0.0.1:<port>/mcp/<name>` | not set |
+
+The `/<name>` routes are deprecated as of 0.37.0 and kept as aliases: the old
+address keeps serving the same route. It is an HTTP address, not a
+command, so there is no stderr warning. Instead every answer on it carries
+`Deprecation: true` and `Link: <http://127.0.0.1:<port>/mcp/<name>>;
+rel="successor-version"`, and the gateway log gets one INFO line per route the
+first time a client uses it. A route named `mcp`, `artifacts` or
+`manifest.json` has no single-segment address at all.
+
+gojo itself moves to the new address: every client registration pass rewrites
+the Claude Code `.mcp.json` entries gojo wrote, and Cursor, Claude Desktop and
+Codex already used `/mcp/<name>`. `gojo doctor` warns when a route Claude Code keeps
+has its `.mcp.json` entry still at `/<name>`. Clients you configured by hand need their URL changed.
+
+`GOJO_MCP_CLAUDE_CODE_URLS=legacy` keeps Claude Code on the old address for a
+managed allowlist that only matches one path segment (see
+[MCP client setup](mcp-clients.md#the-mcproute-address-and-claude-code)).

@@ -25,6 +25,7 @@ import { describeFatal } from './src/errors.mjs';
 import { installPendingRecoveryHint } from './src/new-setup.mjs';
 import { addUserToolDirsToPath } from './src/core/tools.mjs';
 import { checkArity } from './src/cli/arity.mjs';
+import { parseClientIds } from './src/mcp/client-state.mjs';
 
 // The commands that accept --strict and read GOJO_STRICT.
 const STRICT_COMMANDS = ['new', 'setup', 'sync', 'doctor'];
@@ -192,6 +193,9 @@ async function main(argv) {
     else if (a === '--profile') opts.profile = value('--profile');
     else if (a === '--name') opts.name = value('--name');
     else if (a === '--set') (opts.set ||= []).push(value('--set'));
+    else if (a === '--client') (opts.clients ||= []).push(value('--client', { noDash: true }));
+    else if (a === '--status') opts.status = true;
+    else if (a === '--api') opts.api = value('--api', { noDash: true });
     else if (a === '-h' || a === '--help') { const text = cmd ? commandHelp(cmd, opts.positionals[0]) : ''; if (text) process.stdout.write(text); else help(); return; }
     else if (a === '-v' || a === '--version') { console.log(`gojo ${VERSION}`); return; }
     else if (a.startsWith('-')) fail(`unknown option: ${a} (see gojo --help)`);
@@ -218,6 +222,15 @@ async function main(argv) {
   // line, so it skips the workspace trust/registration/announce steps.
   const tokenHelper = cmd === 'mcp' && opts.positionals[0] === 'token';
   if (opts.headerJson && !tokenHelper) fail('--header-json is only valid with gojo mcp token');
+  // `gojo console api <op>` is the gateway console's bridge: the engine runs it
+  // with a fixed argv, JSON on stdin and only JSON on stdout, so it skips the
+  // same workspace trust/registration/announce steps as the token helper.
+  const consoleApi = cmd === 'console' && opts.positionals[0] === 'api';
+  if (opts.api !== undefined && !consoleApi) fail('--api is only valid with gojo console api');
+  const clientToggle = cmd === 'mcp' && ['enable', 'disable'].includes(opts.positionals[0]);
+  if (opts.clients && !clientToggle) fail('--client is only valid with gojo mcp enable or disable');
+  if (opts.clients) opts.clients = parseClientIds(opts.clients); // unknown ids fail here, before any work
+  if (opts.status && !(cmd === 'mcp' && opts.positionals[0] === 'clients')) fail('--status is only valid with gojo mcp clients');
   if (opts.maintainer && cmd !== 'help') fail('--maintainer is only valid with gojo help');
   if (opts.draft && !(cmd === 'finish' && opts.apply)) fail('--draft is only valid with gojo finish --apply');
   if (opts.commit && cmd !== 'sync') fail('--commit is only valid with gojo sync');
@@ -245,7 +258,7 @@ async function main(argv) {
   if (opts.trust && !['new', 'init', 'clone', 'sync', 'setup'].includes(cmd)) {
     fail('--trust is only valid with gojo new, init, clone, sync or setup');
   }
-  if (!tokenHelper) {
+  if (!tokenHelper && !consoleApi) {
     if (cmd && findCommand(cmd)) runTrustMigration(cmd);
     requireRegisteredWorkspace(cmd, opts);
     announceWorkspace(cmd, opts);

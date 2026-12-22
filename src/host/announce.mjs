@@ -3,18 +3,19 @@ import { currentDirectory, resolveWorkspace, samePlace, workspaceLabel } from '.
 import { fail } from '../cli/output.mjs';
 import { readGojoSettings } from '../core/settings.mjs';
 import { workspaceContaining, workspaceEntries } from '../workspaces.mjs';
-export const NO_ANNOUNCE = new Set([undefined, 'help', 'new', 'init', 'clone', 'trust', 'workspaces', 'workspace', 'settings', 'skills', 'identity', 'env', 'run', 'orca', 'shell-init', 'hook', 'autoupdate']);
+// `console` is machine-wide (one gateway, every workspace), so it names no workspace and needs none registered.
+export const NO_ANNOUNCE = new Set([undefined, 'help', 'new', 'init', 'clone', 'trust', 'workspaces', 'workspace', 'settings', 'skills', 'identity', 'env', 'run', 'orca', 'shell-init', 'hook', 'autoupdate', 'console']);
 
 export const READ_ONLY_SUBCOMMANDS = {
   worktree: ['list', 'path', 'context-path', 'whoami', 'guard'],
   repo: ['list'],
   repos: ['list'],
   wiki: ['show'],
-  artifacts: ['show'],
+  artifacts: ['show', 'status', 'url', 'open'], // open may mount the folder on the running gateway, a runtime change only
   task: ['list', 'show', 'tree', 'status'],
   tasks: ['list', 'show', 'tree', 'status'],
   hooks: ['status'],
-  mcp: ['status', 'logs', 'check', 'inspect', 'list'], // 'bundle' is handled below
+  mcp: ['status', 'logs', 'check', 'inspect', 'list'], // 'bundle' and 'clients' are handled below
   profile: ['list', 'validate', 'show'],
   plugins: ['status', 'list', 'show'],
 };
@@ -31,6 +32,7 @@ export function isMutatingCommand(cmd, opts) {
   const sub = opts.positionals[0] || DEFAULT_SUBCOMMAND[cmd];
   if ((cmd === 'task' || cmd === 'tasks') && sub === 'repo') return !['show', undefined].includes(opts.positionals[1]);
   if (cmd === 'mcp' && sub === 'bundle') return !['list', undefined].includes(opts.positionals[1]);
+  if (cmd === 'mcp' && sub === 'clients') return !(opts.status || opts.json); // --status/--json only read
   return !readOnly.includes(sub);
 }
 

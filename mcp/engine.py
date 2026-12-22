@@ -2,11 +2,26 @@
 """gojo MCP gateway engine -- a local, organization-neutral MCP multiplexer.
 
 One loopback HTTP server exposes every configured MCP server over the MCP
-"Streamable HTTP" transport, each under two equivalent paths:
+"Streamable HTTP" transport:
 
-    http://127.0.0.1:3100/mcp/<name>   Cursor, Claude Desktop (and other clients)
-    http://127.0.0.1:3100/<name>       Claude Code (its managed allowlist only
-                                       matches a single path segment)
+    http://127.0.0.1:3100/mcp/<name>   the route, for every client
+    http://127.0.0.1:3100/<name>       DEPRECATED alias, answered with
+                                       `Deprecation: true` and a Link to /mcp/<name>;
+                                       never for the reserved names mcp, artifacts
+                                       and manifest.json
+
+The same port also serves (all optional):
+    GET  /                 health JSON (Bearer), or the console page (session)
+    GET  /mcp              catalog JSON (Bearer or console session), or the console page
+    GET  /artifacts/...    read-only artifacts folder (--artifacts, or runtime control)
+    POST /__shutdown, /__control/artifacts, /__control/console-login   (Bearer only)
+    /_console/login, /_console/assets/<file>, /_console/api/v1/...    the local console
+
+Sections (in file order): helpers and catalogs; MCP Bundles; stdio sessions;
+policy; HTTP upstream auth; console: static assets, sessions, scrubber, bridge
+runner, jobs, API; HTTP handler (routing, negotiation, artifacts runtime
+control); process control; client config sync (per-client enable/disable);
+CLI.
 
 The engine owns no routes and no organization knowledge. Everything it serves
 comes from one or more catalog JSON files (later catalogs add routes; a name
@@ -56,6 +71,18 @@ Usage:
     engine.py --stop --catalog ...          graceful shutdown (px->TERM fallback)
     engine.py --check [--catalog ...]       MCP initialize handshake per route
     engine.py                               start detached iff the port is free
+    engine.py --client-workspace WS ...     register routes in Claude Code, Cursor,
+                                            Claude Desktop and Codex (no gateway)
+
+Serve options: --no-mcp-routes (zero MCP routes; catalogs are ignored, e.g. an
+artifacts-only gateway), --console-dir DIR (hash-checked bundle, loaded into
+memory), --no-console (or GOJO_MCP_CONSOLE=0), --console-bridge-file PATH (a
+0600 file holding {"argv": [node, gojo.mjs], "env": {...}, "api": 1}: how the
+console reaches gojo; the bridge gets exactly that env, never the engine's;
+--console-bridge-json JSON takes the same object inline, for tests only, since
+argv is visible to other local users).
+Client sync options: --client-enable ID=a,b / --client-disable ID=a,b per client
+(claude-code, cursor, claude-desktop, codex), --client-code-urls mcp|legacy.
 """
 from __future__ import annotations
 
@@ -72,6 +99,7 @@ import queue
 import re
 import secrets
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -84,7 +112,6 @@ import urllib.parse
 import urllib.request
 import uuid
 import zipfile
-from http import cookies as http_cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -92,6 +119,20 @@ HOST = os.environ.get("GOJO_MCP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("GOJO_MCP_PORT", "3100"))
 MOUNT_PREFIX = "/mcp"
 SHUTDOWN_PATH = "/__shutdown"
+CONTROL_PREFIX = "/__control/"
+CONTROL_ARTIFACTS_PATH = "/__control/artifacts"
+CONTROL_CONSOLE_LOGIN_PATH = "/__control/console-login"
+# Top-level paths that a single-segment legacy alias must never shadow: a route
+# with one of these names is served at /mcp/<name> only.
+RESERVED_ALIAS_NAMES = frozenset({"mcp", "artifacts", "manifest.json"})
+ROUTE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# --no-mcp-routes: serve no MCP route at all (an artifacts- or console-only gateway).
+NO_MCP_ROUTES = False
+# Client ids (gojo) -> sync kinds (engine) and labels.
+CLIENT_IDS = ("claude-code", "cursor", "claude-desktop", "codex")
+CLIENT_KINDS = {"claude-code": "code", "cursor": "url", "claude-desktop": "desktop", "codex": "codex"}
+CLIENT_LABELS = {"claude-code": "Claude Code", "cursor": "Cursor", "claude-desktop": "Claude Desktop", "codex": "Codex"}
+CLIENT_SCOPES = {"claude-code": "workspace", "cursor": "user", "claude-desktop": "user", "codex": "user"}
 # The combined manifest gojo writes (already redacted) is served as is at these
 # paths. The engine never builds it: it only reads the file Node passed with
 # --manifest, so no route configuration can reach the response.
@@ -101,14 +142,22 @@ MANIFEST_MAX_BYTES = 4 * 1024 * 1024
 # Read-only file server for the workspace's artifacts repository (--artifacts DIR),
 # on the same port and under the same token as the MCP routes.
 ARTIFACTS_MOUNT = "/artifacts"
+# Mutable at runtime (POST /__control/artifacts); every request reads it once.
 ARTIFACTS_DIR = ""
+ARTIFACTS_LOCK = threading.Lock()
 ARTIFACTS_COOKIE = "gojo_artifacts"
-ARTIFACTS_COOKIE_SECONDS = 8 * 3600
 ARTIFACTS_MAX_BYTES = int(os.environ.get("GOJO_ARTIFACTS_MAX_BYTES", str(100 * 1024 * 1024)))
 ARTIFACTS_MAX_LISTING = 5000
 # Served documents run sandboxed (an opaque origin): scripts in an artifact can
 # neither read the access cookie nor call the gateway's MCP routes.
 ARTIFACTS_CSP = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; frame-ancestors 'none'"
+# On EVERY response under /artifacts (files of any type, listings, redirects, errors).
+# No Cross-Origin-Resource-Policy here: a sandboxed artifact page has an opaque
+# origin, so CORP same-origin would block its own images, CSS and scripts.
+ARTIFACTS_HEADERS = (
+    ("Content-Security-Policy", ARTIFACTS_CSP),
+    ("X-Content-Type-Options", "nosniff"),
+)
 REQUEST_TIMEOUT = 300
 IDLE_TIMEOUT = 600
 REAP_INTERVAL = 60
@@ -141,6 +190,9 @@ NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 CATALOG_PATH = ""
 PROFILE_DIR = ""
 CATALOG: dict[str, dict] = {}
+# Display-only facts per route (served or unavailable) for the /mcp catalog:
+# {"kind", "required_env": [names], "tools": int|None, "restricted": bool}.
+ROUTE_META: dict[str, dict] = {}
 UNKNOWN_ROUTES: set[str] = set()
 HOOKS = None
 FINGERPRINT = ""
@@ -171,8 +223,15 @@ def route_url(name: str) -> str:
     return f"{_gateway_base()}{MOUNT_PREFIX}/{name}"
 
 
+def legacy_route_url(name: str) -> str | None:
+    """The deprecated single-segment alias, or None for a reserved name (no alias)."""
+    return None if name in RESERVED_ALIAS_NAMES else f"{_gateway_base()}/{name}"
+
+
 def claude_code_url(name: str) -> str:
-    return f"{_gateway_base()}/{name}"
+    # Claude Code uses /mcp/<name> like every other client now; the health field
+    # that carries this stays for older gojo versions.
+    return route_url(name)
 
 
 def expand_env(value):
@@ -524,6 +583,8 @@ def load_profile(catalog_paths, allow_hooks: bool = False, routes: set[str] | No
                 servers[name] = merged
             else:
                 pending_bundles[name] = (merged, pending_bundles[name][1])
+    meta = {name: _route_meta("mcpb" if name in pending_bundles else ("url" if "url" in cfg else "command"), cfg)
+            for name, cfg in [*servers.items(), *[(n, c) for n, (c, _b) in pending_bundles.items()]]}
     servers = expand_env(servers)
     unavailable: dict[str, str] = {}
     bundles: dict[str, dict] = {}
@@ -538,11 +599,32 @@ def load_profile(catalog_paths, allow_hooks: bool = False, routes: set[str] | No
             continue
         digest.update(f"\0mcpb:{name}:{info['sha256']}".encode("utf-8"))
         bundles[name] = info
+        if meta[name]["tools"] is None:
+            try:
+                listed = read_bundle_manifest(Path(info["path"])).get("tools")
+                meta[name]["tools"] = len(listed) if isinstance(listed, list) and listed else None
+            except (ConfigError, OSError):
+                pass
         if reason:
             unavailable[name] = reason
         else:
             servers[name] = resolved
+    global LOADED_ROUTE_META
+    LOADED_ROUTE_META = meta
     return servers, hooks, digest.hexdigest(), unavailable, bundles
+
+
+LOADED_ROUTE_META: dict[str, dict] = {}
+
+
+def _route_meta(kind: str, cfg: dict) -> dict:
+    """Display facts only: never a value, command, URL or header (those can carry credentials)."""
+    allow = cfg.get("allow_tools")
+    required = cfg.get("requiredEnv")
+    return {"kind": kind,
+            "required_env": [str(k) for k in required] if isinstance(required, list) else [],
+            "tools": len(allow) if isinstance(allow, list) and allow else None,
+            "restricted": bool(isinstance(allow, list) and allow)}
 
 
 # --------------------------------------------------------------------------- #
@@ -1047,6 +1129,20 @@ def _route_aliases(values) -> dict[str, dict[str, str]]:
     return aliases
 
 
+def _client_lists(values, flag: str) -> dict[str, list[str]]:
+    """Parse repeatable ID=a,b client-sync flags (an empty list is allowed: "cursor=")."""
+    out: dict[str, set[str]] = {}
+    for value in values or []:
+        client, sep, rest = str(value).partition("=")
+        if not sep or client not in CLIENT_IDS:
+            fail(f"{flag} expects ID=a,b with ID one of {', '.join(CLIENT_IDS)}")
+        names = [n.strip() for n in rest.split(",") if n.strip()]
+        if not all(ROUTE_NAME_RE.fullmatch(n) for n in names):
+            fail(f"{flag} {client}: invalid route name")
+        out.setdefault(client, set()).update(names)
+    return {client: sorted(names) for client, names in out.items()}
+
+
 def configure(args) -> None:
     global CATALOG, UNKNOWN_ROUTES, HOOKS, FINGERPRINT, LOG_DIR, LOG_FILE, PID_FILE, TOKEN_FILE
     UNKNOWN_ROUTES = set()
@@ -1064,15 +1160,22 @@ def configure(args) -> None:
         PACKAGES_DIR = args.package_dir
     if args.bundle_cache:
         BUNDLE_CACHE = args.bundle_cache
-    if args.catalog:
+    global NO_MCP_ROUTES, ROUTE_META
+    NO_MCP_ROUTES = bool(getattr(args, "no_mcp_routes", False))
+    if NO_MCP_ROUTES:
+        # Zero MCP routes, whatever catalogs were named: nothing is loaded and no
+        # hook runs, so an artifacts- or console-only gateway needs no profile.
+        CATALOG, HOOKS, FINGERPRINT, UNAVAILABLE, BUNDLES, ROUTE_META = {}, None, "", {}, {}, {}
+    elif args.catalog:
         selected = _route_selection(getattr(args, "routes", None))
         CATALOG, HOOKS, FINGERPRINT, UNAVAILABLE, BUNDLES = load_profile(
             args.catalog, allow_hooks=bool(args.serve), routes=selected,
             aliases=_route_aliases(getattr(args, "route_alias", None)))
+        ROUTE_META = dict(LOADED_ROUTE_META)
         if selected is not None:
             UNKNOWN_ROUTES = selected - set(CATALOG) - set(UNAVAILABLE)
     elif args.serve or args.check or args.sync_clients or args.describe:
-        fail("--catalog is required (or set GOJO_MCP_CATALOG)")
+        fail("--catalog is required (or set GOJO_MCP_CATALOG), or pass --no-mcp-routes")
 
 
 def is_http_upstream(cfg: dict) -> bool:
@@ -1462,6 +1565,1103 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 # --------------------------------------------------------------------------- #
+# console: static assets (hash-checked against build-info.json, served from memory)
+# --------------------------------------------------------------------------- #
+CONSOLE_PREFIX = "/_console"
+CONSOLE_API_PREFIX = "/_console/api/v1/"
+CONSOLE_ASSET_PREFIX = "/_console/assets/"
+CONSOLE_LOGIN_PATH = "/_console/login"
+CONSOLE_COOKIE = "gojo_console"
+CONSOLE_API_VERSION = 1
+# --no-console, or GOJO_MCP_CONSOLE=0|false|no
+CONSOLE_OFF = os.environ.get("GOJO_MCP_CONSOLE", "").strip().lower() in ("0", "false", "no")
+CONSOLE_INDEX: bytes | None = None
+CONSOLE_ASSETS: dict[str, tuple[bytes, str]] = {}
+CONSOLE_PROBLEM = "no --console-dir was given"
+CONSOLE_FILE_MAX = 4 * 1024 * 1024
+CONSOLE_TOTAL_MAX = 16 * 1024 * 1024
+CONSOLE_TYPES = {
+    ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
+    ".woff2": "font/woff2", ".ico": "image/x-icon", ".json": "application/json",
+    ".txt": "text/plain; charset=utf-8",
+}
+CONSOLE_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
+               "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+CONSOLE_SECURITY_HEADERS = (
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "no-referrer"),
+    ("X-Frame-Options", "DENY"),
+    ("Cross-Origin-Opener-Policy", "same-origin"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
+    ("Content-Security-Policy", CONSOLE_CSP),
+)
+CONSOLE_ASSET_CACHE = "public, max-age=31536000, immutable"
+_CONSOLE_PAGE = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>gojo console</title></head>'
+                 '<body><h1>gojo console</h1><p>{text}</p><pre>gojo console open</pre>'
+                 '<p>or, for the artifacts folder:</p><pre>gojo artifacts open</pre></body></html>')
+CONSOLE_LOGIN_NEEDED_PAGE = _CONSOLE_PAGE.format(
+    text="Sign in from a terminal. The link it opens works once, for 60 seconds.").encode("utf-8")
+CONSOLE_LOGIN_INVALID_PAGE = _CONSOLE_PAGE.format(
+    text="This sign-in link is invalid, expired or already used. Get a new one with:").encode("utf-8")
+CONSOLE_LOGIN_LIMITED_PAGE = _CONSOLE_PAGE.format(
+    text="Too many failed sign-ins; wait a minute, then get a new link with:").encode("utf-8")
+LOGIN_DESTS = ("console", "artifacts")
+
+
+def login_bounce_page(target: str) -> bytes:
+    """The script-free 200 page a sign-in answers: it moves the browser on with a
+    same-origin meta refresh, so the SameSite=Strict cookie it just set is sent
+    (a 302 at the end of a cross-site redirect chain would not carry it)."""
+    url = html.escape(target, quote=True)
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+            f'<meta http-equiv="refresh" content="0;url={url}"><title>gojo console</title></head>'
+            f'<body><p>Signed in. <a href="{url}">Continue</a></p></body></html>').encode("utf-8")
+STARTED_AT = time.time()
+STARTUP_WARNINGS: list[str] = []   # logged once logging is set up (run_server)
+
+
+def _read_console_file(directory: Path, rel: str) -> bytes:
+    path = directory.joinpath(*rel.split("/"))
+    fd = os.open(path, os.O_RDONLY | NO_FOLLOW | NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ConfigError(f"{rel} is not a regular file")
+        if info.st_size > CONSOLE_FILE_MAX:
+            raise ConfigError(f"{rel} is larger than {CONSOLE_FILE_MAX} bytes")
+        chunks, size = [], 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > CONSOLE_FILE_MAX:
+                raise ConfigError(f"{rel} is larger than {CONSOLE_FILE_MAX} bytes")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _load_console_bundle(directory: Path) -> tuple[bytes, dict[str, tuple[bytes, str]]]:
+    if not directory.is_absolute():
+        raise ConfigError("the console directory must be an absolute path")
+    for sub in (directory, directory / "assets"):
+        if sub.is_symlink():
+            raise ConfigError(f"{sub} is a symbolic link")
+    try:
+        info = json.loads(_read_console_file(directory, "build-info.json").decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ConfigError(f"build-info.json is not valid JSON: {exc}") from exc
+    files = info.get("files") if isinstance(info, dict) else None
+    if not isinstance(files, dict) or "index.html" not in files:
+        raise ConfigError("build-info.json lists no index.html")
+    index, assets, total = None, {}, 0
+    for rel, spec in sorted(files.items()):
+        rel = str(rel)
+        if rel == "index.html":
+            name = None
+        else:
+            name = rel[len("assets/"):] if rel.startswith("assets/") else ""
+            if not ROUTE_NAME_RE.fullmatch(name) or os.path.splitext(name)[1].lower() not in CONSOLE_TYPES:
+                continue   # listed (e.g. THIRD-PARTY-LICENSES.txt) but never served
+        if (not isinstance(spec, dict) or not re.fullmatch(r"[0-9a-fA-F]{64}", str(spec.get("sha256", "")))
+                or not isinstance(spec.get("bytes"), int) or isinstance(spec.get("bytes"), bool)):
+            raise ConfigError(f"build-info.json entry {rel} needs sha256 and bytes")
+        body = _read_console_file(directory, rel)
+        if len(body) != spec["bytes"] or hashlib.sha256(body).hexdigest() != spec["sha256"].lower():
+            raise ConfigError(f"{rel} does not match build-info.json (stale or modified bundle)")
+        total += len(body)
+        if total > CONSOLE_TOTAL_MAX:
+            raise ConfigError(f"the console bundle is larger than {CONSOLE_TOTAL_MAX} bytes")
+        if name is None:
+            index = body
+        else:
+            assets[name] = (body, CONSOLE_TYPES[os.path.splitext(name)[1].lower()])
+    if index is None:
+        raise ConfigError("index.html is missing")
+    return index, assets
+
+
+def load_console(directory) -> str:
+    """Load and verify the console bundle into memory: "" on success, else why the console is off."""
+    global CONSOLE_INDEX, CONSOLE_ASSETS, CONSOLE_PROBLEM
+    CONSOLE_INDEX, CONSOLE_ASSETS = None, {}
+    try:
+        index, assets = _load_console_bundle(Path(str(directory)))
+    except (ConfigError, OSError, ValueError) as exc:
+        CONSOLE_PROBLEM = f"console bundle {directory} not loaded: {exc}"
+        return CONSOLE_PROBLEM
+    CONSOLE_INDEX, CONSOLE_ASSETS, CONSOLE_PROBLEM = index, assets, ""
+    return ""
+
+
+def sessions_state() -> tuple[bool, str, str]:
+    """(available, error code, reason). Browser sessions (console and /artifacts) need
+    client auth and a loopback bind; they do not need the console bundle."""
+    if not REQUIRE_TOKEN:
+        return False, "auth_off", "the console is disabled while client auth is off (GOJO_MCP_REQUIRE_TOKEN=0)"
+    if HOST.lower() not in LOOPBACK_HOSTS:
+        return False, "auth_off", "the console is disabled on a non-loopback gateway"
+    return True, "", ""
+
+
+def console_state() -> tuple[bool, str, str]:
+    """(enabled, error code, reason). The console needs browser sessions and its bundle."""
+    available, code, reason = sessions_state()
+    if not available:
+        return False, code, reason
+    if CONSOLE_OFF:
+        return False, "not_found", "the console is disabled (--no-console or GOJO_MCP_CONSOLE=0)"
+    if CONSOLE_INDEX is None:
+        return False, "not_found", f"the console is disabled: {CONSOLE_PROBLEM}"
+    return True, "", ""
+
+
+def _iso(ts: float | None = None) -> str:
+    return datetime.datetime.fromtimestamp(time.time() if ts is None else ts,
+                                           datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def _same(a: str, b: str) -> bool:
+    return secrets.compare_digest(str(a).encode("utf-8", "surrogateescape"), str(b).encode("utf-8", "surrogateescape"))
+
+
+# --------------------------------------------------------------------------- #
+# console: one-time login codes and server-side sessions (memory only)
+# --------------------------------------------------------------------------- #
+CONSOLE_LOCK = threading.Lock()
+CONSOLE_CODES: dict[str, tuple[float, str]] = {}   # sha256(code) -> (expiry, dest)
+CONSOLE_SESSIONS: dict[str, dict] = {}      # sha256(session id) -> session
+CONSOLE_LOGIN_FAILURES: list[float] = []
+CONSOLE_LOGIN_BLOCKED_UNTIL = 0.0
+CODE_TTL = 60
+CODE_MAX = 4
+SESSION_MAX = 8
+SESSION_TTL = 8 * 3600
+SESSION_IDLE = 30 * 60
+LOGIN_FAILURE_LIMIT = 10
+LOGIN_BLOCK_SECONDS = 60
+WRITE_LIMIT_PER_MINUTE = 30
+CONSOLE_BODY_MAX = 64 * 1024
+CONSOLE_RESPONSE_MAX = 1024 * 1024
+_SESSION_ID_RE = re.compile(r"[A-Za-z0-9_-]{32,128}")
+
+
+def mint_login_code(dest: str = "console") -> str:
+    """A single-use 128-bit code for one destination, valid CODE_TTL seconds; at most CODE_MAX live."""
+    if dest not in LOGIN_DESTS:
+        raise ValueError(f"dest must be one of {', '.join(LOGIN_DESTS)}")
+    code = secrets.token_urlsafe(16)
+    now = time.time()
+    with CONSOLE_LOCK:
+        for key, (expiry, _dest) in list(CONSOLE_CODES.items()):
+            if expiry <= now:
+                del CONSOLE_CODES[key]
+        while len(CONSOLE_CODES) >= CODE_MAX:
+            del CONSOLE_CODES[min(CONSOLE_CODES, key=lambda k: CONSOLE_CODES[k][0])]
+        CONSOLE_CODES[_digest(code)] = (now + CODE_TTL, dest)
+    return code
+
+
+def _new_session(now: float, writable: bool) -> tuple[str, dict]:
+    """Create a session (caller holds CONSOLE_LOCK): (session id, session).
+
+    A console session gets a CSRF token, handed to the browser once in the
+    sign-in page and never served again. An artifacts session gets none, so
+    every console write from it is refused (least privilege)."""
+    sid = secrets.token_urlsafe(32)
+    while len(CONSOLE_SESSIONS) >= SESSION_MAX:
+        del CONSOLE_SESSIONS[min(CONSOLE_SESSIONS, key=lambda k: CONSOLE_SESSIONS[k]["created"])]
+    session = {"csrf": secrets.token_urlsafe(16) if writable else None, "created": now,
+               "expires": now + SESSION_TTL, "last": now, "writes": []}
+    CONSOLE_SESSIONS[_digest(sid)] = session
+    return sid, session
+
+
+def redeem_login_code(code: str) -> tuple[dict | None, str]:
+    """({"sid", "csrf", "dest"}, "") for a valid code, else (None, "unauthorized" | "rate_limited").
+
+    A valid code always signs in. Only failures are limited: after
+    LOGIN_FAILURE_LIMIT failures in a minute, further FAILED attempts answer
+    rate_limited for LOGIN_BLOCK_SECONDS (codes are 128-bit, so this only keeps
+    noise down; it must never lock the real user out).
+    """
+    global CONSOLE_LOGIN_BLOCKED_UNTIL
+    now = time.time()
+    supplied = _digest(code) if code and len(code) <= 256 else "-"
+    with CONSOLE_LOCK:
+        match = None
+        for key, entry in list(CONSOLE_CODES.items()):   # every entry, no early exit
+            if _same(key, supplied):
+                match = (key, entry)
+        if match is not None:
+            del CONSOLE_CODES[match[0]]   # single use, even when it turns out to be expired
+        if match is None or match[1][0] <= now:
+            if now < CONSOLE_LOGIN_BLOCKED_UNTIL:
+                return None, "rate_limited"
+            recent = [t for t in CONSOLE_LOGIN_FAILURES if now - t < 60] + [now]
+            if len(recent) > LOGIN_FAILURE_LIMIT:
+                CONSOLE_LOGIN_BLOCKED_UNTIL = now + LOGIN_BLOCK_SECONDS
+                CONSOLE_LOGIN_FAILURES[:] = []
+                return None, "rate_limited"
+            CONSOLE_LOGIN_FAILURES[:] = recent
+            return None, "unauthorized"
+        dest = match[1][1]
+        sid, session = _new_session(now, writable=dest == "console")
+        return {"sid": sid, "csrf": session["csrf"], "dest": dest}, ""
+
+
+def token_session() -> str:
+    """A session for the legacy `/artifacts/...?token=<gateway token>` sign-in (old CLIs)."""
+    with CONSOLE_LOCK:
+        return _new_session(time.time(), writable=False)[0]
+
+
+def lookup_session(values) -> tuple[str, dict] | None:
+    now = time.time()
+    with CONSOLE_LOCK:
+        for value in values:
+            if not _SESSION_ID_RE.fullmatch(value or ""):
+                continue
+            key = _digest(value)
+            session = CONSOLE_SESSIONS.get(key)
+            if session is None:
+                continue
+            if now >= session["expires"] or now - session["last"] > SESSION_IDLE:
+                del CONSOLE_SESSIONS[key]
+                continue
+            session["last"] = now
+            return key, session
+    return None
+
+
+def end_session(key: str) -> None:
+    with CONSOLE_LOCK:
+        CONSOLE_SESSIONS.pop(key, None)
+
+
+def take_write_slot(session: dict) -> bool:
+    now = time.time()
+    with CONSOLE_LOCK:
+        recent = [t for t in session["writes"] if now - t < 60]
+        if len(recent) >= WRITE_LIMIT_PER_MINUTE:
+            session["writes"] = recent
+            return False
+        session["writes"] = recent + [now]
+        return True
+
+
+def reset_console_state() -> None:
+    """Forget every code, session, job and rate-limit counter (a restart does the same)."""
+    global CONSOLE_LOGIN_BLOCKED_UNTIL
+    with CONSOLE_LOCK:
+        CONSOLE_CODES.clear()
+        CONSOLE_SESSIONS.clear()
+        CONSOLE_LOGIN_FAILURES.clear()
+        CONSOLE_LOGIN_BLOCKED_UNTIL = 0.0
+    with JOBS_LOCK:
+        JOBS.clear()
+        DOCTOR_CACHE.clear()
+
+
+# --------------------------------------------------------------------------- #
+# console: response scrubber (defence in depth behind the allowlist serializers)
+# --------------------------------------------------------------------------- #
+_SECRET_FLAG = re.compile(r"^-{1,2}[A-Za-z0-9_-]*(token|secret|password|passwd|api[-_]?key|apikey|auth|header|"
+                          r"bearer|credential)[A-Za-z0-9_-]*$", re.IGNORECASE)
+_SCRUB_STOPWORDS = {"true", "false", "null", "none", "yes"}
+REDACTED = "<redacted>"
+
+
+def _looks_like_path(value: str) -> bool:
+    return value.startswith(("/", "~", "./", "../")) or bool(re.match(r"^[A-Za-z]:[\\/]", value))
+
+
+def console_secret_values() -> list[str]:
+    """The gateway token and every credential-like value of the served routes.
+
+    Values a route holds as credentials (required variables, headers, URL
+    userinfo and query values, the values of secret flags) are scrubbed from
+    4 characters; literal env values and token-shaped argv blobs from 8/24
+    characters and never when they are paths, so ordinary words, ports and
+    route names do not mangle the console's own documents.
+    """
+    values: set[str] = set()
+
+    def add(value, minimum=4, paths=True):
+        if isinstance(value, str) and len(value) >= minimum and value.lower() not in _SCRUB_STOPWORDS \
+                and (paths or not _looks_like_path(value)):
+            values.add(value)
+
+    add(GATEWAY_TOKEN)
+    for cfg in CATALOG.values():
+        for key in cfg.get("requiredEnv") or []:
+            add(os.environ.get(str(key)))
+        for value in (cfg.get("env") or {}).values():
+            add(str(value), 8, paths=False)
+        for value in (cfg.get("headers") or {}).values():
+            add(str(value))
+            scheme, _sep, rest = str(value).partition(" ")
+            if scheme.lower() in ("bearer", "basic", "token"):
+                add(rest.strip())
+        if isinstance(cfg.get("url"), str):
+            try:
+                parts = urllib.parse.urlsplit(cfg["url"])
+                add(parts.username)
+                add(parts.password)
+                for _k, v in urllib.parse.parse_qsl(parts.query):
+                    add(v)
+            except ValueError:
+                pass
+        hide_next = False
+        for arg in [str(a) for a in list(cfg.get("command") or [])[1:]]:
+            if hide_next:
+                add(arg)
+                hide_next = False
+                continue
+            flag, eq, value = arg.partition("=")
+            if _SECRET_FLAG.match(flag):
+                if eq:
+                    add(value)
+                else:
+                    hide_next = True
+                continue
+            if eq and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", flag):
+                add(value, 8, paths=False)
+            elif len(arg) >= 24 and not any(c in arg for c in "/\\ @:") and not _looks_like_path(arg):
+                add(arg, 24)
+    names = set(CATALOG) | set(UNAVAILABLE)
+    return sorted((v for v in values if v not in names), key=len, reverse=True)
+
+
+def scrub(obj, values=None):
+    """Replace every secret value inside the strings (and keys) of a JSON-able object."""
+    if values is None:
+        values = console_secret_values()
+    if not values:
+        return obj
+    if isinstance(obj, str):
+        for value in values:
+            if value in obj:
+                obj = obj.replace(value, REDACTED)
+        return obj
+    if isinstance(obj, list):
+        return [scrub(item, values) for item in obj]
+    if isinstance(obj, dict):
+        return {scrub(k, values) if isinstance(k, str) else k: scrub(v, values) for k, v in obj.items()}
+    return obj
+
+
+# --------------------------------------------------------------------------- #
+# console: allowlist serializers (nothing from gojo's output is passed through)
+# --------------------------------------------------------------------------- #
+def _str(value, limit: int = 4096):
+    return value[:limit] if isinstance(value, str) else None
+
+
+def _bool(value):
+    return value if isinstance(value, bool) else None
+
+
+def _int(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _strs(value, cap: int = 1000):
+    return [item[:4096] for item in value[:cap] if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def _client_map(value):
+    return {c: value[c] for c in CLIENT_IDS if isinstance(value.get(c), bool)} if isinstance(value, dict) else None
+
+
+def _shape(spec: dict):
+    def pick(value):
+        return {key: fn(value.get(key)) for key, fn in spec.items()} if isinstance(value, dict) else None
+    return pick
+
+
+def _list_of(fn, cap: int = 1000):
+    def pick(value):
+        if not isinstance(value, list):
+            return []
+        return [row for row in (fn(item) for item in value[:cap]) if row is not None]
+    return pick
+
+
+_WORKSPACE_ROW = _shape({"name": _str, "path": _str, "team": _str, "default": _bool, "serving": _bool,
+                         "profile": _str, "valid": _bool})
+_PROFILE_ROW = _shape({"name": _str, "kind": _str, "dir": _str, "used_by": _strs})
+_WORKSPACE_DOC = {
+    "workspace": _shape({"name": _str, "path": _str, "team": _str, "branch": _str, "profile": _str}),
+    "setup": _shape({"complete": _bool}),
+    "lock": _shape({"present": _bool, "ok": _bool, "problems": _strs}),
+    "repositories": _list_of(_shape({"ref": _str, "cloned": _bool, "dirty": _bool, "drift": _bool})),
+    "tasks": _shape({"active": _int}),
+    "mcp": _shape({"servers": _list_of(_shape({
+        "name": _str, "kind": _str, "needed": _bool, "configured": _bool, "missing": _strs,
+        "unavailable": _str, "enabled": _client_map, "registered": _client_map})), "unknown": _strs}),
+}
+_CLIENT_SET_DOC = _shape({"server": _str, "client": _str, "enabled": _bool, "registered": _bool,
+                          "changed": _bool, "notes": _strs})
+_CLIENTS_SYNC_DOC = _shape({"ok": _bool, "lines": _strs})
+_DOCTOR_LEVELS = ("ok", "warn", "fail", "skip")
+
+
+def clean_doctor(value, ran_at: str | None = None) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    checks = [{"level": c.get("level") if c.get("level") in _DOCTOR_LEVELS else None,
+               "text": _str(c.get("text"), 2000)}
+              for c in (value.get("checks") if isinstance(value.get("checks"), list) else [])[:1000]
+              if isinstance(c, dict)]
+    return {"ran_at": ran_at or _iso(), "ok": _bool(value.get("ok")), "failures": _int(value.get("failures")),
+            "warnings": _int(value.get("warnings")), "skipped": _int(value.get("skipped")), "checks": checks}
+
+
+# --------------------------------------------------------------------------- #
+# console: bridge runner (the engine never reads gojo's registry or domain files)
+# --------------------------------------------------------------------------- #
+BRIDGE: dict | None = None
+BRIDGE_PROBLEM = "no --console-bridge-file was given"
+BRIDGE_SLOTS = threading.BoundedSemaphore(2)        # read ops: overview, workspace, doctor
+# Ops that rewrite client config files run one at a time, whatever the workspace,
+# so two changes never interleave their read-modify-write of the same file.
+BRIDGE_MUTATING = frozenset({"client-set", "clients-sync", "refresh"})
+BRIDGE_MUTATION = threading.Lock()
+MUTATION_WAIT = 10   # client-set / clients-sync wait this long for a running change, then 409 busy
+BRIDGE_TIMEOUTS = {"overview": 20, "workspace": 20, "client-set": 60, "clients-sync": 60,
+                   "doctor": 120, "refresh": 600}
+BRIDGE_STDOUT_MAX = 2 * 1024 * 1024
+BRIDGE_STDERR_MAX = 64 * 1024
+BRIDGE_ERROR_STATUS = {"bad_request": 400, "not_found": 404, "bridge_unavailable": 503, "busy": 503,
+                       "timeout": 504, "internal": 500}
+REFRESH_QUEUE_WAIT = 60
+RESTART_HINT = "restart the gateway: gojo mcp restart"
+
+
+class ConsoleError(Exception):
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+
+
+BRIDGE_FILE_MAX = 64 * 1024
+
+
+def read_bridge_file(path: str) -> tuple[str | None, str]:
+    """(JSON text, "") from --console-bridge-file, else (None, why it was refused).
+
+    The spec holds the bridge env (proxy credentials included), so it must be a
+    regular file (not a symlink) owned by this user and closed to group/other;
+    its contents never reach a log or an error message.
+    """
+    if not path or not os.path.isabs(path):
+        return None, "--console-bridge-file must be an absolute path"
+    try:
+        fd = os.open(path, os.O_RDONLY | NO_FOLLOW | NONBLOCK)
+    except OSError as exc:
+        return None, f"--console-bridge-file {path} cannot be opened ({exc.strerror or exc})"
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None, f"--console-bridge-file {path} is not a regular file"
+        if os.name != "nt" and hasattr(os, "getuid"):
+            if info.st_uid != os.getuid():
+                return None, f"--console-bridge-file {path} is not owned by this user"
+            if info.st_mode & 0o077:
+                return None, f"--console-bridge-file {path} is open to group/other (chmod 600)"
+        if info.st_size > BRIDGE_FILE_MAX:
+            return None, f"--console-bridge-file {path} is larger than {BRIDGE_FILE_MAX} bytes"
+        with os.fdopen(os.dup(fd), "rb") as handle:
+            raw = handle.read(BRIDGE_FILE_MAX + 1)
+        try:
+            return raw.decode("utf-8"), ""
+        except UnicodeDecodeError:
+            return None, f"--console-bridge-file {path} is not UTF-8"
+    except OSError as exc:
+        return None, f"--console-bridge-file {path} cannot be read ({exc.strerror or exc})"
+    finally:
+        os.close(fd)
+
+
+def configure_bridge(text: str, source: str = "--console-bridge-json") -> str:
+    """Validate the bridge spec: "" on success, else why the bridge is unavailable."""
+    global BRIDGE, BRIDGE_PROBLEM
+    BRIDGE = None
+    try:
+        doc = json.loads(text)
+        if not isinstance(doc, dict):
+            raise ValueError("expected a JSON object")
+        argv, env = doc.get("argv"), doc.get("env", {})
+        if (not isinstance(argv, list) or not 1 <= len(argv) <= 16
+                or not all(isinstance(a, str) and a and "\0" not in a for a in argv)):
+            raise ValueError("argv must be a list of 1 to 16 non-empty strings")
+        if not os.path.isabs(argv[0]):
+            raise ValueError("argv[0] must be an absolute path")
+        if (not isinstance(env, dict) or len(env) > 200
+                or not all(isinstance(k, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k)
+                           and isinstance(v, str) and "\0" not in v for k, v in env.items())):
+            raise ValueError("env must map variable names to strings")
+        if doc.get("api", CONSOLE_API_VERSION) != CONSOLE_API_VERSION:
+            raise ValueError(f"api {doc.get('api')!r} is not {CONSOLE_API_VERSION}")
+        version = doc.get("version")
+        if version is not None and not (isinstance(version, str) and re.fullmatch(r"[0-9A-Za-z.+-]{1,64}", version)):
+            raise ValueError("version must be a short version string")
+        cwd = doc.get("cwd")
+        if cwd is not None and not (isinstance(cwd, str) and os.path.isabs(cwd)):
+            raise ValueError("cwd must be an absolute path")
+    except (ValueError, TypeError) as exc:
+        # json errors name a position, never the text; the checks above name fields only
+        BRIDGE_PROBLEM = f"{source} is invalid: {exc}"
+        return BRIDGE_PROBLEM
+    BRIDGE = {"argv": list(argv), "env": dict(env), "version": version, "cwd": cwd}
+    BRIDGE_PROBLEM = ""
+    return ""
+
+
+def bridge_argv(op: str, ws: str | None = None) -> list[str]:
+    """Fixed bridge argv: `<argv...> console api <op> --api 1 [--name <ws>]`.
+
+    Everything else an op needs (client-set's server, client and enabled) travels
+    in the JSON request on stdin, never on the command line.
+    """
+    if op not in BRIDGE_TIMEOUTS:
+        raise ConsoleError(400, "bad_request", f"unknown console operation {op!r}")
+    if BRIDGE is None:
+        raise ConsoleError(503, "bridge_unavailable", f"the console cannot reach gojo ({BRIDGE_PROBLEM}); {RESTART_HINT}")
+    argv = [*BRIDGE["argv"], "console", "api", op, "--api", str(CONSOLE_API_VERSION)]
+    if ws is not None:
+        if not ROUTE_NAME_RE.fullmatch(ws):
+            raise ConsoleError(400, "bad_request", f"invalid name: {ws!r}")
+        argv += ["--name", ws]
+    return argv
+
+
+def kill_process_tree(proc: subprocess.Popen) -> None:
+    """Stop the bridge and everything it started (it runs in its own process group)."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, **_no_window_kwargs())
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def run_bridge(op: str, ws: str | None = None, payload: dict | None = None,
+               on_event=None, on_start=None, wait: float = 0.0):
+    """Run `gojo console api <op>`; the parsed JSON object (or, with on_event, the exit code).
+
+    Fixed argv, no shell, exactly the bridge env, stdin = one JSON object then
+    closed, a new process group killed as a whole on timeout, stdout capped.
+    """
+    argv = bridge_argv(op, ws)
+    if op in BRIDGE_MUTATING:
+        gate = BRIDGE_MUTATION
+        if not gate.acquire(timeout=wait or MUTATION_WAIT):
+            raise ConsoleError(409, "busy", "another change (a refresh or a client sync) is running; "
+                                            "try again when it finishes")
+    else:
+        gate = BRIDGE_SLOTS
+        if not (gate.acquire(timeout=wait) if wait else gate.acquire(blocking=False)):
+            raise ConsoleError(503, "busy", "two gojo commands are already running for the console; try again shortly")
+    try:
+        if on_start:
+            on_start()
+        return _run_bridge_process(op, argv, payload or {}, on_event)
+    finally:
+        gate.release()
+
+
+LIVE_BRIDGES: set = set()
+LIVE_BRIDGES_LOCK = threading.Lock()   # never take on the main thread (SIGTERM handler takes it); never wait on a bridge while holding it
+SHUTTING_DOWN = threading.Event()
+
+
+def stop_live_bridges() -> None:
+    """On shutdown (POST /__shutdown, SIGTERM): no new bridge, and every running one
+    is stopped with its whole process group (gojo sync and friends included).
+    The flag is set under LIVE_BRIDGES_LOCK, so every bridge is either in this
+    snapshot or refused before it starts. Killing happens outside the lock."""
+    with LIVE_BRIDGES_LOCK:
+        SHUTTING_DOWN.set()
+        procs = list(LIVE_BRIDGES)
+    for proc in procs:
+        if proc.poll() is None:
+            kill_process_tree(proc)
+
+
+def _run_bridge_process(op: str, argv: list[str], payload: dict, on_event):
+    cwd = BRIDGE.get("cwd") if BRIDGE.get("cwd") and os.path.isdir(BRIDGE["cwd"]) else \
+        os.path.dirname(os.path.abspath(__file__))
+    kwargs = ({"creationflags": 0x00000200 | CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True})
+    # Check, start and register under one lock (stop_live_bridges sets the flag under
+    # it too), so a bridge started during shutdown cannot escape the kill. Popen only
+    # waits for the exec; nothing waits on the bridge itself while the lock is held.
+    with LIVE_BRIDGES_LOCK:
+        if SHUTTING_DOWN.is_set():
+            raise ConsoleError(503, "bridge_unavailable", "the gateway is shutting down")
+        try:
+            proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    env=dict(BRIDGE["env"]), cwd=cwd, **kwargs)
+        except OSError as exc:
+            raise ConsoleError(503, "bridge_unavailable",
+                               f"could not start gojo ({exc.strerror or exc}); {RESTART_HINT}") from None
+        LIVE_BRIDGES.add(proc)
+    try:
+        return _bridge_io(op, proc, payload, on_event)
+    finally:
+        with LIVE_BRIDGES_LOCK:
+            LIVE_BRIDGES.discard(proc)
+
+
+def _bridge_io(op: str, proc: subprocess.Popen, payload: dict, on_event):
+    out, err, pending = bytearray(), bytearray(), bytearray()
+    overflow = threading.Event()
+
+    def dispatch(line: bytes) -> None:
+        try:
+            event = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return
+        if isinstance(event, dict):
+            on_event(event)
+
+    def read_stdout() -> None:
+        fd = proc.stdout.fileno()
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            if len(out) + len(chunk) > BRIDGE_STDOUT_MAX:
+                overflow.set()
+                kill_process_tree(proc)
+                break
+            out.extend(chunk)
+            if on_event:
+                pending.extend(chunk)
+                while b"\n" in pending:
+                    line, _sep, rest = bytes(pending).partition(b"\n")
+                    pending[:] = rest
+                    dispatch(line)
+        if on_event and pending.strip() and not overflow.is_set():
+            dispatch(bytes(pending))
+
+    def read_stderr() -> None:
+        fd = proc.stderr.fileno()
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            if len(err) < BRIDGE_STDERR_MAX:
+                err.extend(chunk[:BRIDGE_STDERR_MAX - len(err)])
+
+    readers = [threading.Thread(target=read_stdout, daemon=True), threading.Thread(target=read_stderr, daemon=True)]
+    for reader in readers:
+        reader.start()
+    try:
+        proc.stdin.write(json.dumps(payload).encode("utf-8"))
+    except OSError:
+        pass
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+    timeout = BRIDGE_TIMEOUTS[op]
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_process_tree(proc)
+        for reader in readers:
+            reader.join(timeout=5)
+        _close_pipes(proc)
+        raise ConsoleError(504, "timeout", f"gojo console api {op} did not finish within {timeout} s") from None
+    for reader in readers:
+        reader.join(timeout=5)
+    if any(reader.is_alive() for reader in readers):
+        kill_process_tree(proc)   # a grandchild kept the pipes open
+        for reader in readers:
+            reader.join(timeout=5)
+    _close_pipes(proc)
+    if overflow.is_set():
+        raise ConsoleError(500, "internal", f"gojo console api {op} wrote more than {BRIDGE_STDOUT_MAX} bytes")
+    if proc.returncode != 0 and err:
+        first = err.decode("utf-8", "replace").strip().splitlines()
+        if first:
+            log.warning("console bridge %s exited %s: %s", op, proc.returncode, scrub(first[0])[:300])
+    if on_event:
+        return proc.returncode
+    try:
+        doc = json.loads(bytes(out).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        doc = None
+    if proc.returncode != 0:
+        problem = doc.get("error") if isinstance(doc, dict) else None
+        code = problem.get("code") if isinstance(problem, dict) else None
+        message = problem.get("message") if isinstance(problem, dict) and isinstance(problem.get("message"), str) \
+            else f"gojo console api {op} failed (exit {proc.returncode})"
+        if code not in BRIDGE_ERROR_STATUS:
+            code = "internal"
+        if code == "bridge_unavailable" and "gojo mcp restart" not in message:
+            message = f"{message}; {RESTART_HINT}"
+        raise ConsoleError(BRIDGE_ERROR_STATUS[code], code, message[:1000])
+    if not isinstance(doc, dict):
+        raise ConsoleError(500, "internal", f"gojo console api {op} returned no JSON object")
+    return doc
+
+
+def _close_pipes(proc: subprocess.Popen) -> None:
+    for stream in (proc.stdout, proc.stderr):
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
+# --------------------------------------------------------------------------- #
+# console: refresh jobs and the cached doctor result per workspace
+# --------------------------------------------------------------------------- #
+JOBS: dict[str, dict] = {}
+JOBS_LOCK = threading.Lock()
+JOBS_MAX = 20
+JOB_STEPS = ("sync", "clients", "doctor")
+JOB_STEP_STATES = ("pending", "running", "ok", "failed", "skipped")
+JOB_LINES_MAX = 500
+DOCTOR_CACHE: dict[str, dict] = {}
+DOCTOR_CACHE_MAX = 64
+
+
+def remember_doctor(ws: str, doctor: dict) -> None:
+    with JOBS_LOCK:
+        DOCTOR_CACHE.pop(ws, None)
+        while len(DOCTOR_CACHE) >= DOCTOR_CACHE_MAX:
+            DOCTOR_CACHE.pop(next(iter(DOCTOR_CACHE)))
+        DOCTOR_CACHE[ws] = doctor
+
+
+def cached_doctor(ws: str) -> dict | None:
+    with JOBS_LOCK:
+        doctor = DOCTOR_CACHE.get(ws)
+        return json.loads(json.dumps(doctor)) if doctor else None
+
+
+def job_snapshot(job_id: str) -> dict | None:
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        return json.loads(json.dumps(job)) if job else None
+
+
+def start_refresh_job(ws: str) -> dict:
+    """Queue `gojo console api refresh` for one workspace (one running job per workspace)."""
+    bridge_argv("refresh", ws)   # validates the name and the bridge before anything is queued
+    with JOBS_LOCK:
+        active = [j["workspace"] for j in JOBS.values() if j["state"] in ("queued", "running")]
+        if active:   # one refresh at a time: it holds the mutation lock for up to 600 s
+            raise ConsoleError(409, "busy", f"a refresh of {active[0]} is already running")
+        while len(JOBS) >= JOBS_MAX:
+            finished = [k for k, j in JOBS.items() if j["state"] not in ("queued", "running")]
+            if not finished:
+                raise ConsoleError(503, "busy", "too many console jobs are running")
+            del JOBS[finished[0]]
+        job_id = "j_" + secrets.token_hex(4)
+        while job_id in JOBS:
+            job_id = "j_" + secrets.token_hex(4)
+        job = {"id": job_id, "workspace": ws, "kind": "refresh", "state": "queued", "started_at": _iso(),
+               "finished_at": None, "doctor": None,
+               "steps": [{"name": n, "state": "pending", "exit": None, "lines": [], "truncated": False}
+                         for n in JOB_STEPS]}
+        JOBS[job_id] = job
+    threading.Thread(target=_run_refresh_job, args=(job,), daemon=True).start()
+    return {"id": job_id, "workspace": ws, "state": "queued"}
+
+
+def _run_refresh_job(job: dict) -> None:
+    secret_values = console_secret_values()
+    done = {"ok": None}
+    steps = {s["name"]: s for s in job["steps"]}
+
+    def started() -> None:
+        with JOBS_LOCK:
+            job["state"] = "running"
+
+    def on_event(event: dict) -> None:
+        kind = event.get("event")
+        if kind == "doctor":
+            doctor = clean_doctor(scrub(event.get("doctor"), secret_values))
+            if doctor:
+                remember_doctor(job["workspace"], doctor)
+                with JOBS_LOCK:
+                    job["doctor"] = doctor
+            return
+        with JOBS_LOCK:
+            if kind == "step" and event.get("name") in steps:
+                step = steps[event["name"]]
+                if event.get("state") in JOB_STEP_STATES:
+                    step["state"] = event["state"]
+                if _int(event.get("exit")) is not None:
+                    step["exit"] = event["exit"]
+                if event.get("truncated") is True:
+                    step["truncated"] = True
+            elif kind == "line" and event.get("step") in steps and isinstance(event.get("text"), str):
+                step = steps[event["step"]]
+                if len(step["lines"]) < JOB_LINES_MAX:
+                    step["lines"].append(scrub(event["text"][:2000], secret_values))
+                else:
+                    step["truncated"] = True
+            elif kind == "done":
+                done["ok"] = event.get("ok") is True
+
+    problem = None
+    try:
+        exit_code = run_bridge("refresh", ws=job["workspace"], on_event=on_event, on_start=started,
+                               wait=REFRESH_QUEUE_WAIT)
+        ok = exit_code == 0 and done["ok"] is True
+        if exit_code != 0:
+            problem = f"gojo console api refresh exited {exit_code}"
+        elif done["ok"] is None:
+            ok, problem = False, "gojo console api refresh ended without a result"
+    except ConsoleError as exc:
+        ok, problem = False, exc.message
+    except Exception as exc:  # noqa: BLE001
+        log.warning("console refresh job %s failed: %s", job["id"], scrub(str(exc), secret_values))
+        ok, problem = False, "internal error"
+    with JOBS_LOCK:
+        if problem:
+            target = next((s for s in job["steps"] if s["state"] == "running"), None) or \
+                next((s for s in job["steps"] if s["state"] == "pending"), job["steps"][-1])
+            target["state"] = "failed"
+            if len(target["lines"]) < JOB_LINES_MAX:
+                target["lines"].append(scrub(f"gojo: {problem}", secret_values))
+        for step in job["steps"]:
+            if step["state"] == "running":
+                step["state"] = "ok" if ok else "failed"
+            elif step["state"] == "pending" and not ok:
+                step["state"] = "skipped"
+        job["state"] = "succeeded" if ok else "failed"
+        job["finished_at"] = _iso()
+
+
+# --------------------------------------------------------------------------- #
+# console + catalog documents
+# --------------------------------------------------------------------------- #
+def _read_manifest_bytes() -> tuple[bytes | None, int]:
+    """(the manifest file's bytes, 200) or (None, 404 missing | 500 not a sane regular file)."""
+    if not MANIFEST_FILE:
+        return None, 404
+    try:
+        fd = os.open(MANIFEST_FILE, os.O_RDONLY | NO_FOLLOW | NONBLOCK)
+    except OSError:
+        return None, 404
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MANIFEST_MAX_BYTES:
+            return None, 500
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read(MANIFEST_MAX_BYTES + 1), 200
+    finally:
+        os.close(fd)
+
+
+def read_manifest_doc() -> dict | None:
+    raw, _status = _read_manifest_bytes()
+    if raw is None or len(raw) > MANIFEST_MAX_BYTES:
+        return None
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _manifest_workspace(doc: dict | None) -> str | None:
+    ws = doc.get("workspace") if isinstance(doc, dict) else None
+    name = ws.get("name") if isinstance(ws, dict) else None
+    return name if isinstance(name, str) and ROUTE_NAME_RE.fullmatch(name) else None
+
+
+def health_document() -> dict:
+    enabled = console_state()[0]
+    return {
+        "status": "ok",
+        "engine": "gojo-mcp",
+        "gateway_dir": os.path.dirname(os.path.abspath(__file__)),
+        "profile_dir": PROFILE_DIR,
+        "pid": os.getpid(),
+        "port": PORT,
+        "fingerprint": FINGERPRINT,
+        "engine_sha256": ENGINE_SHA256,
+        "servers": sorted(CATALOG),
+        "unknown": sorted(UNKNOWN_ROUTES),
+        "unavailable": UNAVAILABLE,
+        "auth_required": REQUIRE_TOKEN,
+        "artifacts": ARTIFACTS_MOUNT if ARTIFACTS_DIR else None,
+        "bundles": {n: {k: b[k] for k in ("name", "version", "type", "sha256")} for n, b in BUNDLES.items()},
+        "endpoint": route_url("<mcp-name>"),
+        "claude_code_endpoint": claude_code_url("<mcp-name>"),
+        "legacy_endpoint": f"{_gateway_base()}/<mcp-name>",
+        "legacy_aliases": True,
+        "console": "/" if enabled else None,
+        "features": {"console": enabled, "artifacts": bool(ARTIFACTS_DIR), "mcp_routes": len(CATALOG),
+                     "console_login_bounce": True},
+        "api": {"console": CONSOLE_API_VERSION},
+    }
+
+
+def catalog_document() -> dict:
+    """GET /mcp: what this gateway serves or would serve, from allowlisted fields only."""
+    manifest = read_manifest_doc()
+    rows = {}
+    for row in (manifest or {}).get("servers") or []:
+        if isinstance(row, dict) and isinstance(row.get("name"), str):
+            rows[row["name"]] = row
+    servers = []
+    for name in sorted(set(CATALOG) | set(UNAVAILABLE)):
+        cfg = CATALOG.get(name) or {}
+        meta = ROUTE_META.get(name) or {}
+        row = rows.get(name)
+        bundle = BUNDLES.get(name)
+        kind = meta.get("kind") or ("mcpb" if bundle or name in UNAVAILABLE or "bundle" in cfg
+                                    else "url" if "url" in cfg else "command")
+        required = meta.get("required_env")
+        if required is None:
+            required = [str(k) for k in cfg.get("requiredEnv") or []]
+        if not required and row and isinstance(row.get("requiredEnv"), list):
+            required = [k for k in row["requiredEnv"] if isinstance(k, str)]
+        allow = cfg.get("allow_tools")
+        count = meta.get("tools")
+        if count is None and isinstance(allow, list) and allow:
+            count = len(allow)
+        selected = None
+        if row:
+            selected = row.get("selected") if isinstance(row.get("selected"), bool) else _bool(row.get("enabled"))
+        servers.append({
+            "name": name,
+            "url": route_url(name),
+            "legacy_url": legacy_route_url(name),
+            "kind": kind,
+            "served": name in CATALOG,
+            "unavailable": UNAVAILABLE.get(name),
+            "selected": selected,
+            "configured": _bool(row.get("configured")) if row else None,
+            "required_env": [k for k in required if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k)],
+            "tools": {"count": count, "restricted": bool(meta.get("restricted") or (isinstance(allow, list) and allow))},
+            "bundle": {k: bundle.get(k) for k in ("name", "version", "type")} if bundle else None,
+            "clients": _client_map(row.get("clients")) if row else None,
+        })
+    warnings = []
+    if manifest is None:
+        warnings.append("no MCP manifest yet: selection and client state are unknown (gojo mcp up writes it)")
+    if UNKNOWN_ROUTES:
+        warnings.append(f"selected but in no catalog: {', '.join(sorted(UNKNOWN_ROUTES))}")
+    ws = _manifest_workspace(manifest)
+    return {
+        "schema": 1,
+        "gateway": {"base": _gateway_base(), "endpoint_template": route_url("<name>"),
+                    "auth_required": REQUIRE_TOKEN, "fingerprint": FINGERPRINT, "engine_sha256": ENGINE_SHA256},
+        "workspace": {"name": ws} if ws else None,
+        "clients": [{"id": c, "label": CLIENT_LABELS[c], "scope": CLIENT_SCOPES[c]} for c in CLIENT_IDS],
+        "servers": servers,
+        "warnings": warnings,
+    }
+
+
+def session_document(session: dict) -> dict:
+    # No csrf here: the token reaches the page once, in the sign-in page's
+    # /#csrf= fragment, so a stolen cookie alone can read but never write.
+    return {"schema": 1, "expires_at": _iso(session["expires"]),
+            "gateway": {"version": BRIDGE.get("version") if BRIDGE else None, "port": PORT,
+                        "auth_required": REQUIRE_TOKEN, "engine_sha256": ENGINE_SHA256},
+            "features": {"console": True, "artifacts": bool(ARTIFACTS_DIR), "bridge": BRIDGE is not None,
+                         "console_login_bounce": True}}
+
+
+def overview_document(doc: dict) -> dict:
+    mounted = bool(ARTIFACTS_DIR)
+    art = doc.get("artifacts") if isinstance(doc.get("artifacts"), dict) else {}
+    workspaces = _list_of(_WORKSPACE_ROW)(doc.get("workspaces"))
+    serving = _manifest_workspace(read_manifest_doc())
+    if serving:
+        for row in workspaces:
+            row["serving"] = row.get("name") == serving
+    return {
+        "schema": 1,
+        "gateway": {"running": True, "pid": os.getpid(), "started_at": _iso(STARTED_AT), "port": PORT,
+                    "fingerprint": FINGERPRINT, "auth_required": REQUIRE_TOKEN, "mcp_routes": len(CATALOG),
+                    "unavailable": dict(UNAVAILABLE), "legacy_aliases": True},
+        "artifacts": {"mounted": mounted, "url": ARTIFACTS_MOUNT + "/" if mounted else None,
+                      "enabled_pref": art.get("enabled_pref") if art.get("enabled_pref") in ("enabled", "disabled") else None,
+                      "folder": _str(art.get("folder"))},
+        "workspaces": workspaces,
+        "profiles": _list_of(_PROFILE_ROW)(doc.get("profiles")),
+    }
+
+
+def workspace_document(ws: str, doc: dict) -> dict:
+    out = {"schema": 1}
+    out.update({key: fn(doc.get(key)) for key, fn in _WORKSPACE_DOC.items()})
+    out["doctor"] = cached_doctor(ws)
+    return out
+
+
+def set_artifacts_dir(enabled, directory) -> str | None:
+    """Runtime mount/unmount for POST /__control/artifacts; returns the new mount or None. ValueError when refused."""
+    global ARTIFACTS_DIR
+    if not isinstance(enabled, bool):
+        raise ValueError('"enabled" must be true or false')
+    if not enabled:
+        with ARTIFACTS_LOCK:
+            ARTIFACTS_DIR = ""
+        log.info("artifacts mount disabled via control endpoint")
+        return None
+    if not isinstance(directory, str) or not directory or "\0" in directory or not os.path.isabs(directory):
+        raise ValueError('"dir" must be an absolute path')
+    path = os.path.normpath(directory)
+    if os.path.dirname(path) == path:
+        raise ValueError("refusing to serve a filesystem root")
+    home = os.path.normpath(os.path.expanduser("~"))
+    if path == home or os.path.realpath(path) == os.path.realpath(home):
+        raise ValueError("refusing to serve the home directory")
+    try:
+        info = os.lstat(path)
+    except OSError:
+        raise ValueError(f"not a directory: {path}") from None
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError(f"is a symbolic link: {path}")
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f"not a directory: {path}")
+    with ARTIFACTS_LOCK:
+        ARTIFACTS_DIR = path
+    log.info("artifacts mount enabled via control endpoint: %s", path)
+    return ARTIFACTS_MOUNT
+
+
+# --------------------------------------------------------------------------- #
 # HTTP handler
 # --------------------------------------------------------------------------- #
 class _BodyError(Exception):
@@ -1474,8 +2674,9 @@ def _artifacts_enabled() -> bool:
     return bool(ARTIFACTS_DIR)
 
 
-def _is_artifacts_path(path: str) -> bool:
-    return _artifacts_enabled() and (path == ARTIFACTS_MOUNT or path.startswith(ARTIFACTS_MOUNT + "/"))
+def _is_artifacts_path(path: str, root: str | None = None) -> bool:
+    root = ARTIFACTS_DIR if root is None else root
+    return bool(root) and (path == ARTIFACTS_MOUNT or path.startswith(ARTIFACTS_MOUNT + "/"))
 
 
 def _artifact_parts(raw_path: str) -> list[str] | None:
@@ -1494,14 +2695,17 @@ def _artifact_parts(raw_path: str) -> list[str] | None:
     return parts
 
 
-def _artifact_open(parts: list[str]):
+def _artifact_open(parts: list[str], root: str | None = None):
     """Open the file or directory without following symlinks; (fd, stat) or None.
 
     Each component is opened relative to its parent directory with O_NOFOLLOW, so
     a symlink anywhere on the path (even one that points inside the tree) is not
     followed. Where dir_fd is unsupported, a realpath containment check stands in.
+    `root` is the mount the request started with (the mount can change at runtime).
     """
-    root = ARTIFACTS_DIR
+    root = ARTIFACTS_DIR if root is None else root
+    if not root:
+        return None
     if os.open in os.supports_dir_fd and NO_FOLLOW:
         dir_flag = getattr(os, "O_DIRECTORY", 0)
         try:
@@ -1544,10 +2748,11 @@ def _artifact_open(parts: list[str]):
     return fd, info
 
 
-def _artifact_listing(fd: int, parts: list[str]) -> bytes:
+def _artifact_listing(fd: int, parts: list[str], root: str | None = None) -> bytes:
+    root = ARTIFACTS_DIR if root is None else root
     rows = []
     try:
-        names = os.listdir(fd) if os.listdir in os.supports_fd else os.listdir(os.path.join(ARTIFACTS_DIR, *parts))
+        names = os.listdir(fd) if os.listdir in os.supports_fd else os.listdir(os.path.join(root, *parts))
     except OSError:
         names = []
     for name in sorted(names, key=str.lower)[:ARTIFACTS_MAX_LISTING]:
@@ -1555,7 +2760,7 @@ def _artifact_listing(fd: int, parts: list[str]) -> bytes:
             continue
         try:
             info = os.stat(name, dir_fd=fd, follow_symlinks=False) if os.stat in os.supports_dir_fd \
-                else os.lstat(os.path.join(ARTIFACTS_DIR, *parts, name))
+                else os.lstat(os.path.join(root, *parts, name))
         except OSError:
             continue
         if stat.S_ISDIR(info.st_mode):
@@ -1586,8 +2791,13 @@ def _artifact_content_type(name: str) -> str:
     return kind
 
 
+_ALIAS_LOGGED: set[str] = set()
+_ALIAS_LOG_LOCK = threading.Lock()
+
+
 def _redact_log_text(text: str) -> str:
-    return re.sub(r"([?&]token=)[^\s&\"]+", r"\1<redacted>", text)
+    # ?token= (artifacts sign-in) and ?code= (console sign-in) never reach the log
+    return re.sub(r"([?&](?:token|code)=)[^\s&\"]+", r"\1<redacted>", text)
 
 
 
@@ -1597,54 +2807,119 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # route logs to our logger, not stderr
         log.info("%s %s", self.address_string(), _redact_log_text(fmt % args))
 
-    def _artifacts_cookie_ok(self, expected: str) -> bool:
-        raw = self.headers.get("Cookie")
-        if not raw:
+    # One handler instance serves every request of a keep-alive connection, so
+    # per-request state is reset before each request line is parsed.
+    def parse_request(self):
+        self._alias_route = None
+        self._body_consumed = False
+        self._connection_header = False
+        self._sent_headers = set()
+        return super().parse_request()
+
+    def end_headers(self):
+        alias = getattr(self, "_alias_route", None)
+        if alias:
+            self.send_header("Deprecation", "true")
+            self.send_header("Link", f'<{route_url(alias)}>; rel="successor-version"')
+        path_only = (getattr(self, "path", "") or "").split("?", 1)[0]
+        if path_only == ARTIFACTS_MOUNT or path_only.startswith(ARTIFACTS_MOUNT + "/"):
+            # Every /artifacts response (files, listings, redirects, sign-in, errors).
+            sent = getattr(self, "_sent_headers", set())
+            for key, value in ARTIFACTS_HEADERS:
+                if key.lower() not in sent:
+                    self.send_header(key, value)
+        if self._body_unread():
+            # A response sent without reading the request body (401/403/404/405, a
+            # refused console call, ...) ends the connection: otherwise http.server
+            # would parse that body as the next request, one that never passed the
+            # Origin/Host checks of the request that carried it.
+            if not getattr(self, "_connection_header", False):
+                self.send_header("Connection", "close")
+            self.close_connection = True
+        super().end_headers()
+
+    def send_header(self, keyword, value):
+        if keyword.lower() == "connection":
+            self._connection_header = True
+        if not hasattr(self, "_sent_headers"):
+            self._sent_headers = set()
+        self._sent_headers.add(keyword.lower())
+        super().send_header(keyword, value)
+
+    def _body_unread(self) -> bool:
+        if getattr(self, "_body_consumed", True) or not hasattr(self, "headers"):
             return False
+        if self.headers.get("Transfer-Encoding") is not None:
+            return True
+        return (self.headers.get("Content-Length") or "0").strip() not in ("", "0")
+
+    def _host_ok(self) -> bool:
+        host = self.headers.get("Host", "")
         try:
-            jar = http_cookies.SimpleCookie()
-            jar.load(raw)
-        except http_cookies.CookieError:
+            parsed = urllib.parse.urlsplit("http://" + host)
+            return (bool(host) and not any(c.isspace() for c in host)
+                    and parsed.username is None and parsed.password is None
+                    and parsed.path in ("", "/") and not parsed.query and not parsed.fragment
+                    and (parsed.hostname or "").lower() in LOOPBACK_HOSTS
+                    and parsed.port == PORT)
+        except ValueError:
             return False
-        morsel = jar.get(ARTIFACTS_COOKIE)
-        return bool(morsel) and secrets.compare_digest(morsel.value, expected)
+
+    def _own_origin(self) -> str:
+        return "http://" + self.headers.get("Host", "")
+
+    def _cookie_values(self, name: str) -> list[str]:
+        """Every value of one cookie, parsed by hand: other loopback apps' cookies arrive too,
+        and one malformed cookie must not hide ours."""
+        values = []
+        for header in self.headers.get_all("Cookie") or []:
+            for part in header.split(";"):
+                key, sep, value = part.strip().partition("=")
+                if sep and key.strip() == name:
+                    values.append(value.strip().strip('"'))
+        return values
+
+    def _console_session(self) -> tuple[str, dict] | None:
+        values = self._cookie_values(CONSOLE_COOKIE)
+        return lookup_session(values) if values else None
+
+    def _session_fetch_ok(self) -> bool:
+        """A session cookie counts only for same-origin requests or top-level navigation."""
+        site = self.headers.get("Sec-Fetch-Site")
+        return site is None or site in ("same-origin", "none")
+
+    def _session_cookies(self, sid: str) -> tuple:
+        """Set-Cookie headers for a new browser session (and the end of any old
+        raw-token artifacts cookie an earlier engine left in this browser)."""
+        return (("Set-Cookie", f"{CONSOLE_COOKIE}={sid}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_TTL}"),
+                ("Set-Cookie", f"{ARTIFACTS_COOKIE}=; Path={ARTIFACTS_MOUNT}; HttpOnly; SameSite=Strict; Max-Age=0"))
 
     def _artifacts_login(self, expected: str) -> bool:
-        """?token=<gateway token> sets the access cookie and redirects to the clean URL."""
-        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-        supplied = (query.get("token") or [""])[0]
+        """Legacy `?token=<gateway token>` on /artifacts/** (old CLIs): turn it into a
+        browser session and move on to the same path without the query. Never a token cookie."""
+        split = urllib.parse.urlsplit(self.path)
+        supplied = (urllib.parse.parse_qs(split.query).get("token") or [""])[0]
         if not supplied or not secrets.compare_digest(supplied, expected):
             return False
-        if not re.fullmatch(r"[A-Za-z0-9_.~+=-]+", expected):
-            self._send_status(500, "the gateway token cannot be stored in a cookie")
+        available, _code, reason = sessions_state()
+        if not available:
+            self._send_status(403, f"browser sign-in is not available: {reason}; send the Bearer header instead")
             return True
-        split = urllib.parse.urlsplit(self.path)
         rest = [(k, v) for k, v in urllib.parse.parse_qsl(split.query) if k != "token"]
-        location = split.path + (("?" + urllib.parse.urlencode(rest)) if rest else "")
-        self.send_response(302)
-        self.send_header("Location", location)
-        self.send_header("Set-Cookie", f"{ARTIFACTS_COOKIE}={expected}; Path={ARTIFACTS_MOUNT}; HttpOnly; SameSite=Strict; Max-Age={ARTIFACTS_COOKIE_SECONDS}")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Length", "0")
-        self.end_headers()
+        target = urllib.parse.quote(urllib.parse.unquote(split.path), safe="/-._~!$&()*+,;=:@") + \
+            (("?" + urllib.parse.urlencode(rest)) if rest else "")
+        log.info("artifacts sign-in with the gateway token: browser session started")
+        self._console_send(200, login_bounce_page(target), "text/html; charset=utf-8",
+                           extra=self._session_cookies(token_session()),
+                           security=tuple(h for h in CONSOLE_SECURITY_HEADERS
+                                          if h[0] != "Cross-Origin-Resource-Policy"))
         return True
 
     def _request_allowed(self, shutdown: bool = False, artifacts: bool = False) -> bool:
         if self.headers.get("Origin") is not None:
             self._send_status(403, "Origin headers are not allowed")
             return False
-        host = self.headers.get("Host", "")
-        try:
-            parsed = urllib.parse.urlsplit("http://" + host)
-            valid_host = (bool(host) and not any(c.isspace() for c in host)
-                          and parsed.username is None and parsed.password is None
-                          and parsed.path in ("", "/") and not parsed.query and not parsed.fragment
-                          and (parsed.hostname or "").lower() in LOOPBACK_HOSTS
-                          and parsed.port == PORT)
-        except ValueError:
-            valid_host = False
-        if not valid_host:
+        if not self._host_ok():
             self._send_status(403, "Host must be loopback on the gateway port")
             return False
         if shutdown or REQUIRE_TOKEN:
@@ -1653,8 +2928,8 @@ class Handler(BaseHTTPRequestHandler):
             except ConfigError:
                 expected = ""
             if artifacts and expected and not _token_matches(self.headers.get("Authorization"), expected):
-                if self._artifacts_cookie_ok(expected):
-                    return True
+                if sessions_state()[0] and self._session_fetch_ok() and self._console_session() is not None:
+                    return True   # a browser session (gojo artifacts open / console) may browse artifacts
                 if self._artifacts_login(expected):
                     return False
                 self._send_status(401, "Bearer token required (gojo artifacts open signs a browser in)")
@@ -1664,13 +2939,31 @@ class Handler(BaseHTTPRequestHandler):
                 return False
         return True
 
-    def _route_name(self) -> str | None:
+    def _route_target(self) -> tuple[str | None, bool]:
+        """(route name, via the deprecated alias) for /mcp/<name> or /<name>; (None, False) otherwise.
+
+        The single-segment alias never exists for a reserved name, whatever is
+        mounted right now, so /mcp, /artifacts and /manifest.json can never
+        reach a route.
+        """
         path = self.path.split("?", 1)[0].rstrip("/")
         if path.startswith(MOUNT_PREFIX + "/"):
-            return path[len(MOUNT_PREFIX) + 1:]
-        if path.count("/") == 1 and path != "/":
-            return path[1:]
-        return None
+            return path[len(MOUNT_PREFIX) + 1:], False
+        if path.count("/") == 1 and path and path[1:] not in RESERVED_ALIAS_NAMES:
+            return path[1:], True
+        return None, False
+
+    def _route_name(self) -> str | None:
+        name, alias = self._route_target()
+        if alias and (name in CATALOG or name in UNAVAILABLE) and self._alias_route != name:
+            self._alias_route = name   # end_headers adds Deprecation + Link
+            with _ALIAS_LOG_LOCK:
+                first = name not in _ALIAS_LOGGED
+                _ALIAS_LOGGED.add(name)
+            if first:
+                log.info("[%s] served on the deprecated alias /%s; clients should use %s/%s",
+                         name, name, MOUNT_PREFIX, name)
+        return name
 
     def _server_name(self) -> str | None:
         name = self._route_name()
@@ -1715,7 +3008,9 @@ class Handler(BaseHTTPRequestHandler):
         if length > MAX_BODY_BYTES:
             self.close_connection = True
             raise _BodyError(413, "request body exceeds 4 MiB")
-        return self.rfile.read(length) if length else b""
+        raw = self.rfile.read(length) if length else b""
+        self._body_consumed = True
+        return raw
 
     def _session_from_header(self, name: str) -> McpSession | None:
         sid = self.headers.get("Mcp-Session-Id")
@@ -1725,23 +3020,13 @@ class Handler(BaseHTTPRequestHandler):
         """Serve the manifest file byte for byte; 404 (JSON) when there is none."""
         missing = {"error": "no MCP manifest has been written yet",
                    "hint": "run gojo mcp manifest --all --out <state>/mcp/manifest.json, or gojo mcp up"}
-        if not MANIFEST_FILE:
-            self._send_json(missing, 404)
-            return
-        try:
-            fd = os.open(MANIFEST_FILE, os.O_RDONLY | NO_FOLLOW | NONBLOCK)
-        except OSError:
-            self._send_json(missing, 404)
-            return
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > MANIFEST_MAX_BYTES:
+        body, status = _read_manifest_bytes()
+        if body is None:
+            if status == 404:
+                self._send_json(missing, 404)
+            else:
                 self._send_json({"error": "the MCP manifest is not a regular file of a sane size"}, 500)
-                return
-            with os.fdopen(fd, "rb", closefd=False) as handle:
-                body = handle.read(MANIFEST_MAX_BYTES + 1)
-        finally:
-            os.close(fd)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
@@ -1749,8 +3034,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _serve_artifact(self) -> None:
+    def _serve_artifact(self, root: str | None = None) -> None:
         """GET <mount>/...: a read-only file or directory listing from the artifacts repository."""
+        root = ARTIFACTS_DIR if root is None else root
         raw = self.path.split("?", 1)[0]
         try:
             parts = _artifact_parts(raw)
@@ -1759,7 +3045,7 @@ class Handler(BaseHTTPRequestHandler):
         if parts is None:
             self._send_status(404, "Not Found")
             return
-        opened = _artifact_open(parts)
+        opened = _artifact_open(parts, root)
         if opened is None:
             self._send_status(404, "Not Found")
             return
@@ -1772,22 +3058,22 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
-                index = _artifact_open(parts + ["index.html"])
+                index = _artifact_open(parts + ["index.html"], root)
                 if index is not None and stat.S_ISREG(index[1].st_mode):
                     os.close(fd)
                     fd, info, parts = index[0], index[1], parts + ["index.html"]
                 else:
                     if index is not None:
                         os.close(index[0])
-                    body = _artifact_listing(fd, parts)
-                    self._artifact_headers(200, "text/html; charset=utf-8", len(body), html_doc=True)
+                    body = _artifact_listing(fd, parts, root)
+                    self._artifact_headers(200, "text/html; charset=utf-8", len(body))
                     self.wfile.write(body)
                     return
             if info.st_size > ARTIFACTS_MAX_BYTES:
                 self._send_status(413, "artifact is larger than the serving limit")
                 return
             ctype = _artifact_content_type(parts[-1])
-            self._artifact_headers(200, ctype, info.st_size, html_doc=ctype.startswith(("text/html", "image/svg", "application/xhtml")))
+            self._artifact_headers(200, ctype, info.st_size)
             remaining = info.st_size
             with os.fdopen(fd, "rb", closefd=False) as handle:
                 while remaining > 0:
@@ -1804,53 +3090,341 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass
 
-    def _artifact_headers(self, code: int, ctype: str, length: int, html_doc: bool = False) -> None:
+    def _artifact_headers(self, code: int, ctype: str, length: int) -> None:
+        # The sandbox CSP goes on EVERY artifact, whatever its type: XML, XSLT, RSS
+        # and other types a browser renders as a document can run script too, and
+        # the artifacts share the console's origin. On a subresource (an image or
+        # script a page loads) the header is simply ignored.
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        if html_doc:
-            self.send_header("Content-Security-Policy", ARTIFACTS_CSP)
+        self.send_header("Content-Security-Policy", ARTIFACTS_CSP)
         self.end_headers()
+
+    # -- console responses -------------------------------------------------- #
+    def _console_send(self, code: int, body: bytes, ctype: str, cache: str = "no-store",
+                      extra: tuple = (), security: tuple = CONSOLE_SECURITY_HEADERS) -> None:
+        self.send_response(code)   # end_headers closes the connection when a body went unread
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        for key, value in (*security, *extra):
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _console_json(self, obj: object, code: int = 200, extra: tuple = (), scrubbed: bool = True) -> None:
+        body = json.dumps(scrub(obj) if scrubbed else obj).encode("utf-8")
+        if len(body) > CONSOLE_RESPONSE_MAX:
+            code = 500
+            body = json.dumps({"error": {"code": "internal", "message": "the response is larger than 1 MiB"}}).encode()
+        self._console_send(code, body, "application/json", extra=extra)
+
+    def _console_error(self, status: int, code: str, message: str, extra: tuple = ()) -> None:
+        self._console_json({"error": {"code": code, "message": message}}, status, extra)
+
+    def _json_body(self, limit: int) -> object:
+        """Read a small JSON request body (empty means {}); _BodyError on anything else."""
+        if self.headers.get("Transfer-Encoding", "identity").lower() != "identity":
+            raise _BodyError(400, "chunked request bodies are not supported")
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise _BodyError(400, "invalid Content-Length") from None
+        if length < 0:
+            raise _BodyError(400, "invalid Content-Length")
+        if length > limit:
+            raise _BodyError(413, f"request body exceeds {limit // 1024} KiB")
+        raw = self.rfile.read(length) if length else b""
+        self._body_consumed = True
+        if not raw.strip():
+            return {}
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise _BodyError(400, "the request body is not valid JSON") from None
+
+    def _console_gate(self, write: bool = False) -> bool:
+        """Host, console on, Origin and Sec-Fetch-Site rules for every /_console/** request."""
+        if not self._host_ok():
+            self._console_error(403, "forbidden_origin", "Host must be loopback on the gateway port")
+            return False
+        enabled, code, reason = console_state()
+        if not enabled:
+            self._console_error(403 if code == "auth_off" else 404, code, reason)
+            return False
+        origin = self.headers.get("Origin")
+        if origin is not None and origin != self._own_origin():
+            self._console_error(403, "forbidden_origin", "cross-origin requests are refused")
+            return False
+        if write and origin is None:
+            self._console_error(403, "forbidden_origin", "console writes must come from the console page")
+            return False
+        site = self.headers.get("Sec-Fetch-Site")
+        if site is not None and site not in (("same-origin",) if write else ("same-origin", "none")):
+            self._console_error(403, "forbidden_origin", "cross-site requests are refused")
+            return False
+        return True
+
+    def _csrf_ok(self, session: dict) -> bool:
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        token = self.headers.get("X-Gojo-CSRF") or ""
+        return (ctype == "application/json" and self.headers.get("X-Requested-With") == "gojo-console"
+                and bool(token) and bool(session.get("csrf")) and _same(token, session["csrf"]))
+
+    # -- / and /mcp: JSON for API callers, the console page for a signed-in browser -- #
+    def _negotiate(self, kind: str) -> None:
+        document = health_document if kind == "health" else catalog_document
+        if not console_state()[0]:
+            # Console off (auth off, remote bind, no bundle, --no-console): today's behaviour.
+            if self._request_allowed():
+                self._send_json(document() if kind == "health" else scrub(document()))
+            return
+        if not self._host_ok():
+            self._send_status(403, "Host must be loopback on the gateway port")
+            return
+        origin = self.headers.get("Origin")
+        if origin is not None and origin != self._own_origin():
+            self._send_status(403, "Origin headers are not allowed")
+            return
+        authorization = self.headers.get("Authorization")
+        if authorization is not None:
+            try:
+                expected = GATEWAY_TOKEN or _read_token() or ""
+            except ConfigError:
+                expected = ""
+            if not expected or not _token_matches(authorization, expected):
+                self._send_status(401, "Bearer token required")
+                return
+            self._console_json(document(), scrubbed=kind != "health")
+            return
+        wants_html = "text/html" in (self.headers.get("Accept") or "").lower()
+        if self._session_fetch_ok() and self._console_session() is not None:
+            if wants_html:
+                self._console_send(200, CONSOLE_INDEX, "text/html; charset=utf-8")
+            else:
+                self._console_json(document())
+            return
+        if wants_html:
+            self._console_send(401, CONSOLE_LOGIN_NEEDED_PAGE, "text/html; charset=utf-8")
+            return
+        self._send_status(401, "Bearer token required")
+
+    # -- /_console/** --------------------------------------------------------- #
+    def _console_get(self, path: str) -> None:
+        if path.startswith(CONSOLE_API_PREFIX):
+            self._console_api("GET", path[len(CONSOLE_API_PREFIX):])
+            return
+        if path == CONSOLE_LOGIN_PATH:
+            self._console_login()
+            return
+        if not self._console_gate():
+            return
+        if path.startswith(CONSOLE_ASSET_PREFIX):
+            asset = CONSOLE_ASSETS.get(path[len(CONSOLE_ASSET_PREFIX):])   # exact name, never a filesystem path
+            if asset is not None:
+                self._console_send(200, asset[0], asset[1], cache=CONSOLE_ASSET_CACHE)
+                return
+        self._console_error(404, "not_found", "Not Found")
+
+    def _console_login(self) -> None:
+        """GET /_console/login?code=: gojo hands this URL to the OS opener, so the
+        navigation arrives with Sec-Fetch-Site `none` (or none at all). Cross-site and
+        same-site requests are refused BEFORE the code is looked at, so they never count
+        as failed sign-ins. Needs auth on + a loopback bind, not the console bundle
+        (dest artifacts works with --no-console)."""
+        if not self._host_ok():
+            self._console_error(403, "forbidden_origin", "Host must be loopback on the gateway port")
+            return
+        available, code, reason = sessions_state()
+        if not available:
+            self._console_error(403, code, reason)
+            return
+        origin = self.headers.get("Origin")
+        if origin is not None and origin != self._own_origin():
+            self._console_error(403, "forbidden_origin", "cross-origin requests are refused")
+            return
+        site = self.headers.get("Sec-Fetch-Site")
+        if site is not None and site not in ("none", "same-origin"):
+            self._console_error(403, "forbidden_origin", "sign-in links only work when gojo opens them")
+            return
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        grant, problem = redeem_login_code((query.get("code") or [""])[0])
+        if problem == "rate_limited":
+            self._console_send(429, CONSOLE_LOGIN_LIMITED_PAGE, "text/html; charset=utf-8",
+                               extra=(("Retry-After", str(LOGIN_BLOCK_SECONDS)),))
+            return
+        if grant is None:
+            self._console_send(401, CONSOLE_LOGIN_INVALID_PAGE, "text/html; charset=utf-8")
+            return
+        log.info("browser session started (%s)", grant["dest"])
+        target = ARTIFACTS_MOUNT + "/" if grant["dest"] == "artifacts" else "/#csrf=" + grant["csrf"]
+        self._console_send(200, login_bounce_page(target), "text/html; charset=utf-8",
+                           extra=self._session_cookies(grant["sid"]))
+
+    def _console_api(self, method: str, sub: str) -> None:
+        write = method != "GET"
+        if not self._console_gate(write):
+            return
+        found = self._console_session()
+        if found is None:
+            self._console_error(401, "unauthorized", "no console session; sign in with: gojo console open")
+            return
+        key, session = found
+        body: object = {}
+        if write:
+            if not self._csrf_ok(session):
+                self._console_error(403, "csrf", "missing or invalid CSRF headers")
+                return
+            if not take_write_slot(session):
+                self._console_error(429, "rate_limited", "too many console changes; wait a minute")
+                return
+            try:
+                body = self._json_body(CONSOLE_BODY_MAX)
+            except _BodyError as exc:
+                self.close_connection = True
+                self._console_error(exc.status, "too_large" if exc.status == 413 else "bad_request", str(exc))
+                return
+            if not isinstance(body, dict):
+                self._console_error(400, "bad_request", "the request body must be a JSON object")
+                return
+        parts = sub.split("/")
+        try:
+            self._console_route(method, parts, key, session, body)
+        except ConsoleError as exc:
+            self._console_error(exc.status, exc.code, exc.message)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+        except Exception as exc:  # noqa: BLE001
+            log.warning("console %s /%s failed: %s", method, sub, scrub(repr(exc))[:300])
+            self._console_error(500, "internal", "internal error (see the gateway log)")
+
+    def _console_route(self, method: str, parts: list[str], key: str, session: dict, body: dict) -> None:
+        def name(value: str) -> str:
+            if not ROUTE_NAME_RE.fullmatch(value):
+                raise ConsoleError(400, "bad_request", f"invalid name: {value!r}")
+            return value
+
+        if method == "GET":
+            if parts == ["session"]:
+                self._console_json(session_document(session))
+            elif parts == ["overview"]:
+                self._console_json(overview_document(run_bridge("overview")))
+            elif len(parts) == 2 and parts[0] == "workspaces":
+                ws = name(parts[1])
+                self._console_json(workspace_document(ws, run_bridge("workspace", ws=ws)))
+            elif len(parts) == 2 and parts[0] == "jobs" and re.fullmatch(r"j_[0-9a-f]{8}", parts[1]):
+                job = job_snapshot(parts[1])
+                if job is None:
+                    raise ConsoleError(404, "not_found", "no such job")
+                self._console_json({"schema": 1, "job": job})
+            else:
+                raise ConsoleError(404, "not_found", "Not Found")
+            return
+        if parts == ["logout"]:
+            end_session(key)
+            self._console_json({"ok": True}, extra=(
+                ("Set-Cookie", f"{CONSOLE_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"),))
+            return
+        if len(parts) < 3 or parts[0] != "workspaces":
+            raise ConsoleError(404, "not_found", "Not Found")
+        ws, rest = name(parts[1]), parts[2:]
+        if rest == ["doctor"]:
+            doctor = clean_doctor(run_bridge("doctor", ws=ws).get("doctor"))
+            if doctor is None:
+                raise ConsoleError(500, "internal", "gojo doctor returned no result")
+            doctor = scrub(doctor)
+            remember_doctor(ws, doctor)
+            # Wrapped like the bridge op (Contract changes, 2026-12-22, ui; plan 3.3 had the bare object).
+            self._console_json({"schema": 1, "doctor": doctor})
+        elif rest == ["refresh"]:
+            self._console_json({"schema": 1, "job": start_refresh_job(ws)}, 202)
+        elif rest == ["mcp", "clients", "sync"]:
+            doc = _CLIENTS_SYNC_DOC(run_bridge("clients-sync", ws=ws))
+            self._console_json({"schema": 1, **doc})
+        elif len(rest) == 4 and rest[0] == "mcp" and rest[2] == "clients":
+            server, client = name(rest[1]), rest[3]
+            if client not in CLIENT_IDS:
+                raise ConsoleError(400, "bad_request", f"unknown client {client!r} ({', '.join(CLIENT_IDS)})")
+            if not isinstance(body.get("enabled"), bool):
+                raise ConsoleError(400, "bad_request", 'the body must be {"enabled": true|false}')
+            doc = _CLIENT_SET_DOC(run_bridge("client-set", ws=ws, payload={
+                "server": server, "client": client, "enabled": body["enabled"]}))
+            self._console_json({"schema": 1, **doc})
+        else:
+            raise ConsoleError(404, "not_found", "Not Found")
+
+    # -- POST /__control/* (Bearer only, even with client auth off) ------------ #
+    def _control(self, path: str) -> None:
+        if not self._request_allowed(shutdown=True):
+            self.close_connection = True
+            return
+        try:
+            body = self._json_body(CONSOLE_BODY_MAX)
+        except _BodyError as exc:
+            self.close_connection = True
+            self._send_json({"error": {"code": "too_large" if exc.status == 413 else "bad_request",
+                                       "message": str(exc)}}, exc.status)
+            return
+        if not isinstance(body, dict):
+            self._send_json({"error": {"code": "bad_request", "message": "the body must be a JSON object"}}, 400)
+            return
+        if path == CONTROL_ARTIFACTS_PATH:
+            try:
+                mount = set_artifacts_dir(body.get("enabled"), body.get("dir"))
+            except ValueError as exc:
+                self._send_json({"error": {"code": "bad_request", "message": str(exc)}}, 400)
+                return
+            self._send_json({"artifacts": mount})
+            return
+        if path == CONTROL_CONSOLE_LOGIN_PATH:
+            dest = body.get("dest", "console")
+            if set(body) - {"dest"} or dest not in LOGIN_DESTS:
+                self._send_json({"error": {"code": "bad_request", "message":
+                                           'the body is {} or {"dest": "console"|"artifacts"}'}}, 400)
+                return
+            enabled, code, reason = console_state() if dest == "console" else sessions_state()
+            if enabled and dest == "artifacts" and not ARTIFACTS_DIR:
+                enabled, code, reason = False, "not_found", "no artifacts folder is mounted on this gateway"
+            if not enabled:
+                self._send_json({"error": {"code": code, "message": reason}}, 403 if code == "auth_off" else 404)
+                return
+            login = mint_login_code(dest)
+            self._send_json({"code": login, "expires_in": CODE_TTL, "dest": dest,
+                             "path": f"{CONSOLE_LOGIN_PATH}?code={login}"})
+            return
+        self._send_json({"error": {"code": "not_found", "message": "unknown control endpoint"}}, 404)
 
     def do_GET(self) -> None:
         path_only = self.path.split("?", 1)[0]
-        if _is_artifacts_path(path_only):
+        root = ARTIFACTS_DIR   # one mount per request, even if it changes meanwhile
+        if _is_artifacts_path(path_only, root):
             if self._request_allowed(artifacts=True):
-                self._serve_artifact()
+                self._serve_artifact(root)
+            return
+        trimmed = path_only.rstrip("/")
+        if trimmed == "":
+            self._negotiate("health")
+            return
+        if trimmed == MOUNT_PREFIX:
+            self._negotiate("catalog")
+            return
+        if path_only.startswith(CONSOLE_PREFIX + "/") or path_only == CONSOLE_PREFIX:
+            self._console_get(path_only)
             return
         if not self._request_allowed():
             return
-        if self.path.split("?", 1)[0].rstrip("/") in MANIFEST_PATHS:
+        if trimmed in MANIFEST_PATHS:
             self._send_manifest()
             return
         if self._send_unavailable():
             return
         name = self._server_name()
         if name is None:
-            if self._route_name() is not None:
-                self._send_status(404, "Not Found")
-                return
-            self._send_json({
-                "status": "ok",
-                "engine": "gojo-mcp",
-                "gateway_dir": os.path.dirname(os.path.abspath(__file__)),
-                "profile_dir": PROFILE_DIR,
-                "pid": os.getpid(),
-                "port": PORT,
-                "fingerprint": FINGERPRINT,
-                "engine_sha256": ENGINE_SHA256,
-                "servers": sorted(CATALOG),
-                "unknown": sorted(UNKNOWN_ROUTES),
-                "unavailable": UNAVAILABLE,
-                "auth_required": REQUIRE_TOKEN,
-                "artifacts": ARTIFACTS_MOUNT if _artifacts_enabled() else None,
-                "bundles": {n: {k: b[k] for k in ("name", "version", "type", "sha256")} for n, b in BUNDLES.items()},
-                "endpoint": route_url("<mcp-name>"),
-                "claude_code_endpoint": claude_code_url("<mcp-name>"),
-            })
+            self._send_status(404, "Not Found")
             return
         cfg = CATALOG[name]
         if is_http_upstream(cfg):
@@ -1905,9 +3479,21 @@ class Handler(BaseHTTPRequestHandler):
         self._send_status(200, "OK")
 
     def do_POST(self) -> None:
-        if not self._request_allowed(shutdown=self.path == SHUTDOWN_PATH):
+        path_only = self.path.split("?", 1)[0]
+        if path_only.startswith(CONTROL_PREFIX):
+            self._control(path_only)
             return
-        if self.path == SHUTDOWN_PATH:
+        if path_only.startswith(CONSOLE_API_PREFIX):
+            self._console_api("POST", path_only[len(CONSOLE_API_PREFIX):])
+            return
+        if path_only.startswith(CONSOLE_PREFIX + "/"):
+            if self._console_gate(write=True):
+                self._console_error(404, "not_found", "Not Found")
+            return
+        if not self._request_allowed(shutdown=path_only == SHUTDOWN_PATH):
+            return
+        if path_only == SHUTDOWN_PATH:
+            SHUTTING_DOWN.set()   # authorized: no new bridge from here on (stop_live_bridges kills the rest)
             self._send_status(200, "Shutting down")
             try:
                 self.wfile.flush()
@@ -1929,6 +3515,7 @@ class Handler(BaseHTTPRequestHandler):
                             pass
                 except Exception:  # noqa: BLE001
                     pass
+                stop_live_bridges()   # a console refresh must not outlive the gateway
                 _remove_own_pidfile()
                 os._exit(0)
             threading.Thread(target=_die, daemon=True).start()
@@ -2159,7 +3746,10 @@ def _setup_logging() -> None:
                         format="%(asctime)s %(levelname)s %(message)s")
 
 
-def port_in_use(host: str = HOST, port: int = PORT) -> bool:
+def port_in_use(host: str | None = None, port: int | None = None) -> bool:
+    # Defaults are read at call time: --host/--port change HOST/PORT after import.
+    host = HOST if host is None else host
+    port = PORT if port is None else port
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError:
@@ -2340,7 +3930,20 @@ def run_server() -> None:
         prewarm_all()
     if any(c.get("auth") == "google-adc" or c.get("google_auth") for c in CATALOG.values()):
         threading.Thread(target=google_access_token, daemon=True).start()
-    log.info("gojo-mcp listening on http://%s:%s (routes: %s)", HOST, PORT, ", ".join(sorted(CATALOG)))
+    if os.name != "nt" and threading.current_thread() is threading.main_thread():
+        def _on_sigterm(signum, _frame):
+            stop_live_bridges()
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)   # then end exactly as an unhandled SIGTERM would
+        signal.signal(signal.SIGTERM, _on_sigterm)
+    global STARTED_AT
+    STARTED_AT = time.time()
+    for warning in STARTUP_WARNINGS:
+        log.warning(warning)
+    enabled, _code, reason = console_state()
+    log.info("gojo-mcp listening on http://%s:%s (routes: %s%s; console: %s)", HOST, PORT,
+             ", ".join(sorted(CATALOG)) or "none", "; --no-mcp-routes" if NO_MCP_ROUTES else "",
+             "/" if enabled else reason)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -2360,7 +3963,10 @@ def launch_detached(args) -> None:
         argv += ["--route-alias", alias]
     for flag, value in (("--package-dir", args.package_dir), ("--bundle-cache", BUNDLE_CACHE),
                         ("--env-file", args.env_file), ("--token-file", TOKEN_FILE),
-                        ("--manifest", MANIFEST_FILE), ("--artifacts", ARTIFACTS_DIR)):
+                        ("--manifest", MANIFEST_FILE), ("--artifacts", ARTIFACTS_DIR),
+                        ("--console-dir", getattr(args, "console_dir", "")),
+                        ("--console-bridge-file", os.path.abspath(args.console_bridge_file)
+                         if getattr(args, "console_bridge_file", "") else "")):
         if value:
             argv += [flag, value]
     for selection in args.routes or []:
@@ -2369,6 +3975,10 @@ def launch_detached(args) -> None:
         argv.append("--no-env-file")
     if args.no_sync_clients:
         argv.append("--no-sync-clients")
+    if getattr(args, "no_mcp_routes", False):
+        argv.append("--no-mcp-routes")
+    if getattr(args, "no_console", False):
+        argv.append("--no-console")
     kwargs = {"stdin": subprocess.DEVNULL, "stdout": out, "stderr": out}
     if os.name == "nt":
         kwargs["creationflags"] = 0x00000008 | 0x00000200 | 0x00080000
@@ -2771,17 +4381,54 @@ def _remove_codex_route(path: Path, name: str) -> None:
                 pass
     raise ValueError(f"Codex route {name} is not a standalone table; left untouched")
 
-def _legacy_entry_owned(kind: str, entry: object, route: str) -> bool:
-    """True only for an entry of exactly the shape an earlier gojo wrote for this route.
+def _route_urls(base: str, name: str) -> set[str]:
+    """Both URL forms a gojo-written entry can name: /mcp/<name> and the legacy /<name>."""
+    return {f"{base}{MOUNT_PREFIX}/{name}", f"{base}/{name}"}
 
-    Anything else (extra keys, another URL, a foreign command, a user's own
-    headers) is the user's and is never rewritten.
+
+def _codex_entry_owned(entry: object, accepted: set[str]) -> bool:
+    """gojo's own Codex table: its URL (either form) and at most gojo's token variable; user options may remain."""
+    return (isinstance(entry, dict) and entry.get("url") in accepted
+            and entry.get("bearer_token_env_var", CODEX_TOKEN_ENV) == CODEX_TOKEN_ENV
+            and not any(key in entry for key in CODEX_FOREIGN_KEYS if key != "bearer_token_env_var"))
+
+
+def _remove_codex_owned(path: Path, base: str, names: list[str]) -> tuple[int, list[str]]:
+    """Remove gojo's own Codex tables for `names`; (removed, kept as not gojo's)."""
+    if not names:
+        return 0, []
+    try:
+        _text, _data, servers, _mode = _read_codex_config(path)
+    except FileNotFoundError:
+        return 0, []
+    removed, kept = 0, []
+    for name in names:
+        if name not in servers:
+            continue
+        if not _codex_entry_owned(servers[name], _route_urls(base, name)):
+            kept.append(name)
+            continue
+        _remove_codex_route(path, name)
+        removed += 1
+    return removed, kept
+
+
+def _legacy_entry_owned(kind: str, entry: object, route) -> bool:
+    """True only for an entry of exactly the shape a gojo wrote for this route.
+
+    `route` is the URL, or the set of URLs, gojo may have written (both the
+    /mcp/<name> and the legacy /<name> form, so switching the URL style
+    upgrades entries instead of reporting conflicts). Anything else (extra
+    keys, another URL, a foreign command, a user's own headers) is the user's
+    and is never rewritten or removed.
     """
+    accepted = {route} if isinstance(route, str) else set(route)
     if not isinstance(entry, dict):
         return False
     keys = set(entry)
     if kind == "code":
-        if not keys <= {"type", "url", "headersHelper", "headers"} or entry.get("type") != "http" or entry.get("url") != route:
+        if not keys <= {"type", "url", "headersHelper", "headers"} or entry.get("type") != "http" \
+                or entry.get("url") not in accepted:
             return False
         helper = entry.get("headersHelper")
         if "headers" in entry:
@@ -2792,7 +4439,7 @@ def _legacy_entry_owned(kind: str, entry: object, route: str) -> bool:
                     and re.fullmatch(r"Bearer \S+", headers["Authorization"]) is not None)
         return helper is None or (isinstance(helper, str) and HEADER_HELPER_MARK in helper)
     if kind == "url":
-        if not keys <= {"url", "headers"} or entry.get("url") != route:
+        if not keys <= {"url", "headers"} or entry.get("url") not in accepted:
             return False
         if "headers" not in entry:
             return True
@@ -2812,21 +4459,31 @@ def _legacy_entry_owned(kind: str, entry: object, route: str) -> bool:
     if not rest or not (rest[0] == "mcp-remote" or rest[0].startswith("mcp-remote@")):
         return False
     tail = rest[1:]
-    if tail == [route]:
+    if len(tail) == 1 and tail[0] in accepted:
         return True
-    return (len(tail) == 3 and tail[0] == "--header" and tail[2] == route
+    return (len(tail) == 3 and tail[0] == "--header" and tail[2] in accepted
             and re.fullmatch(r"Authorization: Bearer \S+", tail[1]) is not None)
 
 
-def sync_workspace_clients(workspace: Path, base: str, names: list[str], skip_code: bool = False,
-                           code_helper: str = "") -> int:
+def sync_workspace_clients(workspace: Path, base: str, names: list[str] | None, skip_code: bool = False,
+                           code_helper: str = "", enable: dict | None = None, disable: dict | None = None,
+                           code_urls: str = "mcp") -> int:
     """Configure the standard clients without launching a gateway or a profile hook.
 
     With auth on, Cursor and Claude Desktop keep their 0600 literal-token entries,
     Codex gets bearer_token_env_var and Claude Code gets a `headersHelper`
     command (`code_helper`) so .mcp.json never holds the token. Entries gojo
-    itself wrote earlier are upgraded in place; every other entry is kept.
+    itself wrote earlier (either URL form) are upgraded in place; every other
+    entry is kept.
+
+    Per client: `names` is the default route set for every client;
+    `enable` {client id: [names]} replaces one client's set; `disable`
+    {client id: [names]} removes gojo's own entries of those names from that
+    client (and drops them from its default set). With names=None only the
+    clients named in enable/disable are touched. `code_urls` "legacy" gives
+    Claude Code the deprecated /<name> form (never for a reserved name).
     """
+    enable, disable = dict(enable or {}), dict(disable or {})
     from urllib.parse import urlsplit
 
     try:
@@ -2841,10 +4498,8 @@ def sync_workspace_clients(workspace: Path, base: str, names: list[str], skip_co
     host = "[::1]" if url.hostname == "::1" else url.hostname
     base = f"http://{host}{f':{port}' if port is not None else ''}"
     desktop = Path(_claude_desktop_config_path())
-    targets = [("Claude Code", workspace / ".mcp.json", "code"),
-               ("Cursor", Path.home() / ".cursor" / "mcp.json", "url"),
-               ("Claude Desktop", desktop, "desktop"),
-               ("Codex", Path(_codex_config_path()), "codex")]
+    paths = {"claude-code": workspace / ".mcp.json", "cursor": Path.home() / ".cursor" / "mcp.json",
+             "claude-desktop": desktop, "codex": Path(_codex_config_path())}
     failures = 0
     if REQUIRE_TOKEN:
         try:
@@ -2852,24 +4507,34 @@ def sync_workspace_clients(workspace: Path, base: str, names: list[str], skip_co
         except (OSError, ConfigError) as exc:
             print(f"could not prepare the gateway token: {exc}")
             return 1
-    for label, path, kind in targets:
+    for client_id in CLIENT_IDS:
+        label, path, kind = CLIENT_LABELS[client_id], paths[client_id], CLIENT_KINDS[client_id]
+        if names is None and client_id not in enable and client_id not in disable:
+            continue
+        removing = sorted(set(disable.get(client_id, [])))
+        wanted = sorted(set(enable[client_id]) if client_id in enable else set(names or []) - set(removing))
         if kind == "code" and skip_code:
             continue
-        if kind == "code" and REQUIRE_TOKEN and not code_helper:
+        if kind == "code" and REQUIRE_TOKEN and not code_helper and wanted:
             failures += 1
             print(f"{label}: could not configure {path}: gateway auth is on but no header helper command was supplied")
             continue
+        counts = lambda added, upgraded=0, removed=0: f"{added} added" + (  # noqa: E731
+            f", {upgraded} upgraded" if upgraded else "") + (f", {removed} removed" if removed else "")
         try:
             if kind == "codex":
-                changed, conflicts = _sync_codex_config(path, base, names)
-                print(f"{label}: {len(names) - len(conflicts)}/{len(names)} routes configured "
-                      f"({changed} added) — {path}")
-                if REQUIRE_TOKEN:
+                changed, conflicts = _sync_codex_config(path, base, wanted) if wanted else (0, [])
+                removed, kept = _remove_codex_owned(path, base, removing)
+                print(f"{label}: {len(wanted) - len(conflicts)}/{len(wanted)} routes configured "
+                      f"({counts(changed, 0, removed)}) — {path}")
+                if REQUIRE_TOKEN and wanted:
                     print(f"{label}: set {CODEX_TOKEN_ENV} to the gateway Bearer token before launching Codex "
                           "(the token is not written to config.toml)")
                 if conflicts:
                     failures += 1
                     print(f"{label}: kept conflicting entries: {', '.join(conflicts)}")
+                for name in kept:
+                    print(f"{label}: kept entry {client_id}:{name} (not written by gojo)")
                 continue
             try:
                 data, mode = _read_client_config(path)
@@ -2885,11 +4550,12 @@ def sync_workspace_clients(workspace: Path, base: str, names: list[str], skip_co
                     print(f"{label}: skipped (organization policy disables local MCPs)")
                     continue
             servers = data.get("mcpServers", {})
-            conflicts = []
-            added = upgraded = 0
+            conflicts, kept = [], []
+            added = upgraded = removed = 0
             holds_token = False
-            for name in names:
-                route = f"{base}/{'mcp/' if kind != 'code' else ''}{name}"
+            for name in wanted:
+                legacy = kind == "code" and code_urls == "legacy" and name not in RESERVED_ALIAS_NAMES
+                route = f"{base}/{name}" if legacy else f"{base}{MOUNT_PREFIX}/{name}"
                 if kind == "code":
                     desired = _entry_code(route, code_helper)
                 elif kind == "url":
@@ -2901,24 +4567,35 @@ def sync_workspace_clients(workspace: Path, base: str, names: list[str], skip_co
                     added += 1
                 elif servers[name] == desired:
                     holds_token = holds_token or kind != "code"
-                elif _legacy_entry_owned(kind, servers[name], route):
-                    # gojo's own entry: moves to the current auth setting, on or off
+                elif _legacy_entry_owned(kind, servers[name], _route_urls(base, name)):
+                    # gojo's own entry (either URL form): moves to the current URL style and auth setting
                     servers[name] = desired
                     upgraded += 1
                 else:
                     conflicts.append(name)
+            for name in removing:
+                if name not in servers:
+                    continue
+                if _legacy_entry_owned(kind, servers[name], _route_urls(base, name)):
+                    del servers[name]
+                    removed += 1
+                else:
+                    kept.append(name)
             secret = kind != "code"
-            if added or upgraded:
+            if added or upgraded or removed:
                 data["mcpServers"] = servers
-                _write_client_config(path, data, mode, backup=bool(upgraded) and secret and mode is not None,
+                _write_client_config(path, data, mode,
+                                     backup=bool(upgraded or removed) and secret and mode is not None,
                                      secret=secret and REQUIRE_TOKEN)
             elif REQUIRE_TOKEN and secret and holds_token and mode is not None and mode != 0o600 and os.name != "nt":
                 os.chmod(path, 0o600)  # protect an existing bearer without rewriting the user's file
-            counts = f"{added} added" + (f", {upgraded} upgraded" if upgraded else "")
-            print(f"{label}: {len(names) - len(conflicts)}/{len(names)} routes configured ({counts}) — {path}")
+            print(f"{label}: {len(wanted) - len(conflicts)}/{len(wanted)} routes configured "
+                  f"({counts(added, upgraded, removed)}) — {path}")
             if conflicts:
                 failures += 1
                 print(f"{label}: kept conflicting entries: {', '.join(conflicts)}")
+            for name in kept:
+                print(f"{label}: kept entry {client_id}:{name} (not written by gojo)")
         except ImportError:
             print(f"{label}: skipped (Codex TOML support needs Python 3.11 or newer)")
         except (OSError, ValueError) as exc:
@@ -2960,7 +4637,7 @@ def _check_routes(names: list[str]) -> int:
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
         if REQUIRE_TOKEN:
             headers["Authorization"] = f"Bearer {_read_token() or ''}"
-        req = urllib.request.Request(f"{_gateway_base()}/{name}", data=body.encode(), headers=headers)
+        req = urllib.request.Request(route_url(name), data=body.encode(), headers=headers)
         try:
             text = urllib.request.urlopen(req, timeout=90).read().decode("utf-8", "replace")
             msg = None
@@ -2984,7 +4661,7 @@ def _check_routes(names: list[str]) -> int:
 
 
 def main() -> int:
-    global PORT, HOST, TOKEN_FILE, REQUIRE_TOKEN, MANIFEST_FILE, ARTIFACTS_DIR
+    global PORT, HOST, TOKEN_FILE, REQUIRE_TOKEN, MANIFEST_FILE, ARTIFACTS_DIR, CONSOLE_OFF, BRIDGE_PROBLEM
     ap = argparse.ArgumentParser(description="gojo MCP gateway engine")
     ap.add_argument("--serve", action="store_true")
     ap.add_argument("--status", action="store_true")
@@ -2997,6 +4674,12 @@ def main() -> int:
     ap.add_argument("--client-base-url", default="http://127.0.0.1:3100")
     ap.add_argument("--client-routes", nargs="+", metavar="ROUTE")
     ap.add_argument("--client-header-helper", default="", metavar="COMMAND", help=argparse.SUPPRESS)
+    ap.add_argument("--client-enable", action="append", default=None, metavar="ID=a,b",
+                    help="client sync: exactly these routes for one client (claude-code, cursor, claude-desktop, codex)")
+    ap.add_argument("--client-disable", action="append", default=None, metavar="ID=a,b",
+                    help="client sync: remove gojo's own entries of these routes from one client")
+    ap.add_argument("--client-code-urls", choices=("mcp", "legacy"), default="mcp",
+                    help="client sync: Claude Code URL style, /mcp/<name> (default) or the deprecated /<name>")
     # Internal transport for the Node client's Codex TOML
     # discovery/removal adapter. These never load or launch a gateway catalog.
     ap.add_argument("--codex-config", type=Path, help=argparse.SUPPRESS)
@@ -3014,6 +4697,15 @@ def main() -> int:
                     help="combined MCP manifest gojo writes; served as is at /manifest.json")
     ap.add_argument("--artifacts", default=os.environ.get("GOJO_MCP_ARTIFACTS", ""), metavar="DIR",
                     help="also serve this directory read-only under /artifacts (same port, same token)")
+    ap.add_argument("--no-mcp-routes", action="store_true",
+                    help="serve no MCP route (catalogs are ignored): an artifacts- or console-only gateway")
+    ap.add_argument("--console-dir", default="", metavar="DIR",
+                    help="console bundle (index.html, assets/, build-info.json), hash-checked and kept in memory")
+    ap.add_argument("--no-console", action="store_true", help="disable the console (also GOJO_MCP_CONSOLE=0)")
+    ap.add_argument("--console-bridge-file", default="", metavar="PATH",
+                    help='how the console runs gojo: a 0600 file holding {"argv": [...], "env": {...}, "api": 1}')
+    ap.add_argument("--console-bridge-json", default="", metavar="JSON",
+                    help="the same object inline; for tests only (argv is visible to other local users)")
     ap.add_argument("--bundle-cache", default="", help="where .mcpb bundles are unpacked")
     ap.add_argument("--describe", action="store_true")
     ap.add_argument("--inspect-bundle", default="", metavar="FILE")
@@ -3061,14 +4753,24 @@ def main() -> int:
         return 0
 
     if args.client_workspace is not None:
-        names = sorted(set(args.client_routes or []))
-        if not names or not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) for name in names):
+        enable = _client_lists(args.client_enable, "--client-enable")
+        disable = _client_lists(args.client_disable, "--client-disable")
+        for client in sorted(set(enable) & set(disable)):
+            both = sorted(set(enable[client]) & set(disable[client]))
+            if both:
+                fail(f"client sync: {client} both enables and disables {', '.join(both)}")
+        names = None
+        if args.client_routes is not None:
+            names = sorted(set(args.client_routes))
+            if not names or not all(ROUTE_NAME_RE.fullmatch(name) for name in names):
+                fail("client sync requires valid route names")
+        elif not enable and not disable:
             fail("client sync requires valid route names")
         helper = args.client_header_helper
         if helper and (HEADER_HELPER_MARK not in helper or "\n" in helper or "\r" in helper):
             fail("invalid Claude Code header helper command")
         return sync_workspace_clients(args.client_workspace, args.client_base_url, names, args.skip_code_client,
-                                      helper)
+                                      helper, enable=enable, disable=disable, code_urls=args.client_code_urls)
 
     if args.inspect_bundle:
         try:
@@ -3081,8 +4783,32 @@ def main() -> int:
         configure(args)
     except ConfigError as exc:
         fail(str(exc))
-    if ARTIFACTS_DIR and ("artifacts" in CATALOG or "artifacts" in UNAVAILABLE):
-        fail("an MCP route named 'artifacts' conflicts with the /artifacts file mount; rename the route or drop --artifacts")
+    # A route named artifacts (or mcp, manifest.json) is served at /mcp/<name>
+    # only; its single-segment alias is disabled, so it never meets the mount.
+    if args.no_console:
+        CONSOLE_OFF = True
+    if args.serve:
+        if args.console_dir and not CONSOLE_OFF:
+            problem = load_console(os.path.abspath(args.console_dir))
+            if problem:
+                STARTUP_WARNINGS.append(f"console disabled: {problem}")
+        if args.console_bridge_file:
+            if args.console_bridge_json:
+                STARTUP_WARNINGS.append("--console-bridge-json ignored: --console-bridge-file was given")
+            text, problem = read_bridge_file(os.path.abspath(args.console_bridge_file))
+            if text is not None:
+                problem = configure_bridge(text, "--console-bridge-file")
+            else:
+                BRIDGE_PROBLEM = problem
+            if problem:
+                STARTUP_WARNINGS.append(f"console bridge unavailable: {problem}")
+        elif args.console_bridge_json:
+            problem = configure_bridge(args.console_bridge_json)
+            if problem:
+                STARTUP_WARNINGS.append(f"console bridge unavailable: {problem}")
+        elif console_state()[0]:
+            STARTUP_WARNINGS.append(f"console bridge unavailable: {BRIDGE_PROBLEM}; "
+                                    "the console API answers 503 until gojo restarts the gateway")
 
     if args.describe:
         print(json.dumps({"fingerprint": FINGERPRINT, "servers": sorted(CATALOG), "unknown": sorted(UNKNOWN_ROUTES),

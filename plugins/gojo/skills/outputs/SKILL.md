@@ -24,6 +24,9 @@ The real folder names come from `domain.json` (`wiki.path`, `artifacts.path`,
 ## Rules
 
 - `wiki/` is Markdown-only. HTML there makes `gojo doctor` warn. Move it to `artifacts/`.
+- HTML in `artifacts/` must be self-contained: CSS in `<style>`, scripts in
+  `<script>`, images as `data:` URLs. The gateway serves it sandboxed, so CSS,
+  JS or image files referenced by relative path do not load.
 - Diagrams: Mermaid source in a fenced `mermaid` block inside Markdown, so they
   review and diff in Git. No images of diagrams.
 - Never put secrets, credentials, customer data or raw query rows in any of

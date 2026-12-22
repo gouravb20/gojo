@@ -7,6 +7,7 @@
 // values (env, headers, a token in a URL or an argv flag), so those are
 // redacted structurally, and the finished document is scrubbed once more
 // against every value in the local credential store.
+import fs from 'node:fs';
 import path from 'node:path';
 import { catalog, catalogFiles, routeKind } from './catalog.mjs';
 import { manifestMcps } from './selection.mjs';
@@ -14,6 +15,19 @@ import { readSecrets } from '../core/secrets.mjs';
 import { writeFileAtomic } from '../core/files.mjs';
 import { gatewayRunDir } from './gateway.mjs';
 import { warn } from '../cli/output.mjs';
+import { readGojoSettings } from '../core/settings.mjs';
+import { workspaceContaining, workspaceEntries } from '../workspaces.mjs';
+import { CLIENT_IDS, clientPlan } from './client-state.mjs';
+
+/** The workspace's registered name (the registry is ~/.gojo/settings.json), else its folder name. */
+export function workspaceName(ws) {
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  try {
+    const hit = workspaceContaining(ws, workspaceEntries(readGojoSettings()));
+    if (hit?.registered && hit.name && real(hit.path) === real(ws)) return hit.name;
+  } catch { /* unreadable registry: fall back to the folder name */ }
+  return path.basename(path.resolve(ws));
+}
 
 export const REDACTED = '<redacted>';
 export const mcpManifestFile = () => path.join(gatewayRunDir(), 'manifest.json');
@@ -87,6 +101,10 @@ export function buildMcpManifest(ws, { target, all = false } = {}) {
   const store = readSecrets();
   const bundles = described.bundles || {};
   const unavailable = described.unavailable || {};
+  // Per-client intent (domain.local.json mcp.clients): the engine serves the
+  // console's server x client matrix from this file without running gojo.
+  const intent = clientPlan(ws).servers;
+  const off = Object.fromEntries(CLIENT_IDS.map((id) => [id, false]));
   const servers = (described.servers || []).map((name) => {
     const def = cat[name] || {};
     const required = [...(def.requiredEnv || [])];
@@ -104,11 +122,13 @@ export function buildMcpManifest(ws, { target, all = false } = {}) {
       source: bundle ? 'bundle' : 'profile',
       ...(bundle ? { bundle: Object.fromEntries(['name', 'version', 'type', 'sha256'].filter((k) => bundle[k] !== undefined).map((k) => [k, bundle[k]])) } : {}),
       ...(unavailable[name] ? { unavailable: unavailable[name] } : {}),
+      clients: selected.has(name) && intent[name] ? { ...intent[name] } : { ...off },
     };
   });
   return scrubSecrets({
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
+    workspace: { name: workspaceName(ws) },
     fingerprint: described.fingerprint,
     servers,
     unavailable,

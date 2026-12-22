@@ -140,6 +140,7 @@ with `gojo metrics` ([guide](docs/maintainers/pilot-measurement.md)).
 | Learn the daily flow on a team | [docs/onboarding.md](docs/onboarding.md) |
 | Operate gojo: install, workspaces, MCP, recovery | [docs/runbook.md](docs/runbook.md) |
 | Connect Claude Code, Desktop, Cursor and Codex to MCP | [docs/mcp-clients.md](docs/mcp-clients.md) |
+| See workspaces and MCP clients in a browser (`gojo console open`) | [docs/reference/console.md](docs/reference/console.md) |
 | Understand the domain file, lock, worktrees, profiles, gateway | [docs/reference/](docs/reference/index.md) |
 | See what gojo writes outside the workspace | [SECURITY.md](SECURITY.md) |
 | Know what is deprecated and when it goes | [docs/deprecations.md](docs/deprecations.md) |
@@ -147,8 +148,9 @@ with `gojo metrics` ([guide](docs/maintainers/pilot-measurement.md)).
 
 Maintainers: the [release train](docs/maintainers/release-train.md), the
 [1.0 criteria](docs/maintainers/one-point-oh.md), the
-[second-reviewer policy](docs/maintainers/review-policy.md) and the
-[pilot measurement guide](docs/maintainers/pilot-measurement.md).
+[second-reviewer policy](docs/maintainers/review-policy.md), the
+[pilot measurement guide](docs/maintainers/pilot-measurement.md) and the
+[console UI build](docs/maintainers/console-ui.md).
 
 ## Deprecation policy
 

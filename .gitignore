@@ -14,6 +14,9 @@ profiles/*/mcp/logs/
 profiles/*/mcp/mcp-servers
 profiles/*/mcp/__pycache__/
 
+# Console UI toolchain (devDependencies only; the built bundle in mcp/console/ is committed)
+ui/node_modules/
+
 # OS/editor noise
 .DS_Store
 __pycache__/

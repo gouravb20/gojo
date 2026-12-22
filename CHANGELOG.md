@@ -1,5 +1,146 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- The MCP gateway serves a local web console at `http://127.0.0.1:<port>/`
+  (a React page bundled with gojo in `mcp/console/`). `gojo console open`
+  signs your browser in with a single-use code that expires after 60 seconds
+  and opens it; only the tab it opens can make changes, and any other tab is
+  read-only. `gojo console url` prints the address. Pages: an overview
+  (gateway, artifacts, registered workspaces, environments), one page per
+  workspace (setup, lock, repositories, tasks, MCP servers per client, doctor
+  results), the MCP servers and the environments. Its actions run gojo
+  itself: a switch per server and client, client registration, an offline
+  doctor and Refresh
+  (`gojo sync --no-plugins --no-mcp --no-agents`, then client registration and
+  an offline doctor), one change at a time. Installs, credentials, the route selection, environments
+  and gateway restarts stay in the terminal; the page shows the command. The
+  console is off while client auth is off or the gateway is not on loopback,
+  and `GOJO_MCP_CONSOLE=0` turns it off. See `docs/reference/console.md`.
+- `GET /mcp` on the gateway returns a catalog of the routes it serves or cannot
+  serve here (kind, state, tool count, needed variable names, address, enabled
+  clients), with the Bearer token or a console session. It never contains a
+  command, an upstream URL or a credential value.
+- `gojo mcp enable|disable <name...> [--client ID]...` turns a selected route
+  on or off per client (`claude-code`, `cursor`, `claude-desktop`, `codex`;
+  default all four). The choice is kept in `domain.local.json`
+  (`mcp.clients.<id>.disabled`, this machine only) and survives `gojo sync`
+  and `gojo mcp use`. The named clients are registered again right away;
+  disabling removes only entries gojo wrote and reports a hand-made entry as
+  kept. Cursor, Claude Desktop and Codex are shared by every workspace on the
+  machine, so the last workspace to register them wins.
+- `gojo mcp clients --status` shows, without writing, which route each client
+  should list and which it does; `--json` (which implies `--status`) prints it
+  for scripts.
+- `gojo artifacts up|down|status`. `up` serves the artifacts folder now: it is mounted on a
+  running gateway without a restart (the gateway gains
+  `POST /__control/artifacts`, Bearer token only), or a gateway starts for
+  artifacts and the console alone, with no MCP route, credential or trust
+  prompt. `down` unmounts it; a gateway with MCP routes keeps running and an
+  artifacts-only one stops. Both are remembered for this machine in
+  `<state>/mcp/features.json`. `status` shows the folder, that choice, the live
+  mount, the gateway, the URL and the auth mode.
+- `gojo artifacts open` mounts the folder on the running gateway when it is
+  missing (unless this machine chose `gojo artifacts down`), and `gojo mcp up`
+  fixes the mount of an already-running gateway in place. A new artifacts
+  folder no longer needs `gojo mcp restart`.
+
+### Changed
+- Every client, Claude Code included, now reaches a route at
+  `http://127.0.0.1:<port>/mcp/<name>`. Existing `.mcp.json` entries gojo
+  wrote at `/<name>` are moved in place on the next registration pass
+  (`gojo sync`, `gojo setup`, `gojo mcp up`, `gojo mcp clients`); a tracked
+  `.mcp.json` and entries you wrote are left alone, and `gojo doctor` warns
+  about entries still at `/<name>`. Migration: nothing to do. If your
+  organization's managed Claude Code allowlist only matches one path segment
+  and Claude Code stops loading gojo's servers (not verified),
+  set `GOJO_MCP_CLAUDE_CODE_URLS=legacy` in your shell profile, run
+  `gojo mcp restart` (so the console uses it too), then `gojo mcp clients`;
+  `gojo doctor` fails on any value but `mcp` or `legacy`.
+- A route named `mcp`, `artifacts` or `manifest.json` is served at
+  `/mcp/<name>` only, with no single-segment alias. A route named `artifacts`
+  and the artifacts folder can now be served together; before, the gateway
+  refused to start.
+- The gateway's health JSON reports `endpoint` and `claude_code_endpoint` as
+  `/mcp/<mcp-name>` and adds `legacy_endpoint`, `legacy_aliases`, `console`,
+  `features` and `api`. `gojo mcp check` and `engine.py --check` use
+  `/mcp/<name>`.
+- `gojo artifacts` is a regular command in the MCP servers group of
+  `gojo --help` ("serve your HTML and Markdown outputs at /artifacts"). It
+  was Experimental and listed only by `gojo help --maintainer` and
+  `gojo help --all`. `gojo wiki` stays Experimental.
+- `gojo mcp down` says that it also stops the artifacts mount and the console.
+  `gojo mcp status` has a `console:` line, and its artifacts line says when
+  this machine turned artifacts off and no longer asks for a restart.
+- A stop that gojo decides on its own (`gojo mcp up` in a workspace that
+  selects no route, `gojo artifacts down` of an artifacts-only gateway) only
+  asks the gateway to stop with this installation's token. It no longer falls
+  back to a signal, so a listener started by another gojo installation or
+  state directory on the same port is left running, with a warning that names
+  `gojo mcp down`. `gojo mcp down` itself is unchanged.
+- While the console is on, a browser that opens `/` or `/mcp` without a
+  session gets a short page that says to run `gojo console open` (still
+  `401`); API callers still get the JSON with the Bearer token.
+- `gojo artifacts open` signs the browser in with a one-time code into a
+  read-only browser session, the same kind the console uses, instead of
+  putting the gateway token in the address and a cookie. It needs a gateway
+  started by this release: with an older one running it stops with "the
+  running gateway predates safe sign-in; gojo mcp restart updates it". An old
+  `/artifacts/...?token=` link still signs in once; the old `gojo_artifacts`
+  cookie is no longer accepted, so run `gojo artifacts open` again. With
+  client auth off it opens `/artifacts/` directly, as before.
+
+### Deprecated
+- The single-segment gateway address `http://127.0.0.1:<port>/<name>`. It
+  still serves the route, with `Deprecation: true` and a `Link` to
+  `/mcp/<name>`, and the gateway logs one line per route the first time it is
+  used. No removal target is set. Replacement: `/mcp/<name>`. See
+  `docs/deprecations.md`.
+
+### Security
+- The console's browser surface: the one-time code is minted only for the
+  Bearer token and never printed, and the sign-in address refuses cross-site
+  and same-site requests before it looks at the code. A valid code always
+  signs in; only failures are limited. The session cookie (`HttpOnly`,
+  `SameSite=Strict`, 8 hours, 30 minutes idle, memory only) holds a random id,
+  never the token, and does not open MCP routes, the manifest or control
+  endpoints. A console sign-in hands its tab a write token once, in the
+  address fragment of the sign-in page, and the gateway never serves it
+  again; artifacts sign-ins get none. Writes also need `X-Requested-With`,
+  JSON and the gateway's own `Origin`; the console paths, `/` and `/mcp` are
+  the only ones that accept an `Origin`, and only that one. Strict CSP, no
+  framing, hash-checked files, allowlisted and scrubbed answers, rate and size
+  limits, and gojo child processes with a fixed argument list, a non-secret
+  environment and one change at a time. Every gateway start writes how to run
+  gojo to `<state>/gateway/console-bridge.json` (mode 0600) and passes the
+  engine that path, never the environment on its command line. Refresh runs
+  `gojo sync`, which can fetch and clone with your Git credentials; it never
+  installs, prompts or grants trust. Residual risks, named in SECURITY.md:
+  browsers send the console cookie to every `127.0.0.1` port, and a stolen
+  cookie can read console data and artifacts but not write; the one-time code
+  is briefly on the browser opener's command line.
+- Fixed in released behaviour: every file, listing and error under
+  `/artifacts` now carries `Content-Security-Policy: sandbox` and `nosniff`,
+  whatever its type. 0.36.0
+  sandboxed only HTML, SVG and XHTML, so an XML artifact (an XSL stylesheet or
+  an RSS feed rendered as a document) could run script with the gateway's
+  origin. There is still no `Cross-Origin-Resource-Policy` on artifacts.
+- Fixed in released behaviour: when the gateway answered a request without
+  reading its body (a refusal for its `Origin` header, for example), 0.36.0
+  left the body on the connection and read it as a second request that had
+  not passed the `Origin` and `Host` checks. With client auth off, a web page
+  could use this to call the MCP routes. A response sent before the body is
+  read now closes the connection, on every path.
+- Fixed in released behaviour: `gojo artifacts open` no longer puts the
+  gateway token on a command line. 0.36.0 opened `/artifacts/?token=<token>`,
+  so the token was briefly on the browser opener's command line, which other
+  local users can read.
+- Fixed in released behaviour: the raw-token artifacts cookie is gone. 0.36.0
+  kept the gateway token itself in the `gojo_artifacts` cookie, which browsers
+  also send to other `127.0.0.1` servers for their `/artifacts` path. The
+  gateway no longer sets or accepts it, and the next sign-in deletes it.
+
 ## [0.36.0] - 2026-12-22
 
 ### Added

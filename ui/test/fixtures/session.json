@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "expires_at": "2026-12-22T17:14:03Z",
+  "gateway": {
+    "version": "0.37.0",
+    "port": 3100,
+    "auth_required": true,
+    "engine_sha256": "4b1c9e7f02a35d68c0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7"
+  },
+  "features": {
+    "console": true,
+    "artifacts": true,
+    "bridge": true,
+    "console_login_bounce": true
+  }
+}

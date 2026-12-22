@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "unauthorized",
+    "message": "no valid console session; run gojo console open"
+  }
+}

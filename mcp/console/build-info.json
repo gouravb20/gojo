@@ -1,0 +1,27 @@
+{
+  "files": {
+    "THIRD-PARTY-LICENSES.txt": {
+      "bytes": 3924,
+      "sha256": "fa308e8c9ae8b572d42dc37567b65685fac6fafbac45b86b1d6fe5ccb13dc06a"
+    },
+    "assets/main-AJIX2L5H.css": {
+      "bytes": 7872,
+      "sha256": "5805980c2c8edcbdb98b336d568172a867c5ace0c74598a6d849aa6bd7bea5f1"
+    },
+    "assets/main-NUGV4R43.js": {
+      "bytes": 263176,
+      "sha256": "bc7a5650baab5c9d3a3075c5e3458307762848ad98b805dcfae200ec84ea16a1"
+    },
+    "index.html": {
+      "bytes": 591,
+      "sha256": "15e3fa9de97d69d4029c986b6c9aed7d493fd5c480adb01a3af1f4212c843115"
+    }
+  },
+  "schema": 1,
+  "sourceDigest": "030272917ead0f216c98c1dc25f58840a2f920404df0eefc62f54bc6aae73be7",
+  "versions": {
+    "esbuild": "0.28.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  }
+}

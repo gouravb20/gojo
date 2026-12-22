@@ -12,7 +12,7 @@ import { fail, note, say, sleep, warn } from '../cli/output.mjs';
 import { activeProfileDir, activeProfileName } from '../domain/profiles.mjs';
 import { DOMAIN_LOCAL_FILE, rawDomain, readDomainLocal } from '../domain/store.mjs';
 import { safeDomainPath } from '../core/paths.mjs';
-import { cfg, ENV_NAME_RE, gatewayBase, HERE, hasCmd, posixPath, secretsFile, shellQuote, stateDir, winNative } from '../core/env.mjs';
+import { cfg, ENV_NAME_RE, gatewayBase, HERE, hasCmd, posixPath, secretsFile, shellQuote, stateDir, VERSION, winNative } from '../core/env.mjs';
 import { engineSource, GATEWAY_SCRIPT, gatewayHome, gatewayLogDir, gatewayManifestUrl, gatewayPidFile, gatewayRunDir, mcpPort } from './gateway.mjs';
 import { mcpManifestFile, writeMcpManifest } from './manifest.mjs';
 import { claudeConfigDir } from '../plugins/stage.mjs';
@@ -21,6 +21,8 @@ import { bundleCacheRoot, bundleSearchPath } from '../mcpb-sources.mjs';
 import { assertWorkspaceStillTrusted, gateWorkspaceTrust } from '../services/trust-gate.mjs';
 import { ensureIgnoreRules } from '../domain/layout.mjs';
 import { askYes } from '../cli/prompt.mjs';
+import { artifactsPreference } from './features.mjs';
+import { CLIENT_IDS, claudeCodeUrlStyle, clientPlan } from './client-state.mjs';
 /**
  * One row per MCP: available (in the environment), needed (domain.json
  * mcp.servers), configured (credentials stored + Claude Code entry), and
@@ -486,6 +488,128 @@ export function artifactsServeDir(ws = workspaceDir()) {
   } catch { return null; }
 }
 
+/** The folder a full gateway should mount: the servable folder, unless this machine turned artifacts off. */
+export function wantedArtifactsDir(ws = workspaceDir()) {
+  return artifactsPreference() === 'disabled' ? null : artifactsServeDir(ws);
+}
+
+/**
+ * The folder that keeps a gateway running for artifacts alone (no MCP route
+ * selected): only after `gojo artifacts up` chose it explicitly. A fresh
+ * workspace always has an (empty) artifacts folder, so the default must not
+ * start a gateway on every sync.
+ */
+export function artifactsOnlyDir(ws = workspaceDir()) {
+  return artifactsPreference() === 'enabled' ? artifactsServeDir(ws) : null;
+}
+
+/** One line on the artifacts mount: folder, this machine's choice, live state. */
+export function artifactsStatusText(ws, { running, info }) {
+  const dir = artifactsServeDir(ws);
+  if (!dir) return 'no artifacts folder to serve (gojo artifacts set <git-url>, then gojo sync)';
+  const rel = `${path.relative(ws, dir) || '.'}/`;
+  const url = gatewayArtifactsUrl();
+  if (artifactsPreference() === 'disabled') return `off on this machine (gojo artifacts up serves ${rel} at ${url})`;
+  if (running && info?.artifacts) return `served at ${url} (read-only, ${rel}; gojo artifacts open signs a browser in)`;
+  if (running && info) return `not mounted on the running gateway (gojo artifacts up mounts ${rel} without a restart)`;
+  return `served at ${url} while the gateway runs (read-only, ${rel}; gojo artifacts up or gojo mcp up starts it)`;
+}
+
+/**
+ * Open a URL in the user's browser (open, xdg-open, or start on Windows); true
+ * when the opener ran. The URL is an argument, never a shell word, and is
+ * never printed here (callers print a clean address).
+ */
+export function openInBrowser(url) {
+  const opener = process.platform === 'darwin' ? ['open'] : process.platform === 'win32' ? ['cmd', '/c', 'start', ''] : ['xdg-open'];
+  const r = spawnSync(opener[0], [...opener.slice(1), url], { stdio: 'ignore' });
+  return !r.error && r.status === 0;
+}
+
+/** Where the console is (the gateway's own address) and whether it is on. */
+export const gatewayConsoleUrl = () => `${gatewayBase().replace(/\/+$/, '')}/`;
+export function consoleStatusText({ running, info, auth }) {
+  const url = gatewayConsoleUrl();
+  if (auth && !auth.required) return `off (client auth is off, ${REQUIRE_TOKEN_ENV}=0: the console needs a signed-in browser)`;
+  if (!running) return `${url} while the gateway runs (gojo mcp up or gojo artifacts up, then gojo console open)`;
+  if (info?.console) return `${url} (gojo console open signs a browser in)`;
+  if (info?.features && info.features.console === false) return 'off on the running gateway (no console bundle, or GOJO_MCP_CONSOLE=0; gojo mcp logs says which)';
+  if (info) return 'the running gateway predates the console; gojo mcp restart adds it';
+  return url;
+}
+
+// ── console launch ─────────────────────────────────────────────────────────
+// The engine serves the console's static bundle from memory (read once at
+// startup from --console-dir) and runs `gojo console api <op>` for data and
+// writes. That bridge must not inherit the gateway's environment (it holds
+// route credentials), so gojo hands it an explicit, non-secret one.
+export const CONSOLE_BRIDGE_API = 1;
+export const consoleDir = () => path.join(HERE, 'mcp', 'console');
+
+// Names the bridge needs to find gojo's state, the registry, the client
+// configs and the gateway, plus what `gojo sync --no-mcp` needs to reach Git
+// remotes (proxies, CA bundles, the SSH agent socket). Never a credential.
+export const CONSOLE_BRIDGE_ENV_ALLOW = new Set(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'TZ',
+  'SystemRoot', 'SYSTEMROOT', 'COMSPEC', 'ComSpec', 'PATHEXT', 'WINDIR', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
+  'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR', 'XDG_CACHE_HOME', 'XDG_DATA_HOME',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'REQUESTS_CA_BUNDLE', 'SSH_AUTH_SOCK', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL',
+  'GOJO_STATE_DIR', 'GOJO_CONFIG_HOME', 'GOJO_SECRETS_FILE', 'GOJO_WORKSPACE_HOME',
+  'GOJO_MCP_PORT', 'GOJO_MCP_GATEWAY', 'GOJO_MCP_HOST', 'GOJO_MCP_TOKEN_FILE', 'GOJO_MCP_REQUIRE_TOKEN',
+  'GOJO_MCP_CLAUDE_CODE_URLS', 'GOJO_MCP_SYNC_CLIENTS', 'GOJO_MCP_PACKAGES', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME']);
+
+export function consoleBridgeEnv(source = process.env) {
+  // Belt and braces: a value equal to a stored credential never travels, whatever its name.
+  let secrets = new Set();
+  try { secrets = new Set(Object.values(readSecrets()).filter((v) => typeof v === 'string' && v.length >= 8)); } catch { /* unreadable store */ }
+  const env = {};
+  for (const [k, v] of Object.entries(source)) {
+    if (typeof v !== 'string' || secrets.has(v)) continue;
+    if (CONSOLE_BRIDGE_ENV_ALLOW.has(k) || k.startsWith('LC_')) env[k] = v;
+  }
+  const out = withGatewayAuthEnv(env); // the effective auth setting and an absolute token-file path
+  // Paths gojo resolves relative to the caller's directory must be absolute: the bridge runs in the
+  // state dir (consoleBridgeSpec sends it as cwd), not where gojo mcp up was run.
+  for (const k of ['GOJO_STATE_DIR', 'GOJO_CONFIG_HOME', 'GOJO_SECRETS_FILE', 'GOJO_WORKSPACE_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME']) {
+    if (out[k]) out[k] = path.resolve(out[k]);
+  }
+  out.GIT_TERMINAL_PROMPT = '0'; // a headless job must fail, never wait for a password
+  return out;
+}
+
+/** The bridge spec (written to consoleBridgeFile()): how the engine runs `gojo console api <op>` (fixed argv, explicit env). */
+export function consoleBridgeSpec() {
+  // version is shown by the console (session gateway.version); the engine rejects
+  // the whole spec for an odd string, so send only one it accepts.
+  const version = /^[0-9A-Za-z.+-]{1,64}$/.test(String(VERSION)) ? String(VERSION) : undefined;
+  // cwd: the engine runs the bridge there (its own directory when absent or missing).
+  return {
+    argv: [stableNodePath(), stableGojoPath()], env: consoleBridgeEnv(), api: CONSOLE_BRIDGE_API,
+    cwd: path.resolve(stateDir()), ...(version ? { version } : {}),
+  };
+}
+
+/** Launch flags for the console; each only when the installed engine knows it. */
+export function consoleLaunchArgs() {
+  const args = [];
+  if (engineSupports('--console-dir')) args.push('--console-dir', consoleDir());
+  // The spec's env can hold a proxy URL with user:pass: a file (0600, written by
+  // launchGateway) keeps it out of the engine's argv, which ps shows to everyone.
+  // Never --console-bridge-json: an engine without the file flag runs without a bridge.
+  if (engineSupports('--console-bridge-file')) args.push('--console-bridge-file', consoleBridgeFile());
+  return args;
+}
+
+/** Where the engine reads the bridge spec from (rewritten on every launch). */
+export const consoleBridgeFile = () => path.join(gatewayHome(), 'console-bridge.json');
+
+/** Write the bridge spec for a launch that passes --console-bridge-file: owner-only, temp file then rename. */
+export function writeConsoleBridgeFile(serveArgs) {
+  const i = serveArgs.indexOf('--console-bridge-file');
+  if (i < 0 || !serveArgs[i + 1]) return;
+  writeFileAtomic(serveArgs[i + 1], `${JSON.stringify(consoleBridgeSpec())}\n`, { mode: 0o600 });
+}
+
 /** The gateway with its catalogs, credentials and expected identity. */
 export function mcpTarget(ws = workspaceDir()) {
   const auth = effectiveGatewayAuth();
@@ -522,10 +646,11 @@ export function mcpTarget(ws = workspaceDir()) {
   // The gateway serves the combined manifest gojo writes (already redacted) at
   // /manifest.json; it only reads the file, never builds it.
   const manifestArgs = engineSupports('--manifest') ? ['--manifest', mcpManifestFile()] : [];
-  // The same gateway also serves the workspace's artifacts folder read-only at /artifacts.
-  const artifactsDir = engineSupports('--artifacts') ? artifactsServeDir(ws) : null;
+  // The same gateway also serves the workspace's artifacts folder read-only at
+  // /artifacts (unless this machine turned artifacts off) and the console at /.
+  const artifactsDir = engineSupports('--artifacts') ? wantedArtifactsDir(ws) : null;
   const artifactsArgs = artifactsDir ? ['--artifacts', artifactsDir] : [];
-  const serveArgs = [...baseArgs, ...routeArgs, ...(noEnvFile ? ['--no-env-file'] : []), ...manifestArgs, ...artifactsArgs];
+  const serveArgs = [...baseArgs, ...routeArgs, ...(noEnvFile ? ['--no-env-file'] : []), ...manifestArgs, ...artifactsArgs, ...consoleLaunchArgs()];
   // Control and describe calls are short-lived; they see the same scrubbed
   // environment, and a describe sees only the credentials of the routes it
   // describes (whether a required value is present decides "unavailable").
@@ -658,13 +783,72 @@ export async function gwInfo(t, seconds = 10) {
 /** True when the running gateway is this engine serving exactly these catalogs. */
 export const sameGateway = (info, t) => Boolean(info && info.fingerprint === t.fingerprint && info.engine_sha256 === t.engineSha256);
 
+/**
+ * A gateway started for artifacts (and the console) alone, with no MCP route:
+ * features.mcp_routes is 0, or (an engine without `features`) it serves no
+ * route and has no catalog fingerprint.
+ */
+export function artifactsOnlyGateway(info) {
+  if (!info) return false;
+  if (info.features && typeof info.features.mcp_routes === 'number') return info.features.mcp_routes === 0;
+  return Array.isArray(info.servers) && !info.servers.length && !info.fingerprint;
+}
+
+/**
+ * POST to a /__control/* endpoint. These accept only the Bearer token, even
+ * when client auth is off (like /__shutdown), so it is always sent.
+ * Returns { status, json, restartNeeded } - restartNeeded for an engine that
+ * predates the endpoint (404/405).
+ */
+export async function gwControl(urlPath, payload, seconds = 10) {
+  const token = gatewayToken();
+  const r = await gwRequest(null, 'POST', urlPath, JSON.stringify(payload ?? {}), seconds,
+    token ? { Authorization: `Bearer ${token}` } : {});
+  let json = null;
+  try { json = JSON.parse(r.text); } catch { /* not JSON */ }
+  return { status: r.status, json, error: r.error, noToken: !token, restartNeeded: r.status === 404 || r.status === 405 };
+}
+
+/** Whether the bundled engine can mount or unmount artifacts at runtime. */
+export const runtimeArtifactsControl = () => engineSupports('--no-mcp-routes');
+
+/**
+ * Mount `dir` at /artifacts on the running gateway (null unmounts) without a
+ * restart. Returns { ok, mounted, restartNeeded, message }.
+ */
+export async function gwSetArtifacts(dir) {
+  const r = await gwControl('/__control/artifacts', dir ? { enabled: true, dir: path.resolve(dir) } : { enabled: false });
+  if (r.status === 200) return { ok: true, mounted: Boolean(r.json?.artifacts), restartNeeded: false, message: '' };
+  if (r.restartNeeded) return { ok: false, mounted: false, restartNeeded: true, message: 'the running gateway predates runtime artifacts control; gojo mcp restart applies it' };
+  const why = r.json?.error?.message || r.error || `HTTP ${r.status}`;
+  return { ok: false, mounted: false, restartNeeded: false,
+    message: r.noToken ? `no usable gateway token at ${gatewayTokenFile()} (${why})` : `the gateway refused the artifacts change: ${why}` };
+}
+
+/**
+ * Make a running gateway's /artifacts mount match what this workspace wants
+ * (the folder, unless this machine turned artifacts off). Always sent when a
+ * folder is wanted: the health document says only whether something is
+ * mounted, not which workspace's folder. Warns at most once, never fails.
+ */
+export async function reconcileArtifacts(ws, live) {
+  if (!live || !runtimeArtifactsControl()) return null;
+  const wanted = wantedArtifactsDir(ws);
+  if (!wanted && !live.artifacts) return null;
+  const r = await gwSetArtifacts(wanted);
+  if (!r.ok) warn(`artifacts: ${r.message}`);
+  return r;
+}
+
 export const gwRoutes = async (t) => (await gwInfo(t))?.servers || null;
 
 /** MCP initialize handshake: proves the route, its upstream and credentials work. */
 export async function checkRoute(t, name) {
   const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
     params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'gojo', version: '1' } } });
-  const r = await gwRequest(t, 'POST', `/${name}`, body, 90);
+  // /mcp/<name> on every engine: the single-segment alias is deprecated and is
+  // disabled for reserved names (a route named `artifacts` would hit the mount).
+  const r = await gwRequest(t, 'POST', `/mcp/${encodeURIComponent(name)}`, body, 90);
   const rpc = parseRpc(r.text);
   // Do not DELETE the session: for stdio routes that kills the upstream
   // process and defeats the gateway's warm pool. Its idle reaper owns cleanup.
@@ -733,21 +917,42 @@ export function pidIsGateway(pid) {
 }
 
 // Register only routes selected by this workspace. Configuring clients never launches the gateway.
-export async function syncClients(ws, { nestedTrust = false } = {}) {
+export async function syncClients(ws, { nestedTrust = false, clients = CLIENT_IDS } = {}) {
+  return (await syncClientsDetailed(ws, { nestedTrust, clients, capture: false })).ok;
+}
+
+/**
+ * Client registration, per client: each client in `clients` gets the selected
+ * routes its intent enables (domain.local.json mcp.clients denylist, see
+ * client-state.mjs) and loses gojo's own entries for the ones it disables; a
+ * hand-made entry with the same name is kept and reported. Returns
+ * { ok, lines }. With capture (the default here, for the console bridge) the
+ * engine's report and gojo's own notes go into `lines` and nothing is printed
+ * on stdout; syncClients() prints them as before.
+ */
+export async function syncClientsDetailed(ws, { nestedTrust = false, clients = CLIENT_IDS, capture = true } = {}) {
+  const lines = [];
+  const emit = (level, text) => {
+    if (capture) lines.push(level === 'warn' ? `warning: ${text}` : text);
+    else if (level === 'warn') warn(text);
+    else note(text);
+  };
+  const wanted = CLIENT_IDS.filter((id) => clients.includes(id));
   if (['0', 'false', 'no'].includes(cfg('GOJO_MCP_SYNC_CLIENTS', '1').toLowerCase())) {
-    note('client configs: not synced (GOJO_MCP_SYNC_CLIENTS=0)');
-    return true;
+    emit('note', 'client configs: not synced (GOJO_MCP_SYNC_CLIENTS=0)');
+    return { ok: true, lines };
   }
-  const selected = [...new Set(manifestMcps(ws))].sort();
+  const plan = clientPlan(ws);
+  const selected = plan.selected;
   // The combined manifest describes what this workspace would serve; refresh it
   // on every registration pass, even when no client config needs to change.
   writeMcpManifest(ws, () => mcpTarget(ws));
-  if (!selected.length) { note('client configs: no MCPs declared by the workspace'); return true; }
+  if (!selected.length) { emit('note', 'client configs: no MCPs declared by the workspace'); return { ok: true, lines }; }
   const available = catalog(ws);
   const names = selected.filter((name) => Object.hasOwn(available, name) && !available[name]?.profile);
   const skipped = selected.filter((name) => !names.includes(name));
-  if (skipped.length) warn(`not configured (missing or disabled in environment): ${skipped.join(', ')}`);
-  if (!names.length) return false;
+  if (skipped.length) emit('warn', `not configured (missing or disabled in environment): ${skipped.join(', ')}`);
+  if (!names.length) return { ok: false, lines };
 
   if (nestedTrust) assertWorkspaceStillTrusted(ws);
   else await gateWorkspaceTrust(ws);
@@ -755,10 +960,10 @@ export async function syncClients(ws, { nestedTrust = false } = {}) {
   // A tracked .mcp.json is user-managed; still configure the other clients.
   const git = (...args) => spawnSync('git', ['-C', ws, ...args], { encoding: 'utf8' });
   let skipCode = false;
-  if (fs.existsSync(path.join(ws, '.git'))) {
+  if (wanted.includes('claude-code') && fs.existsSync(path.join(ws, '.git'))) {
     if (git('ls-files', '--error-unmatch', '--', '.mcp.json').status === 0) {
       skipCode = true;
-      warn('Claude Code: tracked .mcp.json left untouched');
+      emit('warn', 'Claude Code: tracked .mcp.json left untouched');
     } else if (git('check-ignore', '-q', '--', '.mcp.json').status !== 0) {
       const exclude = git('rev-parse', '--path-format=absolute', '--git-path', 'info/exclude');
       if (exclude.status !== 0) fail('cannot locate Git exclude file for .mcp.json');
@@ -771,11 +976,36 @@ export async function syncClients(ws, { nestedTrust = false } = {}) {
   // path (never a literal token); Cursor and Desktop keep their 0600 literal entries
   // and Codex its bearer_token_env_var. The engine creates the token file if absent.
   const authArgs = auth.required ? ['--token-file', gatewayTokenFile(), '--client-header-helper', headerHelperCommand()] : [];
-  const r = spawnSync(hostPython(), ['-I', engineSource(), '--client-workspace', ws,
-    '--client-base-url', gatewayBase(), ...authArgs, ...(skipCode ? ['--skip-code-client'] : []), '--client-routes', ...names],
-  { stdio: 'inherit', env: withGatewayAuthEnv(process.env) });
-  if (r.error) warn(`client config sync failed: ${r.error.message}`);
-  return !skipCode && !skipped.length && r.status === 0;
+  // Claude Code's URL form: /mcp/<name> like every client, or the deprecated
+  // /<name> alias (GOJO_MCP_CLAUDE_CODE_URLS=legacy). The engine owns both forms.
+  const urlArgs = engineSupports('--client-code-urls') ? ['--client-code-urls', claudeCodeUrlStyle()] : [];
+  const touched = wanted.filter((id) => !(id === 'claude-code' && skipCode));
+  let clientArgs;
+  if (engineSupports('--client-enable')) {
+    // Per client: exactly the routes it enables, and gojo's entries removed for
+    // the ones it disables. The engine touches only the clients named here.
+    if (!touched.length) return { ok: !skipCode && !skipped.length, lines };
+    clientArgs = touched.flatMap((id) => {
+      const enable = plan.clients[id].enabled.filter((n) => names.includes(n));
+      const disable = plan.clients[id].disabled;
+      return ['--client-enable', `${id}=${enable.join(',')}`, ...(disable.length ? ['--client-disable', `${id}=${disable.join(',')}`] : [])];
+    });
+  } else {
+    // An engine without per-client flags registers every route in every client.
+    if (CLIENT_IDS.some((id) => plan.clients[id].disabled.length)) emit('warn', 'this gojo engine cannot apply per-client MCP choices (gojo mcp disable); every client gets every selected route');
+    clientArgs = ['--client-routes', ...names];
+  }
+  const argv = ['-I', engineSource(), '--client-workspace', ws, '--client-base-url', gatewayBase(), ...authArgs,
+    ...(skipCode ? ['--skip-code-client'] : []), ...urlArgs, ...clientArgs];
+  const env = withGatewayAuthEnv(process.env);
+  const r = capture
+    ? spawnSync(hostPython(), argv, { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024 })
+    : spawnSync(hostPython(), argv, { stdio: 'inherit', env });
+  if (capture) {
+    for (const text of [r.stdout, r.stderr]) for (const line of String(text || '').split(/\r?\n/)) if (line.trim()) lines.push(line);
+  }
+  if (r.error) emit('warn', `client config sync failed: ${r.error.message}`);
+  return { ok: !skipCode && !skipped.length && r.status === 0, lines };
 }
 
 export async function mcpUp({ force = false, verify = false, ws = workspaceDir(), nestedTrust = false } = {}) {
@@ -791,7 +1021,11 @@ export async function mcpUp({ force = false, verify = false, ws = workspaceDir()
   if (!names.length) {
     // Nothing selected means nothing to serve: never fall back to every route.
     note('this workspace selects no MCP servers (domain.json mcp.servers); gojo add-mcp <name> adds one');
-    if (gwRunning(t)) await mcpDown();
+    // Artifacts chosen with `gojo artifacts up` keep a gateway for them (and
+    // the console) alone: no routes, no credentials, no trust prompt.
+    const dir = artifactsOnlyDir(ws);
+    if (dir && runtimeArtifactsControl()) { await artifactsGatewayUp(ws, dir); return; }
+    if (gwRunning(t)) await mcpDown({ explain: false, killUnmanaged: false });
     return;
   }
   if (nestedTrust) assertWorkspaceStillTrusted(ws);
@@ -821,20 +1055,16 @@ export async function mcpUp({ force = false, verify = false, ws = workspaceDir()
     writeMcpManifest(ws, t);
     if (was) await gwShutdown(t, 10);
     for (let i = 0; i < 20 && gwRunning(t); i++) sleep(500);
-    const out = openGatewayLog(t.logDir);
-    const child = spawn(hostPython(), [t.engine, '--serve', ...t.serveArgs, '--no-sync-clients'], {
-      cwd: t.dir, env: t.env, detached: true, stdio: ['ignore', out, out] });
-    child.unref();
-    fs.closeSync(out);
-    let up = false;
-    for (let i = 0; i < 60 && !up; i++) { up = gwRunning(t); if (!up) sleep(500); }
-    if (!up) fail(`gateway did not come up on ${gatewayBase()}; see ${path.join(t.logDir, 'custom-mcps.log')}`);
+    launchGateway(t);
     recordCredentials(t.credentials.values);
   }
   note(`gateway: running at ${gatewayBase()}${was && !force ? ' (already up)' : ''}`);
 
   const live = await gwInfo(t);
   if (!sameGateway(live, t)) fail(`gateway is up but serves a different catalog (gateway ${String(live?.fingerprint || 'none').slice(0, 12)}, profile ${t.fingerprint.slice(0, 12)})`);
+  // A gateway that was already up keeps running: mount, move or unmount the
+  // artifacts folder in place instead of restarting it.
+  if (was && !force) await reconcileArtifacts(ws, live);
   if (!(await syncClients(ws, { nestedTrust: true }))) process.exitCode = 1;
   const routes = live.servers || [];
   const unavailable = live.unavailable || {};
@@ -844,6 +1074,75 @@ export async function mcpUp({ force = false, verify = false, ws = workspaceDir()
   const absent = missing.filter((n) => !(n in unavailable));
   if (absent.length) warn(`not registered by this gateway: ${absent.join(', ')}`);
   if (verify) await mcpCheck(t, names);
+}
+
+/** Start the engine detached with t.serveArgs and t.env, and wait until it answers. */
+function launchGateway(t) {
+  writeConsoleBridgeFile(t.serveArgs);
+  const out = openGatewayLog(t.logDir);
+  const child = spawn(hostPython(), [t.engine, '--serve', ...t.serveArgs, '--no-sync-clients'], {
+    cwd: t.dir, env: t.env, detached: true, stdio: ['ignore', out, out] });
+  child.unref();
+  fs.closeSync(out);
+  let up = false;
+  for (let i = 0; i < 60 && !up; i++) { up = gwRunning(t); if (!up) sleep(500); }
+  if (!up) fail(`gateway did not come up on ${gatewayBase()}; see ${path.join(t.logDir, 'custom-mcps.log')}`);
+}
+
+/**
+ * The gateway for artifacts (and the console) alone: no catalog, no MCP
+ * route, no credential, no package or profile resolution, no dotenv file.
+ * It needs neither a trust decision nor an environment: it only serves a
+ * folder of the workspace read-only.
+ */
+export function artifactsOnlyTarget(ws, dir) {
+  const auth = effectiveGatewayAuth();
+  const control = gatewayControl();
+  const env = withGatewayAuthEnv(scrubbedGatewayEnv());
+  env.PYTHONDONTWRITEBYTECODE = '1';
+  const manifestArgs = engineSupports('--manifest') ? ['--manifest', mcpManifestFile()] : [];
+  const serveArgs = [...control.controlArgs, '--no-mcp-routes', '--no-env-file', ...manifestArgs,
+    '--artifacts', path.resolve(dir), ...consoleLaunchArgs()];
+  return { ...control, auth, env, names: [], serveArgs };
+}
+
+/**
+ * Serve `dir` at /artifacts. An artifacts-only gateway of this engine build
+ * and auth setting gets it mounted in place; with keepFullGateway, so does a
+ * gateway serving MCP routes (`gojo artifacts up` never drops routes).
+ * Otherwise whatever runs is stopped and an artifacts-only gateway starts (the
+ * `gojo mcp up` path for a workspace that selects no route).
+ * Returns { started, mounted, restartNeeded, message }.
+ */
+export async function artifactsGatewayUp(ws, dir, { keepFullGateway = false } = {}) {
+  if (!runtimeArtifactsControl()) fail('this gojo engine cannot serve artifacts without MCP routes; select one (gojo mcp use <name>) and run gojo mcp up');
+  const t = artifactsOnlyTarget(ws, dir);
+  if (t.auth.forced) warn(`${REQUIRE_TOKEN_ENV}=0 is ignored: a non-loopback gateway always requires the Bearer token`);
+  const was = gwRunning(t);
+  const info = was ? await gwInfo(t) : null;
+  if (was && !info) {
+    // Running but not answering us: another auth setting, a lost token, or not gojo.
+    const status = (await gwRequest(t, 'GET', '/', undefined, 10)).status;
+    if (status !== 401) fail(`a process answers on ${gatewayBase()} but not as the gojo gateway; gojo mcp down stops a gojo gateway`);
+  }
+  const artifactsOnly = Boolean(was && info && artifactsOnlyGateway(info));
+  const current = artifactsOnly && Boolean(info.auth_required) === t.auth.required && info.engine_sha256 === t.engineSha256;
+  if (current || (was && !artifactsOnly && keepFullGateway)) {
+    const r = await gwSetArtifacts(dir);
+    return { started: false, mounted: r.ok && r.mounted, restartNeeded: r.restartNeeded, message: r.message };
+  }
+  // Fresh before the first request: the console reads the workspace name from it.
+  writeMcpManifest(ws, () => mcpTarget(ws));
+  if (was) {
+    note(artifactsOnly ? 'restarting the artifacts gateway with this gojo build and settings' : 'restarting the gateway for artifacts only (this workspace selects no MCP route)');
+    await gwShutdown(t, 10);
+    for (let i = 0; i < 20 && gwRunning(t); i++) sleep(500);
+    if (gwRunning(t)) fail('the running gateway did not stop; gojo mcp down stops it');
+  }
+  launchGateway(t);
+  removeGatewayCredentialFiles(); // no credentials were passed to this one
+  const live = await gwInfo(t);
+  return { started: true, mounted: Boolean(live?.artifacts), restartNeeded: false, message: '' };
 }
 
 export async function mcpCheck(t, names) {
@@ -915,12 +1214,36 @@ export function openGatewayLog(dir) {
   return fd;
 }
 
-export async function mcpDown() {
+/**
+ * Unmount /artifacts on the running gateway; an artifacts-only gateway has
+ * nothing left to serve and is stopped. Returns { running, stopped, ok, message }.
+ */
+export async function artifactsGatewayDown() {
+  const t = gatewayControl();
+  if (!gwRunning(t)) return { running: false, stopped: false, ok: true, message: '' };
+  const info = await gwInfo(t, 5);
+  if (info && artifactsOnlyGateway(info)) {
+    await mcpDown({ explain: false, quiet: true, killUnmanaged: false });
+    const stopped = !gwRunning(t);
+    return { running: true, stopped, ok: stopped, message: stopped ? '' : 'the artifacts-only gateway did not stop; gojo mcp down stops it' };
+  }
+  if (info && !info.artifacts) return { running: true, stopped: false, ok: true, message: '' };
+  const r = await gwSetArtifacts(null);
+  return { running: true, stopped: false, ok: r.ok, message: r.message, restartNeeded: r.restartNeeded };
+}
+
+/**
+ * Stop the gateway. explain: say that the artifacts mount and the console stop
+ * too (the `gojo mcp down` command). killUnmanaged: false for implicit stops,
+ * which only ask (POST /__shutdown with this installation's token) and never
+ * fall back to signalling a process.
+ */
+export async function mcpDown({ explain = true, quiet = false, killUnmanaged = true } = {}) {
   const t = gatewayControl();
   if (!gwRunning(t)) {
     fs.rmSync(gatewayPidFile(), { force: true });
     removeGatewayCredentialFiles();
-    note('gateway is not running');
+    if (!quiet) note('gateway is not running');
     return;
   }
   // Ask before acting: only a listener that identifies as the gojo engine gets
@@ -930,6 +1253,13 @@ export async function mcpDown() {
   if (isGojo) {
     await gwShutdown(t, 5);
     for (let i = 0; i < 20 && gwRunning(t); i++) sleep(500);
+  }
+  if (gwRunning(t) && !killUnmanaged) {
+    // An implicit stop (nothing left to serve) only ever asks a gateway that
+    // accepts this installation's token; a listener it cannot prove is its own
+    // (another gojo install or state dir on the same port) is left running.
+    warn(`the gateway on port ${mcpPort()} did not stop on request; gojo mcp down stops it`);
+    return;
   }
   if (gwRunning(t)) {
     // Shutdown refused or ignored (older engine, lost token): stop only a
@@ -945,7 +1275,10 @@ export async function mcpDown() {
   if (gwRunning(t)) fail('gateway is still running after shutdown');
   fs.rmSync(gatewayPidFile(), { force: true });
   removeGatewayCredentialFiles();
+  if (quiet) return;
   say('gateway stopped');
+  // One process serves the MCP routes, /artifacts and the console.
+  if (explain) note('this also stopped the artifacts mount and the console (gojo artifacts down unmounts only the artifacts; gojo mcp up or gojo artifacts up starts them again)');
 }
 
 export async function mcpStatus() {
@@ -957,10 +1290,11 @@ export async function mcpStatus() {
   const running = gwRunning(t);
   const info = running ? await gwInfo(t) : null;
   const owned = running && sameGateway(info, t);
-  note(`gateway:  ${running ? (owned ? 'running (this profile)' : 'running (different catalog; gojo mcp up will restart it)') : 'stopped'} (${gatewayBase()})`);
+  const artifactsOnly = running && artifactsOnlyGateway(info);
+  note(`gateway:  ${running ? (owned ? 'running (this profile)' : artifactsOnly ? 'running (artifacts and console only; gojo mcp up adds the MCP routes)' : 'running (different catalog; gojo mcp up will restart it)') : 'stopped'} (${gatewayBase()})`);
   note(`auth:     ${t.auth.required ? 'client Bearer token required' : `OFF (${REQUIRE_TOKEN_ENV}=0; any local process can call every route)`}${t.auth.forced ? ' (forced: non-loopback gateway)' : ''}${running && info && Boolean(info.auth_required) !== t.auth.required ? '; the running gateway uses the other setting, gojo mcp restart applies it' : ''}`);
-  const artifactsDir = artifactsServeDir();
-  note(`artifacts: ${artifactsDir ? `${running && info?.artifacts ? 'served' : 'served when the gateway runs'} at ${gatewayArtifactsUrl()} (read-only, ${path.relative(workspaceDir(), artifactsDir) || '.'}/; gojo artifacts open signs a browser in)${running && info && !info.artifacts ? '; the running gateway predates it, gojo mcp restart applies it' : ''}` : 'no artifacts folder to serve'}`);
+  note(`artifacts: ${artifactsStatusText(workspaceDir(), { running, info })}`);
+  note(`console:  ${consoleStatusText({ running, info, auth: t.auth })}`);
   note(`manifest: ${running ? gatewayManifestUrl() : `${mcpManifestFile()} (served at ${gatewayManifestUrl()} while the gateway runs)`}`);
   const node = nodeMajor();
   note(`node:     ${node.version}${node.major < 20 ? ' (too old for some stdio servers; install Node 20+)' : ''}`);

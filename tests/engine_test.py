@@ -288,6 +288,50 @@ class EngineTestCase(EngineBase):
             "GET", "/", headers={"Authorization": f"Bearer {engine.GATEWAY_TOKEN}"})
         self.assertEqual(200, status)
 
+    def test_health_advertises_mcp_endpoints_and_features(self):
+        status, _headers, raw = self.request("GET", "/")
+        self.assertEqual(200, status, raw)
+        data = rpc_body(raw)
+        base = f"http://127.0.0.1:{engine.PORT}"
+        self.assertEqual(f"{base}/mcp/<mcp-name>", data["endpoint"])
+        self.assertEqual(data["endpoint"], data["claude_code_endpoint"],
+                         "older gojo versions read claude_code_endpoint; it now names /mcp/<name> too")
+        self.assertEqual(f"{base}/<mcp-name>", data["legacy_endpoint"])
+        self.assertEqual({"console": 1}, data["api"])
+        self.assertEqual(2, data["features"]["mcp_routes"])
+        self.assertIs(False, data["features"]["artifacts"])
+        self.assertIsInstance(data["features"]["console"], bool)
+        self.assertIn("legacy_aliases", data)
+
+    def test_check_routes_calls_the_mcp_prefixed_url(self):
+        # A route named "mcp" has no single-segment alias (/mcp is the catalog),
+        # so the handshake only succeeds when the check calls /mcp/<name>.
+        engine.CATALOG["mcp"] = {"command": [sys.executable, str(self.fake)]}
+        import io
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            result = engine._check_routes(["mcp"])
+        self.assertEqual(0, result, buffer.getvalue())
+        self.assertIn("ok   mcp fake", buffer.getvalue())
+
+    def test_reserved_route_names_have_no_single_segment_alias(self):
+        engine.CATALOG["mcp"] = {"command": [sys.executable, str(self.fake)]}
+        engine.CATALOG["artifacts"] = {"command": [sys.executable, str(self.fake)]}
+        for name in ("mcp", "artifacts"):
+            with self.subTest(route=name):
+                status, _headers, raw = self.request("POST", f"/mcp/{name}", INIT)
+                self.assertEqual(200, status, raw)
+                self.assertEqual("fake", rpc_body(raw)["result"]["serverInfo"]["name"])
+                status, _headers, raw = self.request("POST", f"/{name}", INIT)
+                self.assertNotEqual(200, status, f"/{name} must not alias the reserved route")
+        status, headers, _raw = self.request("POST", "/alpha", INIT)
+        self.assertEqual(200, status)
+        self.assertEqual("true", headers.get("deprecation"))
+        self.assertIn('/mcp/alpha>; rel="successor-version"', headers.get("link", ""))
+        status, headers, _raw = self.request("POST", "/mcp/beta", INIT)
+        self.assertEqual(200, status)
+        self.assertNotIn("deprecation", headers)
+
     def test_shutdown_rejects_missing_and_wrong_token(self):
         self.assertEqual(401, self.request("POST", "/__shutdown", {})[0])
         self.assertEqual(401, self.request("POST", "/__shutdown", {}, {"Authorization": "Bearer wrong"})[0])

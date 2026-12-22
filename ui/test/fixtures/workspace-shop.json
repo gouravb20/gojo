@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "workspace": {
+    "name": "shop",
+    "path": "/home/dev/work/shop",
+    "team": "payments",
+    "branch": "release/2026.12",
+    "profile": "team"
+  },
+  "setup": {
+    "complete": false
+  },
+  "lock": {
+    "present": true,
+    "ok": false,
+    "problems": [
+      "shop/api: locked at 1f2e3d4 but declared branch main is at 9a8b7c6",
+      "shop/payments-sdk: declared but missing from domain.lock.json"
+    ]
+  },
+  "repositories": [
+    {"ref": "shop/api", "cloned": true, "dirty": false, "drift": true},
+    {"ref": "shop/payments-sdk", "cloned": false, "dirty": false, "drift": false}
+  ],
+  "tasks": {
+    "active": 0
+  },
+  "mcp": {
+    "servers": [
+      {
+        "name": "github",
+        "kind": "command",
+        "needed": true,
+        "configured": false,
+        "missing": ["GITHUB_TOKEN"],
+        "unavailable": null,
+        "enabled": {"claude-code": true, "cursor": false, "claude-desktop": true, "codex": true},
+        "registered": {"claude-code": false, "cursor": true, "claude-desktop": true, "codex": true}
+      }
+    ],
+    "unknown": []
+  },
+  "doctor": null
+}
