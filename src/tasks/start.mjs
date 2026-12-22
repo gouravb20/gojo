@@ -17,6 +17,7 @@ import { findWorktreeMarker } from '../worktrees/identity.mjs';
 import { hooksState } from '../hooks/infra.mjs';
 import { TASK_ID_RE, readTaskRecord, taskSlug, workItemOf, writeTaskRecord } from './record.mjs';
 import { UserError } from '../errors.mjs';
+import { cleanTitle, lookupWorkItemTitle } from './title.mjs';
 import { fail, note, say, warn } from '../cli/output.mjs';
 
 const REF_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
@@ -148,13 +149,22 @@ export function startTask(opts) {
   // Creating the worktrees fetched origin; the followed main clones catch up to it.
   fastForwardFetched(ws, domain, created.map((step) => step.source));
 
+  // The title: the one the user gave (-m or --title), else the one this task had,
+  // else the work item's own when az or gh can read it.
+  const workItem = workItemOf(domain, id);
+  let title = cleanTitle(opts.message || opts.title) || existing?.title || null;
+  if (!title) {
+    title = lookupWorkItemTitle(workItem) || null;
+    if (title) note(`title: ${title}`);
+  }
+
   // The record is written last: a partial run leaves no record behind.
   const now = new Date().toISOString();
   const record = {
     ...existing,
     schema: 1, id, slug, branch,
-    title: opts.message || existing?.title || null,
-    workItem: workItemOf(domain, id),
+    title,
+    workItem,
     status: existing?.status === 'merged' && plan.every((step) => step.cleaned)
       ? 'merged'
       : (existing?.status && existing.status !== 'merged' ? existing.status : 'active'),

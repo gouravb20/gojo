@@ -172,6 +172,7 @@ async function main(argv) {
     else if (a === '--team') opts.team = value('--team', { noDash: true });
     else if (a === '--mode') opts.mode = value('--mode', { noDash: true });
     else if (a === '--review') opts.review = true;
+    else if (a === '--no-setup') opts.noSetup = true;
     else if (a === '--quiet') opts.quiet = true;
     else if (a === '--minutes') opts.minutes = value('--minutes', { noDash: true });
     else if (a === '--wiki') opts.wiki = value('--wiki');
@@ -183,6 +184,7 @@ async function main(argv) {
     else if (a === '--state') opts.state = value('--state');
     else if (a === '--tree') opts.tree = true;
     else if (a === '-m' || a === '--message') opts.message = value('--message', { text: true });
+    else if (a === '--title') opts.title = value('--title', { text: true });
     else if (a === '--body') opts.body = value('--body', { text: true });
     else if (a === '--reason') opts.reason = value('--reason', { text: true });
     else if (a === '--user') opts.user = value('--user', { noDash: true });
@@ -223,8 +225,10 @@ async function main(argv) {
   if (opts.home && cmd !== 'clone') fail('--home is only valid with gojo clone');
   if (opts.repos && !['init', 'start'].includes(cmd)) fail('--repos is only valid with gojo init or gojo start');
   if (opts.order && cmd !== 'start') fail('--order is only valid with gojo start');
-  if (opts.installTools && cmd !== 'setup') fail('--install-tools is only valid with gojo setup');
-  if (opts.installPlugin && !['setup', 'sync'].includes(cmd)) fail('--install-plugin is only valid with gojo setup or sync');
+  if (opts.title && cmd !== 'start') fail('--title is only valid with gojo start');
+  if (opts.noSetup && cmd !== 'clone') fail('--no-setup is only valid with gojo clone');
+  if (opts.installTools && !['setup', 'clone'].includes(cmd)) fail('--install-tools is only valid with gojo setup or clone');
+  if (opts.installPlugin && !['setup', 'sync', 'clone'].includes(cmd)) fail('--install-plugin is only valid with gojo setup, sync or clone');
   if (opts.installPlugin && opts.noPlugins) fail('--install-plugin cannot be combined with --no-plugins');
   if (opts.acceptHostKeys && !['setup', 'clone', 'init', 'sync'].includes(cmd)) {
     fail('--accept-host-keys is only valid with gojo setup, clone, init or sync');

@@ -127,6 +127,30 @@ assert.deepEqual(r.workItem, { provider: 'github', url: 'https://github.com/acme
 assert.equal(r.slug, 'acme-producer-42');
 JS
 
+# 6b. titles: -m and --title name the task; otherwise az/gh supply the work item's own title when they can
+export GOJO_TITLE_LOOKUP=0
+G start titled-1 --repos schema -m "Fix the login redirect" > "$R/t1.log" 2>&1 && G start titled-2 --repos schema --title "Add coupons" > "$R/t2.log" 2>&1 \
+  || { cat "$R/t1.log" "$R/t2.log"; fail '6b title start'; }
+[[ $(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).title' "$WS/.gojo/context/tasks/titled-1.json") == "Fix the login redirect" ]] \
+  && [[ $(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).title' "$WS/.gojo/context/tasks/titled-2.json") == "Add coupons" ]] \
+  && ok '6b -m and --title record the task title' || fail '6b titles'
+mkdir -p "$R/stubs"
+printf '#!/bin/bash\n[[ ${AZURE_EXTENSION_USE_DYNAMIC_INSTALL:-} == no ]] || exit 3\nprintf "%%s\\n" "$*" >> "%s/az.calls"\nprintf "Pipeline \\033[31mfails\\033[0m on main\\n"\n' "$R" > "$R/stubs/az"
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s/gh.calls"\nprintf "Producer drops events\\n"\n' "$R" > "$R/stubs/gh"
+chmod +x "$R/stubs/az" "$R/stubs/gh"
+PATH="$R/stubs:$PATH" GOJO_TITLE_LOOKUP=1 G start ADO-8 --repos pipeline > "$R/t3.log" 2>&1 || { cat "$R/t3.log"; fail '6b lookup start'; }
+PATH="$R/stubs:$PATH" GOJO_TITLE_LOOKUP=1 G start acme/producer#43 --repos producer > "$R/t4.log" 2>&1 || { cat "$R/t4.log"; fail '6b gh lookup start'; }
+[[ $(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).title' "$WS/.gojo/context/tasks/ADO-8.json") == "Pipeline fails on main" ]] \
+  && grep -Fq -- 'boards work-item show --id 8 --organization https://dev.azure.com/acme --project Shop' "$R/az.calls" \
+  && [[ $(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).title' "$WS/.gojo/context/tasks/acme-producer-43.json") == "Producer drops events" ]] \
+  && grep -Fq -- 'issue view 43 --repo acme/producer' "$R/gh.calls" \
+  && ok '6b the title is read from the Azure Boards or GitHub work item (control codes stripped)' || { cat "$R/t3.log" "$R/t4.log" "$R/az.calls"; fail '6b lookup'; }
+rm -f "$R/az.calls"
+PATH="$R/stubs:$PATH" GOJO_TITLE_LOOKUP=1 G start ADO-9 --repos pipeline -m "mine" > "$R/t5.log" 2>&1 || { cat "$R/t5.log"; fail '6b given title start'; }
+[[ ! -e "$R/az.calls" ]] && ok '6b a title given with -m skips the lookup' || fail '6b lookup despite -m'
+PATH="$R/stubs:$PATH" GOJO_TITLE_LOOKUP=0 G start ADO-10 --repos pipeline > "$R/t6.log" 2>&1 || fail '6b off start'
+[[ ! -e "$R/az.calls" ]] && ok '6b GOJO_TITLE_LOOKUP=0 never calls az' || fail '6b lookup not off'
+
 # 7. a failure rolls back what this run created and writes no record
 rm -rf "$R/pipeline.git" # its clone still exists, but its origin is gone
 G start boom --repos schema,pipeline > "$R/boom.log" 2>&1 && fail '7 broken start succeeded' || true

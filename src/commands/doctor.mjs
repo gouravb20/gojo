@@ -32,6 +32,7 @@ import { hasUserContent } from '../local-stores.mjs';
 import { gojoConfigHome } from '../core/settings.mjs';
 import { bundleCacheRoot, bundleSourceSynced, declaredBundleSources, maskRepository } from '../mcpb-sources.mjs';
 import { gatewayBase, stateDir } from '../core/env.mjs';
+import { AZ_EXTENSION, AZ_EXTENSION_COMMAND, needsAzExtension } from '../host/az-extension.mjs';
 import { gatewayAuth, gatewayToken, gatewayTokenFile, gwRunning, headerHelperGojoScript, mcpInventory, mcpTarget, REQUIRE_TOKEN_ENV } from '../mcp/control.mjs';
 /**
  * Gateway client auth: the effective setting (never a secret), an opt-out
@@ -269,6 +270,7 @@ export function run(opts = {}) {
     if (problem.missing || !lock) report(problem.missing, `${problem.path}: ${problem.text}`);
   }
   reportFollow(ws, rawDomain(ws) || {}, report, warnRow);
+  if (needsAzExtension(rawDomain(ws) || {})) warnRow(`az has no ${AZ_EXTENSION} extension, which gojo finish (pull requests) and work item titles need; install it with: ${AZ_EXTENSION_COMMAND} (or gojo setup --install-tools)`);
   const profile = readJson(path.join(activeProfileDir(ws), 'gojo.json'), {});
   if (profile.sync?.plugins) {
     for (const p of pluginConfig().plugins || []) {

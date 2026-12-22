@@ -35,14 +35,21 @@ prefix problems, `pnpm`, running from a clone and other options are in
     gojo clone <workspace-git-url>
 
 gojo asks for the team name, clones the workspace under `~/gojo/<team>`,
-registers it and runs the first sync. A shared workspace can make gojo run
-checks, install declared tools and plugins, install hooks and start MCP
-servers on your machine. Before any of that, gojo lists it and asks:
+registers it, runs the first sync and continues into `gojo setup`. A shared
+workspace can make gojo run checks, install declared tools and plugins, install
+hooks and start MCP servers on your machine, so before any of that it shows a
+short summary and asks:
 
-    Trust this workspace and run these? [y/N]
+    Continue? [Y/n]
 
-Read the list first with `gojo trust --show`. Your answer is stored on this
-machine only and is asked again when something new arrives. `-y` never grants
+Enter accepts (`--review` lists every command and defaults to no). Then it asks
+at most one more question, `install N missing tools (...) and the gojo Claude
+Code plugin? [Y/n]`, and ends with `ready: cd ~/gojo/<team> && gojo start
+<work-item> --repos ...`. For scripts: `GOJO_TRUST=1`, `--install-tools`,
+`--install-plugin`; `--no-setup` stops after the clone. Your answer is stored on
+this machine only; later changes the team merges to its branch are accepted
+without asking, while anything else still asks (`gojo trust --mode strict` asks
+for everything; read the list first with `gojo trust --show`). `-y` never grants
 trust, and without a terminal an untrusted workspace fails closed. Details:
 [trust](docs/reference/trust.md).
 

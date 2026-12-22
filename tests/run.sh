@@ -11,7 +11,9 @@
 # Compatible with macOS /bin/bash 3.2 (no wait -n, no associative arrays).
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
-SUITES=(release-version help command-contract color new-workspace clone parallel-clone init trust trust-cli trust-source clone-consent repo-follow autoupdate ci-workflows workspace-branches worktree-lifecycle task-start finish-plan task-context mcpb-sources repo-update workspaces-registry mcp-clients mcp-catalogs setup-optional-tools init-profile mcp-move schema-files herdr git-state superproject publish-json security ssh ssh-per-host ssh-reuse-keys wiki-artifacts agent-identity artifacts-worktrees repo-declaration submodule-default tasks agent-skills plugin plugin-install engine gateway-auth pilot-metrics provider-smoke new-resume finish-apply-gates strict doctor-offline plugin-hooks)
+# gojo start reads a work item's title with az or gh; a suite must never reach a real tracker.
+export GOJO_TITLE_LOOKUP=0
+SUITES=(release-version help command-contract color new-workspace clone parallel-clone init trust trust-cli trust-source clone-consent clone-setup az-extension repo-follow autoupdate ci-workflows workspace-branches worktree-lifecycle task-start finish-plan task-context mcpb-sources repo-update workspaces-registry mcp-clients mcp-catalogs setup-optional-tools init-profile mcp-move schema-files herdr git-state superproject publish-json security ssh ssh-per-host ssh-reuse-keys wiki-artifacts agent-identity artifacts-worktrees repo-declaration submodule-default tasks agent-skills plugin plugin-install engine gateway-auth pilot-metrics provider-smoke new-resume finish-apply-gates strict doctor-offline plugin-hooks)
 [[ $# -gt 0 ]] && SUITES=("$@")
 cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
 jobs_max=${GOJO_TEST_JOBS:-$cpus}

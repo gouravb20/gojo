@@ -186,11 +186,15 @@ default. They differ when an override is present.
 Use a fresh destination and avoid unrelated local Git histories:
 
 ```bash
-gojo clone <workspace-git-url> --team team1   # asks the team if omitted
+gojo clone <workspace-git-url> --team team1   # asks the team if omitted; continues into gojo setup
 cd "$HOME/gojo/team1"
-gojo setup -y
 gojo doctor
 ```
+
+`gojo clone` runs `gojo setup` itself after the clone (one combined install
+question on a terminal; `--install-tools --install-plugin` answer it for scripts,
+`--no-setup` skips the setup step), so `gojo setup` is only run again by hand
+after a problem or with `--no-setup`.
 
 `clone` asks for the team first; the team names the directory and is the only
 branch fetched (`origin/<team>`), so the git link plus the team is enough even

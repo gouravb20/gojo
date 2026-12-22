@@ -5,6 +5,8 @@ This page covers the stable core only (commands that change only under the
 workspace, change code in several repositories and ship it. Everything else is in the
 [reference](reference/index.md) and the [runbook](runbook.md).
 
+The whole loop is three commands: `gojo start`, `gojo status`, `gojo finish`.
+
 ## 1. Install
 
 macOS:
@@ -25,53 +27,80 @@ npm install -g @gouravb20/gojo
 Check with `gojo --version`. Use one install method only; `command -v gojo`
 shows which executable you run.
 
-## 2. Get a workspace
-
-Join your team's workspace, or start an empty one:
+## 2. Join a workspace: one command
 
 ```bash
-gojo clone <workspace-repo-url>    # clones into <gojo home>/<name> and runs the first sync
-gojo new my-work                   # or: a fresh ~/gojo/my-work
-gojo init                          # or: make the current directory a workspace
-cd ~/gojo/<name>
-gojo doctor                        # must end with no failures
+gojo clone <workspace-repo-url>
 ```
 
-`gojo clone` shows what the team workspace would run on your machine (checks,
-plugins, hooks, MCP servers) and asks `Trust this workspace and run these?`
-before running any of it. Without a terminal it stops instead: review with
-`gojo trust --show`, then run `gojo trust`. Trust is recorded per machine and
-asked again when the workspace adds something new.
+That is the whole setup. `gojo clone`:
 
-`gojo doctor` is the first thing to run whenever something looks wrong; it
-usually names the command that fixes each problem. `gojo sync --frozen` checks
-the workspace against its lock without writing the lock.
+1. asks the team name (Enter keeps the repository name), checks your SSH key and
+   fetches only the team branch into `~/gojo/<team>`;
+2. shows a short summary of what the workspace will run on your machine (tools,
+   checks, MCP servers, hooks, test commands) and asks `Continue? [Y/n]` — Enter
+   accepts; `--review` shows every command and defaults to no;
+3. continues into `gojo setup` in the same process, with at most one question:
+   `install N missing tools (...) and the gojo Claude Code plugin? [Y/n]`;
+4. ends with the line that starts your first task:
+   `ready: cd ~/gojo/<team> && gojo start <work-item> --repos <group/repo,...>`.
 
-## 3. Declare repositories
+If a step cannot finish, the last line says `setup reported problems` instead of
+`ready:`; run `gojo doctor` in the workspace, it names the command that fixes each
+problem. `gojo clone --no-setup` stops after the clone (then `gojo setup` and
+`gojo doctor` do the rest).
 
-Whoever maintains the workspace declares a repository, then clones and locks it:
+For scripts and CI nothing asks: `GOJO_TRUST=1` (or `--trust`) accepts the
+summary, `--install-tools` and `--install-plugin` accept the install question,
+and `-y` alone never installs anything. Without a terminal and without
+`GOJO_TRUST=1` the clone stops before anything runs.
 
-```bash
-gojo repo add <git-url> [--ref BRANCH]
-gojo sync --update-lock            # clones, registers and locks it
-gojo repo list
-```
+An accepted workspace is put in **source trust mode**: when the team merges a
+change to its branch (a new tool, a changed test command), the next sync accepts
+it without a prompt and prints one `workspace update: ...` line, because the
+files are byte-identical to what the team reviewed. Anything that did not come
+through the team branch (an uncommitted edit adding a tool or an MCP route, a
+different origin) still asks. `gojo trust --show` names the mode;
+`gojo trust --mode strict` makes gojo ask for every change.
 
-Teammates run `gojo sync --frozen` after pulling the workspace: it enforces
-what the maintainer locked and never rewrites the lock.
+Other ways to start: `gojo new my-work` (a fresh workspace) or `gojo init` (make
+the current directory one).
+
+## 3. Stay current without thinking about it
+
+In a workspace with a team, the read-only main clones under `repos/` follow
+`origin` by themselves: `gojo start` and `gojo sync` fast-forward them,
+a Claude session start refreshes them in the background (every 30 minutes at
+most), and `gojo autoupdate on` schedules it with launchd or systemd even when
+nothing is open. A clone with local changes or a diverged history is skipped
+and reported, never touched. `gojo status` shows when they were last current,
+`gojo repo update` forces a refresh, and `gojo doctor` warns when the refresh
+keeps failing (usually an SSH key that is not loaded). See
+[reference/follow.md](reference/follow.md).
 
 ## 4. Daily loop
 
 ```bash
-gojo repo update                   # fast-forward the main clones; never merges
-gojo worktree create <group> <repo> <task>
-cd "$(gojo worktree path <group> <repo> <task>)"
-# edit, test, commit, push, open the pull request, as usual
-gojo worktree list                 # what you have open
-gojo worktree remove <group> <repo> <task>   # after the PR is merged
+gojo status                        # where am I, what is open, is anything stale
+gojo start ADO-1234 --repos shop/api,shop/web -m "Add coupons"
+                                   # one worktree per repository, one shared branch
+# edit, test and commit in the worktrees gojo printed; never in repos/
+gojo finish ADO-1234               # dry run: what would be pushed, tests, PRs
+gojo finish ADO-1234 --apply       # push and open one linked PR per repository, in merge order
+gojo finish ADO-1234 --cleanup     # after the merge: remove the finished worktrees
 ```
 
-`worktree remove` refuses uncommitted or unpushed work unless you pass `--force`.
+- The work item is `ADO-1234` or `AB#1234` (Azure Boards), `owner/repo#12` or
+  `#12` (a GitHub issue), or any name you like. `-m TEXT` (or `--title TEXT`)
+  names the task; without it, gojo reads the work item's own title with `az` or
+  `gh` when they are installed and signed in.
+- `--repos` takes `group/repo` names in merge order; `gojo repo list` shows what
+  the workspace declares.
+- `gojo finish` without `--apply` changes nothing. `--apply` runs each declared
+  test command first and pushes only what you committed.
+- Pull requests on Azure DevOps need the `azure-devops` extension of `az`;
+  `gojo doctor` warns when it is missing and `gojo setup --install-tools`
+  installs it.
 
 ## 5. Connect the MCP servers
 
@@ -90,39 +119,31 @@ reads the value from the environment.
 ## 6. Three safety rules
 
 1. **Never edit a main clone.** `repos/<group>/<repo>` is read-only. All work
-   happens in a worktree from `gojo worktree create`.
+   happens in the worktrees `gojo start` creates.
 2. **No recursive submodule updates.** Never run `git submodule update
    --recursive` or `git pull --recurse-submodules` in the workspace. Use
    `gojo sync` and `gojo repo update`.
-3. **Ask before you push.** gojo never pushes on its own. Review the diff,
-   then push your branch yourself; an agent asks you first.
+3. **Ask before you push.** gojo never pushes on its own; `gojo finish --apply`
+   is the one command that does, and only after you run it. An agent asks you first.
 
-## 7. One change across two repositories
+## 7. Maintainers: declare repositories
 
-You add a field in `api` and use it in `web`. Both repositories are in group
-`shop`, and the task is `123-add-coupon`.
-
-```bash
-cd ~/gojo/<name>
-gojo doctor
-gojo repo update
-gojo worktree create shop api 123-add-coupon
-gojo worktree create shop web 123-add-coupon
-cd "$(gojo worktree path shop api 123-add-coupon)"   # change the API, test, commit, push, open PR 1
-cd "$(gojo worktree path shop web 123-add-coupon)"   # use it in the web app, test, commit, push, open PR 2
-gojo worktree list                                   # both worktrees, one task
-```
-
-Link the two pull requests and merge the `api` one first. After both merge:
+Whoever maintains the workspace declares a repository, then clones and locks it:
 
 ```bash
-gojo worktree remove shop api 123-add-coupon
-gojo worktree remove shop web 123-add-coupon
-gojo repo update
+gojo repo add <git-url> [--ref BRANCH]
+gojo sync --update-lock            # clones, registers and locks it
+gojo repo list
 ```
+
+Teammates run `gojo sync` after pulling the workspace (`--frozen` in CI): it
+enforces what the maintainer locked. Pin a repository to its locked commit with
+`"pinned": true`, or the whole workspace with `repositories.follow: "lock"`.
 
 ## Where to go next
 
 - Everything else: the [reference](reference/index.md) and the [runbook](runbook.md).
+- The older per-repository worktree commands (`gojo worktree --help`) still
+  work and are documented in the [reference](reference/index.md).
 - MCP client details: [mcp-clients.md](mcp-clients.md).
 - Stuck: run `gojo doctor`, then ask the workspace maintainer with its output.

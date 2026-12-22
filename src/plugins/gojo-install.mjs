@@ -77,7 +77,7 @@ export async function offerGojoPlugin(ws, opts = {}) {
   if (!detected.available || detected.enabled || detected.error) return detected;
   const hint = `${GOJO_PLUGIN_INSTALL_COMMAND} (or rerun gojo ${opts.command || 'sync'} --install-plugin)`;
   if (!opts.installPlugin) {
-    if (opts.yes || !process.stdin.isTTY) {
+    if (opts.yes || opts.fromClone || !process.stdin.isTTY) {
       note(`gojo Claude Code plugin is not installed; install it with: ${hint}`);
       return detected;
     }

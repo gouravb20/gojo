@@ -20,6 +20,18 @@ export GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$R/home/.claude"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file
 export GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.invalid
 unset GOJO_WORKSPACE GOJO_PROFILE
+# gojo clone continues into setup, which probes Claude Code for the gojo plugin:
+# a stub that reports it enabled keeps the real claude (and its questions) out.
+mkdir -p "$R/claude-stub"
+cat > "$R/claude-stub/claude" <<'STUB'
+#!/bin/sh
+case "$*" in
+  'plugin list --json') echo '[{"id":"gojo@gojo","version":"0.34.0","scope":"user","enabled":true,"installPath":"/stub/gojo"}]' ;;
+  '--version') echo 'stub 1.0' ;;
+esac
+STUB
+chmod +x "$R/claude-stub/claude"
+export PATH="$R/claude-stub:$PATH"
 
 G() { node "$B/gojo.mjs" "$@"; }
 pass=0
@@ -161,6 +173,7 @@ if command -v expect >/dev/null 2>&1; then
   node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.exit(d.CLONE_TEST_SECRET==="clone-secret-value"?0:1)' "$GOJO_SECRETS_FILE" \
     && ok 'clone asks a selected connector for its required variable and stores it in the local credential store' || { cat "$R/c12.log"; fail 'secret not stored'; }
   ! grep -Fq 'clone-secret-value' "$R/c12.log" && ! grep -Fq 'clone-secret-value' "$R/gojohome/mcpteam/domain.json" && ok 'the value is neither echoed nor written into the workspace' || fail 'secret leaked'
+  [[ $(grep -c 'Credentials for the selected connectors' "$R/c12.log") == 1 ]] && grep -Fq 'ready: cd' "$R/c12.log" && ok 'the setup step after the clone does not ask for the credentials a second time' || { cat "$R/c12.log"; fail 'credentials asked twice'; }
   ! pgrep -f "$R/state/gateway/engine.py" > /dev/null && ok 'asking for credentials starts no gateway' || { pkill -f "$R/state/gateway/engine.py"; fail 'a gateway was left running'; }
   cd "$R"
 else
@@ -178,11 +191,16 @@ git clone -q --bare "$R/plugws" "$R/remote/plugws.git"
 # PATH with node and git but certainly no apm
 ln -s "$(command -v node)" "$R/noapm/node"; ln -s "$(command -v git)" "$R/noapm/git"
 cd "$R/cwd"
-PATH="$R/noapm:/usr/bin:/bin" G clone "file://$R/remote/plugws.git" --team plugteam --user alice --trust > "$R/c13.log" 2>&1 < /dev/null || { cat "$R/c13.log"; fail 'clone without APM'; }
+# The default path continues into setup: APM is missing, so setup cannot install the plugins; the clone says so, exits 1 and prints no ready line.
+PATH="$R/noapm:/usr/bin:/bin" G clone "file://$R/remote/plugws.git" --team plugteam --user alice --trust > "$R/c13.log" 2>&1 < /dev/null && { cat "$R/c13.log"; fail 'clone without APM exited 0 although setup could not install the plugins'; }
 grep -Fq 'APM is not installed yet, so the mandatory plugins and APM skills wait; install APM' "$R/c13.log" && [[ -f "$R/gojohome/plugteam/domain.json" ]] \
-  && ok 'without APM the first sync defers the mandatory plugins to gojo setup and the clone completes' || { cat "$R/c13.log"; fail 'plugins not deferred'; }
-grep -Fq "next: cd $R/gojohome/plugteam && gojo setup --install-tools && gojo doctor" "$R/c13.log" && ok 'with a declared tool missing the clone points at gojo setup --install-tools' || { cat "$R/c13.log"; fail 'next-step hint'; }
-grep -Fq "next: cd $R/gojohome/team-a && gojo setup && gojo doctor" "$R/c1.log" && ok 'otherwise it points at gojo setup' || { cat "$R/c1.log"; fail 'plain next-step hint'; }
+  && ok 'without APM the first sync defers the mandatory plugins and the clone itself completes' || { cat "$R/c13.log"; fail 'plugins not deferred'; }
+grep -Fq 'mandatory plugins not synced: apm CLI not found' "$R/c13.log" && grep -Fq 'setup reported problems; fix them, then run: cd' "$R/c13.log" && ! grep -Fq 'ready:' "$R/c13.log" \
+  && ok 'its setup step reports the missing APM, exits 1 and prints no ready line' || { cat "$R/c13.log"; fail 'setup problem report'; }
+# --no-setup keeps the earlier behaviour: nothing but the clone, and a pointer at gojo setup.
+PATH="$R/noapm:/usr/bin:/bin" G clone "file://$R/remote/plugws.git" "$R/elsewhere/plugws-nosetup" --team plugteam --trust --no-setup > "$R/c13n.log" 2>&1 < /dev/null || { cat "$R/c13n.log"; fail 'clone --no-setup without APM'; }
+grep -Fq "next: cd $R/elsewhere/plugws-nosetup && gojo setup --install-tools && gojo doctor" "$R/c13n.log" && ok 'with --no-setup and a declared tool missing the clone points at gojo setup --install-tools' || { cat "$R/c13n.log"; fail 'next-step hint'; }
+grep -Fq "ready: cd $R/gojohome/team-a && gojo start <work-item> --repos <group/repo,...>" "$R/c1.log" && ok 'a clone that finishes setup ends with the ready line' || { cat "$R/c1.log"; fail 'ready line'; }
 [[ $(git -C "$R/gojohome/plugteam" branch --show-current) == alice/* ]] && ok '--user names the user branch the clone selects' || { git -C "$R/gojohome/plugteam" branch -a; fail 'user branch ignored --user'; }
 node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.exit(s.username==="alice"?0:1)' "$GOJO_CONFIG_HOME/settings.json" && ok 'and is remembered for later commands' || fail '--user not remembered'
 PATH="$R/noapm:/usr/bin:/bin" G sync --workspace "$R/gojohome/plugteam" > "$R/c13b.log" 2>&1 < /dev/null && { cat "$R/c13b.log"; fail 'plain sync without APM succeeded'; }

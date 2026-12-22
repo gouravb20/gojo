@@ -7,13 +7,18 @@ import { posixPath } from '../core/env.mjs';
 import { workspaceHome } from '../core/home.mjs';
 import { activeProfileDir, activeProfileName, resolveProfile } from '../domain/profiles.mjs';
 import { branchSegment } from '../identity.mjs';
-import { askText } from '../cli/prompt.mjs';
+import { askText, askYes } from '../cli/prompt.mjs';
+import { run as runSetup } from './setup.mjs';
+import { missingInstallableTools } from '../services/setup.mjs';
+import { detectGojoPlugin } from '../plugins/claude-code.mjs';
 import { ensureProfileSshKey, ensureSshAccess } from '../ssh/access.mjs';
 import { sshHostsOf } from '../ssh.mjs';
 import { readGojoSettings } from '../core/settings.mjs';
 import { readJson } from '../core/files.mjs';
 import { findOnPath, mergeTools, pathWith, userToolDirs } from '../core/tools.mjs';
 import { rawDomain } from '../domain/store.mjs';
+import { normalizeRepo } from '../domain/load.mjs';
+import { AZ_EXTENSION, AZ_EXTENSION_COMMAND, needsAzExtension } from '../host/az-extension.mjs';
 import { collectTrustSurface, readTrust, recordTrust } from '../trust.mjs';
 import { enableSourceMode, trustContext } from '../services/trust-gate.mjs';
 import { stateDir, VERSION } from '../core/env.mjs';
@@ -26,7 +31,7 @@ import { stateDir, VERSION } from '../core/env.mjs';
  * resolve to the outer one.
  */
 export async function run(opts) {
-  const url = opts.positionals[0] || fail('usage: gojo clone <git-url> [dir] [--team NAME] [--profile NAME] [--branch NAME] [--default] [--trust]');
+  const url = opts.positionals[0] || fail('usage: gojo clone <git-url> [dir] [--team NAME] [--profile NAME] [--branch NAME] [--default] [--review] [--trust] [--no-setup]');
   const dirArg = opts.positionals[1];
   if (opts.home) warn('--home is deprecated since 0.17.0 and will be removed in a later minor release; gojo clone now puts the workspace in the gojo home by default');
   assertGitSource(url, 'workspace repository');
@@ -73,7 +78,62 @@ export async function run(opts) {
     const { dir, info } = resolveProfile(dest);
     note(`environment: ${activeProfileName(dest)} (${info.kind}) at ${dir}`);
   } catch { /* sync already validated it; the report is only a convenience */ }
-  note(`cloned into ${dest}; next: cd ${dest} && gojo setup${missingDeclaredTools(dest) ? ' --install-tools' : ''} && gojo doctor`);
+  if (opts.noSetup) {
+    note(`cloned into ${dest}; next: cd ${dest} && gojo setup${missingDeclaredTools(dest) ? ' --install-tools' : ''} && gojo doctor`);
+    return;
+  }
+  note(`cloned into ${dest}`);
+  // One command takes a fresh machine to a working workspace: continue into
+  // setup here, after at most one combined question about what to install.
+  await answerInstallQuestion(dest, opts);
+  const exitBefore = process.exitCode;
+  await runSetup({ ...opts, positionals: [], gitSsh: '', fromClone: true });
+  if (process.exitCode && process.exitCode !== exitBefore) note(`setup reported problems; fix them, then run: cd ${dest} && gojo doctor`);
+  else note(readyLine(dest));
+}
+
+/** The line that ends a clone: where to go and how to start the first task. */
+function readyLine(ws) {
+  const domain = rawDomain(ws) || {};
+  const root = String(domain.repositories?.root || 'repos').replace(/^\/+|\/+$/g, '');
+  const refs = (domain.repositories?.items || []).map(normalizeRepo).filter((item) => item?.repo && item.path)
+    .map((item) => String(item.path).replace(/^\/+|\/+$/g, ''))
+    .map((rel) => (rel.startsWith(`${root}/`) ? rel.slice(root.length + 1) : rel));
+  // Names that exist, so the line can be pasted as it is; a workspace without repositories gets the placeholder.
+  const repos = refs.length ? refs.slice(0, 2).join(',') : '<group/repo,...>';
+  return `ready: cd ${ws} && gojo start <work-item> --repos ${repos}`;
+}
+
+/**
+ * The one question of a clone: install what this machine is missing. It names
+ * the declared tools that are not on PATH and the gojo Claude Code plugin when
+ * it is not installed, and a yes sets the same consent --install-tools and
+ * --install-plugin give. -y never answers it and without a terminal nothing is
+ * installed (setup lists the missing tools instead). Nothing missing, no question.
+ */
+async function answerInstallQuestion(ws, opts) {
+  const tools = missingInstallableTools(ws);
+  const claudeComing = tools.some((tool) => tool.name === 'claude');
+  let plugin = false;
+  if (!opts.noPlugins && !opts.noAgents && rawDomain(ws)) {
+    const detected = detectGojoPlugin({ cwd: ws });
+    plugin = (detected.available && !detected.enabled && !detected.error) || (claudeComing && !detected.enabled);
+  }
+  // The azure-devops extension of az rides on the tools consent (--install-tools).
+  const extension = needsAzExtension(rawDomain(ws) || {});
+  const wantTools = (tools.length > 0 || extension) && !opts.installTools;
+  const wantPlugin = plugin && !opts.installPlugin;
+  if (!wantTools && !wantPlugin) return;
+  if (opts.yes || !process.stdin.isTTY) return;
+  for (const tool of wantTools ? tools : []) note(`    ${tool.name}: ${tool.install.join(' ')}`);
+  if (wantTools && extension) note(`    ${AZ_EXTENSION} (az extension): ${AZ_EXTENSION_COMMAND}`);
+  const names = [...tools.map((tool) => tool.name), ...(extension ? [`${AZ_EXTENSION} extension`] : [])];
+  const parts = [];
+  if (wantTools) parts.push(`${names.length} missing tool${names.length === 1 ? '' : 's'} (${names.join(', ')})`);
+  if (wantPlugin) parts.push('the gojo Claude Code plugin');
+  if (!(await askYes(`install ${parts.join(' and ')}?`, true))) return;
+  if (wantTools) opts.installTools = true;
+  if (wantPlugin) opts.installPlugin = true;
 }
 
 /**

@@ -18,6 +18,30 @@
   list with `[y/N]`; `--trust` or `GOJO_TRUST=1` answers for scripts and CI.
   `-y` still never answers, and a clone without a terminal still fails closed.
   An accepted clone is put in source mode (above).
+- `gojo clone` continues into `gojo setup` in the same process, so one command
+  takes a fresh machine to a working workspace. On a terminal it asks one
+  combined question (`install N missing tools (a, b) and the gojo Claude Code
+  plugin? [Y/n]`, only the parts that apply) plus the SSH key question when no
+  usable key exists; the user-scope hooks offer becomes a hint. `--install-tools`
+  and `--install-plugin` (now also valid with `clone`) answer it for scripts, `-y`
+  and a missing terminal never install, and `--no-setup` stops after the clone as
+  before. The run ends with `ready: cd <workspace> && gojo start <work-item>
+  --repos <group/repo,...>`. Behaviour change: `gojo clone` now exits 1, and
+  prints `setup reported problems` instead of `ready:`, when its setup step
+  fails (for example mandatory plugins and no APM, or an install that failed);
+  `--no-setup` keeps the old clone-only behaviour. On a terminal with no flags
+  the questions are the team name, `Continue? [Y/n]` and the one install
+  question (three Enters).
+- `gojo start --title TEXT` (alias of `-m`) names the task; without one, an
+  Azure Boards or GitHub work item's own title is read with `az` or `gh` when
+  they are installed and signed in (best effort, one line of printable text,
+  8 s limit; `GOJO_TITLE_LOOKUP=0` turns it off).
+- `gojo doctor` warns, and `gojo setup` (with `--install-tools`, or a yes on a
+  terminal; `gojo clone` asks within its one question) installs, the
+  `azure-devops` extension of `az` for a workspace with Azure DevOps
+  repositories. The command is fixed: `az extension add --name azure-devops --yes`.
+- `gojo task` prints a runtime deprecation warning (removal in 0.40.0; use
+  `gojo start`, `gojo status`, `gojo finish`).
 - Main clones follow origin. In a workspace with a `teamName` (or
   `repositories.follow: "origin"`), `gojo start`, `gojo sync`, `gojo repo update`
   and a throttled background refresh at session start fast-forward the main

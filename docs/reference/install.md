@@ -106,13 +106,17 @@ curl -fsSL https://deb.nodesource.com/setup_24.x | bash - && apt-get install -y 
 npm install -g @gouravb20/gojo
 # Put your credentials in place first: SSH keys and known_hosts in ~/.ssh,
 # the APM registry configuration (~/.apm/config.json), MCP credentials.
-gojo clone <workspace-ssh-url> --team <team> --trust
+gojo clone <workspace-ssh-url> --team <team> --trust --install-tools --install-plugin
 cd ~/gojo/<team>
-gojo setup --install-tools        # the tools the environment and workspace declare, then the plugins
-gojo setup --install-plugin       # optionally install the official gojo Claude plugin without a prompt
 gojo hooks install --scope user
 gojo doctor
 ```
+
+`gojo clone` continues into `gojo setup` in the same process: `--install-tools`
+installs the declared tools (and the `azure-devops` extension of `az` for an
+Azure DevOps workspace), `--install-plugin` installs the official gojo Claude
+plugin without a prompt, and `--no-setup` stops after the clone, when you run
+`gojo setup --install-tools` yourself.
 
 - `gojo clone` checks out every repository at its locked commit. When APM is
   not installed yet, it stages the mandatory plugins and leaves their install,

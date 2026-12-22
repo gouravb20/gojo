@@ -10,6 +10,8 @@ import { spawnSync } from 'node:child_process';
 import { gitText, maskTextUrls, repositoryDirty } from '../core/git.mjs';
 export async function run(opts) {
   const [sub = 'list', ...args] = opts.positionals;
+  // Deprecated: said once per run on stderr (also for --json, which keeps stdout clean).
+  warn('gojo task is deprecated and will be removed in 0.40.0; use gojo start, gojo status and gojo finish for cross-repo work (existing task files are not deleted or migrated)');
   if (sub === 'repo') { opts.positionals = args; return cmdWikiOrArtifacts('tasks', opts); }
   const T = await import('../tasks.mjs');
   const ctx = taskContext(opts);

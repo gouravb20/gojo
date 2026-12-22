@@ -41,8 +41,8 @@ export const COMMANDS = [
     name: 'clone', group: 'Get started', label: 'clone <url>',
     load: () => import('./clone.mjs'),
     arity: 2,
-    summary: 'clone a team workspace and run the first sync',
-    usage: ['clone <git-url> [dir] [--team NAME] [--user NAME] [--profile NAME] [--branch NAME] [--create-ssh-key] [--accept-host-keys] [--default] [--review] [--trust]'],
+    summary: 'clone a team workspace and set this machine up for it',
+    usage: ['clone <git-url> [dir] [--team NAME] [--user NAME] [--profile NAME] [--branch NAME] [--create-ssh-key] [--accept-host-keys] [--default] [--review] [--trust] [--no-setup] [--install-tools] [--install-plugin]'],
     internal: ['clone --home  deprecated: the gojo home is now the default'],
     details: `Asks for the team name first (--team skips the question): the team is the
 shared branch and, unless you give a directory, the workspace directory, so
@@ -74,7 +74,18 @@ GOJO_TRUST=1 in the environment, answers yes for scripts and CI; without a
 terminal and without one of them the clone stops before anything runs. -y
 never answers it. An accepted clone follows its team branch afterwards: later
 changes merged there are accepted without asking (gojo trust --mode strict
-undoes that; see gojo trust).`,
+undoes that; see gojo trust).
+
+Then it continues into gojo setup in the same process, so one command takes
+a fresh machine to a working workspace. On a terminal it asks one question:
+"install N missing tools (a, b) and the gojo Claude Code plugin? [Y/n]"
+(only the parts that apply), plus the SSH key question when no usable key
+exists. --install-tools and --install-plugin answer it for scripts; -y never
+installs anything. --no-setup stops after the clone, as before. It ends with
+the line to start work:
+  ready: cd <workspace> && gojo start <work-item> --repos <group/repo,...>
+Without a terminal nothing is installed; the missing tools are listed
+instead (gojo setup --install-tools installs them).`,
     examples: ['gojo clone git@host:team/workspace.git', 'gojo clone git@host:team/workspace.git ~/gojo1'],
   },
   {
@@ -166,7 +177,7 @@ Exits 1 outside a workspace.`,
     load: () => import('./start.mjs'),
     arity: 1,
     summary: 'begin a task across several repositories at once',
-    usage: ['start <work-item> [--repos group/repo,...] [--branch NAME] [--base REF] [--locked-base] [--order LIST] [--json]'],
+    usage: ['start <work-item> [--repos group/repo,...] [--branch NAME] [--base REF] [--locked-base] [--order LIST] [--title TEXT | -m TEXT] [--json]'],
     details: `One command per task: for each repository --repos names, it
 creates a task worktree on one shared branch (named after the work item,
 or --branch), records the task and prints the merge order and a launch line
@@ -175,6 +186,9 @@ to Azure DevOps, owner/repo#123 or #123 to a GitHub issue, anything else is
 just a name. Everything is checked first; a failure rolls back what this run
 created and writes no record, so re-running starts cleanly and only adds what
 is missing. --order restates the merge order of the given repositories.
+--title TEXT (or -m TEXT) names the task; without one, an Azure Boards or
+GitHub work item's own title is read with az or gh when they are installed and
+signed in (a failure is silent; GOJO_TITLE_LOOKUP=0 turns it off).
 Legacy: gojo task start --worktrees does the same one task at a time.`,
     examples: ['gojo start ADO-1234 --repos shop/schema,shop/producer,shop/consumer', 'gojo start 1281-fix-login --repos shop/api --branch fix-login'],
   },

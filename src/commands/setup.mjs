@@ -10,7 +10,7 @@ import { readGojoSettings, updateGojoSettings, usernameOverride } from '../core/
 import { ensureProfileSshKey, ensureSshAccess } from '../ssh/access.mjs';
 import { spawnSync } from 'node:child_process';
 import { assertGitSource } from '../core/git.mjs';
-import { setupProfile, offerUserScopeHooks, runEnvironmentChecks, setupDeclaredTools } from '../services/setup.mjs';
+import { setupProfile, offerUserScopeHooks, offerAzExtension, runEnvironmentChecks, setupDeclaredTools } from '../services/setup.mjs';
 import { pluginConfig } from '../domain/plugin-config.mjs';
 import { lockedPluginMismatches, preparePlugins } from '../plugins/stage.mjs';
 import { gateWorkspaceTrust } from '../services/trust-gate.mjs';
@@ -88,13 +88,15 @@ export async function run(opts) {
   await gateWorkspaceTrust(ws, opts);
   // Offer to fill missing credentials before clients/gateway start (TTY only;
   // -y and non-interactive runs keep the 'gojo add-mcp' hint).
-  if (!opts.noMcp) await offerMissingMcpCredentials(ws, { interactive: !opts.yes });
+  // gojo clone already asked for them once; a blank answer there is final.
+  if (!opts.noMcp) await offerMissingMcpCredentials(ws, { interactive: !opts.yes && !opts.fromClone });
   if (!opts.noMcp && !(await syncClients(ws, { nestedTrust: true }))) process.exitCode = 1;
   syncBundleSourcesForSetup(ws, opts);
 
   // Tools the environment declares are installed here, in the machine-preparing
   // command only; the checks below stay advisory.
   await setupDeclaredTools(ws, opts);
+  await offerAzExtension(ws, opts);
   await runEnvironmentChecks(ws, opts);
   // Run after declared tools: a fresh setup may have just installed Claude.
   if (rawDomain(ws)) await offerGojoPlugin(ws, { ...opts, command: 'setup' });

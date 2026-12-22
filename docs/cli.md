@@ -9,13 +9,14 @@ including the environment variables gojo reads.
 
 ### gojo clone
 
-clone a team workspace and run the first sync
+clone a team workspace and set this machine up for it
 
 ```
 Usage:
   gojo clone <git-url> [dir] [--team NAME] [--user NAME] [--profile NAME]
              [--branch NAME] [--create-ssh-key] [--accept-host-keys]
-             [--default] [--review] [--trust]
+             [--default] [--review] [--trust] [--no-setup] [--install-tools]
+             [--install-plugin]
 
 Internal:
   gojo clone --home  deprecated: the gojo home is now the default
@@ -51,6 +52,17 @@ terminal and without one of them the clone stops before anything runs. -y
 never answers it. An accepted clone follows its team branch afterwards: later
 changes merged there are accepted without asking (gojo trust --mode strict
 undoes that; see gojo trust).
+
+Then it continues into gojo setup in the same process, so one command takes
+a fresh machine to a working workspace. On a terminal it asks one question:
+"install N missing tools (a, b) and the gojo Claude Code plugin? [Y/n]"
+(only the parts that apply), plus the SSH key question when no usable key
+exists. --install-tools and --install-plugin answer it for scripts; -y never
+installs anything. --no-setup stops after the clone, as before. It ends with
+the line to start work:
+  ready: cd <workspace> && gojo start <work-item> --repos <group/repo,...>
+Without a terminal nothing is installed; the missing tools are listed
+instead (gojo setup --install-tools installs them).
 
 Examples:
   gojo clone git@host:team/workspace.git
@@ -166,7 +178,7 @@ begin a task across several repositories at once
 ```
 Usage:
   gojo start <work-item> [--repos group/repo,...] [--branch NAME] [--base REF]
-             [--locked-base] [--order LIST] [--json]
+             [--locked-base] [--order LIST] [--title TEXT | -m TEXT] [--json]
 
 One command per task: for each repository --repos names, it
 creates a task worktree on one shared branch (named after the work item,
@@ -176,6 +188,9 @@ to Azure DevOps, owner/repo#123 or #123 to a GitHub issue, anything else is
 just a name. Everything is checked first; a failure rolls back what this run
 created and writes no record, so re-running starts cleanly and only adds what
 is missing. --order restates the merge order of the given repositories.
+--title TEXT (or -m TEXT) names the task; without one, an Azure Boards or
+GitHub work item's own title is read with az or gh when they are installed and
+signed in (a failure is silent; GOJO_TITLE_LOOKUP=0 turns it off).
 Legacy: gojo task start --worktrees does the same one task at a time.
 
 Examples:

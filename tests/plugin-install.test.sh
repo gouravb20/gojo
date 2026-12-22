@@ -102,7 +102,7 @@ fresh
 G sync --workspace "$W" --trust --no-mcp --no-plugins --install-plugin > "$R/conflict.log" 2>&1 && fail '--no-plugins and --install-plugin were accepted together'
 grep -q -- '--install-plugin cannot be combined with --no-plugins' "$R/conflict.log" && ok 'conflicting plugin flags are rejected before work' || { cat "$R/conflict.log"; fail 'plugin flag conflict'; }
 G doctor --install-plugin > "$R/outside.log" 2>&1 && fail '--install-plugin was accepted outside setup/sync'
-grep -q -- '--install-plugin is only valid with gojo setup or sync' "$R/outside.log" && ok '--install-plugin is limited to setup and sync' || { cat "$R/outside.log"; fail 'plugin flag scope'; }
+grep -q -- '--install-plugin is only valid with gojo setup, sync or clone' "$R/outside.log" && ok '--install-plugin is limited to setup, sync and clone' || { cat "$R/outside.log"; fail 'plugin flag scope'; }
 
 # The exact stale-source error from Claude is recoverable only when the old
 # local directory is gone. The fake remove marks recovery; the retry succeeds.

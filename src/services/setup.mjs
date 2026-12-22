@@ -5,7 +5,7 @@ import { readJson } from '../core/files.mjs';
 import { stateDir } from '../core/env.mjs';
 import {
   addUserToolDirsToPath, ensureShellPathBlock, findOnPath, inheritedPath, installForPlatform, installShimDirs,
-  loginShellHasDir, mergeTools, toolInstallProblem, toolsProblems,
+  loginShellHasDir, mergeTools, pathWith, toolInstallProblem, toolsProblems, userToolDirs,
 } from '../core/tools.mjs';
 import { activeProfileDir, activeProfileName, namedProfile, resolveProfile } from '../domain/profiles.mjs';
 import { assertWorkspaceStillTrusted } from './trust-gate.mjs';
@@ -21,6 +21,7 @@ import { mainCloneDirs } from '../worktrees/paths.mjs';
 import { loadDomain } from '../domain/load.mjs';
 import { hooksFile, hooksState, manageHooks } from '../hooks/infra.mjs';
 import { detectGojoPlugin, GOJO_PLUGIN_ID } from '../plugins/claude-code.mjs';
+import { AZ_EXTENSION, AZ_EXTENSION_COMMAND, installAzExtension, needsAzExtension } from '../host/az-extension.mjs';
 /**
  * Checks an environment declares in its gojo.json, e.g.
  *   "checks": [{"name": "vpn", "command": ["vpnctl", "status"],
@@ -154,12 +155,49 @@ export async function setupDeclaredTools(ws, opts) {
   }
 }
 
+/**
+ * Offer the azure-devops extension of az to a workspace with Azure DevOps
+ * repositories (gojo finish and work item titles need it). The command is
+ * fixed, not read from the workspace. --install-tools consents; otherwise a yes
+ * on a terminal does (never -y, and not inside gojo clone, which asked once).
+ */
+export async function offerAzExtension(ws, opts = {}) {
+  if (!needsAzExtension(rawDomain(ws) || {})) return;
+  const hint = `az has no ${AZ_EXTENSION} extension (gojo finish and work item titles need it): ${AZ_EXTENSION_COMMAND}`;
+  let yes = Boolean(opts.installTools);
+  if (!yes) {
+    if (opts.yes || opts.fromClone || !process.stdin.isTTY) { note(hint); return; }
+    yes = await askYes(`install the ${AZ_EXTENSION} extension of az now?`, true);
+  }
+  if (!yes) { note(hint); return; }
+  say(`installing the ${AZ_EXTENSION} extension: ${AZ_EXTENSION_COMMAND}`);
+  if (installAzExtension()) note(`${AZ_EXTENSION} extension installed`);
+  else { warn(`the ${AZ_EXTENSION} extension was not installed; run: ${AZ_EXTENSION_COMMAND}`); process.exitCode = 1; }
+}
+
+/**
+ * Declared tools that are not on PATH and that gojo can install here (a lookup
+ * only; nothing runs). gojo clone uses it to word its one install question.
+ */
+export function missingInstallableTools(ws) {
+  try {
+    const profileTools = readJson(path.join(activeProfileDir(ws), 'gojo.json'), {}).tools;
+    const declared = mergeTools(Array.isArray(profileTools) ? profileTools : [], rawDomain(ws)?.tools || []);
+    const searchPath = pathWith(process.env.PATH || '', userToolDirs());
+    return declared
+      .filter((tool) => Array.isArray(tool?.check) && typeof tool.check[0] === 'string' && !findOnPath(tool.check[0], searchPath))
+      .map((tool) => ({ name: String(tool.name || tool.check[0]), install: installForPlatform(tool.install) }))
+      .filter((tool) => Array.isArray(tool.install) && tool.install.length);
+  } catch { return []; }
+}
+
 /** Whether to install the missing tools: --install-tools, or a yes on a terminal (never -y). */
 async function installConsent(missing, opts, { checks = false } = {}) {
   const names = missing.map((t) => t.name).join(', ');
   const commands = () => { for (const t of missing) note(`    ${t.name}: ${t.install.join(' ')}`); };
   if (opts.installTools) return true;
-  if (!process.stdin.isTTY) {
+  // gojo clone already asked its one install question; a no there is final.
+  if (!process.stdin.isTTY || opts.fromClone) {
     warn(checks ? `checks failed (${names}); run their fix with:` : `missing tools (${names}); install them with:`);
     commands();
     note('or re-run gojo setup --install-tools');
@@ -238,7 +276,8 @@ export async function offerUserScopeHooks(ws, opts) {
   try { if (rawDomain(ws)) clones = softly(() => mainCloneDirs(ws, loadDomain(ws)).length); } catch { return; }
   if (!clones || hooksState('user', ws)) return;
   const hint = 'user-scope gojo hooks guard Claude sessions started inside a main clone or task worktree: gojo hooks install --scope user';
-  if (opts.yes || !process.stdin.isTTY) { note(hint); return; }
+  // gojo clone asks one question only; this offer stays a hint there.
+  if (opts.yes || opts.fromClone || !process.stdin.isTTY) { note(hint); return; }
   if (!(await askYes('install user-scope gojo hooks (Claude settings in your home directory)?', true))) { note(hint); return; }
   try {
     manageHooks('user', ws);

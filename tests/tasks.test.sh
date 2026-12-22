@@ -328,4 +328,6 @@ git --git-dir="$TREPO" show "main:grp/app/$PRE.md" > /dev/null 2>&1 && ok 'task 
 # Bare `gojo task` keeps listing.
 T "$W" > "$R/bare.log" 2>&1 || { cat "$R/bare.log"; fail 'bare gojo task failed'; }
 grep -q 't-' "$R/bare.log" && ok 'bare gojo task still lists tasks' || { cat "$R/bare.log"; fail 'bare task list'; }
+[[ $(grep -c 'gojo task is deprecated and will be removed in 0.40.0' "$R/bare.log") == 1 ]] && grep -q 'use gojo start, gojo status and gojo finish' "$R/bare.log" \
+  && ok 'gojo task prints one runtime deprecation warning naming 0.40.0 and the replacements' || { cat "$R/bare.log"; fail 'task deprecation warning'; }
 echo "all $pass task tests passed"
