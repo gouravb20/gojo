@@ -51,7 +51,7 @@ import { UserError } from './errors.mjs';
 export const TRUST_SCHEMA_VERSION = 1;
 export const SURFACE_FORMAT = 1;
 export const TRUST_FILE = 'trust.json';
-export const TRUSTED_BY = Object.freeze(['migration', 'new', 'prompt', 'flag', 'command']);
+export const TRUSTED_BY = Object.freeze(['migration', 'new', 'prompt', 'flag', 'command', 'source']);
 /** Entry kinds in display order. `skill-instructions` is informational only. */
 export const KINDS = Object.freeze([
   'profile-source', 'profile-check', 'tool', 'repo-test', 'apm-install', 'git-plugin', 'hook-asset',
@@ -998,7 +998,7 @@ export function resetTrustSession() { allowedThisRun.clear(); }
  */
 export async function assertTrusted(context, {
   stateDir, cliVersion, trustFlag = false, interactive = false, json = false, ask = null,
-  print = (line) => process.stderr.write(`${line}\n`), now = new Date(),
+  print = (line) => process.stderr.write(`${line}\n`), now = new Date(), sourceAccept = null,
 } = {}) {
   const surface = collectTrustSurface(context);
   const prior = allowedThisRun.get(surface.workspace);
@@ -1014,6 +1014,19 @@ export async function assertTrusted(context, {
   if (store.corrupt && decision.action !== 'fail') {
     // Only an explicit bare `gojo trust` may replace a corrupt store, after showing this error.
     throw new TrustError(store.corrupt, 'corrupt-store', { comparison });
+  }
+  if (!store.corrupt && comparison.status === 'changed' && !trustFlag && typeof sourceAccept === 'function') {
+    // Source mode: a change that is byte-identical to the reviewed team branch
+    // needs no question. Anything else falls through to the usual gate.
+    const verdict = await sourceAccept(surface, comparison);
+    if (verdict?.ok) {
+      recordTrust({ stateDir, surface, trustedBy: 'source', cliVersion, now });
+      allowedThisRun.set(surface.workspace, surface.digest);
+      if (!json && verdict.line) print(verdict.line);
+      verdict.accepted?.();
+      return { status: 'trusted', digest: surface.digest, recorded: 'source' };
+    }
+    if (verdict?.active && verdict.reason && !json) print(`note: source trust did not apply: ${verdict.reason}`);
   }
   if (store.corrupt) print(`warning: ${store.corrupt}`);
   if (decision.action === 'fail') {

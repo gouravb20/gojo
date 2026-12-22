@@ -6,6 +6,7 @@ import { readTaskRecord, withTaskApplyLock } from '../tasks/record.mjs';
 import { workspaceDir } from '../core/workspace.mjs';
 import { maskDeepUrls } from '../core/git.mjs';
 import { fail, note, say, warn } from '../cli/output.mjs';
+import { refreshSourceTrust } from '../services/trust-gate.mjs';
 
 /** gojo finish <task>: a read-only plan, --apply to push and open PRs, --cleanup to remove merged worktrees. */
 export async function run(opts) {
@@ -58,11 +59,14 @@ const TEST_TEXT = {
  * --apply re-plans and applies under the per-task apply lock, so two
  * concurrent runs cannot both decide to push or open the same PR.
  */
-function applyWithLock(opts) {
+async function applyWithLock(opts) {
   const ws = opts.workspacePath || workspaceDir();
   const id = opts.positionals?.[0];
   if (!id) fail('usage: gojo finish <task> --apply [--draft] [--json]');
   if (!readTaskRecord(ws, id)) fail(`no gojo start task record for ${id}; gojo status --json lists tasks.active (legacy gojo task IDs are not supported here)`);
+  // A workspace in source mode accepts test commands that arrived through the
+  // team branch (a pulled change) before the test gate reads the trust record.
+  await refreshSourceTrust(ws, opts);
   const result = withTaskApplyLock(ws, id, () => {
     const plan = buildFinishPlan(opts);
     const record = readTaskRecord(ws, id);

@@ -280,7 +280,10 @@ const TOKEN_HELPER = /\bgojo(?:\.mjs)?['"]?\s+(?:[^\s;&|]+\s+)*?mcp\s+token\b/;
 // (declared test commands, tools, plugins, MCP routes): that is the user's
 // decision after reading `gojo trust --show`, never an agent's. `--show` and
 // `--revoke` stay allowed.
-const TRUST_RECORD = /\bgojo(?:\.mjs)?['"]?\s+(?:[^\s;&|]+\s+)*?trust(?=\s|$|[;&|)])(?![^;&|\n]*\s--(?:show|revoke)(?=\s|$|[;&|=]))/;
+const TRUST_RECORD = /\bgojo(?:\.mjs)?['"]?\s+(?:[^\s;&|]+\s+)*?trust(?=\s|$|[;&|)])(?![^;&|\n]*\s--(?:show|revoke|mode(?:=|\s+)strict)(?=\s|$|[;&|=]))/;
+// --mode source records trust, so anything but strict is the user's to run; so is GOJO_TRUST (consent in the environment).
+const TRUST_MODE = /\bgojo(?:\.mjs)?['"]?\s+(?:[^\s;&|]+\s+)*?trust(?=\s)[^;&|\n]*\s--mode(?:=|\s+)(?!strict(?=\s|$|[;&|)]))/;
+const TRUST_ENV = /\bGOJO_TRUST=|\bexport\s+GOJO_TRUST\b/;
 const TRUST_FLAG = /\bgojo(?:\.mjs)?['"]?\s[^;&|\n]*\s--trust(?=\s|$|[;&|=])/;
 const TRUST_DENIAL = 'gojo trust (or --trust) records that the user accepts everything this workspace runs on this machine, including declared test commands; only the user may do that. Show them gojo trust --show and ask them to run gojo trust themselves.';
 // The gateway Bearer token file. Read from the hook's own environment only: a guard must never fail.
@@ -537,7 +540,7 @@ export function decideBash({ command, cwd, secrets, guardDenial }) {
     return deny('gojo credentials file: do not read it. Credentials are entered by the user through gojo add-mcp / gojo mcp import.');
   }
   if (/\bgojo\s+env\b[^;&|\n]*--export\b/.test(text)) return deny('gojo env --export prints credential values; do not run it.');
-  if (TRUST_RECORD.test(text) || TRUST_FLAG.test(text)) return deny(TRUST_DENIAL);
+  if (TRUST_RECORD.test(text) || TRUST_FLAG.test(text) || TRUST_MODE.test(text) || TRUST_ENV.test(text)) return deny(TRUST_DENIAL);
   const lexed = lexShell(text);
   const segments = lexed || naiveSegments(text).map((words) => ({ words, redirects: [] }));
   let dir = path.resolve(cwd || '.');

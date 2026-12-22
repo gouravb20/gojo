@@ -47,6 +47,18 @@ Each write below carries one of these labels:
   is shown for information only: gojo cannot tell you whether instructions
   written for an agent are safe. Workspaces registered before the trust
   gate existed were trusted as they were on the first run after the upgrade.
+  A workspace can be in **source mode** (`gojo trust --mode source`, kept in
+  `<state>/trust-mode.json`, mode 0600): a change is then accepted without a
+  question when every file that decides what runs (`domain.json`, the
+  workspace profile, local assets, in-workspace catalogs) is byte-identical to
+  the team branch on `origin`, freshly fetched, and the origin URL and branch are
+  the ones the mode was set for. Uncommitted edits, local commits, ignored or
+  untracked files in those paths, a `domain.local.json` addition, a `home`
+  profile, an unpinned Git profile or plugin, an unreachable remote and a
+  damaged mode file all ask instead, and fail closed without a terminal.
+  Source mode moves the decision to whoever can merge into that branch:
+  it is only as safe as the review there. `strict` mode, `gojo trust --mode
+  strict`, asks for every change.
 - **Local MCP gateway.** The gateway binds loopback by default (a non-loopback
   `GOJO_MCP_HOST` requires `GOJO_MCP_ALLOW_REMOTE=1` and forces Bearer auth),
   rejects foreign `Host` and any `Origin` header (DNS-rebinding defense), and
@@ -142,6 +154,7 @@ repeated here.
 
 | Path | Contents | Label | Notes |
 |---|---|---|---|
+| `trust-mode.json` | per workspace: `strict` or `source`, the origin URL and team branch a source mode was set for, the last accepted commit | Default when you run `gojo trust --mode ...` | mode 0600; atomic replace; a damaged, symlinked, foreign or group-writable file reads as strict |
 | `trust.json` (+ `trust.json.lock/`, `trust.json.corrupt-<time>-<pid>`) | the per-machine trust record | Default when you accept trust (`gojo trust`, `--trust`, a yes at the prompt, `gojo new`) | mode 0600; a corrupt or symlinked store is moved aside, never followed |
 | `gateway/engine.py` | gojo's copy of the MCP gateway engine | Default on any `gojo mcp` command and on a sync that reconciles MCP | refreshed when it differs from the packaged engine |
 | `gateway/token` | the per-install gateway Bearer token | Default when the gateway first starts, when client registration runs with auth on, or when a token is first needed | mode 0600; created atomically; read with no-follow; deleting it and running `gojo mcp restart` rotates the token |
@@ -314,7 +327,8 @@ defaults:
 - The trust prompt covers the entry kinds listed in the threat model; it is a
   review aid, not a verification of what the declared commands do.
 - Agent hooks are guards, not a sandbox, and protect only sessions that load them.
-  The guard denies an agent's `gojo trust` and `--trust`, but a user can still
+  The guard denies an agent's `gojo trust` (except `--show`, `--revoke` and
+  `--mode strict`), `--trust`, `--mode source` and `GOJO_TRUST=`, but a user can still
   accept a malicious change by running `gojo trust` without reading
   `gojo trust --show`.
 - MCP servers and bundles are not sandboxed.

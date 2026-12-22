@@ -170,6 +170,7 @@ async function main(argv) {
     else if (a === '--in-domain') opts.inDomain = true;
     else if (a === '--env-from') opts.envFrom = value('--env-from', { noDash: true });
     else if (a === '--team') opts.team = value('--team', { noDash: true });
+    else if (a === '--mode') opts.mode = value('--mode', { noDash: true });
     else if (a === '--wiki') opts.wiki = value('--wiki');
     else if (a === '--artifacts') opts.artifacts = value('--artifacts');
     else if (a === '--ref') opts.ref = value('--ref');
@@ -228,6 +229,7 @@ async function main(argv) {
   if (opts.createSshKey && !['setup', 'clone', 'init'].includes(cmd)) {
     fail('--create-ssh-key is only valid with gojo setup, clone or init');
   }
+  if (opts.mode !== undefined && cmd !== 'trust') fail('--mode is only valid with gojo trust');
   if (opts.trust && !['new', 'init', 'clone', 'sync', 'setup'].includes(cmd)) {
     fail('--trust is only valid with gojo new, init, clone, sync or setup');
   }

@@ -14,6 +14,8 @@ import { manifestMcps } from '../mcp/selection.mjs';
 import { readSecrets } from '../core/secrets.mjs';
 import { prefetchLockedPluginSources, preparedPluginSurfaces, preparePlugins, stagedPluginResolutions } from '../plugins/stage.mjs';
 import { stateDir, VERSION } from '../core/env.mjs';
+import { evaluateSourceTrust, readTrustMode, sourceEligibility, writeTrustMode } from '../trust-source.mjs';
+import { workspaceIdentity } from '../identity.mjs';
 import { assertStillTrusted, assertTrusted, canPrompt, collectTrustSurface, migrateExistingWorkspaces, migrationCandidates, migrationPendingWarning, nextMigrationSettings, recordTrust, resumeChangedMessage, TrustError, unknownMessage } from '../trust.mjs';
 import { workspaceEntries } from '../workspaces.mjs';
 export function trustProfile(ws, { migration = false } = {}) {
@@ -41,16 +43,19 @@ export function trustProfile(ws, { migration = false } = {}) {
 
 export function trustContext(ws, opts = invocation.options, extras = {}) {
   const raw = rawDomain(ws) || {};
+  // ignoreLocal computes the surface of the committed domain alone, so source
+  // trust can tell what domain.local.json adds on top of the shared workspace.
+  const domain = extras.ignoreLocal ? raw : deepMerge(raw, readDomainLocal(ws));
   return {
     workspace: path.resolve(ws),
     profile: trustProfile(ws, extras),
-    domain: deepMerge(raw, readDomainLocal(ws)),
+    domain,
     catalogs: catalogSources(ws).map((source) => ({
       file: source.file,
       aliases: Object.fromEntries(catalogAliases(ws).filter((alias) => alias.file === source.file).map((alias) => [alias.from, alias.to])),
     })),
     plugins: pluginConfig(ws),
-    selectedRoutes: manifestMcps(ws),
+    selectedRoutes: extras.ignoreLocal ? (raw.mcp?.servers || []) : manifestMcps(ws),
     secrets: Object.values(readSecrets()),
     pluginResolutions: extras.pluginResolutions || preparedPluginSurfaces.get(path.resolve(ws)) || stagedPluginResolutions(ws),
     options: { noPlugins: Boolean(opts.noPlugins), noMcp: Boolean(opts.noMcp) },
@@ -70,6 +75,66 @@ export const trustGateOptions = (opts) => ({
   print: (line) => process.stderr.write(`${line}\n`),
 });
 
+const canonicalPath = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+
+/**
+ * The source-trust check for one workspace, or null when it is not in source
+ * mode. The hook is cheap until a change is found: the remote fetch, the raw
+ * surface and the content comparison only run when the gate would ask.
+ */
+export function sourceAcceptFor(ws, opts = invocation.options, extras = {}) {
+  const workspace = canonicalPath(path.resolve(ws));
+  if (readTrustMode({ stateDir: stateDir(), workspace }).mode !== 'source') return null;
+  return async (surface, comparison) => {
+    let commonBranch = null;
+    try { commonBranch = workspaceIdentity(rawDomain(ws) || {}).commonBranch; } catch { /* no usable team name: use the current branch */ }
+    let rawSurface;
+    try { rawSurface = collectTrustSurface(trustContext(ws, opts, { ...extras, ignoreLocal: true })); } catch (e) {
+      return { ok: false, active: true, reason: `the committed workspace cannot be evaluated: ${e.message}` };
+    }
+    const context = trustContext(ws, opts, extras);
+    const lock = fs.existsSync(domainLockFile(ws)) ? readDomainLock(ws, false) : null;
+    const verdict = evaluateSourceTrust({
+      workspace: surface.workspace, stateDir: stateDir(), commonBranch, surface, rawSurface, comparison,
+      profile: context.profile, lock,
+    });
+    if (verdict.ok) {
+      verdict.accepted = () => {
+        try {
+          writeTrustMode({ stateDir: stateDir(), workspace: surface.workspace, mode: 'source', origin: verdict.origin, branch: verdict.branch, acceptedCommit: verdict.commit });
+        } catch { /* the record is the trust; this is bookkeeping */ }
+      };
+    }
+    return verdict;
+  };
+}
+
+/** Set a workspace to source mode for its current origin and team branch (a human decision). */
+export function enableSourceMode(ws) {
+  const workspace = canonicalPath(path.resolve(ws));
+  const commonBranch = workspaceIdentity(rawDomain(ws) || {}).commonBranch;
+  const eligible = sourceEligibility(workspace, commonBranch);
+  if (!eligible.ok) return eligible;
+  writeTrustMode({ stateDir: stateDir(), workspace, mode: 'source', origin: eligible.origin, branch: eligible.branch });
+  return { ok: true, origin: eligible.origin, branch: eligible.branch };
+}
+
+/**
+ * Quietly apply source trust before a path that only reads the trust record
+ * (finish --apply checks test commands against it). Never prompts, never
+ * throws: when source trust does not apply, the caller's own check decides.
+ */
+export async function refreshSourceTrust(ws, opts = invocation.options) {
+  try {
+    const accept = sourceAcceptFor(ws, opts);
+    if (!accept) return;
+    ensureTrustPluginPreparation(ws, opts);
+    await assertTrusted(trustContext(ws, opts), {
+      ...trustGateOptions({ ...opts, trust: false, json: true }), interactive: false, sourceAccept: accept,
+    });
+  } catch { /* an untrusted workspace is reported by the caller */ }
+}
+
 export async function gateWorkspaceTrust(ws, opts = invocation.options, extras = {}) {
   // A fresh clone stages its locked Git plugins here: fetch them in parallel first.
   if (!opts.noPlugins && !preparedPluginSurfaces.has(path.resolve(ws)) && fs.existsSync(domainLockFile(ws))) {
@@ -83,7 +148,7 @@ export async function gateWorkspaceTrust(ws, opts = invocation.options, extras =
     return assertStillTrusted(trustContext(ws, opts, extras), { stateDir: stateDir() });
   }
   try {
-    return await assertTrusted(trustContext(ws, opts, extras), trustGateOptions(opts));
+    return await assertTrusted(trustContext(ws, opts, extras), { ...trustGateOptions(opts), sourceAccept: sourceAcceptFor(ws, opts, extras) });
   } catch (e) {
     if (opts.resume && e instanceof TrustError && e.trustCode === 'changed') {
       throw new TrustError(resumeChangedMessage(e.comparison?.workspace || path.resolve(ws)), 'changed', { comparison: e.comparison });

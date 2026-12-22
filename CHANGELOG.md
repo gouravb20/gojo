@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Trust modes. `gojo trust --mode source` makes a workspace accept a change
+  without asking when the files that decide what runs are byte-identical to the
+  team branch on `origin` (freshly fetched), printing one
+  `workspace update: ...` line. Uncommitted edits, local commits, ignored or
+  untracked files in those paths, `domain.local.json` additions, a different
+  origin, a machine-local profile and an unreachable remote still ask, and fail
+  closed without a terminal. `gojo trust --mode strict` restores the old
+  behaviour; `gojo trust --show` names the mode. `gojo finish --apply` applies
+  source trust before checking test commands. The agent guard also denies
+  `--mode source` and `GOJO_TRUST=`.
+- Downgrade note: source acceptances are stored as `trustedBy: source`; an older
+  gojo reads such a row as malformed and asks once.
+
 ## [0.34.0] - 2026-12-17
 
 ### Added

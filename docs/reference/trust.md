@@ -32,3 +32,45 @@ Trust is never shared through Git.
   without a prompt.
 - On the first run after upgrading, workspaces already registered on this
   machine are trusted as they are. Anything added later needs a review.
+
+## Trust modes
+
+Each workspace has a mode on each machine, stored in `<state>/trust-mode.json`
+(mode 0600; a missing, damaged or foreign file means strict).
+
+| Mode | What it does |
+| --- | --- |
+| `strict` | Today's behaviour: any change to what the workspace runs asks again. |
+| `source` | A change is accepted without asking when it came through the team's reviewed branch. gojo prints one line, for example `workspace update: + MCP server jira, + tool jf, ~ test for shop/api`, and records the new surface as `trustedBy: source`. |
+
+`gojo trust --mode source` records the current content and switches the
+workspace to source mode (a human decision; the agent guard denies it).
+`gojo trust --mode strict` switches back and never records trust.
+`gojo trust --show` names the mode.
+
+Source mode accepts a changed entry only when all of these hold:
+
+- the workspace is on a real Git checkout whose `origin` URL and team branch
+  (`teamName` in `domain.json`, else the current branch) are the ones recorded
+  when the mode was set;
+- gojo fetches that branch now (a forced, non-interactive fetch, so a local
+  `origin/<branch>` ref cannot stand in for it);
+- every path behind a changed entry (`domain.json`, the workspace profile,
+  local asset folders, catalogs inside the workspace) matches the fetched commit
+  byte for byte, including untracked and ignored files and the executable bit;
+  symlinks and submodules in those paths are never covered;
+- nothing the entry depends on lives outside the workspace unpinned: a
+  machine-local `home` profile, a Git profile or Git plugin that
+  `domain.lock.json` does not pin to the same commit, or an unpinned MCP bundle;
+- `domain.local.json` adds or changes nothing in that entry.
+
+Otherwise the usual prompt appears (with a `note: source trust did not apply: ...`
+line saying why), and without a terminal the command fails closed.
+`gojo finish --apply` applies the same check before it compares test commands
+with the trust record, so a pulled `test` change no longer stops it.
+
+Source mode only moves the question to the branch: it is exactly as safe as the
+review required to merge there. Protect that branch if you use it.
+
+An older gojo reads a `trustedBy: source` row as malformed, treats the
+workspace as untrusted and asks once; nothing else changes.

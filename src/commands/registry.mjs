@@ -273,14 +273,23 @@ exits 1 when an actionable warning was printed, after the sync is done.`,
     load: () => import('./trust.mjs'),
     arity: 0,
     summary: 'review shared commands, hooks and MCPs before they run',
-    usage: ['trust [--show|--revoke] [--json] [--workspace DIR]'],
+    usage: ['trust [--show|--revoke] [--mode source|strict] [--json] [--workspace DIR]'],
     details: `A shared workspace can make gojo run checks, tools, plugins, hooks and
 MCP servers on your machine. gojo shows them and asks first; the answer is kept
 per machine and asked again when something new arrives. --show lists what
 would run, bare trust records it, --revoke forgets it. Without a terminal an
 untrusted workspace fails closed. --trust on new, init, clone, sync and
-setup records trust for that run; -y never implies it.`,
-    examples: ['gojo trust --show', 'gojo trust'],
+setup records trust for that run; -y never implies it.
+
+Two modes. strict asks again for every change. source (the default for a
+workspace cloned from a team repository) accepts a change without asking
+when the files that decide what runs are byte-identical to the team branch
+on origin, and prints one 'workspace update:' line. Uncommitted edits, local
+commits, domain.local.json additions, a different origin and an unreachable
+remote all still ask, and fail closed without a terminal. Source mode is
+only as safe as the review of that branch. --mode source records trust for
+the current content and switches to source; --mode strict switches back.`,
+    examples: ['gojo trust --show', 'gojo trust', 'gojo trust --mode strict'],
   },
 
   // ── MCP servers ──────────────────────────────────────────────────────────
