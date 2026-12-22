@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.35.0] - 2026-12-22
 
 ### Added
 - Trust modes. `gojo trust --mode source` makes a workspace accept a change
