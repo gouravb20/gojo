@@ -14,6 +14,9 @@ import { readGojoSettings } from '../core/settings.mjs';
 import { readJson } from '../core/files.mjs';
 import { findOnPath, mergeTools, pathWith, userToolDirs } from '../core/tools.mjs';
 import { rawDomain } from '../domain/store.mjs';
+import { collectTrustSurface, readTrust, recordTrust } from '../trust.mjs';
+import { enableSourceMode, trustContext } from '../services/trust-gate.mjs';
+import { stateDir, VERSION } from '../core/env.mjs';
 /**
  * gojo clone <git-url> [dir]: clone a team workspace and run its first sync.
  * The destination is `dir`, else <gojo home>/<repo-name> (the gojo home is
@@ -60,14 +63,35 @@ export async function run(opts) {
   }
   opts.workspacePath = dest;
   invocation.workspaceOverride = dest;
-  await initDomain({ ...opts, positionals: [url], scaffold: false });
+  // The clone is the consent: a short summary with a default of yes (--review
+  // shows the full list and defaults to no; --trust or GOJO_TRUST=1 skips the question).
+  await initDomain({ ...opts, positionals: [url], scaffold: false, cloneConsent: true });
   finishRegistration(dest, before, opts);
+  adoptSourceTrust(dest);
   try {
     // The environment is detected from the clone's own path, wherever that is.
     const { dir, info } = resolveProfile(dest);
     note(`environment: ${activeProfileName(dest)} (${info.kind}) at ${dir}`);
   } catch { /* sync already validated it; the report is only a convenience */ }
   note(`cloned into ${dest}; next: cd ${dest} && gojo setup${missingDeclaredTools(dest) ? ' --install-tools' : ''} && gojo doctor`);
+}
+
+/**
+ * A workspace that was just cloned and accepted follows its team branch from
+ * here on: later changes that match origin are accepted without asking (see
+ * gojo trust --mode). Quietly stays strict when it cannot be bound to a branch.
+ */
+function adoptSourceTrust(ws) {
+  try {
+    const surface = collectTrustSurface(trustContext(ws, {}));
+    const store = readTrust({ stateDir: stateDir() });
+    if (store.corrupt || !surface.resolvable) return;
+    // A workspace that runs nothing yet has no record; give it one so a later
+    // change arrives as a change to a trusted workspace.
+    if (!store.records[surface.workspace]) recordTrust({ stateDir: stateDir(), surface, trustedBy: 'new', cliVersion: VERSION });
+    const result = enableSourceMode(ws);
+    if (result.ok) note(`trust mode: source (changes merged into ${result.branch} are accepted without asking; gojo trust --mode strict to ask every time)`);
+  } catch { /* strict stays; gojo trust --show names the mode */ }
 }
 
 /** Whether a tool the workspace or its environment declares is not on PATH (a lookup only; nothing runs). */

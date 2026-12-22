@@ -72,6 +72,8 @@ export const trustGateOptions = (opts) => ({
   stateDir: stateDir(), cliVersion: VERSION,
   trustFlag: Boolean(opts.trust), interactive: canPrompt({ json: Boolean(opts.json) }),
   json: Boolean(opts.json), ask: askTrust,
+  // gojo clone shows a short summary (default yes) unless --review asks for the full list.
+  consent: opts.cloneConsent && !opts.review ? 'summary' : 'full',
   print: (line) => process.stderr.write(`${line}\n`),
 });
 

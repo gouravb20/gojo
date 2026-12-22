@@ -13,6 +13,11 @@
   behaviour; `gojo trust --show` names the mode. `gojo finish --apply` applies
   source trust before checking test commands. The agent guard also denies
   `--mode source` and `GOJO_TRUST=`.
+- `gojo clone` is the consent. It shows a short summary of what the workspace
+  will do and asks `Continue? [Y/n]` (Enter accepts); `--review` shows the full
+  list with `[y/N]`; `--trust` or `GOJO_TRUST=1` answers for scripts and CI.
+  `-y` still never answers, and a clone without a terminal still fails closed.
+  An accepted clone is put in source mode (above).
 - Downgrade note: source acceptances are stored as `trustedBy: source`; an older
   gojo reads such a row as malformed and asks once.
 

@@ -26,7 +26,13 @@ Trust is never shared through Git.
   `<workspace> is not trusted: review with gojo trust --show, then run gojo trust
   (or pass --trust)`. Nothing from it has run at that point.
 - `gojo new` trusts the environment you chose for it. `gojo clone <url>`, which
-  fetches someone else's content, always asks.
+  fetches someone else's content, asks once, and the clone is that consent: a
+  short summary ("This workspace will: offer to install 2 tools (...), register 3
+  MCP servers (...), ...") followed by `Continue? [Y/n]`, where Enter means yes.
+  `gojo clone --review` shows every command and defaults to no. For scripts and
+  CI, `--trust` or `GOJO_TRUST=1` (honoured by `clone` only) answers yes; without
+  a terminal and without one of them the clone stops before anything runs, and
+  `-y` never answers. An accepted clone is put in source mode (below).
 - `gojo add-mcp <name>` requires the workspace to be trusted already, then
   records the route you named, so `VAR=... gojo add-mcp <name> --no-start` works
   without a prompt.

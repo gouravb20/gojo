@@ -42,8 +42,8 @@ export const COMMANDS = [
     load: () => import('./clone.mjs'),
     arity: 2,
     summary: 'clone a team workspace and run the first sync',
-    usage: ['clone <git-url> [dir] [--team NAME] [--user NAME] [--profile NAME] [--branch NAME] [--create-ssh-key] [--accept-host-keys] [--default] [--trust]'],
-    internal: ['clone --home   deprecated: the gojo home is now the default'],
+    usage: ['clone <git-url> [dir] [--team NAME] [--user NAME] [--profile NAME] [--branch NAME] [--create-ssh-key] [--accept-host-keys] [--default] [--review] [--trust]'],
+    internal: ['clone --home  deprecated: the gojo home is now the default'],
     details: `Asks for the team name first (--team skips the question): the team is the
 shared branch and, unless you give a directory, the workspace directory, so
 <gojo home>/<team> is cloned and only that branch is fetched. Without a
@@ -65,8 +65,16 @@ stops the clone before anything is fetched. It becomes the default only when
 it is the first workspace or with
 --default. Refused before anything is cloned: a non-empty destination, a
 place inside another workspace, and a folder name already registered for
-another path. Shared commands, hooks and MCPs it would run are shown for
-review first (see gojo trust).`,
+another path.
+
+The clone is the consent. A short summary of what the workspace will do
+(tools, MCP servers, hooks, test commands) is shown with "Continue? [Y/n]";
+Enter accepts. --review shows every command and defaults to no. --trust, or
+GOJO_TRUST=1 in the environment, answers yes for scripts and CI; without a
+terminal and without one of them the clone stops before anything runs. -y
+never answers it. An accepted clone follows its team branch afterwards: later
+changes merged there are accepted without asking (gojo trust --mode strict
+undoes that; see gojo trust).`,
     examples: ['gojo clone git@host:team/workspace.git', 'gojo clone git@host:team/workspace.git ~/gojo1'],
   },
   {

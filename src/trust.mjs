@@ -761,6 +761,44 @@ export function describe(surface, comparison = null) {
   return lines;
 }
 
+export const SUMMARY_QUESTION = 'Continue? [Y/n]';
+
+/**
+ * The short consent text for `gojo clone`: what the workspace will do, by kind
+ * and count, with the first few names. The full list stays one command away.
+ */
+export function summarizeSurface(surface) {
+  const ws = surface.workspace;
+  if (!surface.resolvable) return [`gojo cannot compute what ${ws} would run: ${surface.reasons.join('; ')}`];
+  const entries = surface.entries.filter(isDigestEntry);
+  const of = (...kinds) => entries.filter((e) => kinds.includes(e.kind) && !e.absent && !e.missing);
+  const named = (list, label, shown = 3) => {
+    const names = list.map((e) => e.id.replace(/^(profile|domain|marketplace):/, ''));
+    return `${label}${names.length ? ` (${names.slice(0, shown).join(', ')}${names.length > shown ? ', ...' : ''})` : ''}`;
+  };
+  const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  const lines = [];
+  const tools = of('tool');
+  const checks = of('profile-check');
+  const plugins = of('apm-install', 'git-plugin');
+  const routes = of('mcp-route');
+  const assets = of('hook-asset', 'claude-asset');
+  const gateway = of('mcp-hook', 'mcp-bundle');
+  const tests = of('repo-test');
+  if (tools.length) lines.push(named(tools, `offer to install ${count(tools.length, 'tool')}`));
+  if (checks.length) lines.push(named(checks, `run ${count(checks.length, 'environment check')}`));
+  if (plugins.length) lines.push(named(plugins, `install ${count(plugins.length, 'plugin')}`));
+  if (routes.length) lines.push(named(routes, `register ${count(routes.length, 'MCP server')}`));
+  if (gateway.length) lines.push(`load ${count(gateway.length, 'MCP gateway hook or bundle', 'MCP gateway hooks or bundles')}`);
+  if (assets.length) lines.push('copy hooks and Claude settings into .claude/');
+  if (tests.length) lines.push(named(tests, `run ${count(tests.length, 'repository test command')} when you finish a task`));
+  if (!lines.length) return [`${ws} runs no shared code on this machine.`];
+  return ['This workspace will:', ...lines.map((l) => `  - ${l}`), '  (gojo trust --show lists every command; gojo clone --review asks with the full list)'];
+}
+
+/** The clone summary answer: empty means yes; anything but y/yes/empty is no. */
+export const isYesDefault = (answer) => /^\s*(y(es)?)?\s*$/i.test(String(answer ?? ''));
+
 /** One JSON document for `gojo trust --show --json`. */
 export function showDocument(surface, comparison) {
   return {
@@ -998,7 +1036,7 @@ export function resetTrustSession() { allowedThisRun.clear(); }
  */
 export async function assertTrusted(context, {
   stateDir, cliVersion, trustFlag = false, interactive = false, json = false, ask = null,
-  print = (line) => process.stderr.write(`${line}\n`), now = new Date(), sourceAccept = null,
+  print = (line) => process.stderr.write(`${line}\n`), now = new Date(), sourceAccept = null, consent = 'full',
 } = {}) {
   const surface = collectTrustSurface(context);
   const prior = allowedThisRun.get(surface.workspace);
@@ -1034,9 +1072,12 @@ export async function assertTrusted(context, {
     throw new TrustError(decision.message, comparison.status, { comparison });
   }
   if (decision.action === 'prompt') {
-    const lines = describe(surface, comparison);
-    const answer = await ask(lines, decision.question);
-    if (!isYes(answer)) throw new TrustError(declinedMessage(surface.workspace), 'declined', { comparison });
+    // `gojo clone` is the consent for first-time content: a short summary with
+    // a default of yes. Any later change, and --review, use the full list.
+    const brief = consent === 'summary' && comparison.status === 'untrusted';
+    const lines = brief ? summarizeSurface(surface) : describe(surface, comparison);
+    const answer = await ask(lines, brief ? SUMMARY_QUESTION : decision.question);
+    if (!(brief ? isYesDefault(answer) : isYes(answer))) throw new TrustError(declinedMessage(surface.workspace), 'declined', { comparison });
   }
   recordTrust({ stateDir, surface, trustedBy: decision.trustedBy, cliVersion, now });
   allowedThisRun.set(surface.workspace, surface.digest);
