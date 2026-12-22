@@ -82,5 +82,37 @@ export async function cmdWikiOrArtifacts(kind, opts) {
     note('next: gojo sync --update-lock');
     return;
   }
-  fail(`unknown ${kind} subcommand: ${sub} (show|set|unset)`);
+  if (kind === 'artifacts' && (sub === 'url' || sub === 'open')) return artifactsAccess(ws, sub);
+  fail(`unknown ${kind} subcommand: ${sub} (show|set|unset${kind === 'artifacts' ? '|url|open' : ''})`);
+}
+
+/**
+ * gojo artifacts url|open: the gateway serves the artifacts folder read-only at
+ * /artifacts, so a teammate's browser reaches what is in the shared artifacts
+ * repository (their own clone, kept current by gojo sync). `url` prints the
+ * address; `open` signs the browser in with the gateway token (a short-lived
+ * cookie scoped to /artifacts) and never prints the token.
+ */
+async function artifactsAccess(ws, sub) {
+  const { artifactsServeDir, gatewayArtifactsUrl, gatewayToken, gwInfo, gwRunning, mcpTarget } = await import('../mcp/control.mjs');
+  const dir = artifactsServeDir(ws);
+  if (!dir) fail('this workspace has no artifacts folder to serve (gojo artifacts set <git-url>, then gojo sync)');
+  const url = gatewayArtifactsUrl();
+  if (sub === 'url') {
+    say(url);
+    note('needs the gateway Bearer token: gojo artifacts open signs a browser in; curl callers send Authorization: Bearer <token>');
+    return;
+  }
+  const target = mcpTarget(ws);
+  if (!gwRunning(target)) fail('the MCP gateway is not running (gojo mcp up starts it)');
+  const info = await gwInfo(target);
+  if (!info?.artifacts) fail('the running gateway does not serve artifacts yet; gojo mcp restart applies it');
+  const token = info.auth_required === false ? '' : gatewayToken();
+  if (info.auth_required !== false && !token) fail('the gateway token is not readable; gojo mcp restart creates one');
+  const opener = process.platform === 'darwin' ? ['open'] : process.platform === 'win32' ? ['cmd', '/c', 'start', ''] : ['xdg-open'];
+  const { spawnSync } = await import('node:child_process');
+  const target_url = token ? `${url}?token=${encodeURIComponent(token)}` : url;
+  const r = spawnSync(opener[0], [...opener.slice(1), target_url], { stdio: 'ignore' });
+  if (r.error || r.status !== 0) { warn(`could not open a browser; open ${url} yourself`); process.exitCode = 1; return; }
+  say(`opened ${url}`);
 }

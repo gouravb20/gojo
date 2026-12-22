@@ -63,6 +63,8 @@ import argparse
 import datetime
 import glob
 import hashlib
+import html
+import mimetypes
 import json
 import logging
 import os
@@ -82,6 +84,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import zipfile
+from http import cookies as http_cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -95,6 +98,17 @@ SHUTDOWN_PATH = "/__shutdown"
 MANIFEST_PATHS = {"/manifest.json", "/.well-known/gojo-mcp-manifest.json"}
 MANIFEST_FILE = os.environ.get("GOJO_MCP_MANIFEST", "")
 MANIFEST_MAX_BYTES = 4 * 1024 * 1024
+# Read-only file server for the workspace's artifacts repository (--artifacts DIR),
+# on the same port and under the same token as the MCP routes.
+ARTIFACTS_MOUNT = "/artifacts"
+ARTIFACTS_DIR = ""
+ARTIFACTS_COOKIE = "gojo_artifacts"
+ARTIFACTS_COOKIE_SECONDS = 8 * 3600
+ARTIFACTS_MAX_BYTES = int(os.environ.get("GOJO_ARTIFACTS_MAX_BYTES", str(100 * 1024 * 1024)))
+ARTIFACTS_MAX_LISTING = 5000
+# Served documents run sandboxed (an opaque origin): scripts in an artifact can
+# neither read the access cookie nor call the gateway's MCP routes.
+ARTIFACTS_CSP = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; frame-ancestors 'none'"
 REQUEST_TIMEOUT = 300
 IDLE_TIMEOUT = 600
 REAP_INTERVAL = 60
@@ -1456,13 +1470,167 @@ class _BodyError(Exception):
         self.status = status
 
 
+def _artifacts_enabled() -> bool:
+    return bool(ARTIFACTS_DIR)
+
+
+def _is_artifacts_path(path: str) -> bool:
+    return _artifacts_enabled() and (path == ARTIFACTS_MOUNT or path.startswith(ARTIFACTS_MOUNT + "/"))
+
+
+def _artifact_parts(raw_path: str) -> list[str] | None:
+    """The path below the mount as safe components, or None when it is not servable.
+
+    Decoded once; a component may not be empty, "." or "..", start with "." (so
+    .git and friends are never served), or contain a separator or NUL.
+    """
+    rel = urllib.parse.unquote(raw_path[len(ARTIFACTS_MOUNT):], errors="strict")
+    if "\x00" in rel or "\\" in rel:
+        return None
+    parts = [p for p in rel.split("/") if p != ""]
+    for part in parts:
+        if part in (".", "..") or part.startswith("."):
+            return None
+    return parts
+
+
+def _artifact_open(parts: list[str]):
+    """Open the file or directory without following symlinks; (fd, stat) or None.
+
+    Each component is opened relative to its parent directory with O_NOFOLLOW, so
+    a symlink anywhere on the path (even one that points inside the tree) is not
+    followed. Where dir_fd is unsupported, a realpath containment check stands in.
+    """
+    root = ARTIFACTS_DIR
+    if os.open in os.supports_dir_fd and NO_FOLLOW:
+        dir_flag = getattr(os, "O_DIRECTORY", 0)
+        try:
+            fd = os.open(root, os.O_RDONLY | dir_flag)
+        except OSError:
+            return None
+        try:
+            for index, part in enumerate(parts):
+                last = index == len(parts) - 1
+                try:
+                    nxt = os.open(part, os.O_RDONLY | NO_FOLLOW | NONBLOCK, dir_fd=fd)
+                except OSError:
+                    return None
+                os.close(fd)
+                fd = nxt
+                info = os.fstat(fd)
+                if not last and not stat.S_ISDIR(info.st_mode):
+                    return None
+            info = os.fstat(fd)
+            if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+                return None
+            result, fd = (fd, info), -1
+            return result
+        finally:
+            if fd >= 0:
+                os.close(fd)
+    target = os.path.join(root, *parts)
+    base = os.path.realpath(root)
+    real = os.path.realpath(target)
+    if os.path.islink(target) or (real != base and not real.startswith(base + os.sep)):
+        return None
+    try:
+        fd = os.open(real, os.O_RDONLY)
+    except OSError:
+        return None
+    info = os.fstat(fd)
+    if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+        os.close(fd)
+        return None
+    return fd, info
+
+
+def _artifact_listing(fd: int, parts: list[str]) -> bytes:
+    rows = []
+    try:
+        names = os.listdir(fd) if os.listdir in os.supports_fd else os.listdir(os.path.join(ARTIFACTS_DIR, *parts))
+    except OSError:
+        names = []
+    for name in sorted(names, key=str.lower)[:ARTIFACTS_MAX_LISTING]:
+        if name.startswith("."):
+            continue
+        try:
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False) if os.stat in os.supports_dir_fd \
+                else os.lstat(os.path.join(ARTIFACTS_DIR, *parts, name))
+        except OSError:
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            rows.append((0, name + "/", ""))
+        elif stat.S_ISREG(info.st_mode):
+            rows.append((1, name, f"{info.st_size:,} bytes"))
+    rows.sort(key=lambda r: (r[0], r[1].lower()))
+    shown = "/".join(parts)
+    title = html.escape(f"artifacts/{shown}".rstrip("/") + "/")
+    items = "".join(
+        f'<li><a href="{html.escape(urllib.parse.quote(name))}">{html.escape(name)}</a>'
+        f'{" <small>" + html.escape(size) + "</small>" if size else ""}</li>'
+        for _kind, name, size in rows
+    ) or "<li><em>empty</em></li>"
+    up = '<p><a href="../">../</a></p>' if parts else ""
+    page = (f'<!doctype html><meta charset="utf-8"><title>{title}</title>'
+            '<style>body{font:15px/1.5 system-ui,sans-serif;margin:2rem auto;max-width:48rem;padding:0 1rem}'
+            'li{margin:.15rem 0}small{color:#666}</style>'
+            f'<h1>{title}</h1>{up}<ul>{items}</ul>')
+    return page.encode("utf-8")
+
+
+def _artifact_content_type(name: str) -> str:
+    guessed, _enc = mimetypes.guess_type(name)
+    kind = guessed or "application/octet-stream"
+    if kind.startswith("text/") or kind in ("application/json", "application/javascript", "image/svg+xml"):
+        return kind + "; charset=utf-8"
+    return kind
+
+
+def _redact_log_text(text: str) -> str:
+    return re.sub(r"([?&]token=)[^\s&\"]+", r"\1<redacted>", text)
+
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # route logs to our logger, not stderr
-        log.info("%s %s", self.address_string(), fmt % args)
+        log.info("%s %s", self.address_string(), _redact_log_text(fmt % args))
 
-    def _request_allowed(self, shutdown: bool = False) -> bool:
+    def _artifacts_cookie_ok(self, expected: str) -> bool:
+        raw = self.headers.get("Cookie")
+        if not raw:
+            return False
+        try:
+            jar = http_cookies.SimpleCookie()
+            jar.load(raw)
+        except http_cookies.CookieError:
+            return False
+        morsel = jar.get(ARTIFACTS_COOKIE)
+        return bool(morsel) and secrets.compare_digest(morsel.value, expected)
+
+    def _artifacts_login(self, expected: str) -> bool:
+        """?token=<gateway token> sets the access cookie and redirects to the clean URL."""
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        supplied = (query.get("token") or [""])[0]
+        if not supplied or not secrets.compare_digest(supplied, expected):
+            return False
+        if not re.fullmatch(r"[A-Za-z0-9_.~+=-]+", expected):
+            self._send_status(500, "the gateway token cannot be stored in a cookie")
+            return True
+        split = urllib.parse.urlsplit(self.path)
+        rest = [(k, v) for k, v in urllib.parse.parse_qsl(split.query) if k != "token"]
+        location = split.path + (("?" + urllib.parse.urlencode(rest)) if rest else "")
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Set-Cookie", f"{ARTIFACTS_COOKIE}={expected}; Path={ARTIFACTS_MOUNT}; HttpOnly; SameSite=Strict; Max-Age={ARTIFACTS_COOKIE_SECONDS}")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return True
+
+    def _request_allowed(self, shutdown: bool = False, artifacts: bool = False) -> bool:
         if self.headers.get("Origin") is not None:
             self._send_status(403, "Origin headers are not allowed")
             return False
@@ -1484,6 +1652,13 @@ class Handler(BaseHTTPRequestHandler):
                 expected = GATEWAY_TOKEN or _read_token() or ""
             except ConfigError:
                 expected = ""
+            if artifacts and expected and not _token_matches(self.headers.get("Authorization"), expected):
+                if self._artifacts_cookie_ok(expected):
+                    return True
+                if self._artifacts_login(expected):
+                    return False
+                self._send_status(401, "Bearer token required (gojo artifacts open signs a browser in)")
+                return False
             if not expected or not _token_matches(self.headers.get("Authorization"), expected):
                 self._send_status(401, "Bearer token required")
                 return False
@@ -1574,7 +1749,78 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _serve_artifact(self) -> None:
+        """GET <mount>/...: a read-only file or directory listing from the artifacts repository."""
+        raw = self.path.split("?", 1)[0]
+        try:
+            parts = _artifact_parts(raw)
+        except UnicodeDecodeError:
+            parts = None
+        if parts is None:
+            self._send_status(404, "Not Found")
+            return
+        opened = _artifact_open(parts)
+        if opened is None:
+            self._send_status(404, "Not Found")
+            return
+        fd, info = opened
+        try:
+            if stat.S_ISDIR(info.st_mode):
+                if not raw.endswith("/"):
+                    self.send_response(302)
+                    self.send_header("Location", raw + "/")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                index = _artifact_open(parts + ["index.html"])
+                if index is not None and stat.S_ISREG(index[1].st_mode):
+                    os.close(fd)
+                    fd, info, parts = index[0], index[1], parts + ["index.html"]
+                else:
+                    if index is not None:
+                        os.close(index[0])
+                    body = _artifact_listing(fd, parts)
+                    self._artifact_headers(200, "text/html; charset=utf-8", len(body), html_doc=True)
+                    self.wfile.write(body)
+                    return
+            if info.st_size > ARTIFACTS_MAX_BYTES:
+                self._send_status(413, "artifact is larger than the serving limit")
+                return
+            ctype = _artifact_content_type(parts[-1])
+            self._artifact_headers(200, ctype, info.st_size, html_doc=ctype.startswith(("text/html", "image/svg", "application/xhtml")))
+            remaining = info.st_size
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                while remaining > 0:
+                    chunk = handle.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def _artifact_headers(self, code: int, ctype: str, length: int, html_doc: bool = False) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if html_doc:
+            self.send_header("Content-Security-Policy", ARTIFACTS_CSP)
+        self.end_headers()
+
     def do_GET(self) -> None:
+        path_only = self.path.split("?", 1)[0]
+        if _is_artifacts_path(path_only):
+            if self._request_allowed(artifacts=True):
+                self._serve_artifact()
+            return
         if not self._request_allowed():
             return
         if self.path.split("?", 1)[0].rstrip("/") in MANIFEST_PATHS:
@@ -1600,6 +1846,7 @@ class Handler(BaseHTTPRequestHandler):
                 "unknown": sorted(UNKNOWN_ROUTES),
                 "unavailable": UNAVAILABLE,
                 "auth_required": REQUIRE_TOKEN,
+                "artifacts": ARTIFACTS_MOUNT if _artifacts_enabled() else None,
                 "bundles": {n: {k: b[k] for k in ("name", "version", "type", "sha256")} for n, b in BUNDLES.items()},
                 "endpoint": route_url("<mcp-name>"),
                 "claude_code_endpoint": claude_code_url("<mcp-name>"),
@@ -2113,7 +2360,7 @@ def launch_detached(args) -> None:
         argv += ["--route-alias", alias]
     for flag, value in (("--package-dir", args.package_dir), ("--bundle-cache", BUNDLE_CACHE),
                         ("--env-file", args.env_file), ("--token-file", TOKEN_FILE),
-                        ("--manifest", MANIFEST_FILE)):
+                        ("--manifest", MANIFEST_FILE), ("--artifacts", ARTIFACTS_DIR)):
         if value:
             argv += [flag, value]
     for selection in args.routes or []:
@@ -2737,7 +2984,7 @@ def _check_routes(names: list[str]) -> int:
 
 
 def main() -> int:
-    global PORT, HOST, TOKEN_FILE, REQUIRE_TOKEN, MANIFEST_FILE
+    global PORT, HOST, TOKEN_FILE, REQUIRE_TOKEN, MANIFEST_FILE, ARTIFACTS_DIR
     ap = argparse.ArgumentParser(description="gojo MCP gateway engine")
     ap.add_argument("--serve", action="store_true")
     ap.add_argument("--status", action="store_true")
@@ -2765,6 +3012,8 @@ def main() -> int:
                     help="per-install gateway token (default: <state>/gateway/token)")
     ap.add_argument("--manifest", default=os.environ.get("GOJO_MCP_MANIFEST", ""), metavar="FILE",
                     help="combined MCP manifest gojo writes; served as is at /manifest.json")
+    ap.add_argument("--artifacts", default=os.environ.get("GOJO_MCP_ARTIFACTS", ""), metavar="DIR",
+                    help="also serve this directory read-only under /artifacts (same port, same token)")
     ap.add_argument("--bundle-cache", default="", help="where .mcpb bundles are unpacked")
     ap.add_argument("--describe", action="store_true")
     ap.add_argument("--inspect-bundle", default="", metavar="FILE")
@@ -2789,6 +3038,10 @@ def main() -> int:
         TOKEN_FILE = args.token_file
     if args.manifest:
         MANIFEST_FILE = os.path.abspath(args.manifest)
+    if args.artifacts:
+        ARTIFACTS_DIR = os.path.abspath(args.artifacts)
+        if not os.path.isdir(ARTIFACTS_DIR):
+            fail(f"--artifacts {args.artifacts} is not a directory")
     _enforce_host_policy()
 
     if args.codex_config is not None:
@@ -2828,6 +3081,8 @@ def main() -> int:
         configure(args)
     except ConfigError as exc:
         fail(str(exc))
+    if ARTIFACTS_DIR and ("artifacts" in CATALOG or "artifacts" in UNAVAILABLE):
+        fail("an MCP route named 'artifacts' conflicts with the /artifacts file mount; rename the route or drop --artifacts")
 
     if args.describe:
         print(json.dumps({"fingerprint": FINGERPRINT, "servers": sorted(CATALOG), "unknown": sorted(UNKNOWN_ROUTES),

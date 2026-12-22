@@ -58,6 +58,36 @@ follows the gateway's client auth: with the default (token required for the
 routes) it is required for the manifest too. With the gateway stopped, use
 `gojo mcp manifest` or the file itself; `gojo mcp status` prints both.
 
+**Artifacts on the same gateway.** When the workspace has an `artifacts/` folder
+(the clone of the `artifacts.repo` submodule, or a local folder), `gojo mcp up`
+starts the gateway with `--artifacts <folder>` and the gateway serves it
+read-only under `http://127.0.0.1:3100/artifacts/` (your `GOJO_MCP_PORT`), on the
+same port and behind the same token as the MCP routes. Every teammate who clones
+the artifacts repository sees the same files on their own gateway; `gojo sync`
+(and the background refresh of main clones) keeps the clone current, so sharing
+goes through the repository, not through a network listener. The gateway still
+binds loopback only.
+
+- `gojo artifacts url` prints the address; `gojo artifacts open` opens it in your
+  browser, signed in with the gateway token. The token is sent once in
+  `?token=`, answered with a redirect to the clean URL and an `HttpOnly`,
+  `SameSite=Strict` cookie scoped to `/artifacts` (8 hours); it is never printed
+  and never written to the request log. A script sends `Authorization: Bearer
+  <token>` instead. The cookie opens nothing but `/artifacts`: the MCP routes and
+  `/manifest.json` still need the Bearer header.
+- A directory shows a listing (or its `index.html`); files get their content
+  type with `nosniff`. HTML and SVG are served with `Content-Security-Policy:
+  sandbox`, so a page runs in an opaque origin and cannot read the cookie or call
+  the gateway.
+- Nothing is served that git would not share by name: dotfiles (including
+  `.git`), symlinks (to a file or a folder, anywhere on the path), `..` and
+  encoded variants, anything outside the folder, and files over 100 MiB
+  (`GOJO_ARTIFACTS_MAX_BYTES`). The folder is opened without following links.
+- `Origin` headers and a non-loopback `Host` are refused as for the routes. An
+  MCP route named `artifacts` conflicts with the mount and is refused at start.
+- `gojo mcp status` shows the mount; a gateway started before this feature needs
+  `gojo mcp restart` to serve it.
+
 **Moving a server into the environment.** The gateway belongs to the user and
 the environment, not to one workspace. An MCP server you set up by hand in a
 client can join it: `gojo mcp move` lists the servers configured directly in
