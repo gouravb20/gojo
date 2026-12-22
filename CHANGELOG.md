@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.37.0] - 2026-12-23
 
 ### Added
 - The MCP gateway serves a local web console at `http://127.0.0.1:<port>/`
