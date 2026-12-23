@@ -40,7 +40,7 @@ function timing(durations, population) {
 const sum = (values) => values.reduce((a, b) => a + b, 0);
 
 /** The guard categories gojo's PreToolUse hook records; anything else is counted as `other`. */
-export const GUARD_CATEGORIES = ['main-clone-write', 'main-clone-git', 'main-clone-remove', 'credentials', 'env-export', 'guard-failure', 'other'];
+export const GUARD_CATEGORIES = ['main-clone-write', 'main-clone-git', 'main-clone-remove', 'credentials', 'env-export', 'destructive', 'guard-failure', 'other'];
 
 /**
  * Metrics for `records` (validated task records) and `guardBlocks`

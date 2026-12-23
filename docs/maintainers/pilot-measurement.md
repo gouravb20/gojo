@@ -25,7 +25,7 @@ are excluded and counted. The JSON carries `schema: 1`.
 | `pullRequests` | pull requests the records hold, plus create attempts and successes where counters exist |
 | `cleanup` | merged repositories (including merges gojo observed for a kept worktree), how many are cleaned, the completion ratio, tasks fully cleaned |
 | `timing` | median hours from start to first pull request and from start to the provider-reported merge, with how many tasks had both timestamps |
-| `guard` | guard blocks and a count per fixed category (`main-clone-write`, `main-clone-git`, `main-clone-remove`, `credentials`, `env-export`, `guard-failure`, `other`) |
+| `guard` | guard blocks and a count per fixed category (`main-clone-write`, `main-clone-git`, `main-clone-remove`, `credentials`, `env-export`, `destructive`, `guard-failure`, `other`) |
 
 The guard counter is a local file in gojo's state directory, one line per
 denial: the time, the tool name and the category, never the command, path or

@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- The Claude Code guard asks before a destructive shell command runs in a
+  gojo workspace: `rm -rf` (except folders a build recreates, such as
+  `node_modules` or `dist`), force pushes and remote branch deletes, git
+  commands that skip the git hooks, SQL that drops, deletes or truncates
+  data, and BigQuery, Cloud Storage and S3 deletes. Set
+  `guards.destructive` in `domain.json` to `ask` (default), `deny` or `off`.
+  Denials count under the new `destructive` category in `gojo metrics`.
+  An older gojo rejects a `domain.json` that has `guards`, so upgrade the
+  team first.
+
 ## [0.39.0] - 2026-12-23
 
 ### Added

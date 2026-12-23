@@ -177,7 +177,7 @@ export const GUARD_BLOCK_LIMIT = 1000;
 const GUARD_TOOLS = new Set([...HOOK_GUARDED_TOOLS, 'Read']);
 
 /** Every category a block can carry; gojo metrics reports them in this order. */
-export const GUARD_BLOCK_CATEGORIES = ['main-clone-write', 'main-clone-git', 'main-clone-remove', 'credentials', 'env-export', 'guard-failure', 'other'];
+export const GUARD_BLOCK_CATEGORIES = ['main-clone-write', 'main-clone-git', 'main-clone-remove', 'credentials', 'env-export', 'destructive', 'guard-failure', 'other'];
 
 /** The counter file of one workspace: keyed by a hash of its real path, so no path is stored. */
 export function guardBlockFile(ws, { dir = stateDir() } = {}) {
@@ -188,6 +188,7 @@ export function guardBlockFile(ws, { dir = stateDir() } = {}) {
 /** A fixed category for a guard denial; the reason itself is never stored. */
 export function guardCategory(reason) {
   const text = String(reason || '');
+  if (/^destructive command: /.test(text)) return 'destructive';
   if (/credentials file/.test(text)) return 'credentials';
   if (/gojo env --export/.test(text)) return 'env-export';
   if (/does not let an agent remove or move/.test(text)) return 'main-clone-remove';

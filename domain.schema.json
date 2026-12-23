@@ -241,6 +241,21 @@
       },
       "additionalProperties": false
     },
+    "guards": {
+      "type": "object",
+      "description": "Agent guard settings for this workspace.",
+      "properties": {
+        "destructive": {
+          "enum": [
+            "ask",
+            "deny",
+            "off"
+          ],
+          "description": "What the Claude Code guard does before a destructive shell command (rm -rf, force push, skipped git hooks, SQL drops, cloud deletes). Default: ask."
+        }
+      },
+      "additionalProperties": false
+    },
     "worktrees": {
       "type": "object",
       "properties": {

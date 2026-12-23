@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DESTRUCTIVE_DEFAULT, DESTRUCTIVE_MODES, destructiveReason } from './destructive.mjs';
 
 export const BLOCK_BEGIN = '<!-- gojo:begin (generated; edit domain.json, not this block) -->';
 export const BLOCK_END = '<!-- gojo:end -->';
@@ -568,9 +569,17 @@ export function decideBash({ command, cwd, secrets, guardDenial }) {
     const denied = guardDenial(tokens);
     if (denied) return deny(`${clone.group}/${clone.repo} is a read-only main clone: git ${tokens.join(' ')} is not allowed (${denied}). ${createHint(clone)}`);
   }
+  const mode = DESTRUCTIVE_MODES.includes(info.raw?.guards?.destructive) ? info.raw.guards.destructive : DESTRUCTIVE_DEFAULT;
+  const destructive = mode === 'off' ? null : destructiveReason(text, lexShell);
+  if (destructive) {
+    const reason = `destructive command: this contains ${destructive}.`;
+    return mode === 'deny'
+      ? deny(`${reason} This workspace blocks it (guards.destructive in domain.json); do not run it another way, ask the user to run it.`)
+      : { ask: true, reason: `${reason} Confirm only if this is what you want.` };
+  }
   return null;
 }
 
 export const preToolUseDecision = (decision) => (decision
-  ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: decision.reason } }
+  ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision.ask ? 'ask' : 'deny', permissionDecisionReason: decision.reason } }
   : null);

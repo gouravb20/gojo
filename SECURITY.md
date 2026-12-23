@@ -189,7 +189,9 @@ Each write below carries one of these labels:
   `mcp token` helper (Claude Code itself runs that helper out of band, not
   through a tool call). The `Monitor` tool gets the same checks as Bash. The
   Bash check reads the command line only; a script that writes files on its
-  own is not inspected. The hooks only protect sessions that load
+  own is not inspected. In a workspace the guard also asks before a
+  destructive command (`guards.destructive`: `ask`, `deny` or `off`); this
+  catches mistakes and is not a security boundary. The hooks only protect sessions that load
   them: install them for the user scope to cover sessions started inside a
   main clone or task worktree (`gojo hooks install --scope user`).
 - **Git.** Main clones are read-only to agents; writes happen in task

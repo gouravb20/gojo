@@ -83,6 +83,7 @@ ignored by Git; other settings and hooks are kept). `gojo hooks
 | `SessionStart` | injects `gojo status` (identity, lock drift, active tasks, MCP health) |
 | `PreToolUse` Edit/Write/MultiEdit/NotebookEdit | blocks paths inside `repos/<group>/<repo>`, with the exact `gojo worktree create` command; also blocks the gateway token file |
 | `PreToolUse` Bash and Monitor | blocks git writes in a main clone (same allowlist as `worktree guard`, follows `cd` and `git -C`) and any route to `~/.gojo.json` or `gojo env --export`; also blocks commands that name the MCP gateway token file and running the internal `mcp token` command. Inside a workspace it also blocks recording trust (`gojo trust`, or `--trust` on any gojo command; `gojo trust --show` and `--revoke` stay allowed), which is the user's decision. `Monitor` gets the same rules as `Bash` |
+| `PreToolUse` Bash and Monitor, destructive commands | inside a workspace, asks the user before `rm -rf` (folders a build recreates are exempt), a force push or remote branch delete, a git command that skips the hooks, SQL that drops, deletes or truncates data, or a BigQuery, Cloud Storage or S3 delete. `guards.destructive` in `domain.json` is `ask` (default), `deny` or `off`. Script files, aliases and here-document bodies are not inspected |
 | `PreToolUse` Read | blocks reading the credentials file and the gateway token file |
 | `Stop` | once per stop, when a task worktree has changes newer than its notes |
 
