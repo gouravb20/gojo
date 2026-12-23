@@ -634,6 +634,15 @@ t 'without a nonce there are no digests' "$R/bridge/set-nononce.err" eval "[[ $r
 bridge ws1 wsone workspace "$(printf '{"nonce":"%s"}' "$NONCE")"
 t 'the workspace op carries the same env rows and digests for a nonce' "$R/bridge/ws1.err" \
   eval "[[ $rc == 0 ]] && js '$R/bridge/ws1.json' 'j.mcp.servers.some(s=>(s.env||[]).some(r=>r.name===\"ALPHA_KEY\" && r.stored===true && r.settable===true)) && typeof j.env_digests.ALPHA_KEY===\"string\"'"
+# mcp.enabled only gates gojo sync starting the gateway: a workspace that selects
+# routes with it off (gojo mcp up by hand) still lists its servers and variables.
+cp "$W1/domain.json" "$R/w1-domain.json"
+python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["mcp"]["enabled"]=False; open(p,"w").write(json.dumps(d)+"\n")' "$W1/domain.json"
+bridge ws1off wsone workspace "$(printf '{}')"
+cp "$R/w1-domain.json" "$W1/domain.json"
+t 'mcp.enabled false with selected routes: the workspace op still lists them with their env rows' "$R/bridge/ws1off.err" \
+  eval "[[ $rc == 0 ]] && js '$R/bridge/ws1off.json' 'j.mcp.servers.some(s=>s.name===\"alpha\" && (s.env||[]).some(r=>r.name===\"ALPHA_KEY\" && r.settable===true))'"
+t 'wsone domain.json restored byte for byte' '' cmp -s "$R/w1-domain.json" "$W1/domain.json"
 bridge ws3 wsthree workspace "$(printf '{}')"
 node --input-type=module - "$R/bridge/ws3.json" "$R/placement-want.json" > "$R/placement-bridge.json" 2> "$R/placement-bridge.err" <<'JS'
 import fs from 'node:fs';

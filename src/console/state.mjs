@@ -371,7 +371,9 @@ export async function workspaceDocument(entry, { store = {} } = {}) {
     mcp: { servers: [], unknown: [] },
     doctor: null,
   };
-  if (status.mcp?.enabled) {
+  // mcp.enabled only decides whether gojo sync starts the gateway; a workspace that
+  // selects routes with it off is still served by `gojo mcp up` and has variables.
+  if (status.mcp?.enabled || manifestMcps(ws).length) {
     const { rows, unknown } = mcpInventory(ws);
     const matrix = clientMatrix(ws);
     const cat = catalog(ws);

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.38.1] - 2026-12-23
+
+### Fixed
+- The gateway console showed no MCP servers, and so no Variables section, for
+  a workspace whose `domain.json` sets `mcp.enabled` to false while it selects
+  routes. `mcp.enabled` only decides whether `gojo sync` starts the gateway;
+  the console now lists the selected routes, their variables and the
+  registered state per client whenever the workspace selects any. Writes were
+  not affected: they already checked the selected routes.
+
 ## [0.38.0] - 2026-12-23
 
 ### Added
