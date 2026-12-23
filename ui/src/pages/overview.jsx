@@ -19,10 +19,6 @@ function GatewayCard({ gateway, session }) {
         <dd>{gateway.auth_required ? <Badge tone="ok">token required</Badge> : <Badge tone="warn">off</Badge>}</dd>
         <dt>MCP routes</dt>
         <dd>{gateway.mcp_routes} served{' · '}<a href={href.mcp()}>MCP servers</a></dd>
-        <dt>Legacy URLs</dt>
-        <dd>{gateway.legacy_aliases
-          ? <span><Badge tone="warn">deprecated</Badge> <span className="muted">{'/<name> still answers; clients use /mcp/<name>'}</span></span>
-          : <Badge tone="muted">off</Badge>}</dd>
         <dt>Engine</dt>
         <dd>{session && session.gateway ? <span>gojo {session.gateway.version} </span> : null}
           <Short value={session && session.gateway ? session.gateway.engine_sha256 : null} /></dd>

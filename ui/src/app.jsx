@@ -84,7 +84,7 @@ export function NotFound() {
 
 function Page({ route, client, session, canWrite }) {
   if (route.page === 'overview') return <OverviewPage client={client} session={session} />;
-  if (route.page === 'mcp') return <McpPage client={client} session={session} canWrite={canWrite} />;
+  if (route.page === 'mcp') return <McpPage client={client} session={session} canWrite={canWrite} focus={route.server || null} />;
   if (route.page === 'profiles') return <ProfilesPage client={client} />;
   if (route.page === 'workspace') return <WorkspacePage key={route.name} client={client} name={route.name} canWrite={canWrite} />;
   return <NotFound />;

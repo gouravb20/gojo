@@ -2,8 +2,13 @@
 # All MCP catalogs are merged deterministically. The gateway is described and
 # clients are registered, but no gateway is started and no real server is called.
 set -uo pipefail
-R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-catalogs.XXXXXX")
-trap 'rm -rf "$R"' EXIT
+R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-catalogs.XXXXXX") || { echo "mktemp failed" >&2; exit 1; }
+# Guard: R is deleted on exit, so it must be this run's own fresh temp directory, never
+# the checkout or the directory the suite started in (an empty R once resolved to $PWD).
+R_START_PWD=$PWD
+r_ok() { [[ -n ${R:-} && -d $R && ! -L $R && ${R##*/} == gojo-catalogs.?????? && $R != / && $R != "$R_START_PWD" && $R_START_PWD != "$R"/* ]]; }
+r_ok || { echo "refusing temp dir '${R:-}'" >&2; exit 1; }
+trap '{ r_ok && rm -rf "$R"; }' EXIT
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 B=$R/bundle; mkdir -p "$B" "$R/home"
 cp "$SOURCE"/{gojo.mjs,package.json,domain.example.json,domain.schema.json,domain.lock.schema.json,.env.example} "$B/"

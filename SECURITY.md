@@ -111,9 +111,12 @@ Each write below carries one of these labels:
   environment and stdin closed: per-client MCP switches, client registration,
   an offline `gojo doctor`, and Refresh, which is
   `gojo sync --no-plugins --no-mcp --no-agents` and can clone and fetch
-  repositories with your Git credentials. One change runs at a time. It never
-  installs, asks for credentials, changes the route selection or grants
-  trust; the trust gate and every prompt fail closed. Residual risks:
+  repositories with your Git credentials. One change runs at a time. Since
+  0.38.0 it can also set, replace or clear the values of the variables the
+  serving workspace's MCP servers use, write-only (see "Console credential
+  writes" below); 0.37.0 kept credentials in the terminal. It never installs,
+  shows a credential value, changes the route selection or grants trust; the
+  trust gate and every prompt fail closed. Residual risks:
   - Cookies by port: browsers do not separate cookies by port, so the console cookie is also
     sent to other `127.0.0.1` servers you open. A process of another local
     user listening there could take a session until its idle limit. A stolen
@@ -172,6 +175,70 @@ Each write below carries one of these labels:
   directories, never force-pushes, never pushes tags and never pushes child
   repositories.
 
+### Console credential writes
+
+Since 0.38.0 a signed-in console tab can write to the credential store
+([details](docs/reference/console.md#variables)). This reverses the 0.37.0
+rule that credentials are entered only in a terminal. What guards it:
+
+| Threat | Control |
+|---|---|
+| Whoever holds the gateway token signs a console in | `/__control/console-login` accepts the gateway token, which every MCP client config holds (Cursor and Claude Desktop keep it in their files). A console session is therefore not proof that you sit at your terminal, and the console writes only where a value is data: a placement rule (next rows) keeps the command and every argument, `cwd`, a URL's scheme or host, routing headers, and any value under a name that names a location or a program terminal-only |
+| A web page, another site or another tab writes a credential | the same checks as every console write: a session cookie, the write token handed to one tab at sign-in, `X-Requested-With`, a JSON body, an `Origin` equal to the gateway's own, `Sec-Fetch-Site` same-origin; no preflight is answered |
+| A workspace you have not reviewed gets credentials | the change is refused (`untrusted_workspace`) unless the workspace as it is now matches what this machine already trusts; the console never prompts and never records new trust, and its Refresh does not trust either: you accept the change in a terminal (`gojo sync`, or `gojo trust --show` then `gojo trust`) |
+| A credential goes to a route the workspace's trust does not cover | trust covers only the routes the workspace selects, so only names a selected route uses can be written; the variables of unselected routes are shown read-only, and `gojo add-mcp <route>` in a terminal selects the route under the normal trust check |
+| A write changes what a server runs or where it connects | a name is writable only when every reference to it, in every route of the catalog (selected or not), is in a value slot: `requiredEnv`, a header value other than the routing headers (`Host`, `Forwarded`, `X-Forwarded-*`, `X-Original-*` and the like), an `env` value under an allowed key, a URL's path or query after its host, a `tool_defaults` argument value, or a bundle `user_config` value whose bundle file is on this machine and whose manifest declares the key, as neither a file nor a directory, and puts it only into such `env` values (the manifest is read from the unpacked bundle or from the `.mcpb` file after its SHA-256 matches the catalog's pin). No argument is ever a value slot, whatever flag precedes it: on Windows `npx`, `npm`, `pnpm` and `yarn` are `.cmd` shims and the command line is parsed again. A slot is also terminal-only when the name that governs it (a `requiredEnv` name, an `env` key, a `user_config` key or a `tool_defaults` argument key) names a location or a program, compared word by word: `URL`, `HOST`, `ENDPOINT`, `SERVER`, `PATH`, `FILE`, `COMMAND`, `EXEC`, `CONFIG`, `PROXY`, `SUBDOMAIN` and similar anywhere, `BASE`, `ORIGIN`, `HOME`, `ROOT`, `SITE`, `INSTANCE` or `ACCOUNT` as the last word (`JIRA_URL`, `MCP_SHELL_COMMAND`, `OPENAI_API_BASE`), and `GOOGLE_APPLICATION_CREDENTIALS`. Any other reference, including one in a key, makes the row read-only (`unsafe_slot`, or `bundle_unknown` while a selected bundle's file is not on this machine, fixed by `gojo mcp bundle sync`) with the command for a terminal |
+| A write plants a variable that changes other programs | never a name on the deny-list, even when a catalog declares it, in any letter case. It exists because `gojo run` exports every stored value into the commands it starts. It covers the shell and its start-up, prompt and history settings, terminals, editors, pagers and browsers; the C library's loader, allocator, locale and resolver settings (`LD_`, `DYLD_`, `GLIBC_`, `MALLOC_`, `GCONV_PATH`, `HOSTALIASES`, ...); the options and search paths of Node, Python, Perl, Ruby, Java, .NET, Go, Rust, Deno, Bun and Electron and their package managers and build tools (including `COREHOST_`, `RUSTUP_`, `PIPX_`, `POETRY_`, `CONDA_`, Maven and Gradle); proxy, CA, OpenSSL and TLS key-log settings; files and services that hold other credentials or settings (`KUBECONFIG`, the AWS and Azure configuration, `CLOUDSDK_`, `GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES`, the Docker host, context and TLS settings, GnuPG, Git Credential Manager, `SUDO_ASKPASS`, D-Bus); browser automation; Windows PowerShell; the tools gojo drives and gojo itself (`GIT_`, `SSH_`, `GOJO_`, `CLAUDE_`, `CODEX_`, `ANTHROPIC_`, `npm_config_`, `UV_`, `PIP_`); `XDG_` and `LC_` names; names ending in `_PROXY`, `_OPTS`, `_OPTIONS`, `_ASKPASS`, `_PAGER`, `_EDITOR`, `_BROWSER` or `_PRELOAD`; and the names the gateway passes through from your shell. The gateway and gojo both check the same list (`CONSOLE_ENV_DENY` in `src/core/credential-names.mjs`) |
+| A malformed value breaks a file or a header | a value is a JSON string of 1 to 8192 characters, not whitespace only, with no control character (C0 including tab, DEL, C1), no U+2028 or U+2029, no lone surrogate and no `${`; at most 16 names and 64 KiB a request; both sides check and answer `invalid_value` |
+| A write locks a workspace out, or changes what its trust covers | the trust check hides every stored value of 4 or more characters from the files it compares, and the store is shared by every workspace, so storing or clearing a value that appears in any workspace's files, even inside a longer text, would change that workspace's check. Under the store's lock, just before writing, gojo recomputes with the proposed store the check of this workspace, which must stay trusted, and of every other registered workspace it can read without the network, trusted or not, whose check must not move (a workspace whose Git environment is not on this machine is skipped). A write that fails either is refused (`409 trust_surface_change`), naming the variables and workspaces, never a value; you store that value in a terminal and review trust there |
+| A value leaks | values are write-only: no answer, log line, job record or error message carries one, and the browser only ever holds it in the password field. The gateway never logs the request body, a value, what it sends gojo, gojo's stderr during the change, the nonce or the digests; its one log line per successful change has names only. It also removes the submitted values (4 or more characters) from that request's answers; after a successful change it keeps removing the stored values from every later answer until it stops (in memory only, the newest 256), while the values of a refused change or of one with an unknown outcome (timeout, internal error) stay scoped to their request, so a session cannot make arbitrary text disappear from the console. gojo adds them to its scrub list before it prints anything. The value travels to gojo on stdin, never on a command line |
+| A reply confirms a guessed stored value | the console replaces stored values with `<redacted>` in everything it returns, so a reply that repeated a string the client chose would show `<redacted>` exactly when the guess matched a stored value (0.37.0 did, for example the workspace name in `GET /_console/api/v1/workspaces/<guess>`). Error messages, job documents and log lines now name only the workspaces, servers, variables and clients gojo knows, and use fixed text otherwise; a Refresh of an unregistered workspace answers `404 not_found` and starts no job |
+| A restart check leaks a value | to tell whether the gateway runs with the stored value, the gateway sends a fresh random nonce with each request, gojo answers with HMAC-SHA256 digests of the stored values under it, and the gateway compares them with its own; the digests are removed before the answer leaves the gateway |
+| Saving a guess reveals the running value | a name set in the console, or cleared while the gateway still holds it, shows "restart needed" until the gateway restarts, whatever was saved; the digests judge only changes made outside the console |
+| A change takes effect without you knowing | nothing is applied until you run `gojo mcp restart`; the page names the variables that need it |
+
+Residual risks:
+
+- Anything that can read the gateway token (any MCP client config, or a
+  process running as you) can open a console session and write these
+  credentials within the rules above. Inside a value slot a value still
+  matters: it can replace an Authorization header or a URL's path or query,
+  effective at the next `gojo mcp restart`.
+- A value slot can still carry a host when no word of its name says so. A
+  database connection string, such as the value a MongoDB bundle reads from
+  its `MDB_MCP_CONNECTION_STRING` environment key, names the server it
+  connects to, so a console write can point that MCP server at another
+  server from the next restart. No stored secret leaks that way, since the
+  string carries its own credentials, but the agent's queries and their
+  results go to that server. Such variables stay settable from the console
+  because required variables must be editable there; "restart needed" shows
+  the change before it takes effect. (A `requiredEnv` name or `env` key with
+  a location word, such as `MONGODB_URI`, is terminal-only.)
+- The location and program word test splits names at `_`, `-`, `.` and case
+  changes. A name written as one word (`JIRAURL`, `APIENDPOINT`) is not
+  split, so the test does not recognise it.
+- The word test reads the name that governs a slot, not the variable's own
+  name, and never a header's name. A variable named like a location
+  (`OLLAMA_HOST`) stays settable when the catalog uses it only inside a
+  header value, and so does the value of a header whose name is a location
+  (`X-Callback-Url: ${CB}`). Such a value can tell the server, or the
+  service behind it, where to connect or call back from the next restart.
+- The one-time sign-in code briefly on the browser opener's command line is
+  the residual named in the console entry above.
+- A value removed from the store outside the console while the gateway holds
+  it is not flagged as needing a restart.
+- The trust check replaces every stored value of 4 or more characters with the
+  same placeholder. If someone with a console session stores a value first,
+  and a later team-catalog edit replaces a literal that you also keep in the
+  store (for example a host name you stored in a terminal) with that value,
+  trust sees no change. The reverse order is refused: once such an edit has
+  arrived, storing the value would change a workspace's trust check
+  (`trust_surface_change`). The fix, a distinct placeholder for each value,
+  changes every existing trust record and is deferred.
+- That check skips a registered workspace whose Git environment is not on
+  this machine yet. When it arrives, a stored value that appears in its
+  files is hidden from its trust check like any other stored value.
+
 ## Writes outside the workspace
 
 Gojo's job is to configure a machine for agents, so it writes in places a
@@ -190,7 +257,7 @@ repeated here.
 | `~/.gojo/settings.json` | workspace registry, default workspace and environment, gojo home, username, trust-migration flags | Default (`new`, `init`, `clone`, `setup`, `workspaces`, `settings`, `branch`) | atomic replace under a lock; no credentials; created with the process umask |
 | `~/.gojo/profiles/<name>/` | environments you create or extend: `gojo.json`, `mcp-catalog.json`, `bundles/*.mcpb`, `plugins.json` | Command (`gojo profile create`, `gojo mcp bundle add`, `gojo mcp move` when the active environment lives here) | never overwrites an existing destination on `profile create` |
 | `~/.gojo/cache/profiles/<commit>/` | immutable cache of a Git-backed profile | Declared (a profile with a Git source) | keyed by commit; replaced only when incomplete |
-| `~/.gojo.json` | credential values you enter or import | Default when you answer a credential prompt; Command (`add-mcp`, `mcp use`, `mcp import`, `mcp move`, `init-profile`) | mode 0600, atomic, locked; no backup copy; values are never printed or written to `domain.json` |
+| `~/.gojo.json` | credential values you enter or import | Default when you answer a credential prompt; Command (`add-mcp`, `mcp use`, `mcp import`, `mcp move`, `init-profile`, and **Set**, **Replace** or **Clear** in the console's MCP servers page) | mode 0600, atomic, locked; no backup copy; values are never printed or written to `domain.json` |
 | `~/gojo/tasks/` | legacy user-tier task files | Command (`gojo task ... --scope user`) | mode 0600 files; the gojo home may be moved with `defaultGojoHome` |
 
 ### State directory (`~/.local/share/gojo/`)

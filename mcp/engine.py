@@ -90,7 +90,9 @@ import argparse
 import datetime
 import glob
 import hashlib
+import hmac
 import html
+import io
 import mimetypes
 import json
 import logging
@@ -720,22 +722,38 @@ def _validate_manifest(m: object, label: str) -> dict:
     return m
 
 
-def read_bundle_manifest(path: Path) -> dict:
-    """Validate the archive layout and return its manifest, without unpacking."""
+def _manifest_from_archive(source, label: str) -> dict:
+    """Validate the layout of an archive (a path or a file object) and return its manifest."""
     try:
-        with zipfile.ZipFile(path) as zf:
+        with zipfile.ZipFile(source) as zf:
             _bundle_members(zf)
             try:
                 raw = zf.read("manifest.json")
             except KeyError:
-                raise ConfigError(f"{path.name}: no manifest.json at the bundle root") from None
+                raise ConfigError(f"{label}: no manifest.json at the bundle root") from None
     except zipfile.BadZipFile as exc:
-        raise ConfigError(f"{path.name}: not a valid .mcpb (zip) archive: {exc}") from exc
+        raise ConfigError(f"{label}: not a valid .mcpb (zip) archive: {exc}") from exc
     try:
         manifest = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ConfigError(f"{path.name}: manifest.json is not valid JSON: {exc}") from exc
-    return _validate_manifest(manifest, path.name)
+        raise ConfigError(f"{label}: manifest.json is not valid JSON: {exc}") from exc
+    return _validate_manifest(manifest, label)
+
+
+def read_bundle_manifest(path: Path) -> dict:
+    """Validate the archive layout and return its manifest, without unpacking."""
+    return _manifest_from_archive(path, path.name)
+
+
+def _read_bundle_bytes(path: Path) -> bytes:
+    """The whole archive in ONE read, capped at GOJO_MCPB_MAX_BYTES (fail closed above it)."""
+    with open(path, "rb") as fh:
+        if os.fstat(fh.fileno()).st_size > MAX_BUNDLE_BYTES:
+            raise ConfigError(f"{path.name}: bundle is larger than {MAX_BUNDLE_BYTES} bytes (GOJO_MCPB_MAX_BYTES)")
+        data = fh.read(MAX_BUNDLE_BYTES + 1)   # the file may grow after the size check
+    if len(data) > MAX_BUNDLE_BYTES:
+        raise ConfigError(f"{path.name}: bundle is larger than {MAX_BUNDLE_BYTES} bytes (GOJO_MCPB_MAX_BYTES)")
+    return data
 
 
 def unpack_bundle(path: Path, sha: str) -> Path:
@@ -1084,12 +1102,16 @@ def resolve_bundle(name: str, cfg: dict, base: str) -> tuple[dict, dict | None, 
 
 
 def bundle_summary(path: Path) -> dict:
-    manifest = read_bundle_manifest(path)
+    # The hash and the manifest come from the same bytes: gojo trusts `server` only when
+    # `sha256` equals the route's pin, so a file swapped between two reads must not pair
+    # a good hash with another archive's manifest.
+    data = _read_bundle_bytes(path)
+    manifest = _manifest_from_archive(io.BytesIO(data), path.name)
     server = manifest["server"]
     platforms = (manifest.get("compatibility") or {}).get("platforms") or []
     fields = ("type", "title", "description", "required", "sensitive", "default", "multiple", "min", "max")
     return {
-        "sha256": _sha256_file(path),
+        "sha256": hashlib.sha256(data).hexdigest(),
         "name": manifest["name"], "version": manifest["version"],
         "display_name": manifest.get("display_name") or manifest["name"],
         "description": manifest.get("description", ""),
@@ -1100,6 +1122,15 @@ def bundle_summary(path: Path) -> dict:
         "compatible": not platforms or sys.platform in platforms,
         "user_config": {k: {f: v[f] for f in fields if f in v} for k, v in (manifest.get("user_config") or {}).items()},
         "tools": [t.get("name") for t in manifest.get("tools") or [] if isinstance(t, dict)],
+        # C21: how the bundle starts, as in its manifest (display data; the manifest is not
+        # secret), so gojo can place the bundle's credentials before the bundle is unpacked.
+        # mcp_config is the raw server.mcp_config (command, args, env, platform_overrides),
+        # null for a uv bundle that runs its entry_point instead.
+        "server": {
+            "type": server["type"],
+            "entry_point": server["entry_point"] if isinstance(server.get("entry_point"), str) else None,
+            "mcp_config": server.get("mcp_config"),
+        },
     }
 
 
@@ -1868,6 +1899,10 @@ def reset_console_state() -> None:
     with JOBS_LOCK:
         JOBS.clear()
         DOCTOR_CACHE.clear()
+    with CONSOLE_WRITTEN_LOCK:
+        CONSOLE_WRITTEN.clear()
+    with SUBMITTED_SECRETS_LOCK:
+        SUBMITTED_SECRETS.clear()
 
 
 # --------------------------------------------------------------------------- #
@@ -1881,6 +1916,49 @@ REDACTED = "<redacted>"
 
 def _looks_like_path(value: str) -> bool:
     return value.startswith(("/", "~", "./", "../")) or bool(re.match(r"^[A-Za-z]:[\\/]", value))
+
+
+# Values a console request carries (POST .../env), scrubbed from everything this
+# request relays or logs. Per handler thread; reset before every request line and
+# after every console API request, so a keep-alive connection never inherits them.
+_REQUEST_SECRETS = threading.local()
+
+
+def request_secret_values() -> tuple:
+    return getattr(_REQUEST_SECRETS, "values", ())
+
+
+def add_request_secrets(values) -> None:
+    _REQUEST_SECRETS.values = request_secret_values() + tuple(v for v in values if isinstance(v, str))
+
+
+def clear_request_secrets() -> None:
+    _REQUEST_SECRETS.values = ()
+
+
+# C15(a), C23: every value of 4+ characters that a SUCCESSFUL env-set stored stays in the
+# scrub set for the life of this process (memory only, the newest 256), so later doctor,
+# refresh or workspace output that echoes one never shows it. Refused values and values
+# of an unknown outcome (timeout, internal) stay request-scoped: otherwise a session could
+# make any text, such as the restart hint, redacted until the gateway restarts.
+SUBMITTED_SECRETS: dict[str, None] = {}
+SUBMITTED_SECRETS_MAX = 256
+SUBMITTED_SECRETS_LOCK = threading.Lock()
+
+
+def remember_submitted_secrets(values) -> None:
+    with SUBMITTED_SECRETS_LOCK:
+        for value in values:
+            if isinstance(value, str) and len(value) >= 4:
+                SUBMITTED_SECRETS.pop(value, None)
+                SUBMITTED_SECRETS[value] = None
+        while len(SUBMITTED_SECRETS) > SUBMITTED_SECRETS_MAX:
+            SUBMITTED_SECRETS.pop(next(iter(SUBMITTED_SECRETS)))
+
+
+def submitted_secret_values() -> list[str]:
+    with SUBMITTED_SECRETS_LOCK:
+        return list(SUBMITTED_SECRETS)
 
 
 def console_secret_values() -> list[str]:
@@ -1900,6 +1978,8 @@ def console_secret_values() -> list[str]:
             values.add(value)
 
     add(GATEWAY_TOKEN)
+    for value in (*request_secret_values(), *submitted_secret_values()):
+        add(value)
     for cfg in CATALOG.values():
         for key in cfg.get("requiredEnv") or []:
             add(os.environ.get(str(key)))
@@ -1995,6 +2075,31 @@ def _list_of(fn, cap: int = 1000):
     return pick
 
 
+CONSOLE_ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
+
+
+def _reason(value):
+    return value if isinstance(value, str) and re.fullmatch(r"[a-z][a-z_]{0,39}", value) else None
+
+
+_ENV_ROW = _shape({"name": _str, "required": _bool, "stored": _bool, "used_by": _strs, "settable": _bool,
+                   "reason": _reason})
+
+
+def _env_rows(value) -> list:
+    """A server's variable rows {name, required, stored, used_by, settable, reason};
+    present and restart_needed are the engine's own (apply_restart_truth), never the
+    bridge's. A denied name never becomes a row (C4), whatever the bridge sends."""
+    rows = []
+    for row in _list_of(_ENV_ROW, 256)(value):
+        if isinstance(row["name"], str) and CONSOLE_ENV_NAME_RE.fullmatch(row["name"]) \
+                and not console_env_denied(row["name"]):
+            row["used_by"] = [r for r in row["used_by"] if ROUTE_NAME_RE.fullmatch(r)]
+            row["settable"] = row["settable"] is True
+            rows.append(row)
+    return rows
+
+
 _WORKSPACE_ROW = _shape({"name": _str, "path": _str, "team": _str, "default": _bool, "serving": _bool,
                          "profile": _str, "valid": _bool})
 _PROFILE_ROW = _shape({"name": _str, "kind": _str, "dir": _str, "used_by": _strs})
@@ -2006,8 +2111,10 @@ _WORKSPACE_DOC = {
     "tasks": _shape({"active": _int}),
     "mcp": _shape({"servers": _list_of(_shape({
         "name": _str, "kind": _str, "needed": _bool, "configured": _bool, "missing": _strs,
-        "unavailable": _str, "enabled": _client_map, "registered": _client_map})), "unknown": _strs}),
+        "unavailable": _str, "enabled": _client_map, "registered": _client_map, "env": _env_rows})),
+        "unknown": _strs}),
 }
+_ENV_SET_SERVER = _shape({"name": _str, "env": _env_rows})
 _CLIENT_SET_DOC = _shape({"server": _str, "client": _str, "enabled": _bool, "registered": _bool,
                           "changed": _bool, "notes": _strs})
 _CLIENTS_SYNC_DOC = _shape({"ok": _bool, "lines": _strs})
@@ -2026,6 +2133,199 @@ def clean_doctor(value, ran_at: str | None = None) -> dict | None:
 
 
 # --------------------------------------------------------------------------- #
+# console: MCP server variables (POST .../workspaces/<ws>/env) and restart truth
+# --------------------------------------------------------------------------- #
+ENV_MAX_NAMES = 16
+ENV_VALUE_MAX = 8192
+ENV_RESTART_COMMAND = "gojo mcp restart"
+# Copy of GATEWAY_ENV_ALLOW in src/mcp/control.mjs.
+_GATEWAY_ENV_ALLOW = (
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TEMP", "TMP", "LANG", "TERM", "TZ",
+    "SystemRoot", "SYSTEMROOT", "COMSPEC", "ComSpec", "PATHEXT", "WINDIR", "APPDATA", "LOCALAPPDATA", "USERPROFILE",
+    "HOMEDRIVE", "HOMEPATH", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "PYTHONDONTWRITEBYTECODE")
+# Mirror of CONSOLE_ENV_DENY / isDeniedCredentialName() in src/core/credential-names.mjs
+# ({names, anyCase, prefixes, suffixes}; a test keeps the two equal). Every entry is
+# matched case-insensitively (C4). `gojo run` exports every stored value into a child's
+# environment, so a console write must never plant one of these, even when a catalog
+# declares it.
+CONSOLE_ENV_DENY = {
+    "exact": frozenset((
+        "ALL_PROXY", "APPDATA", "AWS_CA_BUNDLE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE",
+        "AZURE_CONFIG_DIR", "AZURE_EXTENSION_DIR", "BASHOPTS", "BASH_ENV", "BROWSER", "CDPATH", "CLASSPATH",
+        "COMSPEC", "CURL_CA_BUNDLE", "CURL_HOME", "ComSpec", "DBUS_SESSION_BUS_ADDRESS", "DOCKER_CERT_PATH",
+        "DOCKER_CONFIG", "DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_TLS_VERIFY", "EDITOR", "ENV", "FCEDIT", "FPATH",
+        "GCONV_PATH", "GLIBC_TUNABLES", "GLOBIGNORE", "GNUPGHOME", "GOBIN", "GOENV", "GOFLAGS", "GOINSECURE",
+        "GONOPROXY", "GONOSUMCHECK", "GONOSUMDB", "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES", "GOPATH",
+        "GOPRIVATE", "GOPROXY", "GOROOT", "GOSUMDB", "GOTOOLCHAIN", "GRADLE_OPTS", "GRADLE_USER_HOME", "HISTFILE",
+        "HOME", "HOMEDRIVE", "HOMEPATH", "HOSTALIASES", "HTTPS_PROXY", "HTTP_PROXY", "IFS", "INPUTRC", "JAVA_HOME",
+        "JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "KUBECONFIG", "LANG", "LANGUAGE", "LESSCLOSE",
+        "LESSOPEN", "LOCALAPPDATA", "LOCALDOMAIN", "LOCPATH", "LOGNAME", "M2_HOME", "MANOPT", "MANPAGER",
+        "MAVEN_ARGS", "MAVEN_HOME", "MAVEN_OPTS", "NLSPATH", "NODE_EXTRA_CA_CERTS", "NODE_OPTIONS", "NODE_PATH",
+        "NO_PROXY", "PAGER", "PATH", "PATHEXT", "PERL5LIB", "PERL5OPT", "PERLLIB", "PROMPT_COMMAND", "PS1", "PS2",
+        "PS3", "PS4", "PSExecutionPolicyPreference", "PSModulePath", "PWD", "PYTHONDONTWRITEBYTECODE", "PYTHONHOME",
+        "PYTHONINSPECT", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE", "REQUESTS_CA_BUNDLE", "RESOLV_HOST_CONF",
+        "RES_OPTIONS", "RUBYLIB", "RUBYOPT", "RUSTC", "RUSTC_WRAPPER", "RUSTDOCFLAGS", "RUSTFLAGS", "SHELL",
+        "SHELLOPTS", "SSLKEYLOGFILE", "SSL_CERT_DIR", "SSL_CERT_FILE", "SUDO_ASKPASS", "SYSTEMROOT", "SystemRoot",
+        "TEMP", "TERM", "TERMINFO", "TERMINFO_DIRS", "TMP", "TMPDIR", "TZ", "USER", "USERPROFILE", "VISUAL",
+        "WGETRC", "WINDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "ZDOTDIR",
+        "_JAVA_OPTIONS", "__COMPAT_LAYER", "all_proxy", "http_proxy", "https_proxy", "no_proxy",
+    ) + _GATEWAY_ENV_ALLOW),
+    "any_case": frozenset(("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY")),
+    "prefixes": ("LD_", "DYLD_", "GIT_", "SSH_", "GOJO_", "CLAUDE_", "CODEX_", "ANTHROPIC_", "XDG_", "LC_",
+                 "npm_config_", "NPM_CONFIG_", "UV_", "PIP_", "NODE_", "PYTHON", "PERL", "RUBY", "BUNDLE_", "GEM_",
+                 "DOTNET_", "CORECLR_", "COR_", "COMPLUS_", "COREHOST_", "CLOUDSDK_", "COREPACK_", "YARN_",
+                 "PNPM_", "BUN_", "DENO_", "CARGO_", "RUSTUP_", "PIPX_", "POETRY_", "CONDA_", "ELECTRON_",
+                 "OPENSSL_", "BASH_", "ZSH_", "GCM_", "GLIBC_", "MALLOC_", "PUPPETEER_", "PLAYWRIGHT_"),
+    "suffixes": ("_PROXY", "_OPTS", "_OPTIONS", "_ASKPASS", "_PAGER", "_EDITOR", "_BROWSER", "_PRELOAD"),
+}
+_DIGEST_RE = re.compile(r"[0-9a-f]{64}")
+# Matched case-insensitively, names and prefixes alike (C4): Windows environment names
+# are case-insensitive, so `Path` or `ld_preload` would act as PATH or LD_PRELOAD there.
+_DENY_UPPER = frozenset(n.upper() for n in CONSOLE_ENV_DENY["exact"] | CONSOLE_ENV_DENY["any_case"])
+_DENY_PREFIXES_UPPER = tuple(p.upper() for p in CONSOLE_ENV_DENY["prefixes"])
+_DENY_SUFFIXES_UPPER = tuple(s.upper() for s in CONSOLE_ENV_DENY["suffixes"])
+# C9(d): every C0 control (tab included), DEL, C1 controls, U+2028/U+2029 and lone surrogates.
+_ENV_VALUE_BAD = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
+
+
+def console_env_denied(name) -> bool:
+    if not isinstance(name, str):
+        return True
+    upper = name.upper()
+    return upper in _DENY_UPPER or upper.startswith(_DENY_PREFIXES_UPPER) or upper.endswith(_DENY_SUFFIXES_UPPER)
+
+
+def _env_value_problem(value) -> str:
+    """Why a value cannot be stored ("" when it can). Never quotes the value or its length."""
+    if not isinstance(value, str):
+        return "must be a string"
+    if not value:
+        return "is empty (clear removes a variable)"
+    if len(value) > ENV_VALUE_MAX:
+        return f"is longer than {ENV_VALUE_MAX} characters"
+    if _ENV_VALUE_BAD.search(value):
+        return "contains a control character, a line or paragraph separator, or an unpaired surrogate"
+    if "${" in value:   # C11a: a stored value is never expanded again
+        return "contains ${ (a variable reference)"
+    if not value.strip():
+        return "is only whitespace"
+    return ""
+
+
+def parse_env_request(body: dict) -> tuple[dict, list]:
+    """({NAME: value}, [NAME]) from {"set": {...}, "clear": [...]}, else ConsoleError.
+
+    C26: every message is fixed text. A name here is still the client's own string
+    (only the bridge knows the catalog's names), and the reply is scrubbed, so echoing
+    it would turn a correct guess of a stored value into `<redacted>`: an oracle.
+    """
+    shape = 'the body must be {"set": {"NAME": "value"}, "clear": ["NAME"]}'
+    if set(body) - {"set", "clear"}:
+        raise ConsoleError(400, "bad_request", shape)
+    to_set, to_clear = body.get("set", {}), body.get("clear", [])
+    if not isinstance(to_set, dict) or not isinstance(to_clear, list):
+        raise ConsoleError(400, "bad_request", shape)
+    names = [*to_set, *to_clear]
+    if not names:
+        raise ConsoleError(400, "bad_request", "name at least one variable to set or clear")
+    if len(names) > ENV_MAX_NAMES:
+        raise ConsoleError(400, "bad_request", f"at most {ENV_MAX_NAMES} variables per request")
+    if any(not isinstance(n, str) or not CONSOLE_ENV_NAME_RE.fullmatch(n) for n in names):
+        raise ConsoleError(400, "bad_request", "a variable name must match [A-Za-z_][A-Za-z0-9_]{0,127}")
+    if len(set(to_clear)) != len(to_clear):
+        raise ConsoleError(400, "bad_request", "a variable is listed twice in clear")
+    if set(to_set) & set(to_clear):
+        raise ConsoleError(400, "bad_request", "a variable cannot be both set and cleared in one request")
+    if any(console_env_denied(n) for n in names):
+        raise ConsoleError(400, "denied_variable",
+                           "this variable is reserved for gojo or the system and cannot be set from the console")
+    for value in to_set.values():
+        problem = _env_value_problem(value)
+        if problem:   # the bridge's code for the same refusal (C6)
+            raise ConsoleError(400, "invalid_value", f"the value {problem}")
+    return dict(to_set), list(to_clear)
+
+
+def _environ_bytes(name: str) -> bytes:
+    """The gateway's own value of a variable, as the bytes it was started with."""
+    if os.supports_bytes_environ:
+        return os.environb.get(name.encode("ascii"), b"")   # names are ASCII (CONSOLE_ENV_NAME_RE)
+    return os.environ.get(name, "").encode("utf-8", "surrogatepass")
+
+
+# C9(b): names set or cleared through the console since this gateway started. Until a
+# restart they read restart_needed whenever stored or present (whatever the digests
+# say), so a console write can never confirm a guess of the running value. Names only.
+CONSOLE_WRITTEN: set[str] = set()
+CONSOLE_WRITTEN_LOCK = threading.Lock()
+
+
+def mark_console_written(names) -> None:
+    with CONSOLE_WRITTEN_LOCK:
+        CONSOLE_WRITTEN.update(n for n in names if isinstance(n, str) and CONSOLE_ENV_NAME_RE.fullmatch(n))
+
+
+def apply_restart_truth(ws: str, mcp, nonce: str, digests) -> None:
+    """Add present / restart_needed to every env row, and mcp.restart_needed, in place.
+
+    Computed only on the workspace this gateway serves, and only for rows of routes it
+    serves (C1: in CATALOG; other routes never get their credentials). A served row
+    needs a restart when its name was written through the console since the gateway
+    started and is stored or present (C9b), or, for changes made elsewhere, when a stored value is missing from
+    the gateway or its HMAC(nonce) differs from the gateway's own value (C7: key =
+    the 32 nonce bytes). A value only in the gateway's environment is not stale.
+    Everything else is null; mcp.restart_needed is null off the served workspace. The
+    digests never leave this function.
+    """
+    if not isinstance(mcp, dict):
+        return
+    serving = ws == _manifest_workspace(read_manifest_doc())
+    digests = digests if isinstance(digests, dict) else {}
+    try:
+        key = bytes.fromhex(nonce or "")
+    except ValueError:
+        key = b""
+    with CONSOLE_WRITTEN_LOCK:
+        written = set(CONSOLE_WRITTEN)
+    needed = False
+    for server in mcp.get("servers") or []:
+        served = serving and isinstance(server, dict) and server.get("name") in CATALOG
+        for row in (server or {}).get("env") or []:
+            if not served:
+                row["present"] = row["restart_needed"] = None
+                continue
+            current = _environ_bytes(row["name"])
+            if row["name"] in written:
+                # C9(b), strict reading: written AND (stored OR present). A name set then
+                # cleared that the gateway never held has nothing to restart.
+                stale = row.get("stored") is True or bool(current)
+            elif row.get("stored") is True:
+                digest = digests.get(row["name"])
+                stale = not (current and len(key) == 32 and isinstance(digest, str) and _DIGEST_RE.fullmatch(digest)
+                             and hmac.compare_digest(hmac.new(key, current, hashlib.sha256).hexdigest(), digest))
+            else:
+                stale = False
+            row["present"], row["restart_needed"] = bool(current), stale
+            needed = needed or stale
+    mcp["restart_needed"] = needed if serving else None
+
+
+def env_set_document(ws: str, doc: dict, nonce: str, digests) -> dict:
+    changed = doc.get("changed") if isinstance(doc.get("changed"), dict) else {}
+
+    def names(value):
+        return [n for n in _strs(value, 256) if CONSOLE_ENV_NAME_RE.fullmatch(n)]
+
+    source = doc.get("mcp") if isinstance(doc.get("mcp"), dict) else {}
+    mcp = {"servers": _list_of(_ENV_SET_SERVER)(source.get("servers"))}
+    apply_restart_truth(ws, mcp, nonce, digests)
+    return {"schema": 1, "changed": {"set": names(changed.get("set")), "cleared": names(changed.get("cleared"))},
+            "mcp": mcp, "restart_command": ENV_RESTART_COMMAND}
+
+
+# --------------------------------------------------------------------------- #
 # console: bridge runner (the engine never reads gojo's registry or domain files)
 # --------------------------------------------------------------------------- #
 BRIDGE: dict | None = None
@@ -2033,15 +2333,18 @@ BRIDGE_PROBLEM = "no --console-bridge-file was given"
 BRIDGE_SLOTS = threading.BoundedSemaphore(2)        # read ops: overview, workspace, doctor
 # Ops that rewrite client config files run one at a time, whatever the workspace,
 # so two changes never interleave their read-modify-write of the same file.
-BRIDGE_MUTATING = frozenset({"client-set", "clients-sync", "refresh"})
+BRIDGE_MUTATING = frozenset({"client-set", "clients-sync", "refresh", "env-set"})
 BRIDGE_MUTATION = threading.Lock()
 MUTATION_WAIT = 10   # client-set / clients-sync wait this long for a running change, then 409 busy
 BRIDGE_TIMEOUTS = {"overview": 20, "workspace": 20, "client-set": 60, "clients-sync": 60,
-                   "doctor": 120, "refresh": 600}
+                   "doctor": 120, "refresh": 600, "env-set": 30}
+# Ops whose stdin carries credential values: their stderr is never logged, not even scrubbed.
+BRIDGE_QUIET_STDERR = frozenset({"env-set"})
 BRIDGE_STDOUT_MAX = 2 * 1024 * 1024
 BRIDGE_STDERR_MAX = 64 * 1024
 BRIDGE_ERROR_STATUS = {"bad_request": 400, "not_found": 404, "bridge_unavailable": 503, "busy": 503,
-                       "timeout": 504, "internal": 500}
+                       "timeout": 504, "internal": 500, "unknown_variable": 400, "denied_variable": 400,
+                       "invalid_value": 400, "untrusted_workspace": 403, "trust_surface_change": 409}
 REFRESH_QUEUE_WAIT = 60
 RESTART_HINT = "restart the gateway: gojo mcp restart"
 
@@ -2139,7 +2442,7 @@ def bridge_argv(op: str, ws: str | None = None) -> list[str]:
     argv = [*BRIDGE["argv"], "console", "api", op, "--api", str(CONSOLE_API_VERSION)]
     if ws is not None:
         if not ROUTE_NAME_RE.fullmatch(ws):
-            raise ConsoleError(400, "bad_request", f"invalid name: {ws!r}")
+            raise ConsoleError(400, "bad_request", "invalid workspace name")   # C26: never echoed
         argv += ["--name", ws]
     return argv
 
@@ -2313,7 +2616,9 @@ def _bridge_io(op: str, proc: subprocess.Popen, payload: dict, on_event):
         raise ConsoleError(500, "internal", f"gojo console api {op} wrote more than {BRIDGE_STDOUT_MAX} bytes")
     if proc.returncode != 0 and err:
         first = err.decode("utf-8", "replace").strip().splitlines()
-        if first:
+        if op in BRIDGE_QUIET_STDERR:
+            log.warning("console bridge %s exited %s (its stderr is not logged)", op, proc.returncode)
+        elif first:
             log.warning("console bridge %s exited %s: %s", op, proc.returncode, scrub(first[0])[:300])
     if on_event:
         return proc.returncode
@@ -2380,6 +2685,11 @@ def job_snapshot(job_id: str) -> dict | None:
 def start_refresh_job(ws: str) -> dict:
     """Queue `gojo console api refresh` for one workspace (one running job per workspace)."""
     bridge_argv("refresh", ws)   # validates the name and the bridge before anything is queued
+    # C26: the job (reply, snapshots, busy message) names its workspace, so it is created only
+    # for a workspace gojo lists; an unvetted name would come back scrubbed: a guess oracle.
+    rows = run_bridge("overview").get("workspaces")
+    if not any(isinstance(r, dict) and r.get("name") == ws for r in (rows if isinstance(rows, list) else [])):
+        raise ConsoleError(404, "not_found", "no registered workspace has that name")   # the bridge's wording
     with JOBS_LOCK:
         active = [j["workspace"] for j in JOBS.values() if j["state"] in ("queued", "running")]
         if active:   # one refresh at a time: it holds the mutation lock for up to 600 s
@@ -2598,7 +2908,9 @@ def session_document(session: dict) -> dict:
             "gateway": {"version": BRIDGE.get("version") if BRIDGE else None, "port": PORT,
                         "auth_required": REQUIRE_TOKEN, "engine_sha256": ENGINE_SHA256},
             "features": {"console": True, "artifacts": bool(ARTIFACTS_DIR), "bridge": BRIDGE is not None,
-                         "console_login_bounce": True}}
+                         "console_login_bounce": True,
+                         # set/clear MCP server variables: needs the bridge and a session that can write
+                         "env_write": BRIDGE is not None and bool(session.get("csrf"))}}
 
 
 def overview_document(doc: dict) -> dict:
@@ -2622,9 +2934,10 @@ def overview_document(doc: dict) -> dict:
     }
 
 
-def workspace_document(ws: str, doc: dict) -> dict:
+def workspace_document(ws: str, doc: dict, nonce: str = "", digests=None) -> dict:
     out = {"schema": 1}
     out.update({key: fn(doc.get(key)) for key, fn in _WORKSPACE_DOC.items()})
+    apply_restart_truth(ws, out.get("mcp"), nonce, digests)
     out["doctor"] = cached_doctor(ws)
     return out
 
@@ -2800,6 +3113,30 @@ def _redact_log_text(text: str) -> str:
     return re.sub(r"([?&](?:token|code)=)[^\s&\"]+", r"\1<redacted>", text)
 
 
+_CONSOLE_PATH_WORDS = frozenset({"session", "overview", "workspaces", "jobs", "doctor", "refresh", "env", "mcp",
+                                 "clients", "sync", "logout"})
+_CONSOLE_PATH_SLOTS = {"workspaces": "<ws>", "jobs": "<job>", "mcp": "<server>", "clients": "<client>"}
+
+
+def console_route_shape(sub: str) -> str:
+    """A console API path as logged (C26): fixed words, client ids and placeholders only.
+
+    The raw path is the client's own string (a workspace, server or client segment
+    could be a guessed stored value), so it never reaches the log.
+    """
+    parts = sub.split("?", 1)[0].split("/")
+    out = []
+    for i, part in enumerate(parts[:8]):
+        slot = _CONSOLE_PATH_SLOTS.get(parts[i - 1]) if i else None
+        if slot == "<client>" and part in CLIENT_IDS:
+            out.append(part)
+        elif slot:
+            out.append(slot)
+        else:
+            out.append(part if part in _CONSOLE_PATH_WORDS else "<?>")
+    return "/".join(out) + ("/..." if len(parts) > 8 else "")
+
+
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -2807,9 +3144,19 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # route logs to our logger, not stderr
         log.info("%s %s", self.address_string(), _redact_log_text(fmt % args))
 
+    def log_request(self, code="-", size="-"):
+        # C26: a console API request line is logged by its route shape, never its raw path.
+        line = self.requestline
+        path = getattr(self, "path", "") or ""
+        if path.startswith(CONSOLE_API_PREFIX):
+            line = f"{self.command} {CONSOLE_API_PREFIX}{console_route_shape(path[len(CONSOLE_API_PREFIX):])} " \
+                   f"{self.request_version}"
+        self.log_message('"%s" %s %s', line, getattr(code, "value", code), size)
+
     # One handler instance serves every request of a keep-alive connection, so
     # per-request state is reset before each request line is parsed.
     def parse_request(self):
+        clear_request_secrets()
         self._alias_route = None
         self._body_consumed = False
         self._connection_header = False
@@ -3299,13 +3646,20 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
         except Exception as exc:  # noqa: BLE001
-            log.warning("console %s /%s failed: %s", method, sub, scrub(repr(exc))[:300])
+            # A request that carried values logs the exception type only: a repr could quote one.
+            detail = type(exc).__name__ if request_secret_values() else scrub(repr(exc))[:300]
+            log.warning("console %s /%s failed: %s", method, console_route_shape(sub), detail)   # C26: shape only
             self._console_error(500, "internal", "internal error (see the gateway log)")
+        finally:
+            clear_request_secrets()
 
     def _console_route(self, method: str, parts: list[str], key: str, session: dict, body: dict) -> None:
+        # C26: no reply quotes a client-chosen string unless it equals a known workspace,
+        # route, catalog variable name or client id (the bridge vouches for those); replies
+        # are scrubbed, so an echo would confirm a guessed stored value as `<redacted>`.
         def name(value: str) -> str:
             if not ROUTE_NAME_RE.fullmatch(value):
-                raise ConsoleError(400, "bad_request", f"invalid name: {value!r}")
+                raise ConsoleError(400, "bad_request", "invalid workspace or server name in the request path")
             return value
 
         if method == "GET":
@@ -3315,7 +3669,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._console_json(overview_document(run_bridge("overview")))
             elif len(parts) == 2 and parts[0] == "workspaces":
                 ws = name(parts[1])
-                self._console_json(workspace_document(ws, run_bridge("workspace", ws=ws)))
+                nonce = secrets.token_hex(32)
+                doc = run_bridge("workspace", ws=ws, payload={"nonce": nonce})
+                digests = doc.pop("env_digests", None)   # first: digests reach no reply, log or job
+                self._console_json(workspace_document(ws, doc, nonce, digests))
             elif len(parts) == 2 and parts[0] == "jobs" and re.fullmatch(r"j_[0-9a-f]{8}", parts[1]):
                 job = job_snapshot(parts[1])
                 if job is None:
@@ -3342,13 +3699,31 @@ class Handler(BaseHTTPRequestHandler):
             self._console_json({"schema": 1, "doctor": doctor})
         elif rest == ["refresh"]:
             self._console_json({"schema": 1, "job": start_refresh_job(ws)}, 202)
+        elif rest == ["env"]:
+            # Before anything can relay or log: every incoming value joins this request's scrub set.
+            if isinstance(body.get("set"), dict):
+                add_request_secrets(body["set"].values())
+            to_set, to_clear = parse_env_request(body)
+            nonce = secrets.token_hex(32)
+            try:
+                doc = run_bridge("env-set", ws=ws, payload={"set": to_set, "clear": to_clear, "nonce": nonce})
+            except ConsoleError as exc:
+                if exc.code in ("timeout", "internal"):
+                    mark_console_written([*to_set, *to_clear])   # the store may have changed: assume it did
+                raise
+            digests = doc.pop("env_digests", None)   # first: digests reach no reply, log or job
+            remember_submitted_secrets(to_set.values())   # C15(a), C23: stored, so scrubbed for the process life
+            mark_console_written([*to_set, *to_clear])
+            self._console_json(env_set_document(ws, doc, nonce, digests))
+            log.info("console env (workspace %s): set %s; cleared %s", ws,
+                     ", ".join(sorted(to_set)) or "-", ", ".join(sorted(to_clear)) or "-")
         elif rest == ["mcp", "clients", "sync"]:
             doc = _CLIENTS_SYNC_DOC(run_bridge("clients-sync", ws=ws))
             self._console_json({"schema": 1, **doc})
         elif len(rest) == 4 and rest[0] == "mcp" and rest[2] == "clients":
             server, client = name(rest[1]), rest[3]
             if client not in CLIENT_IDS:
-                raise ConsoleError(400, "bad_request", f"unknown client {client!r} ({', '.join(CLIENT_IDS)})")
+                raise ConsoleError(400, "bad_request", f"unknown client (one of: {', '.join(CLIENT_IDS)})")
             if not isinstance(body.get("enabled"), bool):
                 raise ConsoleError(400, "bad_request", 'the body must be {"enabled": true|false}')
             doc = _CLIENT_SET_DOC(run_bridge("client-set", ws=ws, payload={

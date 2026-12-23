@@ -10,8 +10,13 @@
 # open/xdg-open (no browser), every gateway stopped by PID in the trap.
 set -uo pipefail
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-artifacts-control.XXXXXX")
-R=$(cd "$R" && pwd -P)
+R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-artifacts-control.XXXXXX") || { echo "mktemp failed" >&2; exit 1; }
+# Guard: R is deleted on exit, so it must be this run's own fresh temp directory, never
+# the checkout or the directory the suite started in (an empty R once resolved to $PWD).
+R_START_PWD=$PWD
+r_ok() { [[ -n ${R:-} && -d $R && ! -L $R && ${R##*/} == gojo-artifacts-control.?????? && $R != / && $R != "$R_START_PWD" && $R_START_PWD != "$R"/* ]]; }
+r_ok || { echo "refusing temp dir '${R:-}'" >&2; exit 1; }
+R=$(cd "$R" && pwd -P) && r_ok || { echo "refusing temp dir '${R:-}'" >&2; exit 1; }
 command -v curl >/dev/null || { echo "curl missing; skipping"; exit 0; }
 B=$R/bundle; mkdir -p "$B" "$R/home" "$R/bin"
 cp "$SOURCE"/{gojo.mjs,package.json,domain.example.json,domain.schema.json,domain.lock.schema.json,.env.example} "$B/"
@@ -44,14 +49,14 @@ stop_pid() {
   return 0
 }
 # reap_rest: anything still running whose command line names this suite's temp dir
-reap_rest() { local pid; for pid in $(pgrep -f -- "$R" 2>/dev/null); do [[ $pid != "$$" ]] && stop_pid "$pid"; done; return 0; }
+reap_rest() { local pid; r_ok || return 0; for pid in $(pgrep -f -- "$R/" 2>/dev/null); do [[ $pid != "$$" ]] && stop_pid "$pid"; done; return 0; }
 cleanup() {
   local pid gw; gw=$(gw_pid)
   G mcp down > /dev/null 2>&1
   [[ -n $gw ]] && stop_pid "$gw"
   for pid in "${DIRECT_PIDS[@]+"${DIRECT_PIDS[@]}"}"; do kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; done
   reap_rest
-  rm -rf "$R"
+  { r_ok && rm -rf "$R"; }
 }
 trap cleanup EXIT
 trap 'exit 143' TERM; trap 'exit 129' HUP; trap 'exit 130' INT  # so the EXIT trap runs on a signal too

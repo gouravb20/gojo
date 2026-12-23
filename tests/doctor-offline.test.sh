@@ -1,8 +1,13 @@
 #!/bin/bash
 # doctor --offline: local invariants still run; external-only checks are SKIP.
 set -uo pipefail
-R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-test.XXXXXX")
-trap 'rm -rf "$R"' EXIT
+R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-test.XXXXXX") || { echo "mktemp failed" >&2; exit 1; }
+# Guard: R is deleted on exit, so it must be this run's own fresh temp directory, never
+# the checkout or the directory the suite started in (an empty R once resolved to $PWD).
+R_START_PWD=$PWD
+r_ok() { [[ -n ${R:-} && -d $R && ! -L $R && ${R##*/} == gojo-test.?????? && $R != / && $R != "$R_START_PWD" && $R_START_PWD != "$R"/* ]]; }
+r_ok || { echo "refusing temp dir '${R:-}'" >&2; exit 1; }
+trap '{ r_ok && rm -rf "$R"; }' EXIT
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 B=$R/bundle
 mkdir -p "$B" "$R/home" "$R/bin"

@@ -64,7 +64,16 @@ CANARY = {
     "bundle_token": "canary-bundle-token-1e4f8c3d",
     "header_secret": "canary-upstream-header-6a7b3f90",
     "url_token": "canary-url-token-2d8c5e14",
+    # Phase M: every value set through the console carries this (random per run), so
+    # safe(), leaks() and the final gateway-log sweep cover it too.
+    "env_sentinel": "gojoSENTINEL_" + os.urandom(8).hex(),
 }
+ENV_SENTINEL = CANARY["env_sentinel"]
+
+
+def envv(tag: str) -> str:
+    """A console-set value: the run's sentinel plus a tag."""
+    return f"{ENV_SENTINEL}_{tag}"
 
 # ── reporting ─────────────────────────────────────────────────────────────────
 PASSED = 0
@@ -1064,7 +1073,7 @@ def main_engine_checks(E: Engine):
     with section("one change at a time (mutation lock)"):
         msid, mcsrf = E.login()   # its own session: the write budget of the others stays untouched
         MW = E.write_headers(msid, mcsrf)
-        E.set_mode({"refresh": {"sleep": MUTATION_WAIT + 6}})
+        E.set_mode({"refresh": {"sleep": 2 * MUTATION_WAIT + 8}})   # long enough for two waits below
         r = E.post(f"{API}/workspaces/wsone/refresh", {}, headers=MW)
         mjob = ((r.json() or {}).get("job") or {}).get("id")
         check(r.status == 202, "a slow refresh starts", r)
@@ -1077,6 +1086,11 @@ def main_engine_checks(E: Engine):
         waited = time.time() - t0
         check(r.status == 409 and r.error_code() == "busy" and MUTATION_WAIT - 1 <= waited < MUTATION_WAIT + 5,
               f"a client toggle during a refresh waits about {MUTATION_WAIT} s, then 409 busy", (r, round(waited, 1)))
+        t0 = time.time()
+        r = E.post(f"{API}/workspaces/wsone/env", {"set": {"ALPHA_KEY": envv("busy")}}, headers=MW, timeout=MUTATION_WAIT + 20)
+        waited = time.time() - t0
+        check(r.status == 409 and r.error_code() == "busy" and MUTATION_WAIT - 1 <= waited < MUTATION_WAIT + 5 and not leaks(r, E),
+              f"a variable write during a refresh takes the same lock: about {MUTATION_WAIT} s, then 409 busy", (r, round(waited, 1)))
         for _ in range(150):
             j = (E.get(f"{API}/jobs/{mjob}", headers=E.cookie(msid)).json() or {}).get("job") or {}
             if j.get("state") in ("succeeded", "failed"):
@@ -1217,6 +1231,12 @@ def no_bridge_checks():
             msg = ((r.json() or {}).get("error") or {}).get("message", "") if isinstance(r.json(), dict) else ""
             check(r.status == 503 and r.error_code() == "bridge_unavailable" and "gojo mcp restart" in msg,
                   f"{label}: console API calls answer 503 bridge_unavailable naming gojo mcp restart", r)
+            s = E.get(f"{API}/session", headers=E.cookie(sid)).json() or {}
+            check((s.get("features") or {}).get("env_write") is not True,
+                  f"{label}: the session does not offer env_write (the UI hides the editor)", s.get("features"))
+            r = E.post(f"{API}/workspaces/wsone/env", {"set": {"ALPHA_KEY": envv("nb")}}, headers=E.write_headers(sid, _csrf))
+            check(r.status == 503 and r.error_code() == "bridge_unavailable" and not leaks(r, E),
+                  f"{label}: a variable write answers 503 bridge_unavailable", r)
             check(re.search(r"WARN|warn", E.output()) is not None and "console" in E.output().lower(),
                   f"{label}: one warning names the console", safe(E.output()[-400:]))
             E.stop()
@@ -1306,6 +1326,493 @@ def artifacts_session_checks():
                  headers={"Origin": "http://evil.example", "Content-Type": "application/json"})
         check(r.status == 403 and (r.h("connection") or "").lower() == "close",
               "a refused request with an unread body closes the connection (no request smuggling)", (r, r.headers))
+        E.stop()
+
+
+# Names the console must refuse even if a catalog declares them: the plan's deny-list, C4 (names AND
+# prefixes in any case), C9(e) (more names and prefixes) and C12 (suffixes, any case).
+ENV_DENIED_SAMPLES = (
+    "PATH", "HOME", "SHELL", "TMPDIR", "IFS", "BASH_ENV", "PROMPT_COMMAND", "EDITOR", "NODE_OPTIONS", "NODE_PATH",
+    "NODE_EXTRA_CA_CERTS", "PYTHONPATH", "PYTHONSTARTUP", "PERL5OPT", "RUBYOPT", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS",
+    "CLASSPATH", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "HTTP_PROXY", "https_proxy", "Http_Proxy",
+    "no_proxy", "ALL_PROXY", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "GIT_SSH_COMMAND", "SSH_AUTH_SOCK",
+    "GOJO_MCP_TOKEN", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTHROPIC_API_KEY", "XDG_CONFIG_HOME", "LC_ALL",
+    "npm_config_registry", "NPM_CONFIG_PREFIX", "UV_INDEX_URL", "PIP_INDEX_URL", "SystemRoot", "COMSPEC",
+    "PYTHONDONTWRITEBYTECODE",
+    # C4: any case, names and prefixes alike
+    "path", "Home", "ld_preload", "Gojo_Anything", "git_dir",
+    # C9(e)
+    "NODE_ANYTHING", "PYTHONWARNINGS", "DOTNET_ROOT", "CORECLR_PROFILER", "COR_PROFILER", "CLOUDSDK_CONFIG",
+    "KUBECONFIG", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "GCONV_PATH", "PS4", "SHELLOPTS", "BASHOPTS",
+    "BROWSER", "LESSOPEN", "LESSCLOSE", "SSLKEYLOGFILE",
+    # C12: suffixes
+    "FTP_PROXY", "MAVEN_OPTS", "maven_opts", "FOO_OPTIONS", "SUDO_ASKPASS", "GH_PAGER", "SVN_EDITOR", "GH_BROWSER",
+    "FOO_PRELOAD",
+)
+
+
+def env_rows(doc) -> dict:
+    """{(server, NAME): row} from a workspace or env-set answer."""
+    out = {}
+    for server in (((doc or {}).get("mcp") or {}).get("servers") or []):
+        for row in server.get("env") or []:
+            out[(server.get("name"), row.get("name"))] = row
+    return out
+
+
+def env_write_checks():
+    """Phase M: POST /workspaces/<ws>/env through a stub bridge (engine side of the contract)."""
+    env_path = f"{API}/workspaces/wsone/env"
+    with section("env write: session feature, a set, what the bridge receives"):
+        (ROOT / "envw-art").mkdir(exist_ok=True)
+        E = start("envw", env={"ALPHA_KEY": envv("A"), "ENVONLY_TOKEN": envv("shell")},
+                  extra=["--artifacts", str(ROOT / "envw-art")])
+        store = E.bridge_dir / "env-store.json"
+        store.write_text(json.dumps({"ALPHA_KEY": envv("A")}), encoding="utf-8")
+        sid, csrf = E.login()
+        W = E.write_headers(sid, csrf)
+        s = E.get(f"{API}/session", headers=E.cookie(sid)).json() or {}
+        check((s.get("features") or {}).get("env_write") is True, "session advertises features.env_write with a bridge",
+              s.get("features"))
+        before = len(E.calls())
+        r = E.post(env_path, {"set": {"ALPHA_KEY": envv("B")}}, headers=W)
+        doc = r.json() or {}
+        check(r.status == 200 and doc.get("schema") == 1 and doc.get("changed") == {"set": ["ALPHA_KEY"], "cleared": []}
+              and doc.get("restart_command") == "gojo mcp restart" and isinstance((doc.get("mcp") or {}).get("servers"), list),
+              "a set answers 200 {schema:1, changed, mcp.servers, restart_command}", r)
+        check(not leaks(r, E) and "env_digests" not in r.text, "the answer carries no value, no token and no digest", r)
+        calls = E.calls()[before:]
+        call = calls[-1] if calls else {}
+        check(len(calls) == 1 and call.get("argv") == ["console", "api", "env-set", "--api", "1", "--name", "wsone"],
+              "the bridge runs exactly: console api env-set --api 1 --name wsone", [c.get("argv") for c in calls])
+        try:
+            sent = json.loads(call.get("stdin") or "")
+        except ValueError:
+            sent = None
+        nonce1 = (sent or {}).get("nonce") if isinstance(sent, dict) else None
+        check(isinstance(sent, dict) and set(sent) == {"set", "clear", "nonce"} and sent.get("set") == {"ALPHA_KEY": envv("B")}
+              and sent.get("clear") == [] and re.fullmatch(r"[0-9a-f]{64}", str(nonce1)) is not None,
+              "stdin is exactly {set, clear, nonce} with a 64-hex nonce (values only there, never on argv)",
+              sorted(sent) if isinstance(sent, dict) else sent)
+        rows = env_rows(doc)
+        a, g = rows.get(("alpha", "ALPHA_KEY"), {}), rows.get(("gamma", "GAMMA_KEY"), {})
+        check(a.get("settable") is True and a.get("reason") is None and g.get("settable") is False
+              and g.get("reason") == "not_selected",
+              "rows relay the bridge's settable and reason (C8/C13): alpha settable, gamma's not_selected", (a, g))
+        r = E.post(env_path, {"clear": ["SHARED_TOKEN"]}, headers=W)
+        call = (E.calls() or [{}])[-1]
+        try:
+            sent = json.loads(call.get("stdin") or "")
+        except ValueError:
+            sent = {}
+        check(r.status == 200 and (r.json() or {}).get("changed") == {"set": [], "cleared": ["SHARED_TOKEN"]}
+              and sent.get("set") == {} and sent.get("clear") == ["SHARED_TOKEN"],
+              "a clear-only request: 200, the bridge gets set {} and the clear list", r)
+        check(sent.get("nonce") != nonce1, "every request gets a fresh nonce", "nonce reused")
+        r = E.post(env_path, {"set": {"ALPHA_KEY": envv("x") + "y" * (8192 - len(envv("x")))}}, headers=W)
+        check(r.status == 200, "a value of exactly 8192 characters is accepted", r)
+        r = E.post(env_path, {"set": {"ALPHA_KEY": envv("ok") + " p\u00e4ssw\u00f6rd $HOME \u20ac {x} $"}}, headers=W)
+        check(r.status == 200 and not leaks(r, E),
+              "a value with spaces, non-ASCII letters and a $ that is not ${ is accepted", r)
+        sixteen = {f"N{i:02d}_KEY": envv(str(i)) for i in range(16)}
+        r = E.post(env_path, {"set": sixteen}, headers=W)
+        check(r.status == 200, "16 names in one request are accepted", r)
+        big = lambda count: {f"B{i:02d}_KEY": envv(f"b{i}") + "z" * (8192 - len(envv(f"b{i}"))) for i in range(count)}
+        r = E.post(env_path, {"set": big(7)}, headers=W)
+        check(r.status == 200, "seven 8192-character values (a body under 64 KiB) are accepted", r)
+        before = len(E.calls())
+        r = E.post(env_path, {"set": big(8)}, headers=W)
+        check(r.status == 413 and r.error_code() == "too_large" and not leaks(r, E) and len(E.calls()) == before,
+              "eight 8192-character values (a body over 64 KiB): 413 too_large, no bridge call (C6)", r)
+        store.write_text(json.dumps({"ALPHA_KEY": envv("A")}), encoding="utf-8")
+
+    with section("env write: refusals happen in the engine, before any bridge call"):
+        long_ok = "v" * 100
+        shape_cases = {
+            "an empty object": {},
+            "no names at all": {"set": {}, "clear": []},
+            "an unknown key": {"set": {"ALPHA_KEY": long_ok}, "extra": 1},
+            "set is not an object": {"set": [["ALPHA_KEY", long_ok]]},
+            "clear is not a list": {"clear": "ALPHA_KEY"},
+            "a non-string in clear": {"clear": [1]},
+            "the same name in set and clear": {"set": {"ALPHA_KEY": envv("both")}, "clear": ["ALPHA_KEY"]},
+            "a name listed twice in clear (C5)": {"clear": ["ALPHA_KEY", "ALPHA_KEY"]},
+            "17 names": {"set": {f"M{i:02d}_KEY": "v" for i in range(17)}},
+            "17 names across set and clear": {"set": {f"M{i:02d}_KEY": "v" for i in range(9)},
+                                              "clear": [f"C{i:02d}_KEY" for i in range(8)]},
+        }
+        # Names that fail the pattern: refused as bad_request and never echoed (C6).
+        bad_names = {"a name starting with a digit": "1ECHOED_NAME", "a name with a dash": "ECHOED-NAME",
+                     "a name with a space": "ECHOED NAME", "a non-ASCII name": "\u00c4ECHOED_NAME",
+                     "a 129-character name": "ECHOED_NAME" + "Q" * 118, "a name with a quote": 'ECHOED"NAME',
+                     "a name with a NUL": "ECHOED\x00NAME"}
+        value_cases = {
+            "an empty value (never a clear)": "",
+            "a whitespace-only value": " \t ",
+            "a value with LF": envv("lf") + "\nX",
+            "a value with CR": envv("cr") + "\rX",
+            "a value with NUL": envv("nul") + "\x00X",
+            "an 8193-character value": envv("big") + "z" * (8193 - len(envv("big"))),
+            # C9(d): every C0 control (tab too), DEL, C1 controls, U+2028/U+2029, lone surrogates
+            "a value with a tab": envv("tab") + "\tX",
+            "a value with U+0001": envv("c0") + "\x01X",
+            "a value with ESC": envv("esc") + "\x1b[31mX",
+            "a value with U+001F": envv("us") + "\x1fX",
+            "a value with DEL": envv("del") + "\x7fX",
+            "a value with U+0080": envv("c1a") + "\x80X",
+            "a value with NEL (U+0085)": envv("nel") + "\x85X",
+            "a value with U+009F": envv("c1z") + "\x9fX",
+            "a value with U+2028": envv("ls") + "\u2028X",
+            "a value with U+2029": envv("ps") + "\u2029X",
+            "a value with a lone high surrogate": envv("hi") + "\ud800X",
+            "a value with a lone low surrogate": envv("lo") + "\udfffX",
+            # C11(a): a stored value is never a variable reference
+            "a value containing ${": envv("ref") + "${ALPHA_KEY}",
+            "a value that is only ${X}": "${ENVONLY_TOKEN}",
+            "a value with ${ and no closing brace": envv("open") + "${",
+            # C10: a value that is not a string is a bad value too
+            "a number as value": 123,
+            "null as value": None,
+            "a list as value": [envv("list")],
+            "an object as value": {"v": envv("obj")},
+            "true as value": True,
+        }
+        budget = {"n": WRITES_PER_MINUTE, "h": None}
+
+        def W():
+            """Write headers of a session with write budget left (C10: a fresh session every ~25 writes)."""
+            if budget["n"] >= WRITES_PER_MINUTE - 5:
+                s_, c_ = E.login()
+                budget.update(n=0, h=E.write_headers(s_, c_))
+            budget["n"] += 1
+            return budget["h"]
+        before = len(E.calls())
+        for label, body in shape_cases.items():
+            r = E.post(env_path, body, headers=W())
+            check(r.status == 400 and r.error_code() == "bad_request" and not leaks(r, E), f"refused (400 bad_request): {label}", r)
+        for label, name in bad_names.items():
+            r = E.post(env_path, {"set": {name: long_ok}}, headers=W())
+            check(r.status == 400 and r.error_code() == "bad_request" and "ECHOED" not in r.text,
+                  f"refused (400 bad_request), the name not echoed: {label}", r)
+            r = E.post(env_path, {"clear": [name]}, headers=W())
+            check(r.status == 400 and r.error_code() == "bad_request" and "ECHOED" not in r.text,
+                  f"... and in clear: {label}", r)
+        r = E.post(env_path, {"set": {"": long_ok}}, headers=W())
+        check(r.status == 400 and r.error_code() == "bad_request", "refused (400 bad_request): an empty name", r)
+        for label, value in value_cases.items():
+            r = E.post(env_path, {"set": {"ALPHA_KEY": value}}, headers=W())
+            check(r.status == 400 and r.error_code() == "invalid_value" and not leaks(r, E),
+                  f"refused (400 invalid_value, C10): {label}", r)
+        r = E.post(env_path, {"set": {"ALPHA_KEY": envv("good"), "SHARED_TOKEN": envv("bad") + "\n"}}, headers=W())
+        check(r.status == 400 and r.error_code() == "invalid_value" and not leaks(r, E),
+              "one bad value refuses the whole request (400 invalid_value)", r)
+        r = E.post(env_path, b"[]", headers=W())
+        check(r.status == 400 and r.error_code() == "bad_request", "refused (400): a JSON array body", r)
+        r = E.post(env_path, b'{"set": {"ALPHA_KEY": "v"', headers=W())
+        check(r.status == 400 and r.error_code() == "bad_request", "refused (400): invalid JSON", r)
+        for name in ENV_DENIED_SAMPLES:
+            for body in ({"set": {name: envv("deny")}}, {"clear": [name]}):
+                r = E.post(env_path, body, headers=W())
+                check(r.status == 400 and r.error_code() == "denied_variable" and not leaks(r, E),
+                      f"deny-list: {name} refused in {next(iter(body))} (400 denied_variable)", r)
+        r = E.post(env_path, {"set": {"ALPHA_KEY": envv("ok"), "LD_PRELOAD": envv("deny")}}, headers=W())
+        check(r.status == 400 and r.error_code() == "denied_variable" and not leaks(r, E),
+              "a denied name next to a good one refuses the whole request (400 denied_variable)", r)
+        check(len(E.calls()) == before, "none of the refused requests reached the bridge",
+              [c.get("argv") for c in E.calls()[before:]][:5])
+
+    with section("env write: 30 writes a minute per session (C10)"):
+        sid, csrf = E.login()
+        good = E.write_headers(sid, csrf)
+        before = len(E.calls())
+        answers = [E.post(env_path, {"set": {"ALPHA_KEY": ""}}, headers=good) for _ in range(WRITES_PER_MINUTE)]
+        check(all(r.status == 400 for r in answers), f"{WRITES_PER_MINUTE} writes in a minute are served (here: refused values)",
+              sorted({r.status for r in answers}))
+        r = E.post(env_path, {"set": {"ALPHA_KEY": envv("rl")}}, headers=good)
+        check(r.status == 429 and r.error_code() == "rate_limited" and not leaks(r, E),
+              f"write {WRITES_PER_MINUTE + 1} of the minute: 429 rate_limited", r)
+        check(len(E.calls()) == before, "the rate-limited write never reached the bridge", "bridge called")
+        sid2, csrf2 = E.login()
+        r = E.post(env_path, {"set": {"ALPHA_KEY": ""}}, headers=E.write_headers(sid2, csrf2))
+        check(r.status == 400, "the limit is per session: another session still writes", r)
+
+    with section("env write: the console write checks"):
+        sid, csrf = E.login()   # a fresh write budget
+        good = E.write_headers(sid, csrf)
+        body = {"set": {"ALPHA_KEY": envv("w")}}
+        variants = {
+            "no session": ({k: v for k, v in good.items() if k != "Cookie"}, 401, "unauthorized"),
+            "no CSRF header": ({k: v for k, v in good.items() if k != CSRF_HEADER}, 403, "csrf"),
+            "a wrong CSRF token": (dict(good, **{CSRF_HEADER: "x" * len(csrf)}), 403, "csrf"),
+            "the CSRF token of another session": (dict(good, **{CSRF_HEADER: E.login()[1]}), 403, "csrf"),
+            "Content-Type text/plain": (dict(good, **{"Content-Type": "text/plain"}), 403, None),
+            "no X-Requested-With": ({k: v for k, v in good.items() if k != XRW[0]}, 403, None),
+            "a foreign Origin": (dict(good, Origin="http://evil.example"), 403, "forbidden_origin"),
+            "Sec-Fetch-Site: cross-site": (dict(good, **{"Sec-Fetch-Site": "cross-site"}), 403, "forbidden_origin"),
+            "Sec-Fetch-Site: same-site": (dict(good, **{"Sec-Fetch-Site": "same-site"}), 403, "forbidden_origin"),
+        }
+        before = len(E.calls())
+        for label, (headers, status, code) in variants.items():
+            r = E.post(env_path, body, headers=headers)
+            check(r.status == status and (code is None or r.error_code() == code) and not leaks(r, E),
+                  f"{label}: {status}{' ' + code if code else ''}", r)
+        _r, acode = E.mint("artifacts")
+        asid = cookie_value(E.get(f"/_console/login?code={acode}"), COOKIE) if acode else None
+        r = E.post(env_path, body, headers=dict(good, Cookie=f"{COOKIE}={asid}"))
+        check(r.status == 403 and r.error_code() == "csrf", "an artifacts (read-only) session cannot write variables", r)
+        s = E.get(f"{API}/session", headers=E.cookie(asid)).json() if asid else None
+        check(isinstance(s, dict) and (s.get("features") or {}).get("env_write") is not True,
+              "... and its session does not offer features.env_write (C6: needs a CSRF token)", s)
+        check(len(E.calls()) == before, "no refused write reached the bridge", [c.get("argv") for c in E.calls()[before:]])
+
+    with section("env write: bridge errors map to HTTP and are scrubbed"):
+        sid, csrf = E.login()
+        good = E.write_headers(sid, csrf)
+        for code, status in (("unknown_variable", 400), ("denied_variable", 400), ("invalid_value", 400),
+                             ("untrusted_workspace", 403), ("trust_surface_change", 409)):
+            # The bridge echoes the incoming value: the engine must scrub what it was sent.
+            E.set_mode({"env-set": {"exit": 2, "stdout": json.dumps({"error": {
+                "code": code, "message": f"ALPHA_KEY refused ({code}) {envv('err')}"}})}})
+            r = E.post(env_path, {"set": {"ALPHA_KEY": envv("err")}}, headers=good)
+            msg = ((r.json() or {}).get("error") or {}).get("message", "") if isinstance(r.json(), dict) else ""
+            check(r.status == status and r.error_code() == code and "ALPHA_KEY" in msg and not leaks(r, E),
+                  f"bridge {code} -> {status} {code}, message kept, the echoed value scrubbed", r)
+        E.set_mode({"env-set": {"leak": True}})
+        r = E.post(env_path, {"set": {"ALPHA_KEY": envv("echoed")}}, headers=good)
+        check(r.status == 400 and not leaks(r, E), "a bridge that echoes the value in its error and stderr: no value in the answer", r)
+        E.set_mode({"env-set": {"leak_ok": True}})
+        r = E.post(env_path, {"set": {"ALPHA_KEY": envv("echoed-ok")}}, headers=good)
+        check(r.status == 200 and not leaks(r, E), "... nor when it echoes it inside a 200 document", r)
+        E.set_mode({})
+        text = E.log_text()
+        check(ENV_SENTINEL not in text, "no value appears in the engine log or its output (errors and echoes included)",
+              "sentinel in log")
+        hits = [str(p.relative_to(E.dir)) for p in E.dir.rglob("*") if p.is_file()
+                and p.name not in ("bridge-calls.jsonl", "env-store.json", "bridge-mode.json")
+                and ENV_SENTINEL.encode() in p.read_bytes()]
+        check(not hits, "no file of the engine's (state, logs, console dir) holds a value", hits)
+        E.stop()
+
+    with section("env write: restart truth, before any console write (C1, C7)"):
+        E = start("envr", env={"ALPHA_KEY": envv("A"), "ENVONLY_TOKEN": envv("shell"), "SLOW_TOKEN": envv("slowenv")})
+        store = E.bridge_dir / "env-store.json"
+
+        def put(doc):
+            store.write_text(json.dumps(doc), encoding="utf-8")
+        put({"ALPHA_KEY": envv("A")})
+        sid, csrf = E.login()
+        good = E.write_headers(sid, csrf)
+
+        def ws_doc(name="wsone"):
+            r = E.get(f"{API}/workspaces/{name}", headers=E.cookie(sid))
+            return r, (r.json() or {})
+
+        def row(doc, server, name):
+            return env_rows(doc).get((server, name), {})
+
+        def stale(doc, server="alpha", name="ALPHA_KEY"):
+            return row(doc, server, name).get("restart_needed")
+
+        def mcp_stale(doc):
+            return (doc.get("mcp") or {}).get("restart_needed")
+        r, doc = ws_doc()
+        a, e, sh = row(doc, "alpha", "ALPHA_KEY"), row(doc, "alpha", "ENVONLY_TOKEN"), row(doc, "alpha", "SHARED_TOKEN")
+        check(r.status == 200 and a.get("stored") is True and a.get("present") is True and a.get("restart_needed") is False
+              and a.get("required") is True and a.get("used_by") == ["alpha"],
+              "started with A, A stored: present, not stale (the C7 digest of A matches)", a)
+        check(e.get("stored") is False and e.get("present") is True and e.get("restart_needed") is False,
+              "a name only in the gateway's environment: present, not stored, not stale", e)
+        check(sh.get("stored") is False and sh.get("present") is False and sh.get("restart_needed") is False,
+              "a name neither stored nor present: not stale", sh)
+        check(mcp_stale(doc) is False and "env_digests" not in r.text and not leaks(r, E),
+              "workspace: mcp.restart_needed false; digests and values never reach the browser", r)
+        gamma = {k: v for k, v in env_rows(doc).items() if k[0] == "gamma"}
+        check(gamma and all(v.get("present") is None and v.get("restart_needed") is None for v in gamma.values()),
+              "C1: rows of a route this gateway does not serve (gamma) are null, SHARED_TOKEN included", gamma)
+        wcall = [c for c in E.calls() if c.get("argv", [])[:3] == ["console", "api", "workspace"]][-1:]
+        try:
+            wsent = json.loads((wcall[0].get("stdin") if wcall else "") or "")
+        except ValueError:
+            wsent = None
+        check(isinstance(wsent, dict) and re.fullmatch(r"[0-9a-f]{64}", str(wsent.get("nonce"))) is not None,
+              "the workspace read also hands the bridge a 64-hex nonce on stdin", wsent)
+        put({"ALPHA_KEY": envv("A"), "GAMMA_KEY": envv("G")})
+        r, doc = ws_doc()
+        check(row(doc, "gamma", "GAMMA_KEY").get("stored") is True and stale(doc, "gamma", "GAMMA_KEY") is None
+              and mcp_stale(doc) is False,
+              "C1: a stored name only an unserved route uses stays null and does not count toward mcp.restart_needed", r)
+
+    with section("env write: restart truth for changes made outside the console (digest rule)"):
+        put({"ALPHA_KEY": envv("B")})
+        r, doc = ws_doc()
+        check(stale(doc) is True and mcp_stale(doc) is True and not leaks(r, E),
+              "the store says B, the gateway runs with A: restart_needed true (row and mcp)", r)
+        put({"ALPHA_KEY": envv("A")})
+        r, doc = ws_doc()
+        check(stale(doc) is False and mcp_stale(doc) is False, "the store says A again: not stale", r)
+        put({"ALPHA_KEY": envv("A"), "SHARED_TOKEN": envv("S")})
+        r, doc = ws_doc()
+        sh = row(doc, "alpha", "SHARED_TOKEN")
+        check(sh.get("stored") is True and sh.get("present") is False and sh.get("restart_needed") is True
+              and mcp_stale(doc) is True and stale(doc, "gamma", "SHARED_TOKEN") is None,
+              "stored but not in the gateway: restart_needed true on the served row only", r)
+        put({"ALPHA_KEY": envv("A"), "ENVONLY_TOKEN": envv("other")})
+        r, doc = ws_doc()
+        check(stale(doc, name="ENVONLY_TOKEN") is True, "stored differs from the gateway's own value: restart_needed true", r)
+        put({"ALPHA_KEY": envv("A"), "ENVONLY_TOKEN": envv("shell")})
+        r, doc = ws_doc()
+        check(stale(doc, name="ENVONLY_TOKEN") is False and mcp_stale(doc) is False,
+              "stored equals the gateway's own value: not stale", r)
+        put({"ALPHA_KEY": envv("A")})
+        E.set_mode({"workspace": {"ascii_key": True}})
+        r, doc = ws_doc()
+        check(stale(doc) is True, "a digest keyed with the nonce's hex text (not its 32 bytes, C7) never matches", r)
+        E.set_mode({"workspace": {"no_digests": True}})
+        r, doc = ws_doc()
+        check(stale(doc) is True and mcp_stale(doc) is True, "a bridge that sends no digest: a stored row reads stale", r)
+        E.set_mode({"workspace": {"denied_row": True}})
+        r, doc = ws_doc()
+        check(("alpha", "LD_PRELOAD") not in env_rows(doc) and r.status == 200,
+              "a denied name never becomes a row, whatever the bridge sends (C4)", r)
+        E.set_mode({})
+        r, doc = ws_doc()
+        check(stale(doc) is False and mcp_stale(doc) is False, "back to a well-behaved bridge: not stale", r)
+
+    with section("env write: restart truth after console writes (C9(b), C19)"):
+        # ENVONLY_TOKEN is held by the gateway (present), so a write to it would read restart_needed (C19)
+        r = E.post(env_path, {"set": {"ENVONLY_TOKEN": envv("S") + "\n"}}, headers=good)
+        check(r.status == 400, "a value the engine refuses ...", r)
+        E.set_mode({"env-set": {"exit": 2, "stdout": json.dumps({"error": {"code": "unknown_variable", "message": "no"}})}})
+        r = E.post(env_path, {"set": {"ENVONLY_TOKEN": envv("S")}}, headers=good)
+        E.set_mode({})
+        check(r.status == 400, "... and one the bridge refuses ...", r)
+        r, doc = ws_doc()
+        check(stale(doc, name="ENVONLY_TOKEN") is False and mcp_stale(doc) is False,
+              "... leave a held name as it was: a refused write is not a write", r)
+        r = E.post(env_path, {"clear": ["SHARED_TOKEN"]}, headers=good)
+        sh = row(r.json() or {}, "alpha", "SHARED_TOKEN")
+        check(r.status == 200 and sh.get("stored") is False and sh.get("present") is False and sh.get("restart_needed") is False
+              and mcp_stale(r.json() or {}) is False,
+              "a console write to a name neither stored nor present reads false (C19: written AND (stored OR present))", r)
+        r = E.post(env_path, {"set": {"ALPHA_KEY": envv("A")}}, headers=good)
+        doc = r.json() or {}
+        check(r.status == 200 and stale(doc) is True and mcp_stale(doc) is True,
+              "set the very value the gateway runs with: restart_needed true until a restart (no equality oracle)", r)
+        r, doc = ws_doc()
+        check(stale(doc) is True and mcp_stale(doc) is True, "... and the workspace page says so too", r)
+        r = E.post(env_path, {"set": {"ALPHA_KEY": envv("B")}}, headers=good)
+        check(r.status == 200 and stale(r.json() or {}) is True, "set B: restart_needed true", r)
+        r = E.post(env_path, {"set": {"ALPHA_KEY": envv("A")}}, headers=good)
+        check(r.status == 200 and stale(r.json() or {}) is True and mcp_stale(r.json() or {}) is True,
+              "set A again: still true until a restart (C9(b))", r)
+        r = E.post(env_path, {"clear": ["ENVONLY_TOKEN"]}, headers=good)
+        e = row(r.json() or {}, "alpha", "ENVONLY_TOKEN")
+        check(r.status == 200 and e.get("stored") is False and e.get("present") is True and e.get("restart_needed") is True,
+              "clear a name the gateway holds (from its environment): restart_needed true", r)
+        r, doc = ws_doc("wstwo")
+        rows = env_rows(doc)
+        check(r.status == 200 and rows and all(v.get("present") is None and v.get("restart_needed") is None for v in rows.values())
+              and mcp_stale(doc) is None,
+              "a workspace this gateway does not serve: present, restart_needed and mcp.restart_needed are null", r)
+
+    with section("env write: values of successful writes stay scrubbed (C15(a), C23)"):
+        # ALPHA_KEY = B succeeded above, and the gateway does not hold B: only the lifetime set can hide it
+        E.set_mode({"workspace": {"echo": "team " + envv("B")}})
+        r, doc = ws_doc()
+        check(r.status == 200 and envv("B") not in r.text and not leaks(r, E),
+              "a later workspace answer that echoes a value set earlier does not show it (C15(a))", r)
+        hint = "plainhint" + os.urandom(4).hex()
+        E.set_mode({"env-set": {"exit": 2, "stdout": json.dumps({"error": {"code": "unknown_variable", "message": "no"}})}})
+        r = E.post(env_path, {"set": {"ENVONLY_TOKEN": hint}}, headers=good)
+        E.set_mode({"workspace": {"echo": "team " + hint}})
+        r2, doc = ws_doc()
+        E.set_mode({})
+        check(r.status == 400 and r2.status == 200 and (doc.get("workspace") or {}).get("team") == "team " + hint,
+              "a value from a refused write stays request-scoped: later output is not redacted (C23)", r2)
+        # refused by the engine itself (a denied name in the same body), before any bridge call
+        hint_e = "enginehint" + os.urandom(4).hex()
+
+        def env_set_calls():
+            return sum(1 for c in E.calls() if c.get("argv", [])[:3] == ["console", "api", "env-set"])
+        before = env_set_calls()
+        r = E.post(env_path, {"set": {"ENVONLY_TOKEN": hint_e, "LD_PRELOAD": "x" + os.urandom(4).hex()}}, headers=good)
+        E.set_mode({"workspace": {"echo": "team " + hint_e}})
+        r2, doc = ws_doc()
+        E.set_mode({})
+        check(r.status == 400 and r.error_code() == "denied_variable" and env_set_calls() == before
+              and (doc.get("workspace") or {}).get("team") == "team " + hint_e,
+              "a value the engine refused while parsing (400 denied_variable) is not redacted later either (C23 regression guard)", (r, r2))
+
+    with section("env write: no oracle through echoed names (C26)"):
+        # A value saved through the console joins the lifetime scrub set (C15(a), C23). An error that
+        # echoed a client-chosen name would show a right guess as <redacted> and a wrong one verbatim.
+        sid, csrf = E.login()   # a fresh write budget
+        good = E.write_headers(sid, csrf)
+        guess = "orcl" + os.urandom(4).hex()
+        wrong = "orcl" + os.urandom(4).hex()
+        r = E.post(env_path, {"set": {"SHARED_TOKEN": guess}}, headers=good)
+        check(r.status == 200, "C26 setup: a name-shaped value saved through the console", r)
+
+        def same_answer(label, send):
+            a, b = send(guess), send(wrong)
+            check(a.status == b.status and a.status != 200 and a.text == b.text
+                  and guess not in a.text and wrong not in b.text and "<redacted>" not in a.text + b.text,
+                  f"C26: {label}: a right and a wrong guess get the same answer, with neither the guess nor <redacted>",
+                  (a.status, a.text[:300], b.status, b.text[:300]))
+        same_answer("GET /workspaces/<guess>", lambda g: E.get(f"{API}/workspaces/{g}", headers=E.cookie(sid)))
+        same_answer("a workspace path segment that fails the name pattern",
+                    lambda g: E.get(f"{API}/workspaces/{g}%21", headers=E.cookie(sid)))
+        same_answer("POST /workspaces/<guess>/refresh (no job, 404)",
+                    lambda g: E.post(f"{API}/workspaces/{g}/refresh", {}, headers=good))
+        same_answer("client-set with an unknown client id",
+                    lambda g: E.post(f"{API}/workspaces/wsone/mcp/alpha/clients/{g}", {"enabled": False}, headers=good))
+        same_answer("client-set on an MCP server that is not a catalog route",
+                    lambda g: E.post(f"{API}/workspaces/wsone/mcp/{g}/clients/cursor", {"enabled": False}, headers=good))
+        same_answer("env-set of a denied name holding the guess",
+                    lambda g: E.post(env_path, {"set": {"LD_" + g: "x1234abcd"}}, headers=good))
+        same_answer("env-set of a name both set and cleared",
+                    lambda g: E.post(env_path, {"set": {g: "x1234abcd"}, "clear": [g]}, headers=good))
+        same_answer("env-set of an invalid value under a name holding the guess",
+                    lambda g: E.post(env_path, {"set": {g: "x1234\nabcd"}}, headers=good))
+
+    with section("env write: timeout and logging"):
+        r, doc = ws_doc()
+        check(stale(doc, name="SLOW_TOKEN") is False, "SLOW_TOKEN, held by the gateway and never written: not stale", r)
+        E.set_mode({"env-set": {"sleep": 45}})
+        # not a sentinel value: C23 lets a later answer show it, and the sweeps below look for it by name
+        slow_hint = "slowhint" + os.urandom(4).hex()
+        t0 = time.time()
+        r = E.post(env_path, {"set": {"SLOW_TOKEN": slow_hint}}, headers=good, timeout=60)
+        took = time.time() - t0
+        check(r.status == 504 and r.error_code() == "timeout" and 28 <= took < 40 and slow_hint not in r.text and not leaks(r, E),
+              "env-set times out after 30 s: 504 timeout, the value not in the answer", (r, round(took, 1)))
+        E.set_mode({})
+        r, doc = ws_doc()
+        check(stale(doc, name="SLOW_TOKEN") is True,
+              "after a timed-out write a held name reads restart_needed (the store may have changed, C15(c))", r)
+        E.set_mode({"workspace": {"echo": "team " + slow_hint}})
+        r, doc = ws_doc()
+        E.set_mode({})
+        check(r.status == 200 and (doc.get("workspace") or {}).get("team") == "team " + slow_hint,
+              "a value whose write timed out (unknown outcome) stays request-scoped: a later answer is not redacted (C23)", r)
+        text = E.log_text()
+        check(ENV_SENTINEL not in text and slow_hint not in text, "no value appears in the engine log or its output", "value in log")
+        hits = [str(p.relative_to(E.dir)) for p in E.dir.rglob("*") if p.is_file()
+                and p.name not in ("bridge-calls.jsonl", "env-store.json", "bridge-mode.json")
+                and any(v.encode() in p.read_bytes() for v in (ENV_SENTINEL, slow_hint))]
+        check(not hits, "no file of the engine's (state, logs, console dir) holds a value", hits)
+        E.stop()
+
+    with section("env write: right after a restart nothing is stale"):
+        E = start("envr2", env={"ALPHA_KEY": envv("A"), "ENVONLY_TOKEN": envv("shell")})
+        (E.bridge_dir / "env-store.json").write_text(json.dumps({"ALPHA_KEY": envv("A")}), encoding="utf-8")
+        sid, _csrf = E.login()
+        r = E.get(f"{API}/workspaces/wsone", headers=E.cookie(sid))
+        doc = r.json() or {}
+        served = {k: v for k, v in env_rows(doc).items() if k[0] == "alpha"}
+        check(r.status == 200 and served and all(v.get("restart_needed") is False for v in served.values())
+              and (doc.get("mcp") or {}).get("restart_needed") is False,
+              "a gateway started with the stored values: every served row and mcp.restart_needed false", served)
         E.stop()
 
 
@@ -1400,6 +1907,7 @@ def main() -> int:
         no_bridge_checks()
         bridge_file_checks()
         artifacts_session_checks()
+        env_write_checks()
         shutdown_bridge_checks()
         login_rate_limit_checks()
     finally:

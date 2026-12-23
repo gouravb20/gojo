@@ -10,8 +10,13 @@
 # port that nothing listens on, no gateway process, no network.
 set -uo pipefail
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-client-state.XXXXXX")
-R=$(cd "$R" && pwd -P)
+R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-client-state.XXXXXX") || { echo "mktemp failed" >&2; exit 1; }
+# Guard: R is deleted on exit, so it must be this run's own fresh temp directory, never
+# the checkout or the directory the suite started in (an empty R once resolved to $PWD).
+R_START_PWD=$PWD
+r_ok() { [[ -n ${R:-} && -d $R && ! -L $R && ${R##*/} == gojo-client-state.?????? && $R != / && $R != "$R_START_PWD" && $R_START_PWD != "$R"/* ]]; }
+r_ok || { echo "refusing temp dir '${R:-}'" >&2; exit 1; }
+R=$(cd "$R" && pwd -P) && r_ok || { echo "refusing temp dir '${R:-}'" >&2; exit 1; }
 # stop_pid PID: TERM, up to 5 s for it to go, then KILL (works for detached gateways too)
 stop_pid() {
   local pid=$1 i
@@ -21,8 +26,8 @@ stop_pid() {
   return 0
 }
 # reap_rest: anything still running whose command line names this suite's temp dir
-reap_rest() { local pid; for pid in $(pgrep -f -- "$R" 2>/dev/null); do [[ $pid != "$$" ]] && stop_pid "$pid"; done; return 0; }
-trap 'reap_rest; rm -rf "$R"' EXIT
+reap_rest() { local pid; r_ok || return 0; for pid in $(pgrep -f -- "$R/" 2>/dev/null); do [[ $pid != "$$" ]] && stop_pid "$pid"; done; return 0; }
+trap 'reap_rest; { r_ok && rm -rf "$R"; }' EXIT
 trap 'exit 143' TERM; trap 'exit 129' HUP; trap 'exit 130' INT  # so the EXIT trap runs on a signal too
 B=$R/bundle; mkdir -p "$B" "$R/home"
 cp "$SOURCE"/{gojo.mjs,package.json,domain.example.json,domain.schema.json,domain.lock.schema.json,.env.example} "$B/"

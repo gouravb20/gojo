@@ -34,7 +34,10 @@ workspace. To target one workspace without changing the default, run
 after the route choice, one hidden prompt per variable. A blank answer skips
 that variable, nothing is echoed, and entered values go to the mode-0600
 store. Without a terminal, or with `--yes`, nothing is prompted and the
-report names `gojo add-mcp <name>` for each missing credential. When some
+report names `gojo add-mcp <name>` for each missing credential. The
+[console](reference/console.md#variables) can enter most of them too: on its
+MCP servers page, for the workspace the gateway serves, then
+`gojo mcp restart`; a row it cannot edit shows the terminal command. When some
 routes are still unconfigured, gojo asks whether to leave them out of this
 workspace for now (default: keep them); that rewrites only the machine's
 `domain.local.json` selection, and `gojo mcp use <names...>` brings them

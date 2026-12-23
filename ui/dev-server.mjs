@@ -4,10 +4,11 @@
 // gateway's CSP, Host, Origin and CSRF rules so client mistakes show up here first.
 // Node standard library only; binds 127.0.0.1 on an ephemeral port by default.
 //
-//   node ui/build.mjs && node ui/dev-server.mjs [--port N] [--signed-out] [--latency MS]
+//   node ui/build.mjs && node ui/dev-server.mjs [--port N] [--signed-out] [--latency MS] [--no-env-write]
 //
 // Toggles, client sync, doctor and refresh jobs change in-memory copies of the
-// fixtures (refresh of workspace "shop" fails, like an untrusted workspace).
+// fixtures (refresh of workspace "shop" fails, like an untrusted workspace). Variables
+// (POST .../env) change only the in-memory env rows: no value is kept or logged.
 // Sign-in works like the gateway's: GET /_console/login (any code) mints a fresh write
 // token and answers a script-free page whose meta refresh lands on /#csrf=<token>; GET
 // /session never returns it, so a tab opened at / directly is read-only. POST
@@ -37,6 +38,10 @@ if (port === 3100) throw new Error('port 3100 belongs to the real gojo gateway; 
 
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(FIXTURES, `${name}.json`), 'utf8'));
 const session = fixture('session');
+if (args.includes('--no-env-write')) session.features.env_write = false;
+// a small stand-in for the gateway's deny-list (src/core/credential-names.mjs is the real one)
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const ENV_DENY = /^(PATH|HOME|USER|SHELL|NODE_OPTIONS|PYTHONPATH|(LD|DYLD|GIT|SSH|GOJO|CLAUDE|CODEX|ANTHROPIC|XDG|LC)_.*)$/;
 const mintCsrf = () => crypto.randomBytes(16).toString('base64url');
 const state = {
   signedOut: args.includes('--signed-out'),
@@ -160,6 +165,8 @@ async function api(req, res, route, host) {
   if (!ws) return error(res, 404, 'not_found', `no workspace named ${parts[1]}`);
   const action = parts.slice(2).join('/');
 
+  if (action === 'env') return envSet(res, ws, body);
+
   if (action === 'doctor') {
     const doc = fixture('doctor');
     doc.doctor.ran_at = now();
@@ -198,6 +205,50 @@ async function api(req, res, route, host) {
     });
   }
   return error(res, 404, 'not_found', 'no such endpoint');
+}
+
+function envSet(res, ws, body) {
+  if (!session.features.env_write) return error(res, 403, 'forbidden', 'this gateway cannot store variables from the console');
+  if (Object.keys(body).some((k) => k !== 'set' && k !== 'clear')) return error(res, 400, 'bad_request', 'the body is {"set": {...}, "clear": [...]}');
+  const set = body.set === undefined ? {} : body.set;
+  const clear = body.clear === undefined ? [] : body.clear;
+  if (!set || typeof set !== 'object' || Array.isArray(set) || !Array.isArray(clear)) return error(res, 400, 'bad_request', 'set must be an object and clear a list');
+  const names = [...Object.keys(set), ...clear];
+  if (names.length < 1 || names.length > 16) return error(res, 400, 'bad_request', 'name 1 to 16 variables');
+  if (clear.some((n) => typeof n !== 'string') || new Set(names).size !== names.length) return error(res, 400, 'bad_request', 'a name may appear once');
+  if (ws.workspace.name === 'shop') return error(res, 403, 'untrusted_workspace', 'workspace shop is not trusted on this machine; run gojo sync in it first');
+  const running = [...state.jobs.values()].find((j) => j.workspace === ws.workspace.name && !j.finished && Date.now() - j.created < 3000);
+  if (running) return error(res, 409, 'busy', 'another change is running for this workspace');
+  const rows = ws.mcp.servers.flatMap((s) => s.env || []);
+  for (const n of names) {
+    if (!ENV_NAME.test(n) || ENV_DENY.test(n)) return error(res, 400, 'denied_variable', `${String(n).slice(0, 128)} cannot be set from the console`);
+    if (!rows.some((r) => r.name === n)) return error(res, 400, 'unknown_variable', `no server of ${ws.workspace.name} uses ${n}`);
+    // C8: only names a selected route uses
+    if (!rows.some((r) => r.name === n && r.settable === true)) {
+      const route = ws.mcp.servers.find((s) => (s.env || []).some((r) => r.name === n));
+      return error(res, 400, 'unknown_variable', `${n} is used only by ${route.name}, which is not selected in ${ws.workspace.name}; run gojo add-mcp ${route.name} in a terminal`);
+    }
+  }
+  for (const n of Object.keys(set)) {
+    const v = set[n];
+    // C9(d), C11(a): no control character (tab included), DEL, C1, U+2028/9, unpaired surrogate or "${"
+    if (typeof v !== 'string' || v.length < 1 || [...v].length > 8192 || !v.trim() || v.includes('${')
+      || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(v) || /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(v)) {
+      return error(res, 400, 'invalid_value', `the value of ${n} is not allowed (1 to 8192 characters, no control characters, no "\${")`);
+    }
+  }
+  const served = state.catalog.workspace && state.catalog.workspace.name === ws.workspace.name;
+  for (const r of rows) {
+    if (Object.prototype.hasOwnProperty.call(set, r.name)) { r.stored = true; r.restart_needed = served ? true : null; }
+    if (clear.includes(r.name)) { r.stored = false; r.restart_needed = served ? false : null; }
+  }
+  ws.mcp.restart_needed = served ? rows.some((r) => r.restart_needed === true) : null;
+  return send(res, 200, {
+    schema: 1,
+    changed: { set: Object.keys(set), cleared: clear },
+    mcp: { servers: ws.mcp.servers.map((s) => ({ name: s.name, env: s.env || [] })), restart_needed: ws.mcp.restart_needed },
+    restart_command: 'gojo mcp restart',
+  });
 }
 
 const server = http.createServer(async (req, res) => {

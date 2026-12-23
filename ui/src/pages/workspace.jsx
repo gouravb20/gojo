@@ -1,6 +1,8 @@
 import { useCallback, useState } from 'react';
 import { doctorFrom } from '../api.js';
-import { addMcpCommand, inWorkspace, REFRESH_SYNC, selectCommands, SETUP, SYNC } from '../commands.js';
+import { addMcpCommand, inWorkspace, REFRESH_SYNC, RESTART, selectCommands, SETUP, SYNC } from '../commands.js';
+import { envServers, isServedWorkspace, missingSettable } from '../env.jsx';
+import { href } from '../router.js';
 import { jobActive, useJob, useResource } from '../hooks.js';
 import { applyToWorkspace, ClientMatrix, CLIENTS, KindBadge, useClientToggles } from '../matrix.jsx';
 import { Badge, DoctorResults, Empty, ErrorNote, Loading, Section, Terminal, Time, YesNo } from '../ui.jsx';
@@ -119,6 +121,11 @@ function McpHealth({ ws, onToggle, pending }) {
   const others = servers.filter((s) => !s.needed);
   const selectedNames = selected.map((s) => s.name);
   const needCreds = selected.filter((s) => !s.configured || (s.missing && s.missing.length));
+  // The MCP page edits variables of the workspace this gateway serves only, and only names
+  // it can store (C8); anything else (a reserved name, no variable rows) keeps the command.
+  const editorHere = isServedWorkspace(ws) && envServers(ws).length > 0;
+  const linkCreds = editorHere ? needCreds.filter(missingSettable) : [];
+  const termCreds = needCreds.filter((s) => !linkCreds.includes(s));
   const rows = selected.map((s) => ({
     name: s.name, enabled: s.enabled, registered: s.registered, toggleable: true,
     note: s.unavailable ? 'unavailable here' : !s.configured ? 'needs credentials' : null,
@@ -144,8 +151,27 @@ function McpHealth({ ws, onToggle, pending }) {
         </div>
       ) : <Empty>No MCP servers are selected for this workspace on this machine.</Empty>}
 
-      {needCreds.length ? (
-        <Terminal lines={inWorkspace(path, needCreds.map((s) => addMcpCommand(s.name)))} note="Store the missing credentials (asks for each value)" />
+      {linkCreds.length ? (
+        <div className="alert alert-warn" role="status">
+          <p><strong>Missing variables</strong> can be set on the MCP servers page:</p>
+          <ul>
+            {linkCreds.map((s) => (
+              <li key={s.name}>
+                <a href={href.mcp(s.name)}>Set variables for {s.name}</a>
+                {s.missing && s.missing.length ? <span className="muted"> ({s.missing.join(', ')})</span> : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {termCreds.length ? (
+        <Terminal lines={inWorkspace(path, termCreds.map((s) => addMcpCommand(s.name)))} note="Store the missing credentials (asks for each value)" />
+      ) : null}
+      {ws.mcp && ws.mcp.restart_needed === true ? (
+        <div className="alert alert-warn" role="status">
+          <p><strong>Restart the gateway to apply</strong> the stored variables it does not have yet (see <a href={href.mcp()}>MCP servers</a>).</p>
+          <Terminal lines={inWorkspace(path, [RESTART])} />
+        </div>
       ) : null}
 
       {rows.length ? (

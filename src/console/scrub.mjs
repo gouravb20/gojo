@@ -28,10 +28,11 @@ const CONTROL_RE = /[\x00-\x08\x0b-\x1f\x7f]/g;
 
 /**
  * The secret values to scrub, longest first, so a value that contains another
- * is replaced whole. Throws (UserError) when the credential store is invalid.
+ * is replaced whole. `extra`: values not (yet) in the store, such as the ones a
+ * console write is about to store. Throws (UserError) when the store is invalid.
  */
-export function secretValues({ secrets = readSecrets(), token = gatewayToken() } = {}) {
-  const values = [...Object.values(secrets || {}), token];
+export function secretValues({ secrets = readSecrets(), token = gatewayToken(), extra = [] } = {}) {
+  const values = [...Object.values(secrets || {}), token, ...extra];
   return [...new Set(values.filter((v) => typeof v === 'string' && v.length >= MIN_SECRET_LENGTH))]
     .sort((a, b) => b.length - a.length);
 }

@@ -7,8 +7,10 @@
 //
 // Workspaces are resolved BY NAME from the registry (~/.gojo/settings.json via
 // readGojoSettings()); a request never carries a path.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { CREDENTIAL_NAME_RE, credentialNameStatus, routeEnvRows } from '../core/credential-names.mjs';
 import { gojoConfigHome, readGojoSettings } from '../core/settings.mjs';
 import { gitText } from '../core/git.mjs';
 import { tryReadIncompleteSetup } from '../new-setup.mjs';
@@ -90,9 +92,33 @@ export function workspaceByName(name) {
   if (!validName(name)) throw new BridgeError('bad_request', 'workspace name must be one simple name segment');
   const { entries } = registry();
   const entry = entries.find((candidate) => candidate.name === name);
-  if (!entry) throw new BridgeError('not_found', `no registered workspace is called ${name} (gojo workspaces list)`);
+  // C26: the requested name is the client's own string: never echoed.
+  if (!entry) throw new BridgeError('not_found', 'no registered workspace has that name');
   if (!looksLikeWorkspace(entry.path)) throw new BridgeError('not_found', `workspace ${name} has no readable domain.json at ${entry.path}`);
   return { name: entry.name, path: entry.path, teamName: entry.teamName || null };
+}
+
+/**
+ * Every other registered workspace whose trust surface can be computed here
+ * without the network (ruling C14): still a workspace, and its profile local
+ * or already in the Git profile cache. One entry per directory (the first
+ * name registered for it), the target's own directory left out. Anything that
+ * cannot be read is skipped, never fetched.
+ */
+export function otherOfflineWorkspaces(target) {
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  const seen = new Set([real(target)]);
+  const out = [];
+  for (const entry of registry().entries) {
+    try {
+      const dir = real(entry.path);
+      if (seen.has(dir)) continue;
+      seen.add(dir);
+      if (!looksLikeWorkspace(dir) || !profileAvailableOffline(dir)) continue;
+      out.push({ name: entry.name, path: dir });
+    } catch { /* unreadable: skipped */ }
+  }
+  return out;
 }
 
 /** Make every library call that defaults to workspaceDir() work on this workspace. */
@@ -249,15 +275,84 @@ function workspaceWithoutProfile(entry) {
   };
 }
 
+// ── MCP server variables ────────────────────────────────────────────────────
+/** A variable name the console accepts (cli's pattern; the engine checks the same one). */
+export const VAR_NAME_RE = CREDENTIAL_NAME_RE;
+/** The per-request key for env_digests: 32 random bytes from the engine, hex. */
+export const NONCE_RE = /^[0-9a-fA-F]{64}$/;
+
+/** Why a row is not settable (C9(a), C12, C13); anything else is sent as null. */
+export const ENV_REASONS = new Set(['unsafe_slot', 'not_selected', 'bundle_unknown']);
+
+/**
+ * Placement of every credential name of `cat` (cli's credentialNameStatus):
+ * this workspace's selected routes, and ONE bundle reader for the request
+ * (control.mjs bundleManifestReader: the unpacked copy, else the pinned .mcpb
+ * archive; each bundle inspected once). Without the reader every name a bundle
+ * takes through user_config would read bundle_unknown. Rows and env-set use
+ * the same map, so they never disagree.
+ */
+export function envStatus(cat, selected, bundleManifest) {
+  return credentialNameStatus(cat, { selected: [...selected], bundleManifest });
+}
+
+/**
+ * The `env` rows of one route, allowlisted: {name, required, stored, used_by,
+ * settable, reason}. Names, booleans and a reason code only; a value never
+ * enters a row. Denied names get no row. `settable` and `reason` come from
+ * `status` (envStatus): unsafe_slot, not_selected (ruling C8: the trust record
+ * covers selected routes only) or bundle_unknown, the rule env-set enforces.
+ */
+export function envRows(route, cat, store, status) {
+  const rows = Object.hasOwn(cat, route) ? routeEnvRows(route, cat, store, { status }) : [];
+  return (Array.isArray(rows) ? rows : [])
+    .filter((row) => typeof row?.name === 'string' && VAR_NAME_RE.test(row.name))
+    .map((row) => {
+      const settable = row.settable === true;
+      return {
+        name: row.name, required: row.required === true, stored: row.stored === true,
+        used_by: (Array.isArray(row.used_by) ? row.used_by : []).filter(validName),
+        settable, reason: !settable && ENV_REASONS.has(row.reason) ? row.reason : null };
+    });
+}
+
+/** Every route of the catalog with its variable rows (env-set's answer). */
+export function envServers(cat, store, status) {
+  return Object.keys(cat).filter(validName).sort().map((name) => ({ name, env: envRows(name, cat, store, status) }));
+}
+
+/**
+ * {NAME: hex HMAC-SHA256(key = the nonce's 32 bytes, msg = the stored value)} for
+ * every stored name in the rows. The engine compares them with its own
+ * environment to tell whether a restart is needed, then drops them: a digest
+ * never reaches the browser. Built from the uncleaned rows and the same store
+ * snapshot the rows came from.
+ */
+export function envDigests(servers, store, nonce) {
+  const key = Buffer.from(nonce, 'hex');
+  const out = {};
+  for (const server of servers || []) {
+    for (const row of server.env || []) {
+      if (!row.stored || Object.hasOwn(out, row.name) || !Object.hasOwn(store, row.name)) continue;
+      const value = store[row.name];
+      if (typeof value !== 'string' || !value) continue;
+      out[row.name] = crypto.createHmac('sha256', key).update(value, 'utf8').digest('hex');
+    }
+  }
+  return out;
+}
+
 /**
  * Bridge op `workspace`: status summary, lock, repositories, task count and the
- * MCP x client matrix. `doctor` is null here; the engine fills in its cached run.
+ * MCP x client matrix with each route's variable rows (`store`: the credential
+ * store snapshot the caller also scrubs and digests with). `doctor` is null
+ * here; the engine fills in its cached run.
  */
-export async function workspaceDocument(entry) {
+export async function workspaceDocument(entry, { store = {} } = {}) {
   const ws = entry.path;
   if (!profileAvailableOffline(ws)) return workspaceWithoutProfile(entry);
   const { buildStatus } = await import('../services/status.mjs');
-  const { mcpInventory } = await import('../mcp/control.mjs');
+  const { bundleManifestReader, mcpInventory } = await import('../mcp/control.mjs');
   const status = await buildStatus(ws, { light: true });
   const root = rawDomain(ws)?.repositories?.root || 'repos';
   const doc = {
@@ -279,6 +374,8 @@ export async function workspaceDocument(entry) {
   if (status.mcp?.enabled) {
     const { rows, unknown } = mcpInventory(ws);
     const matrix = clientMatrix(ws);
+    const cat = catalog(ws);
+    const placed = envStatus(cat, manifestMcps(ws), bundleManifestReader(ws));
     doc.mcp.unknown = (unknown || []).filter(validName);
     doc.mcp.servers = rows.filter((row) => validName(row.name)).map((row) => {
       // A route the workspace does not select is enabled nowhere; it may still
@@ -289,7 +386,7 @@ export async function workspaceDocument(entry) {
       return {
         name: row.name, kind: KIND[row.kind] || row.kind, needed: Boolean(row.needed), configured: Boolean(row.configured),
         missing: (row.missing || []).filter((v) => typeof v === 'string'), unavailable: row.unavailable || null,
-        enabled: clients.enabled, registered: clients.registered };
+        enabled: clients.enabled, registered: clients.registered, env: envRows(row.name, cat, store, placed) };
     });
   }
   return doc;
@@ -302,7 +399,8 @@ export async function workspaceDocument(entry) {
 export function selectedRoute(ws, server) {
   if (!validName(server)) throw new BridgeError('bad_request', 'server must be an MCP route name');
   const cat = catalog(ws);
-  if (!Object.hasOwn(cat, server)) throw new BridgeError('not_found', `${server} is not a route of this workspace's catalog`);
+  // C26: echoed only once it is known to be a catalog route (below).
+  if (!Object.hasOwn(cat, server)) throw new BridgeError('not_found', 'this workspace\'s catalog has no MCP server with that name');
   if (!manifestMcps(ws).includes(server)) throw new BridgeError('bad_request', `${server} is not selected in this workspace (gojo mcp use ${server}, then gojo mcp restart)`);
   return server;
 }

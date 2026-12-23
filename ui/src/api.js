@@ -100,6 +100,10 @@ export function createClient(options = {}) {
       post(`/workspaces/${enc(ws)}/mcp/${enc(server)}/clients/${enc(client)}`, { enabled: Boolean(enabled) }),
     syncClients: (ws) => post(`/workspaces/${enc(ws)}/mcp/clients/sync`, {}),
     refresh: (ws) => post(`/workspaces/${enc(ws)}/refresh`, {}),
+    // Stores or removes MCP server variables in the user's credential store. The value
+    // travels only in this request body: never in a URL, storage, a log or an error.
+    setEnv: (ws, name, value) => post(`/workspaces/${enc(ws)}/env`, { set: { [name]: value } }),
+    clearEnv: (ws, name) => post(`/workspaces/${enc(ws)}/env`, { clear: [name] }),
     logout: () => post('/logout', {}),
   };
 }

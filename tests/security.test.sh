@@ -4,10 +4,15 @@
 # gateway engine on a random port. Never touches port 3100 or real secrets.
 set -uo pipefail
 
-R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-sec.XXXXXX")
-R=$(cd "$R" && pwd -P) # canonical: macOS TMPDIR lives behind /var -> /private/var
+R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-sec.XXXXXX") || { echo "mktemp failed" >&2; exit 1; }
+# Guard: R is deleted on exit, so it must be this run's own fresh temp directory, never
+# the checkout or the directory the suite started in (an empty R once resolved to $PWD).
+R_START_PWD=$PWD
+r_ok() { [[ -n ${R:-} && -d $R && ! -L $R && ${R##*/} == gojo-sec.?????? && $R != / && $R != "$R_START_PWD" && $R_START_PWD != "$R"/* ]]; }
+r_ok || { echo "refusing temp dir '${R:-}'" >&2; exit 1; }
+R=$(cd "$R" && pwd -P) && r_ok || { echo "refusing temp dir '${R:-}'" >&2; exit 1; } # canonical: macOS TMPDIR lives behind /var -> /private/var
 started=''
-cleanup() { if [[ -n $started ]]; then GOJO_WORKSPACE="$started" node "$R/bundle/gojo.mjs" mcp down >/dev/null 2>&1; fi; rm -rf "$R"; }
+cleanup() { if [[ -n $started ]]; then GOJO_WORKSPACE="$started" node "$R/bundle/gojo.mjs" mcp down >/dev/null 2>&1; fi; { r_ok && rm -rf "$R"; }; }
 trap cleanup EXIT
 B=$R/bundle; mkdir -p "$B" "$R/home" "$R/bin" "$R/outside"
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd); export SOURCE

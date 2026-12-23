@@ -229,6 +229,27 @@ tbody tr:last-child th, tbody tr:last-child td { border-bottom: 0; }
 .disclosure { border-top: 1px solid var(--border); padding: 0.4rem 0; }
 .disclosure summary { cursor: pointer; }
 
+/* MCP server variables ----------------------------------------------------- */
+.vars h3 { display: flex; align-items: center; gap: 0.4rem; }
+.vars-table { table-layout: fixed; }
+.vars-table thead th:nth-child(1) { width: 34%; }
+.vars-table thead th:nth-child(2) { width: 13%; }
+.vars-table thead th:nth-child(3) { width: 30%; }
+.var-actions { white-space: nowrap; text-align: right; }
+.var-actions .btn + .btn { margin-left: 0.35rem; }
+.var-form-row td { background: var(--surface-2); }
+.var-edit { display: flex; flex-direction: column; gap: 0.4rem; }
+.var-edit p { margin: 0; }
+.var-edit-line { display: flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; }
+.var-edit input {
+  font: inherit; font-family: var(--mono); font-size: 0.88rem;
+  min-width: min(28rem, 100%); flex: 1 1 18rem;
+  padding: 0.3rem 0.5rem; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+}
+.btn-danger { background: var(--fail-bg); border-color: var(--fail); color: var(--fail); font-weight: 600; }
+.btn-danger:hover:not(:disabled) { background: var(--fail-bg); filter: brightness(0.97); }
+
 @media (max-width: 720px) {
   .topbar { flex-wrap: wrap; gap: 0.5rem 1rem; padding: 0.6rem 1rem; }
   main { padding: 1rem; }

@@ -27,6 +27,11 @@ Works only inside a gojo workspace; `gojo status --json` first, stop if it fails
   Never ask them to paste a credential to you, never pass one on a command line,
   never read `~/.gojo.json`, never run `gojo env --export`.
 - **Needed but unconfigured:** same command; the user supplies the values.
+  With gojo 0.38.0 or later the user can also enter them in the gateway
+  console (`gojo console open`, MCP servers page, for the workspace the
+  gateway serves) and then run `gojo mcp restart`; a row the page cannot
+  edit shows the terminal command instead. The page never shows a value
+  back; the same rules apply: you never see or handle it.
 - **Registered in the client but not working:** `gojo mcp clients` re-registers
   the declared connectors in Claude Code, Cursor and Claude Desktop without
   starting the gateway.

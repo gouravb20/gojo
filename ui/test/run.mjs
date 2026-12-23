@@ -55,6 +55,34 @@ const FORBIDDEN = [
   else ok('ui/src avoids innerHTML, eval, inline styles/handlers and external URLs');
 }
 
+// ---- value hygiene and removed wording (phase M) ---------------------------------
+// A variable's value must never reach a log or browser storage: no console.* in ui/src,
+// no localStorage, sessionStorage only for the per-tab write token (csrf.js). The
+// deprecated alias is gone from the UI: its wording may not appear in ui/src or the bundle.
+{
+  const problems = [];
+  const GONE = ['deprecated alias', 'Legacy URLs', 'no legacy alias'];
+  for (const file of walk(path.join(UI, 'src'))) {
+    const rel = path.relative(UI, file).split(path.sep).join('/');
+    const text = fs.readFileSync(file, 'utf8');
+    // code only: comments may name these
+    const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1');
+    if (/\bconsole\s*\.\s*[a-z]+\s*\(/.test(code)) problems.push(`${rel}: console.*()`);
+    if (/localStorage/.test(code)) problems.push(`${rel}: localStorage`);
+    if (/sessionStorage/.test(code) && rel !== 'src/main.jsx') problems.push(`${rel}: sessionStorage outside main.jsx (csrf.js gets it as a parameter)`);
+    for (const g of GONE) if (text.includes(g)) problems.push(`${rel}: "${g}"`);
+  }
+  const assets = path.join(path.dirname(UI), 'mcp', 'console', 'assets');
+  if (fs.existsSync(assets)) {
+    for (const f of fs.readdirSync(assets)) {
+      const text = fs.readFileSync(path.join(assets, f), 'utf8');
+      for (const g of GONE) if (text.includes(g)) problems.push(`mcp/console/assets/${f}: "${g}"`);
+    }
+  }
+  if (problems.length) notOk('no console.*, localStorage or alias wording in ui/src and the bundle', problems.join('\n'));
+  else ok('no console.*, localStorage or alias wording in ui/src and the bundle');
+}
+
 // ---- bundle and run the rendered tests ------------------------------------------
 if (!fs.existsSync(path.join(UI, 'node_modules', 'esbuild'))) {
   console.error('ui/test/run.mjs: devDependencies missing: run npm ci --prefix ui');

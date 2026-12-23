@@ -1,6 +1,7 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { href } from '../router.js';
 import { addMcpCommand, inWorkspace, RESTART } from '../commands.js';
+import { applyEnvAnswer, envServers, readOnlyReason, useEnvEditor, VariablesView } from '../env.jsx';
 import { useResource } from '../hooks.js';
 import { applyToCatalog, applyToWorkspace, ClientMatrix, CLIENTS, KindBadge, useClientToggles } from '../matrix.jsx';
 import { Badge, CopyButton, Empty, ErrorNote, Loading, Section, Terminal } from '../ui.jsx';
@@ -42,9 +43,6 @@ function ServersTable({ servers }) {
               <td><Tools tools={s.tools} /></td>
               <td className="endpoint">
                 <span className="url-line"><code>{s.url}</code> <CopyButton text={s.url} label="Copy URL" /></span>
-                {s.legacy_url
-                  ? <span className="row-note">deprecated alias {s.legacy_url}</span>
-                  : <span className="row-note">no legacy alias (reserved name)</span>}
               </td>
             </tr>
           ))}
@@ -56,9 +54,10 @@ function ServersTable({ servers }) {
 
 /**
  * Pure view of GET /mcp plus, when available, the serving workspace's detail
- * (registered state per client and the workspace path for commands).
+ * (registered state per client, variables, and the workspace path for commands).
+ * `env` = {editor, readOnlyReason, last, error} for the Variables section (see env.jsx).
  */
-export function McpView({ catalog, ws, wsError, onToggle, pending, feedback }) {
+export function McpView({ catalog, ws, wsError, onToggle, pending, feedback, env = null }) {
   const servers = catalog.servers || [];
   const clients = Array.isArray(catalog.clients) && catalog.clients.length ? catalog.clients : CLIENTS;
   const wsName = catalog.workspace ? catalog.workspace.name : null;
@@ -74,6 +73,8 @@ export function McpView({ catalog, ws, wsError, onToggle, pending, feedback }) {
   const needCreds = servers.filter((s) => s.configured === false);
   const deselected = servers.filter((s) => s.selected === false);
   const gw = catalog.gateway || {};
+  const withVariables = Boolean(ws && envServers(ws).length);
+  const editor = withVariables && env ? env.editor : null;
   return (
     <div className="page">
       <h1>MCP servers</h1>
@@ -89,12 +90,24 @@ export function McpView({ catalog, ws, wsError, onToggle, pending, feedback }) {
       <Section title="Servers" id="servers">
         {servers.length ? <ServersTable servers={servers} /> : <Empty>The gateway serves no MCP routes.</Empty>}
         {needCreds.length ? (
-          <Terminal lines={inWorkspace(path, needCreds.map((s) => addMcpCommand(s.name)))} note="Store the missing credentials (asks for each value)" />
+          <Terminal lines={inWorkspace(path, needCreds.map((s) => addMcpCommand(s.name)))} note={editor ? 'Or store the missing credentials in a terminal (asks for each value)' : 'Store the missing credentials (asks for each value)'} />
         ) : null}
         {deselected.length ? (
           <Terminal lines={inWorkspace(path, [RESTART])} note={`${deselected.map((s) => s.name).join(', ')} no longer selected; restart the gateway to stop serving ${deselected.length > 1 ? 'them' : 'it'}`} />
         ) : null}
       </Section>
+
+      {withVariables ? (
+        <Section title="Variables" id="variables">
+          <VariablesView
+            ws={ws}
+            editor={editor}
+            readOnlyReason={(env && env.readOnlyReason) || readOnlyReason({ canWrite: false, session: null, ws })}
+            last={env ? env.last : null}
+            error={env ? env.error : null}
+          />
+        </Section>
+      ) : null}
 
       <Section title="Clients" id="clients">
         {feedback}
@@ -110,7 +123,7 @@ export function McpView({ catalog, ws, wsError, onToggle, pending, feedback }) {
   );
 }
 
-export function McpPage({ client, session, canWrite = false }) {
+export function McpPage({ client, session, canWrite = false, focus = null }) {
   const cat = useResource(() => client.catalog(), [client]);
   const wsName = cat.data && cat.data.workspace ? cat.data.workspace.name : null;
   // GET /mcp needs no bridge; the registered column does, so skip it when the gateway has none
@@ -123,6 +136,17 @@ export function McpPage({ client, session, canWrite = false }) {
     updateWs((w) => applyToWorkspace(w, answer));
   }, [updateCatalog, updateWs]);
   const toggles = useClientToggles(client, wsName, apply);
+  const applyEnv = useCallback((answer) => updateWs((w) => applyEnvAnswer(w, answer)), [updateWs]);
+  const envEditor = useEnvEditor(client, wsName, applyEnv, ws.reload);
+  const reason = ws.data ? readOnlyReason({ canWrite, session, ws: ws.data }) : null;
+  const env = { editor: reason ? null : envEditor, readOnlyReason: reason, last: envEditor.last, error: envEditor.error };
+  // #/mcp/<server> (from the workspace page): scroll to that server's variables once
+  const scrolled = useRef(null);
+  useEffect(() => {
+    if (!focus || !ws.data || scrolled.current === focus) return;
+    const target = document.getElementById(`vars-${focus}`);
+    if (target) { target.scrollIntoView({ block: 'start' }); scrolled.current = focus; }
+  }, [focus, ws.data]);
   if (cat.error && !cat.data) return <div className="page"><h1>MCP servers</h1><ErrorNote error={cat.error} title="Could not load the catalog" /></div>;
   if (!cat.data) return <div className="page"><h1>MCP servers</h1><Loading /></div>;
   return (
@@ -133,6 +157,7 @@ export function McpPage({ client, session, canWrite = false }) {
       onToggle={canWrite ? toggles.toggle : undefined}
       pending={toggles.pending}
       feedback={toggles.feedback}
+      env={env}
     />
   );
 }

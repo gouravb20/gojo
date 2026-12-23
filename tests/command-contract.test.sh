@@ -6,8 +6,13 @@ set -uo pipefail
 # Never the user's real gateway (default port 3100): a port of our own, no inherited gateway URL.
 export GOJO_MCP_PORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'); unset GOJO_MCP_GATEWAY
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-contract.XXXXXX")
-trap 'rm -rf "$R"' EXIT
+R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-contract.XXXXXX") || { echo "mktemp failed" >&2; exit 1; }
+# Guard: R is deleted on exit, so it must be this run's own fresh temp directory, never
+# the checkout or the directory the suite started in (an empty R once resolved to $PWD).
+R_START_PWD=$PWD
+r_ok() { [[ -n ${R:-} && -d $R && ! -L $R && ${R##*/} == gojo-contract.?????? && $R != / && $R != "$R_START_PWD" && $R_START_PWD != "$R"/* ]]; }
+r_ok || { echo "refusing temp dir '${R:-}'" >&2; exit 1; }
+trap '{ r_ok && rm -rf "$R"; }' EXIT
 cd "$SOURCE" || exit 1
 pass=0
 ok() { pass=$((pass+1)); echo "ok $pass - $1"; }

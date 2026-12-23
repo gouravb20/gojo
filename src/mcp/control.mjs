@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { workspaceDir } from '../core/workspace.mjs';
-import { catalog, catalogAliases, catalogFiles, catalogWarnings, routeKind } from './catalog.mjs';
+import { catalog, catalogAliases, catalogFiles, catalogWarnings, resolveCatalog, routeKind } from './catalog.mjs';
 import { declaredMcpServers, manifestMcps, neededVars, setLocalMcpSelection, updateDomainLocal } from './selection.mjs';
 import { readSecrets, updateSecrets } from '../core/secrets.mjs';
 import { readJson, tryChmod, writeFileAtomic, writeJson } from '../core/files.mjs';
@@ -12,7 +12,8 @@ import { fail, note, say, sleep, warn } from '../cli/output.mjs';
 import { activeProfileDir, activeProfileName } from '../domain/profiles.mjs';
 import { DOMAIN_LOCAL_FILE, rawDomain, readDomainLocal } from '../domain/store.mjs';
 import { safeDomainPath } from '../core/paths.mjs';
-import { cfg, ENV_NAME_RE, gatewayBase, HERE, hasCmd, posixPath, secretsFile, shellQuote, stateDir, VERSION, winNative } from '../core/env.mjs';
+import { cfg, gatewayBase, HERE, hasCmd, posixPath, secretsFile, shellQuote, stateDir, VERSION, winNative } from '../core/env.mjs';
+import { GATEWAY_ENV_ALLOW, routeCredentialNames } from '../core/credential-names.mjs';
 import { engineSource, GATEWAY_SCRIPT, gatewayHome, gatewayLogDir, gatewayManifestUrl, gatewayPidFile, gatewayRunDir, mcpPort } from './gateway.mjs';
 import { mcpManifestFile, writeMcpManifest } from './manifest.mjs';
 import { claudeConfigDir } from '../plugins/stage.mjs';
@@ -396,11 +397,132 @@ export function gatewayControl() {
 // GOJO_MCP_* controls, and the credentials of the routes this workspace selects.
 // Nothing else from ~/.gojo.json or the caller's environment reaches it, and no
 // second copy of the credentials is persisted (see gatewayCredentials).
-export const GATEWAY_ENV_ALLOW = new Set(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'TERM', 'TZ',
-  'SystemRoot', 'SYSTEMROOT', 'COMSPEC', 'ComSpec', 'PATHEXT', 'WINDIR', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
-  'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR', 'XDG_CACHE_HOME', 'XDG_DATA_HOME',
-  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
-  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'REQUESTS_CA_BUNDLE', 'PYTHONDONTWRITEBYTECODE']);
+// GATEWAY_ENV_ALLOW and routeCredentialNames live in core/credential-names.mjs
+// (the console's deny-list builds on them) and are re-exported here.
+export { GATEWAY_ENV_ALLOW, routeCredentialNames };
+
+const BUNDLE_PIN_RE = /^[0-9a-f]{64}$/;
+const bundlePin = (def) => (typeof def?.sha256 === 'string' ? def.sha256.trim().toLowerCase() : '');
+
+/**
+ * The manifest.json of an mcpb route's bundle as the gateway unpacked it
+ * (`--bundle-cache <run dir>/bundles`, one directory per sha256). The gateway
+ * refuses an unpinned bundle and unpacks one only after its bytes matched the
+ * pin, so the pin names the exact manifest it runs. Null when the route has no
+ * valid pin or the bundle was never unpacked here. Reads one file; never throws.
+ */
+export function cachedBundleManifest(route, def) {
+  const pin = bundlePin(def);
+  if (!BUNDLE_PIN_RE.test(pin)) return null;
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(gatewayRunDir(), 'bundles', pin, 'manifest.json'), 'utf8'));
+    return manifest && typeof manifest === 'object' && !Array.isArray(manifest) ? manifest : null;
+  } catch {
+    return null;
+  }
+}
+
+const isFile = (file) => { try { return fs.statSync(file).isFile(); } catch { return false; } };
+
+/** engine.py `_bundle_path`: ~, absolute, the catalog's own directory, then GOJO_MCP_BUNDLE_PATH roots. */
+function gatewayBundleFile(value, base, searchPath) {
+  if (typeof value !== 'string' || !value || value.includes('${')) return null;
+  if (value.startsWith('~')) return value === '~' || value.startsWith('~/') ? path.join(os.homedir(), value.slice(1)) : null;
+  if (path.isAbsolute(value)) return path.resolve(value);
+  const relative = value.startsWith('./') ? value.slice(2) : value;
+  const candidate = path.resolve(base, relative);
+  if (isFile(candidate)) return candidate;
+  for (const root of searchPath.split(path.delimiter)) {
+    if (!root) continue;
+    const alternate = path.resolve(root, relative);
+    if (isFile(alternate)) return alternate;
+  }
+  return candidate;
+}
+
+/**
+ * The bundle archive's placement input, read the way `gojo mcp bundle inspect`
+ * does (engine.py --inspect-bundle, without unpacking) and accepted only when
+ * its sha256 is the pin: { server: { mcp_config }, user_config }. Null on any
+ * problem (no file, an engine without `server` in its summary, a mismatch).
+ */
+// The engine gives a console request 20 s: one inspect gets at most 10 s and all
+// the inspects of one reader (one request) 12 s together; past that a bundle is
+// bundle_unknown (fails closed), never a 504.
+const INSPECT_TIMEOUT_MS = 10000;
+const INSPECT_BUDGET_MS = 12000;
+
+function archiveBundleManifest(file, pin, timeout) {
+  if (!file || !(timeout > 0) || !isFile(file)) return null;
+  try {
+    const r = spawnSync(hostPython(), ['-I', engineSource(), '--inspect-bundle', file], {
+      encoding: 'utf8', cwd: os.tmpdir(), env: scrubbedGatewayEnv(), timeout: Math.floor(Math.min(timeout, INSPECT_TIMEOUT_MS)),
+      windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+    if (r.status !== 0 || typeof r.stdout !== 'string') return null;
+    const summary = JSON.parse(r.stdout);
+    if (!summary || summary.sha256 !== pin) return null;
+    const server = summary.server;
+    if (!server || typeof server !== 'object' || Array.isArray(server)) return null;
+    return { server, user_config: summary.user_config && typeof summary.user_config === 'object' ? summary.user_config : {} };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * For the console's placement check (credentialNameStatus(cat, { bundleManifest })):
+ * (route, def) => the bundle manifest the gateway would run for this
+ * workspace's route, or null (bundle_unknown). First the unpacked copy; else
+ * (C21: the gateway unpacks a bundle only once its required user_config has
+ * values, so a missing credential means no unpacked copy) the route's .mcpb
+ * file, found as the gateway finds it and pin-checked, within the reader's
+ * inspect budget (make one reader per request). Every answer is kept for the
+ * reader's lifetime, a miss too, so a second pass (the console's check inside
+ * the store lock) never runs python for a bundle the first pass already tried;
+ * once the budget is spent a new lookup is null without any read. Never throws.
+ */
+export function bundleManifestReader(ws = workspaceDir()) {
+  const found = new Map(); // pin -> manifest: a pinned manifest is the same whichever route found it
+  const missed = new Set(); // `${route}\0${pin}`: this route's lookup failed
+  const deadline = Date.now() + INSPECT_BUDGET_MS;
+  let where; // { sources, aliases, searchPath } or null
+  const locate = (route, def) => {
+    if (where === undefined) {
+      try {
+        const { sources, aliases } = resolveCatalog(ws);
+        const envDir = activeProfileDir(ws);
+        where = { sources, aliases, searchPath: bundleSearchPath(envDir, bundleCacheRoot(stateDir(), ws, envDir)) };
+      } catch {
+        where = null;
+      }
+    }
+    if (!where) return null;
+    const alias = where.aliases.find((a) => a.to === route);
+    const source = alias ? where.sources.find((s) => s.file === alias.file)
+      : [...where.sources].reverse().find((s) => Object.hasOwn(s.servers || {}, route));
+    const original = alias ? alias.from : route;
+    const own = source?.servers?.[original];
+    if (!own || JSON.stringify(own) !== JSON.stringify(def)) return null; // not the definition the caller holds
+    return gatewayBundleFile(own.mcpb, path.dirname(source.file), where.searchPath);
+  };
+  return (route, def) => {
+    let key = null;
+    try {
+      const pin = bundlePin(def);
+      if (!BUNDLE_PIN_RE.test(pin)) return null;
+      if (found.has(pin)) return found.get(pin);
+      key = `${route}\0${pin}`;
+      if (missed.has(key) || deadline - Date.now() <= 0) { missed.add(key); return null; }
+      const manifest = cachedBundleManifest(route, def) || archiveBundleManifest(locate(route, def), pin, deadline - Date.now());
+      if (manifest) found.set(pin, manifest);
+      else missed.add(key); // per route: another route's file may still hold this pin
+      return manifest;
+    } catch {
+      if (key) missed.add(key);
+      return null;
+    }
+  };
+}
 
 export function scrubbedGatewayEnv(source = process.env) {
   const env = {};
@@ -409,18 +531,6 @@ export function scrubbedGatewayEnv(source = process.env) {
     if (GATEWAY_ENV_ALLOW.has(k) || k.startsWith('LC_') || k.startsWith('GOJO_MCP_')) env[k] = v;
   }
   return env;
-}
-
-/** Credential names a set of routes uses: requiredEnv plus every ${VAR} in their definitions. */
-export function routeCredentialNames(names, cat) {
-  const out = new Set();
-  for (const n of names) {
-    const def = cat[n];
-    if (!def) continue;
-    for (const v of def.requiredEnv || []) out.add(v);
-    for (const m of JSON.stringify(def).matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}/g)) out.add(m[1]);
-  }
-  return [...out].filter((v) => ENV_NAME_RE.test(v) && !GATEWAY_ENV_ALLOW.has(v)).sort();
 }
 
 /** Values for the selected routes: ~/.gojo.json first, then the caller's environment. */

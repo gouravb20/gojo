@@ -9,6 +9,12 @@ export function parseRoute(hash, pathname) {
   const parts = raw.replace(/^\/+/, '').split('/').filter((part) => part !== '');
   if (parts.length === 0) return { page: 'overview' };
   if (parts.length === 1 && parts[0] === 'mcp') return { page: 'mcp' };
+  if (parts.length === 2 && parts[0] === 'mcp') {
+    // #/mcp/<server>: the MCP page, scrolled to that server's variables
+    let server;
+    try { server = decodeURIComponent(parts[1]); } catch { return { page: 'notfound' }; }
+    if (server) return { page: 'mcp', server };
+  }
   if (parts.length === 1 && parts[0] === 'profiles') return { page: 'profiles' };
   if (parts.length === 2 && parts[0] === 'workspaces') {
     let name;
@@ -20,7 +26,7 @@ export function parseRoute(hash, pathname) {
 
 export const href = {
   overview: () => '#/',
-  mcp: () => '#/mcp',
+  mcp: (server) => (server ? `#/mcp/${encodeURIComponent(server)}` : '#/mcp'),
   profiles: () => '#/profiles',
   workspace: (name) => `#/workspaces/${encodeURIComponent(name)}`,
 };

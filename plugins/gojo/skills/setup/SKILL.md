@@ -16,7 +16,8 @@ project settings, hooks or MCP config that could leak into the new workspace.
   `<workspace>/.claude/skills`. If `CLAUDE_CONFIG_DIR` points at a `.claude-home`,
   stop and ask the user to unset it.
 - Never print credentials. They live in `~/.gojo.json` (0600) and are entered by
-  the user through `gojo add-mcp` or `gojo mcp import`.
+  the user through `gojo add-mcp`, `gojo mcp import` or (gojo 0.38.0 or later)
+  the gateway console's MCP servers page.
 - Do not start the MCP gateway (`gojo mcp up`) unless the user asks.
 - Show the plan (team, username, workspace name/path, environment) and get a yes before step 3.
 

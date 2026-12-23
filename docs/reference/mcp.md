@@ -184,6 +184,14 @@ are stored in `~/.gojo.json` (mode 0600) and never echoed or written to
 workspace for now (a question, default keep), which only edits this machine's
 selection. Non-interactive runs keep the `gojo add-mcp <name>` hints.
 
+The [console](console.md#variables) (`gojo console open`, MCP servers page)
+sets, replaces or clears the same values from a browser, for the workspace the
+gateway serves: only the names its selected servers use where a value is
+data (a header, a URL path or query, a tool default, ...), never a command
+argument, write-only, and applied by `gojo mcp restart`; the rest stay with
+`gojo add-mcp <route>`. A workspace whose files changed since you trusted it
+refuses it.
+
 See the [MCP client setup guide](../mcp-clients.md) for config paths,
 existing entry handling, and managed Desktop restrictions.
 

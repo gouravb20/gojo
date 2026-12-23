@@ -6,9 +6,14 @@
 set -uo pipefail
 
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-schema-files.XXXXXX")
-R=$(cd "$R" && pwd -P)
-trap 'rm -rf "$R"' EXIT
+R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-schema-files.XXXXXX") || { echo "mktemp failed" >&2; exit 1; }
+# Guard: R is deleted on exit, so it must be this run's own fresh temp directory, never
+# the checkout or the directory the suite started in (an empty R once resolved to $PWD).
+R_START_PWD=$PWD
+r_ok() { [[ -n ${R:-} && -d $R && ! -L $R && ${R##*/} == gojo-schema-files.?????? && $R != / && $R != "$R_START_PWD" && $R_START_PWD != "$R"/* ]]; }
+r_ok || { echo "refusing temp dir '${R:-}'" >&2; exit 1; }
+R=$(cd "$R" && pwd -P) && r_ok || { echo "refusing temp dir '${R:-}'" >&2; exit 1; }
+trap '{ r_ok && rm -rf "$R"; }' EXIT
 B=$R/bundle
 mkdir -p "$B" "$R/home" "$R/ws"
 cd "$SOURCE" || exit 1

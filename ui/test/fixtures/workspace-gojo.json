@@ -34,7 +34,8 @@
         "missing": [],
         "unavailable": null,
         "enabled": {"claude-code": true, "cursor": true, "claude-desktop": true, "codex": true},
-        "registered": {"claude-code": true, "cursor": true, "claude-desktop": true, "codex": true}
+        "registered": {"claude-code": true, "cursor": true, "claude-desktop": true, "codex": true},
+        "env": []
       },
       {
         "name": "bigquery",
@@ -44,7 +45,29 @@
         "missing": [],
         "unavailable": null,
         "enabled": {"claude-code": true, "cursor": false, "claude-desktop": true, "codex": true},
-        "registered": {"claude-code": true, "cursor": false, "claude-desktop": true, "codex": false}
+        "registered": {"claude-code": true, "cursor": false, "claude-desktop": true, "codex": false},
+        "env": [
+          {
+            "name": "BQ_PROJECT",
+            "required": true,
+            "stored": true,
+            "used_by": ["bigquery"],
+            "settable": true,
+            "reason": null,
+            "present": true,
+            "restart_needed": false
+          },
+          {
+            "name": "BQ_LOCATION",
+            "required": false,
+            "stored": false,
+            "used_by": ["bigquery"],
+            "settable": true,
+            "reason": null,
+            "present": false,
+            "restart_needed": false
+          }
+        ]
       },
       {
         "name": "github",
@@ -54,7 +77,29 @@
         "missing": [],
         "unavailable": null,
         "enabled": {"claude-code": true, "cursor": true, "claude-desktop": true, "codex": true},
-        "registered": {"claude-code": true, "cursor": true, "claude-desktop": true, "codex": true}
+        "registered": {"claude-code": true, "cursor": true, "claude-desktop": true, "codex": true},
+        "env": [
+          {
+            "name": "GITHUB_TOKEN",
+            "required": true,
+            "stored": false,
+            "used_by": ["github"],
+            "settable": true,
+            "reason": null,
+            "present": true,
+            "restart_needed": false
+          },
+          {
+            "name": "GITHUB_API_URL",
+            "required": false,
+            "stored": false,
+            "used_by": ["github"],
+            "settable": true,
+            "reason": null,
+            "present": false,
+            "restart_needed": false
+          }
+        ]
       },
       {
         "name": "jira",
@@ -64,7 +109,29 @@
         "missing": ["JIRA_API_TOKEN"],
         "unavailable": null,
         "enabled": {"claude-code": true, "cursor": true, "claude-desktop": false, "codex": true},
-        "registered": {"claude-code": false, "cursor": false, "claude-desktop": false, "codex": false}
+        "registered": {"claude-code": false, "cursor": false, "claude-desktop": false, "codex": false},
+        "env": [
+          {
+            "name": "JIRA_API_TOKEN",
+            "required": true,
+            "stored": false,
+            "used_by": ["jira"],
+            "settable": true,
+            "reason": null,
+            "present": false,
+            "restart_needed": false
+          },
+          {
+            "name": "JIRA_URL",
+            "required": true,
+            "stored": true,
+            "used_by": ["jira", "slack"],
+            "settable": true,
+            "reason": null,
+            "present": false,
+            "restart_needed": true
+          }
+        ]
       },
       {
         "name": "slack",
@@ -74,7 +141,29 @@
         "missing": ["SLACK_BOT_TOKEN"],
         "unavailable": null,
         "enabled": {"claude-code": false, "cursor": false, "claude-desktop": false, "codex": false},
-        "registered": {"claude-code": false, "cursor": false, "claude-desktop": false, "codex": false}
+        "registered": {"claude-code": false, "cursor": false, "claude-desktop": false, "codex": false},
+        "env": [
+          {
+            "name": "SLACK_BOT_TOKEN",
+            "required": true,
+            "stored": false,
+            "used_by": ["slack"],
+            "settable": false,
+            "reason": "not_selected",
+            "present": null,
+            "restart_needed": null
+          },
+          {
+            "name": "JIRA_URL",
+            "required": false,
+            "stored": true,
+            "used_by": ["jira", "slack"],
+            "settable": true,
+            "reason": null,
+            "present": null,
+            "restart_needed": null
+          }
+        ]
       },
       {
         "name": "sqlite",
@@ -84,10 +173,12 @@
         "missing": [],
         "unavailable": "bundle sqlite-mcp needs python >= 3.11",
         "enabled": {"claude-code": false, "cursor": false, "claude-desktop": false, "codex": false},
-        "registered": {"claude-code": false, "cursor": false, "claude-desktop": false, "codex": false}
+        "registered": {"claude-code": false, "cursor": false, "claude-desktop": false, "codex": false},
+        "env": []
       }
     ],
-    "unknown": ["confluence"]
+    "unknown": ["confluence"],
+    "restart_needed": true
   },
   "doctor": {
     "ran_at": "2026-12-22T09:20:41Z",

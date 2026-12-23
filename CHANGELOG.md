@@ -1,5 +1,104 @@
 # Changelog
 
+## [0.38.0] - 2026-12-23
+
+### Added
+- The gateway console sets, replaces and clears the variables MCP servers
+  use, on its MCP servers page for the workspace the gateway serves. The
+  names are each server's `requiredEnv` and every `${VAR}` its definition
+  references; no other name can be added. A name is editable only when a
+  route the workspace selects uses it, it is not on a deny-list, and every
+  reference to it, in every route of the catalog, is in a value slot (a
+  header value other than a routing header, `requiredEnv`, an `env` value, a
+  URL path or query after the host, a tool default, or a checked bundle
+  `user_config` value) whose governing name does not name a location or a
+  program (`JIRA_URL`, `MCP_SHELL_COMMAND`, `OPENAI_API_BASE`). Other rows
+  are marked "terminal only", give their reason (`not_selected`,
+  `unsafe_slot`, `bundle_unknown`) and show the terminal command
+  (`gojo add-mcp <route>`, or `gojo mcp bundle sync` when a bundle file is
+  not on this machine); a denied name gets no row. Each name shows required or
+  optional, one state (set, from environment, not set) and "restart needed",
+  or "not served" for a server the gateway does not serve. Values are
+  write-only: the browser never receives one. They go to the credential
+  store (`~/.gojo.json`, or `GOJO_SECRETS_FILE`), which every workspace on
+  the machine shares, and take effect after `gojo mcp restart`; the console
+  never restarts the gateway. A name set in the console, or cleared while
+  the gateway still holds it, shows "restart needed" until then, even for
+  the value the gateway already runs with. Read-only tabs show the states and the terminal command. See
+  `docs/reference/console.md`.
+- Console API: `POST /_console/api/v1/workspaces/<name>/env` with
+  `{"set": {...}, "clear": [...]}` (at most 16 names and 64 KiB a request);
+  each server in `GET /workspaces/<name>` gains `env` rows and the workspace
+  `mcp.restart_needed`; the session reports `features.env_write`. New error
+  codes: `unknown_variable`, `denied_variable`, `invalid_value` (400),
+  `untrusted_workspace` (403) and `trust_surface_change` (409).
+
+### Changed
+- Credentials are no longer entered only in a terminal. 0.37.0 said
+  "Installs, credentials, the route selection, environments and gateway
+  restarts stay in the terminal"; the console now writes credentials too.
+  Installs, `gojo add-mcp`, the route selection, environments, trust and
+  gateway restarts still stay in the terminal.
+- The console no longer shows the deprecated `/<name>` alias (the MCP servers
+  page and the overview). The gateway still serves it, and the health and
+  catalog JSON keep their `legacy_*` fields.
+
+### Security
+- A console session can be opened with the gateway token, which every MCP
+  client config holds, so console credential writes are narrower than the
+  terminal. They need the console's write checks (a session, the per-tab
+  write token, `X-Requested-With`, JSON, the gateway's own `Origin`,
+  same-origin `Sec-Fetch-Site`) and a workspace whose files match what this
+  machine trusts. Only names a selected route uses, in value slots, are
+  accepted: never the command or any of its arguments (Windows `.cmd` shims
+  parse the command line again), `cwd`, a key, a routing header, a URL's
+  scheme or host, or a slot under a `requiredEnv` name, `env` key,
+  `user_config` key or tool argument key that names a location or a program,
+  compared word by word (`URL`, `HOST`, `PATH`, `COMMAND`, `SUBDOMAIN`, ...;
+  `BASE`, `ORIGIN`, `HOME`, `ROOT`, `SITE`, `INSTANCE`, `ACCOUNT` as the last
+  word),
+  and `GOOGLE_APPLICATION_CREDENTIALS`. A bundle's manifest is read from the
+  unpacked bundle, or from its `.mcpb` file after the SHA-256 matches the pin.
+- A deny-list refuses, in any letter case, names that change how programs
+  start or where they read settings, because `gojo run` exports every stored
+  value: the shell and its hooks, the C library's loader, allocator, locale
+  and resolver settings (`LD_`, `DYLD_`, `GLIBC_`, `MALLOC_`, ...), the
+  options of Node, Python, Perl, Ruby, Java, .NET, Go, Rust, Deno, Bun,
+  Electron and their package managers and build tools, proxy, CA and TLS
+  settings, files and services that hold other credentials or settings
+  (`KUBECONFIG`, the AWS and Azure files, `CLOUDSDK_`, Docker, GnuPG), the
+  tools gojo drives and gojo itself (`GIT_`, `SSH_`, `GOJO_`,
+  ...), `XDG_` and `LC_` names, and names ending in `_PROXY`, `_OPTS`,
+  `_OPTIONS`, `_ASKPASS`, `_PAGER`, `_EDITOR`, `_BROWSER` or `_PRELOAD`.
+- Values are 1 to 8192 characters, not whitespace only, with no control
+  character (tab included), DEL, C1 control, U+2028, U+2029, lone surrogate
+  or `${`; the gateway and gojo both answer `invalid_value`. No answer, log
+  line, job record or error carries a value. After a successful change the
+  gateway also removes the stored values (4 or more characters) from every
+  later console answer until it stops (memory only, the newest 256); values
+  of a refused change stay scoped to their request.
+- A write that would change the trust check of any workspace registered on
+  the machine is refused with `409 trust_surface_change` and writes nothing:
+  the trust check hides stored values of 4 or more characters and the store
+  is shared, so a value that also appears in a workspace's trusted files
+  would lock that workspace out. The message names the variables and
+  workspaces. Store such a value in a terminal and review trust there.
+- Console replies (error messages, job documents) and the gateway's console
+  log lines no longer repeat strings the client chose. In 0.37.0 a console
+  session could confirm a guess of a stored value this way: the console
+  replaces stored values with `<redacted>` in everything it returns, so a
+  guess echoed back, for example the workspace name in
+  `GET /_console/api/v1/workspaces/<guess>`, came back as `<redacted>` when
+  it matched. Replies now name only the workspaces, servers, variables and
+  clients gojo knows, and use fixed text otherwise. A Refresh of a workspace
+  that is not registered now answers `404 not_found` without starting a job.
+- "Restart needed" for changes made outside the console compares
+  HMAC-SHA256 digests under a fresh per-request nonce, and the digests never
+  leave the gateway. A value saved in the console always shows "restart
+  needed" until the restart, so saving a guess cannot reveal the running
+  value. SECURITY.md has
+  the threat table.
+
 ## [0.37.0] - 2026-12-23
 
 ### Added

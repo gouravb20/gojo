@@ -3,8 +3,9 @@
 The gateway console is a local web page served by the MCP gateway on its own
 port. It shows the workspaces and environments on this machine, each
 workspace's MCP servers per client, and doctor results. It changes client
-configuration and runs a limited `gojo sync`; installs, credentials and the
-route selection stay in the terminal. The gateway itself is described in
+configuration, sets the variables the MCP servers use (write-only), and runs
+a limited `gojo sync`; installs and the route selection stay in the
+terminal. The gateway itself is described in
 [MCP](mcp.md); every reference page is listed in the [index](index.md).
 
 ## Open it
@@ -86,7 +87,7 @@ The page is one application served at `/` and at `/mcp`. Deeper views use
 |---|---|---|---|
 | Overview | `/#/` | gateway (port, routes, auth, unavailable routes), artifacts mount, registered workspaces (default and serving), environments | links; commands to run |
 | Workspace | `/#/workspaces/<name>` | setup, lock, repositories (cloned, dirty, drift), active tasks, MCP servers by client (enabled and registered), last doctor result | client switches, **Sync clients**, **Run doctor**, **Refresh** |
-| MCP servers | `/mcp` or `/#/mcp` | every route the gateway serves or cannot serve here: kind, state, tool count, needed variable names, `/mcp/<name>` address and the deprecated alias | client switches for the serving workspace |
+| MCP servers | `/mcp` or `/#/mcp` | every route the gateway serves or cannot serve here: kind, state, tool count, needed variable names, `/mcp/<name>` address; for the serving workspace, each server's [variables](#variables) and whether a restart is needed | client switches and variables for the serving workspace |
 | Environments | `/#/profiles` | environments (bundled, home, workspace, Git) and the workspaces that use them | the command to switch |
 
 ## What the console can change
@@ -95,6 +96,7 @@ The page is one application served at `/` and at `/mcp`. Deeper views use
 |---|---|---|
 | Client switch (one server, one client) | `gojo mcp enable <server> --client <id>` or `gojo mcp disable <server> --client <id>` | `domain.local.json` `mcp.clients`, then that client's config file |
 | Sync clients | `gojo mcp clients` | the four client config files |
+| Set, replace or clear a variable | `gojo console api env-set` (the console's own operation; the value travels on stdin, never on a command line) | the credential store only (`~/.gojo.json`, or the file `GOJO_SECRETS_FILE` names); see [Variables](#variables) |
 | Run doctor | `gojo doctor --json --offline` | nothing |
 | Refresh | `gojo sync --no-plugins --no-mcp --no-agents`, then `gojo mcp clients` (skipped when the sync failed), then `gojo doctor --json --offline` | what `gojo sync` writes, minus the skipped parts |
 
@@ -102,7 +104,8 @@ Each action runs `gojo` as a child process of the gateway for one workspace,
 named from the workspace registry; a request never carries a path. Stdin is
 closed, so a prompt fails instead of waiting, and the trust gate fails closed:
 a workspace with an unreviewed change fails Refresh until you run `gojo sync`
-(or `gojo trust`) in a terminal. Git runs with `GIT_TERMINAL_PROMPT=0`.
+(or `gojo trust`) in a terminal, and refuses a variable change until you
+trust it there. Git runs with `GIT_TERMINAL_PROMPT=0`.
 
 Refresh is more than configuration. Its sync step can clone missing
 repositories, fetch and fast-forward followed main clones and update
@@ -110,12 +113,13 @@ submodules, using your SSH agent and Git credentials. It never passes `--update-
 `-y` or an install flag, and with `--no-mcp` it never restarts the gateway that
 serves the page.
 
-The console never installs anything, asks for or stores a credential, changes
-the route selection (`gojo mcp use`), switches an environment, starts, stops or
-restarts the gateway, or touches the token. Where one of those is needed, the
-page shows the command to run in a terminal (`gojo add-mcp <name>`,
-`gojo mcp use ...` followed by `gojo mcp restart`, `gojo profile use <name>`,
-`gojo setup`, `gojo sync`).
+The console never installs anything, shows or sends back a credential value,
+marks a server as needed (`gojo add-mcp`), changes the route selection
+(`gojo mcp use`), switches an environment, starts, stops or restarts the
+gateway, or touches the token. Where one of those is needed, the page shows
+the command to run in a terminal (`gojo add-mcp <name>`, `gojo mcp use ...`
+followed by `gojo mcp restart`, `gojo profile use <name>`, `gojo setup`,
+`gojo sync`, `gojo mcp restart`).
 
 The child processes get the environment `gojo mcp up` (or
 `gojo artifacts up`) had when it started the gateway, reduced to an allowlist
@@ -146,10 +150,11 @@ again. The engine's `--console-bridge-json` takes the same object inline for
 tests only; gojo never passes it, and an engine without the file option runs
 without the console's actions.
 
-**One change at a time.** Client switches, **Sync clients** and **Refresh**
-share one lock across all workspaces. A client switch or sync waits up to 10
-seconds for a running change, then answers `409 busy` ("another change (a
-refresh or a client sync) is running; try again when it finishes"). Only one
+**One change at a time.** Client switches, **Sync clients**, variable changes
+and **Refresh** share one lock across all workspaces. A client switch, client
+sync or variable change waits up to 10 seconds for a running change, then
+answers `409 busy` ("another change (a refresh or a client sync) is running;
+try again when it finishes"). Only one
 Refresh is queued or running at a time, for any workspace; a second gets
 `409 busy`. A queued Refresh waits up to 60 seconds for a running client
 change; after that its job fails with the same message. Reading (overview,
@@ -168,6 +173,259 @@ Cursor, Claude Desktop and Codex are shared by every workspace on the machine:
 a switch for one workspace rewrites that client's file from that workspace's
 choices, and the last workspace to sync a shared client wins. Claude Code
 entries live in each workspace's `.mcp.json`.
+
+## Variables
+
+The MCP servers page lets you set, replace or clear the variables the serving
+workspace's MCP servers use. It writes the same credential store as the hidden
+prompt `gojo add-mcp <name>` shows, but it may write less than that prompt.
+
+**Why the console is narrower than the terminal.** `gojo console open` mints
+its sign-in code for the gateway token, and every MCP client configuration
+holds that token (Cursor and Claude Desktop keep it in their files). So a
+console session does not prove that you are at your own terminal. The console
+therefore only writes a value where it is data for a server, never where it
+picks what runs or where a server connects.
+
+**Which names.** For each server in the workspace's catalog: its
+`requiredEnv` and every `${VAR}` its definition references. You cannot add
+another name; it would never reach a server. A name gets an editor only when
+all of these hold:
+
+- a route the workspace selects uses it (the workspace's trust covers only
+  its selected routes);
+- it is not on the deny-list below;
+- every reference to it, in every route of the catalog (selected or not,
+  since the workspaces of one environment share its routes), is in a value
+  slot:
+  - the route's `requiredEnv`, which exports the name as it is;
+  - a header value, except in the headers that choose where a request goes
+    (`Host`, `:authority`, `Forwarded`, `X-Host`, `X-Rewrite-URL`,
+    `X-Forwarded-*`, `X-Original-*`);
+  - an `env` value whose key is a valid name, not on the deny-list;
+  - the path or query of a URL, after its host: never the scheme or host, so
+    not a `${X}` between `scheme://` and the first `/`, `?` or `#`
+    (`https://api.example.com${SUFFIX}`), nor one in a URL that does not
+    start with `scheme://` (`${BASE_URL}/mcp`);
+  - a `tool_defaults` argument value;
+  - an MCP Bundle `user_config` value, when the bundle file is on this
+    machine and its manifest declares the key, as neither a file nor a
+    directory, and itself puts `${user_config.<key>}` only into `env` values
+    under allowed keys;
+- none of those slots sits under a name that names a location or a program
+  (below).
+
+**Location and program words.** A value under a name such as `JIRA_URL`,
+`GITHUB_API_URL` or `MCP_SHELL_COMMAND` picks where a server connects or what
+it runs, so the console does not write it. gojo tests four kinds of names: a
+`requiredEnv` name, an `env` key (in the catalog and in a bundle's
+`mcp_config`), a `user_config` key, and a `tool_defaults` argument key at any
+depth. It splits the name into words at `_`, `-`, `.` and at a change from
+lower to upper case, and compares whole words, so `SQLSERVER_PASSWORD` stays
+settable while `DB_SERVER` does not. A plural counts as the word (`FILES`,
+`ADDRESSES`, `REGISTRIES`). These words count anywhere in the name: `file`,
+`path`, `dir`, `directory`, `folder`, `url`, `uri`, `host`, `hostname`,
+`endpoint`, `server`, `domain`, `subdomain`, `addr`, `address`, `socket`,
+`port`, `cmd`, `command`, `exec`, `exe`, `executable`, `bin`, `binary`,
+`shell`, `helper`, `program`, `script`, `plugin`, `module`, `lib`,
+`library`, `hook`, `webhook`, `callback`, `redirect`, `config`, `store`,
+`cert`, `proxy`, `proxies`, `registry`, `index`, `authority`, `provider`,
+`issuer`. These count only as the last word: `base`, `origin`, `home`,
+`root`, `site`, `instance`, `account`; so `OPENAI_API_BASE` and
+`SNOWFLAKE_ACCOUNT` are terminal-only while `KNOWLEDGE_BASE_ID` and
+`ACCOUNT_ID` are not. `GOOGLE_APPLICATION_CREDENTIALS` holds a file path, so
+it is terminal-only too. A header name is never tested, and a variable used
+only inside a header value or a URL path is not tested under its own name.
+The lists are in `src/core/credential-names.mjs`. A name written as one word
+(`JIRAURL`) cannot be split, and passes.
+
+A reference anywhere else keeps the name terminal-only: the command and
+every one of its arguments, whatever flag comes before (on Windows, `npx`,
+`npm`, `pnpm` and `yarn` are `.cmd` shims, and the command line is parsed
+again), `cwd`, a URL's scheme or host (for example
+`https://${JIRA_HOST}/...`), a key of any object, or a bundle key that its
+manifest does not declare or places anywhere else. Such a row
+is marked **terminal only**: its buttons are disabled, and below the server
+the page gives the reason in a sentence and the command for a terminal. The
+API names the reason in the row's `reason`, the first of these that applies:
+
+| Reason | Meaning | In a terminal |
+|---|---|---|
+| `unsafe_slot` | some route of the catalog uses it outside a value slot, or under a location or program name (its own `requiredEnv` name included), or through a bundle whose manifest does not declare the key, declares a file or directory, or places it elsewhere | `gojo add-mcp <route>` |
+| `not_selected` | only routes this workspace does not select use it | `gojo add-mcp <route>` (it selects the route) |
+| `bundle_unknown` | a selected bundle passes it through `user_config`, and the bundle file is not on this machine, so gojo cannot read where the bundle puts the value. gojo reads the manifest from the unpacked bundle, or from the `.mcpb` file itself when its SHA-256 matches the catalog's pin, so a bundle the gateway has not unpacked yet is enough. Reading a `.mcpb` file gets at most 10 seconds, and all such reads for one page or change 12 seconds; a bundle not read in time also shows `bundle_unknown` | `gojo mcp bundle sync` (`gojo setup` and `gojo new` run it too; **Refresh** does not), then reload the page; or `gojo add-mcp <route>` |
+
+**The deny-list.** `gojo run` exports every stored value into the commands it
+starts, so the console refuses names that change how programs start or where
+they read settings, even when a catalog declares them, in any letter case:
+
+- the shell and its start-up, prompt and history settings (`PATH`,
+  `BASH_ENV`, `ENV`, `PS1` to `PS4`, `SHELLOPTS`, `PROMPT_COMMAND`,
+  `HISTFILE`, `BASH_` and `ZSH_` names, ...), terminals, editors, pagers and
+  browsers (`TERMINFO`, `LESSOPEN`, `MANPAGER`, `BROWSER`, ...);
+- the loader, allocator, locale and name-resolver settings of the C library
+  (`LD_`, `DYLD_`, `GLIBC_` and `MALLOC_` names, `GCONV_PATH`, `LOCPATH`,
+  `HOSTALIASES`, `RES_OPTIONS`, `RESOLV_HOST_CONF`, ...);
+- the options and search paths of Node, Python, Perl, Ruby, Java, .NET, Go,
+  Rust, Deno, Bun and Electron and of their package managers and build tools
+  (`NODE_`, `PYTHON`, `PERL`, `RUBY`, `DOTNET_`, `COR_`, `COMPLUS_`,
+  `COREHOST_`, `CARGO_`, `RUSTUP_`, `YARN_`, `PNPM_`, `COREPACK_`, `GEM_`,
+  `BUNDLE_`, `PIPX_`, `POETRY_`, `CONDA_` prefixes, `JAVA_HOME`, `CLASSPATH`,
+  `MAVEN_HOME`, `GRADLE_USER_HOME`, `GOFLAGS`, `GOPROXY`, `GOBIN`, `RUSTC`,
+  `RUSTC_WRAPPER`, ...);
+- proxy, CA and TLS settings (`HTTPS_PROXY`, `SSL_CERT_FILE`, `OPENSSL_`
+  names, `SSLKEYLOGFILE`, ...);
+- files and services that hold other credentials or settings (`KUBECONFIG`,
+  the AWS config and credentials files, `AZURE_CONFIG_DIR`, `CLOUDSDK_`
+  names, `GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES`, `DOCKER_HOST`,
+  `DOCKER_CONFIG`, `DOCKER_CONTEXT`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`,
+  `GNUPGHOME`, `GCM_` names, `SUDO_ASKPASS`, `DBUS_SESSION_BUS_ADDRESS`,
+  ...), browser automation (`PUPPETEER_`, `PLAYWRIGHT_`) and Windows
+  PowerShell (`PSModulePath`, ...);
+- the tools gojo drives and gojo itself (`GIT_`, `SSH_`, `GOJO_`, `CLAUDE_`,
+  `CODEX_`, `ANTHROPIC_`, `npm_config_`, `UV_`, `PIP_` prefixes), `XDG_` and
+  `LC_` names, and every name the gateway passes through from your shell;
+- any name that ends in `_PROXY`, `_OPTS`, `_OPTIONS`, `_ASKPASS`, `_PAGER`,
+  `_EDITOR`, `_BROWSER` or `_PRELOAD`.
+
+The full list is `CONSOLE_ENV_DENY` in `src/core/credential-names.mjs`; the
+gateway checks the same list. A denied name gets no row on the page; when a
+server requires it, the server lists it as missing with `gojo add-mcp <route>`
+to run in a terminal.
+
+**What the page shows.** For each name: required or optional, and one state:
+
+| State | Meaning |
+|---|---|
+| set | a value is in the credential store |
+| from environment | not stored; the gateway got a value from the shell it started in |
+| not set | neither |
+
+and, for a server the gateway serves, **restart needed** (below). A server
+the gateway does not serve (not selected, unavailable here, or in a workspace
+the gateway does not serve) shows **not served** instead and no restart
+state; "from environment" is not known for it. The page never receives a
+value: not when it loads, not after a change.
+
+The workspace page of the served workspace lists servers with missing
+variables under "Missing variables can be set on the MCP servers page", each
+with a link **Set variables for &lt;server&gt;**; a server with a missing name
+the console cannot set keeps `gojo add-mcp <server>` there instead.
+
+**Changing a value.** **Set…** (or **Replace…**) opens a password field
+("Value for NAME", or "New value for NAME") with **Save** and **Cancel**
+(Enter saves, Escape cancels). It is never filled in for you, browsers and
+password managers are told not to offer, fill or save it, and it is emptied
+on every attempt, whether the save succeeds or not. Under it the page notes
+"Stored in gojo's credential store on this machine (~/.gojo.json by
+default); shared by: ..." and the servers that use the name. **Clear**
+appears only for a stored value and asks first: "Remove NAME from gojo's
+credential store on this machine (~/.gojo.json by default)? Every server and
+workspace that uses this name loses it." A value is 1 to 8192 characters,
+not whitespace only, with no control character: no C0 control (tab, CR and
+LF included), DEL, C1 control, U+2028 or U+2029, no lone surrogate, and no
+`${` (it would read as a reference to another variable). An empty value is
+refused (use **Clear**). The page, the gateway and gojo all check these
+rules; the gateway and gojo answer `400 invalid_value`. A request changes at
+most 16 names and carries at most 64 KiB in total (a larger body gets
+`413 too_large`); the page sends one name at a time. A change takes the
+same one-change-at-a-time lock as a client switch (`409 busy`) and times out
+after 30 seconds.
+
+**Trust.** The workspace as it is now must match what this machine already
+trusts; gojo never asks and never records new trust here. A workspace whose
+files changed since you trusted it, or that was never trusted on this
+machine, refuses the write (`untrusted_workspace`). In a terminal, run
+`gojo sync` and accept the change (or review it with `gojo trust --show`,
+then run `gojo trust`), then try again. **Refresh** does not trust anything,
+so it does not fix this. A workspace whose Git environment is not on this
+machine yet refuses the write too; run **Refresh** first.
+
+A write can also be refused because it would change a trust check
+(`409 trust_surface_change`). The trust check hides every stored value of 4
+or more characters from the files it compares, and the store is shared by
+every workspace on this machine. So storing or clearing a value that also
+appears in a workspace's files would change that workspace's trust check:
+the console would lock it out, or hide that text from its next review.
+Under the store's lock, just before it writes, gojo recomputes the check
+with the proposed store for this workspace, which must stay trusted, and
+for every other registered workspace it can read without the network,
+trusted or not, whose check must not move. A workspace whose Git environment
+is not on this machine, or that cannot be read, is skipped. A value counts
+wherever it appears in those files, also inside a longer text, so a short
+value such as `admin` is refused more often. Nothing is
+written, and the message names the variables and the workspaces, never a
+value. For this workspace alone it reads "storing NAME would change this
+workspace's trust check, because the value appears in its trusted files; set
+it in a terminal with gojo add-mcp ROUTE and review trust there
+(gojo trust --show, then gojo trust)"; a refused clear starts "clearing
+NAME" and says to remove it from the credential store in a terminal. When
+other workspaces are affected it names them: "storing NAME would change the
+trust check of workspaces alpha (this workspace), beta, because the value
+appears in their trusted files; set it in a terminal with gojo add-mcp ROUTE
+and review trust in each of them (gojo trust --show, then gojo trust)".
+Several variables are separated by "; ". Do that in a
+terminal: set the value with `gojo add-mcp <route>`, or, to remove it,
+delete the name from the store file (`~/.gojo.json` or `GOJO_SECRETS_FILE`)
+in an editor, since no gojo command removes a stored value. Then review
+trust for each named workspace with `gojo trust --show --workspace <dir>`
+and record it with `gojo trust --workspace <dir>`.
+
+**Where it goes.** The credential store is `~/.gojo.json` (mode 0600), or the
+file `GOJO_SECRETS_FILE` named when the gateway started. It is flat and per
+user: a name holds one value for every server that uses it and for every
+workspace on this machine, so the page lists the servers that share it.
+`gojo env` lists the names and `gojo run` exports the values. Nothing else is
+written: no workspace file, no `domain.json`, no client config, no log line
+with a value. The gateway logs one line per successful change with names
+only ("console env (workspace W): set A, B; cleared C"); it never logs the
+request body, a value, what it sends gojo, the nonce or the digests below,
+nor what gojo prints on stderr during the change. It removes the submitted
+values (4 or more characters) from everything that request answers; after a
+successful change it keeps removing each stored value from its later
+answers (doctor, Refresh, workspace pages) until it stops. That list lives in
+memory only and holds the newest 256 values. Values of a refused change, or
+of one whose outcome is unknown (a timeout or an internal error), are removed
+from that request's answers only.
+
+**Applying it.** The gateway hands values to the MCP servers when it starts,
+so a change takes effect after `gojo mcp restart` (`gojo mcp up` restarts it
+too when the stored values changed). The console never restarts the gateway.
+After a change to a server it serves, the page shows "Saved. Restart the
+gateway to apply." (or "Removed NAME from gojo's credential store. Restart
+the gateway to apply.") and `gojo mcp restart` to copy; after a change only unserved
+servers use, it shows "Saved NAME. No server this gateway runs uses it." The
+workspace page repeats "Restart the gateway to apply the stored variables it
+does not have yet" while any is pending. A refused change shows "Could not
+change NAME" (or "Could not change the variable" when no name is known) with
+the error code and the gateway's message, never the value.
+
+**Restart needed.** A name you set or cleared in the console since the
+gateway started shows "restart needed" until the gateway restarts, as long
+as the store holds a value for it or the gateway runs with one, even when
+you saved the value it already runs with: saving a guess must not reveal
+whether it matches the running value. A name you set and then cleared that
+the gateway never had needs no restart. A change that timed out or failed
+inside gojo is treated the same way, since the store may have changed: the
+name needs a restart if a value reached the store or the gateway holds one.
+For changes made outside the console
+(in a terminal), the gateway compares values without moving them: for each
+request it picks a fresh random nonce, gojo answers with an HMAC-SHA256 of
+each stored value under that nonce, and the gateway compares it with the same
+HMAC of the value it started with. A name the gateway started without, or
+with a different value, needs a restart. The digests are removed before the
+answer leaves the gateway. A value that came only from your shell is never
+reported as stale. Right after `gojo mcp restart`, no name needs a restart.
+Known limit: a value removed from the store outside the console (by editing
+the file) while the gateway still holds it is not flagged; `gojo mcp restart`
+still applies the change.
+
+**Read-only tabs.** A [read-only tab](#read-only-tabs), a gateway whose
+session reports no `env_write` feature, and the page of any workspace other
+than the one the gateway serves show the states but disable the actions, and
+say why: run `gojo console open` for a tab that can make changes,
+`gojo mcp restart` for a gateway that predates variable editing, or
+`gojo add-mcp <name>` in a terminal.
 
 ## Addresses
 
@@ -242,13 +500,14 @@ Base path `/_console/api/v1`. JSON in and out, `Cache-Control: no-store`.
 
 | Method and path | Body | Answer |
 |---|---|---|
-| `GET /session` | | `{schema, expires_at, gateway: {version, port, auth_required, engine_sha256}, features: {console, artifacts, bridge, console_login_bounce}}`; `version` is the gojo version that started the gateway, or null; never the write token |
+| `GET /session` | | `{schema, expires_at, gateway: {version, port, auth_required, engine_sha256}, features: {console, artifacts, bridge, console_login_bounce, env_write}}`; `version` is the gojo version that started the gateway, or null; `env_write` is true when this gateway can set variables and the session came from a console sign-in (false for an artifacts or `?token=` session); never the write token |
 | `POST /logout` | `{}` | `{"ok": true}`; the session ends and the cookie is cleared |
 | `GET /overview` | | `{schema, gateway: {running, pid, started_at, port, fingerprint, auth_required, mcp_routes, unavailable, legacy_aliases}, artifacts: {mounted, url, enabled_pref, folder}, workspaces: [{name, path, team, default, serving, profile, valid}], profiles: [{name, kind, dir, used_by}]}` |
-| `GET /workspaces/<name>` | | `{schema, workspace: {name, path, team, branch, profile}, setup: {complete}, lock: {present, ok, problems}, repositories: [{ref, cloned, dirty, drift}], tasks: {active}, mcp: {servers: [{name, kind, needed, configured, missing, unavailable, enabled, registered}], unknown}, doctor}`; `doctor` is the last result the gateway holds for that workspace, or null |
+| `GET /workspaces/<name>` | | `{schema, workspace: {name, path, team, branch, profile}, setup: {complete}, lock: {present, ok, problems}, repositories: [{ref, cloned, dirty, drift}], tasks: {active}, mcp: {servers: [{name, kind, needed, configured, missing, unavailable, enabled, registered, env}], unknown, restart_needed}, doctor}`; `doctor` is the last result the gateway holds for that workspace, or null; `env` is described below the table |
 | `POST /workspaces/<name>/doctor` | `{}` | `{schema, doctor: {ran_at, ok, failures, warnings, skipped, checks: [{level, text}]}}` (offline checks) |
 | `POST /workspaces/<name>/mcp/<server>/clients/<client>` | `{"enabled": true}` or `false` | `{schema, server, client, enabled, registered, changed, notes}`; `registered` is read back from the client's file |
 | `POST /workspaces/<name>/mcp/clients/sync` | `{}` | `{schema, ok, lines}` |
+| `POST /workspaces/<name>/env` | `{"set": {"NAME": "value"}, "clear": ["NAME"]}` (either may be left out) | `{schema, changed: {set, cleared}, mcp: {servers: [{name, env}], restart_needed}, restart_command: "gojo mcp restart"}`; names only, never a value |
 | `POST /workspaces/<name>/refresh` | `{}` | `202 {schema, job: {id, workspace, state: "queued"}}` |
 | `GET /jobs/<id>` | | `{schema, job: {id, workspace, kind: "refresh", state, started_at, finished_at, steps: [{name, state, exit, lines, truncated}], doctor}}`; steps are `sync`, `clients`, `doctor` |
 
@@ -261,6 +520,24 @@ example `shop/api`), and `dirty` is null when unknown. A job's `state` is
 not on this machine yet gets a reduced document (the lock problem says to run
 Refresh) and refuses client switches.
 
+Each server's `env` is a list of `{name, required, stored, used_by, settable,
+reason, present, restart_needed}`: `required` when the name is in that
+server's `requiredEnv`, `settable` when the console may write the name (see
+[Variables](#variables); only those can be written), `reason` on a row that
+is not settable (`not_selected`, `unsafe_slot` or `bundle_unknown`), `stored`
+when the credential store holds a non-empty value,
+`used_by` the servers in this catalog that use the name, `present` when the
+gateway was started with a value, and `restart_needed` as described under
+[Variables](#variables). `present` and `restart_needed` are null for a server
+the gateway does not serve ("not served"), and only served servers count
+toward `mcp.restart_needed`, which is null for a workspace the gateway does
+not serve.
+
+The env write refuses with `400 bad_request` an empty request, more than 16
+names, a name that does not match `[A-Za-z_][A-Za-z0-9_]*` (at most 128
+characters), a name listed twice in `clear` or both set and cleared, and any
+other body shape. Clearing a name that is not stored is not an error.
+
 Errors are `{"error": {"code": "<code>", "message": "<text>"}}`:
 
 | Code | Status | When |
@@ -268,12 +545,17 @@ Errors are `{"error": {"code": "<code>", "message": "<text>"}}`:
 | `unauthorized` | 401 | no valid session |
 | `forbidden_origin` | 403 | bad `Host`, a foreign `Origin`, a write without `Origin`, a cross-site `Sec-Fetch-Site`, a sign-in link opened from another site |
 | `csrf` | 403 | a write without the right write token, `Content-Type` or `X-Requested-With`; every write from a read-only tab or an artifacts session |
+| `untrusted_workspace` | 403 | a variable change for a workspace whose files changed since this machine trusted it, or that this machine never trusted |
+| `unknown_variable` | 400 | a name the console cannot write for this workspace: no server of its catalog uses it, or its row has no editor (`not_selected`, `unsafe_slot`, `bundle_unknown`); the message gives the reason and the terminal command: `gojo add-mcp <route>`, or for a bundle `gojo mcp bundle sync` |
+| `denied_variable` | 400 | a name on the console's deny-list |
+| `invalid_value` | 400 | a value that is not a string, empty, whitespace only, over 8192 characters, or holds a control character, U+2028, U+2029, a lone surrogate or `${` |
+| `trust_surface_change` | 409 | storing or clearing the value would change the trust check of a workspace registered on this machine; the message names the variables and workspaces; nothing was written |
 | `auth_off` | 403 | client auth is off, or the gateway is not on loopback |
 | `not_found` | 404 | unknown path, workspace or job; the console is turned off or its files failed verification |
 | `bad_request` | 400 | invalid name, client or body |
 | `too_large` | 413 | request body over 64 KiB |
 | `rate_limited` | 429 | over 30 writes a minute in one session |
-| `busy` | 409 | another change is running (a client switch or sync waited 10 seconds), or a Refresh is already queued or running for any workspace |
+| `busy` | 409 | another change is running (a client switch, client sync or variable change waited 10 seconds), or a Refresh is already queued or running for any workspace |
 | `busy` | 503 | two reading gojo processes already run for the console, or 20 jobs are running |
 | `bridge_unavailable` | 503 | the gateway cannot run gojo (its bridge file was missing or refused, gojo was changed under it, or the gateway is stopping); run `gojo mcp restart` |
 | `timeout` | 504 | the gojo process did not finish in time |
@@ -366,6 +648,7 @@ headers above minus `Cross-Origin-Resource-Policy`.
 | Time per request | overview and workspace 20 s, client switch and client sync 60 s, doctor 120 s, Refresh 600 s; the process and its children are then stopped |
 | gojo output read | 2 MiB per request |
 | Refresh | one queued or running at a time, for any workspace; the last 20 jobs are kept; 500 lines per step |
+| Variables | 16 names and 64 KiB a request; a value 1 to 8192 characters; 30 s per change |
 | Sessions, codes | 8 sessions, 4 codes |
 
 Sessions, codes, jobs and doctor results live in memory only; a restart
@@ -387,7 +670,16 @@ forgets them.
 | Secrets in answers | answers are built field by field from allowlists; no environment or header value, command, upstream URL, `user_config` or bundle hash; the gateway replaces its token and every route credential value with `<redacted>`; the gojo side replaces every value in the credential store and the token, removes terminal escapes and masks URL userinfo and query values |
 | The bridge environment is visible to other users | the spec (environment, proxy settings) is in an owner-only 0600 file passed as `--console-bridge-file`, never on the engine's command line; the engine refuses a link, a foreign owner or any group or other permission |
 | Command injection, reading other files | fixed argv, no shell, an allowlist of six operations, names checked against `[A-Za-z0-9][A-Za-z0-9._-]*`, workspaces found by name in the registry, an explicit environment, stdin one JSON object then closed, timeouts and output caps |
-| Installs or credentials from the browser | no operation for setup, `add-mcp`, credentials, `mcp use`, the token or trust; Refresh never passes `-y`, `--trust`, an install flag or `--update-lock`; prompts and the trust gate fail closed without a terminal |
+| Installs or trust from the browser | no operation for setup, `add-mcp`, `mcp use`, the token or trust; Refresh never passes `-y`, `--trust`, an install flag or `--update-lock`; prompts and the trust gate fail closed without a terminal |
+| A web page or another tab writes a credential | the variable write is a console write: session, write token, `X-Requested-With`, JSON, the gateway's own `Origin`, `Sec-Fetch-Site` same-origin; refused for a workspace with an unreviewed change |
+| A console session is not you at your terminal | a session can be opened by anything that holds the gateway token, which every MCP client config holds; so the console writes a name only for a selected route, and only when every route of the catalog uses it in a value slot (a header other than a routing header, `requiredEnv`, an `env` value, a URL path or query, a tool default, a checked bundle `user_config` value) that no location or program name (a `requiredEnv` name, an `env`, `user_config` or tool argument key with a word such as `URL`, `HOST`, `PATH` or `COMMAND`) governs; never the command or any argument, `cwd`, a key or a URL's scheme or host |
+| A credential write plants a dangerous variable | only names the workspace's selected servers use, in value slots; a deny-list for names that change how programs start or where they read settings (`gojo run` exports every stored value), checked on both the gateway and gojo side; values 1 to 8192 characters without control characters, U+2028, U+2029, lone surrogates or `${` |
+| A write locks a workspace out of its own trust | the trust check hides stored values of 4 or more characters, and the store is shared by every workspace, so just before writing gojo recomputes, with the proposed store, the check of this workspace (which must stay trusted) and of every other registered workspace it can read without the network (whose check must not move), and refuses otherwise (`409 trust_surface_change`) |
+| A credential value leaks | write-only: no answer, log line, job record or error carries a value; the gateway never logs the request body, gojo's stderr during a change, the nonce or the digests, and removes the submitted values (4 or more characters) from that request's answers, and the stored ones from every later answer until it stops (memory only, the newest 256; a refused change or one with an unknown outcome stays request-scoped); gojo adds the incoming values to its scrub list before it prints anything; the browser keeps the value only in the password field, never in storage or the address; restart checks compare HMAC digests under a fresh nonce, and the digests never leave the gateway |
+| A reply confirms a guessed stored value | every answer has stored values replaced with `<redacted>`, so an answer that repeated a string the client chose (a workspace name in the path, a variable name, a client id) would show `<redacted>` exactly when the guess matched a stored value; error messages, job documents and log lines name only the workspaces, servers, variables and clients gojo knows, and use fixed text otherwise (a Refresh of an unregistered workspace gets `404 not_found` and starts no job) |
+| A changed value takes effect unnoticed | nothing applies until you run `gojo mcp restart`; the page shows which names need it |
+| Saving a guess reveals the running value | a name set in the console, or cleared while the gateway still holds it, shows "restart needed" until the gateway restarts, whatever was saved; digests only judge changes made outside the console |
+| A value still steers a server | residual: within the value slots a console value can still change a header (for example an Authorization header), a URL path or query, or a value that itself carries a host under a name with no location word, such as a database connection string under the `MDB_MCP_CONNECTION_STRING` key of a MongoDB bundle, which points the server at another server after the next `gojo mcp restart`; "restart needed" shows the change before it takes effect. A name written as one word (`JIRAURL`) is not split into words, so the word test misses it; a variable named like a location (`OLLAMA_HOST`) used only inside a header value, and the value of a header whose name is a location (`X-Callback-Url`), stay settable, since header names are never tested |
 | The console stops the gateway it runs on | the sync step always runs with `--no-mcp`; client switches do not change the routes the gateway serves |
 | Writes without a session | every API write needs a session and its write token; `/__control/*` and `/__shutdown` accept only the Bearer token, never a cookie; no console while client auth is off |
 | Exhaustion, racing changes | body and response caps, writes per minute, one change at a time across all workspaces, one Refresh at a time, two reading gojo processes, 8 sessions, 20 jobs |
@@ -417,3 +709,13 @@ forgets them.
 | `busy`, "another change (a refresh or a client sync) is running" | One change runs at a time, for all workspaces. Try again when it finishes. |
 | Refresh fails in its sync step with a trust message | Run `gojo sync` in a terminal to review the change, then Refresh again. |
 | A client switch shows "not synced" or "still listed" | **Sync clients**, or `gojo mcp clients`; a hand-made entry with the same name is never removed. |
+| "Restart needed" next to a variable | The gateway still runs with the old value: `gojo mcp restart`. |
+| "this workspace changed since it was trusted" or "was never trusted on this machine" (`untrusted_workspace`) when saving a variable | In a terminal, run `gojo sync` and accept the change (or review it with `gojo trust --show`, then run `gojo trust`), then save again. **Refresh** in the console does not fix this. |
+| A variable is marked **terminal only**, with "The console cannot store NAME here: ..." | The sentence gives the reason (see [Variables](#variables)): "no selected server of this workspace uses it", "the catalog uses it where a value could change what runs or where requests and tokens go, so only the terminal can set it", or "the bundle file of SERVER is not on this machine yet, so the console cannot check where the value goes". Run the command it shows, `gojo add-mcp <route>`, in a terminal. |
+| "Run gojo mcp bundle sync in a terminal to fetch this server's bundle, then reload." | The bundle's `.mcpb` file is not on this machine (`bundle_unknown`). Run `gojo mcp bundle sync` in a terminal and reload the page; the row becomes editable once gojo can read the bundle's manifest. **Refresh** does not fetch bundles. |
+| A required variable is listed as missing but has no row | The name is on the console's deny-list. Store it in a terminal with `gojo add-mcp <route>`. |
+| "storing NAME would change ... trust check" or "clearing NAME would change ..." (`trust_surface_change`) | The value also appears, possibly inside a longer text, in the trusted files of the workspaces the message names. In a terminal, set it with `gojo add-mcp <route>` (or delete the name from `~/.gojo.json` in an editor), then review and record trust for that workspace (`gojo trust --show --workspace <dir>`, then `gojo trust --workspace <dir>`). |
+| `denied_variable` | The console never stores that name. Store it in a terminal with `gojo add-mcp <route>`. |
+| "This tab is read-only. Run gojo console open to make changes, ..." above the variables | `gojo console open`; the tab it opens can store values. `gojo add-mcp <name>` in a terminal works too. |
+| "This gateway cannot store variables from the console. ..." | The gateway predates variable editing: `gojo mcp restart`. |
+| "Variables can be changed only for the workspace this gateway serves." | Open the served workspace, or store the values with `gojo add-mcp <name>` in that workspace. |

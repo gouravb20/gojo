@@ -22,6 +22,7 @@ export const addMcpCommand = (name) => `gojo add-mcp ${shellQuote(name)}`;
 
 export const CONSOLE_OPEN = 'gojo console open';
 export const RESTART = 'gojo mcp restart';
+export const BUNDLE_SYNC = 'gojo mcp bundle sync';
 export const SETUP = 'gojo setup';
 export const SYNC = 'gojo sync';
 export const ARTIFACTS_UP = 'gojo artifacts up';

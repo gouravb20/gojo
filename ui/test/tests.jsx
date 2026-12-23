@@ -8,6 +8,7 @@ import { transientError } from '../src/hooks.js';
 import { href, parseRoute } from '../src/router.js';
 import { applyToCatalog, applyToWorkspace, CLIENTS, toggleChange } from '../src/matrix.jsx';
 import { ReadOnlyBanner, Shell, SignedOut } from '../src/app.jsx';
+import { applyEnvAnswer, envState, isServedWorkspace, isSettable, lockedReason, lockHint, missingSettable, readOnlyReason, saveValue, sharedNote, unknownOutcome, valueProblem, VariablesView } from '../src/env.jsx';
 import { CSRF_KEY, forgetCsrf, takeCsrf } from '../src/csrf.js';
 import { ErrorNote } from '../src/ui.jsx';
 import { McpView } from '../src/pages/mcp.jsx';
@@ -19,6 +20,7 @@ import catalog from './fixtures/catalog.json';
 import clientSet from './fixtures/client-set.json';
 import clientsSync from './fixtures/clients-sync.json';
 import doctor from './fixtures/doctor.json';
+import envSet from './fixtures/env-set.json';
 import errorBusy from './fixtures/error-busy.json';
 import errorUnauthorized from './fixtures/error-unauthorized.json';
 import jobFailed from './fixtures/job-failed.json';
@@ -54,6 +56,19 @@ function checkDoctor(d, where) {
     assert.ok(['ok', 'warn', 'fail', 'skip'].includes(c.level), `${where}.checks[${i}].level`);
   }
 }
+function checkEnvRow(r, where, served) {
+  keys(r, ['name', 'required', 'stored', 'used_by', 'settable', 'reason', 'present', 'restart_needed'], where);
+  assert.match(r.name, /^[A-Za-z_][A-Za-z0-9_]{0,127}$/);
+  assert.equal(typeof r.required, 'boolean');
+  assert.equal(typeof r.stored, 'boolean');
+  assert.equal(typeof r.settable, 'boolean', `${where}.settable (contract C8)`);
+  // C9(a)/C13: a reason only on a terminal-only row, and only one of three
+  assert.ok(r.settable ? r.reason === null : ['not_selected', 'unsafe_slot', 'bundle_unknown'].includes(r.reason), `${where}.reason`);
+  assert.ok(Array.isArray(r.used_by) && r.used_by.every((u) => typeof u === 'string'));
+  // the engine fills present/restart_needed only for routes it serves (contract C1); never for another workspace
+  for (const k of ['present', 'restart_needed']) assert.ok(served ? typeof r[k] === 'boolean' || r[k] === null : r[k] === null, `${where}.${k}`);
+  assert.equal(r.present === null, r.restart_needed === null, `${where}: present and restart_needed are null together`);
+}
 function checkJob(doc, where) {
   keys(doc, ['schema', 'job'], where);
   assert.equal(doc.schema, 1);
@@ -72,7 +87,7 @@ function checkJob(doc, where) {
 test('fixture session.json matches GET /session (no csrf: S3)', () => {
   keys(session, ['schema', 'expires_at', 'gateway', 'features'], 'session');
   keys(session.gateway, ['version', 'port', 'auth_required', 'engine_sha256'], 'session.gateway');
-  keys(session.features, ['console', 'artifacts', 'bridge', 'console_login_bounce'], 'session.features');
+  keys(session.features, ['console', 'artifacts', 'bridge', 'console_login_bounce', 'env_write'], 'session.features');
   assert.ok(!JSON.stringify(session).toLowerCase().includes('csrf'), 'the cookie alone never yields the write token');
 });
 
@@ -94,11 +109,12 @@ test('fixtures workspace-*.json match GET /workspaces/<name>', () => {
     keys(ws.lock, ['present', 'ok', 'problems'], `${where}.lock`);
     for (const r of ws.repositories) keys(r, ['ref', 'cloned', 'dirty', 'drift'], `${where} repo ${r.ref}`);
     keys(ws.tasks, ['active'], `${where}.tasks`);
-    keys(ws.mcp, ['servers', 'unknown'], `${where}.mcp`);
+    keys(ws.mcp, ['servers', 'unknown', 'restart_needed'], `${where}.mcp`);
     for (const s of ws.mcp.servers) {
-      keys(s, ['name', 'kind', 'needed', 'configured', 'missing', 'unavailable', 'enabled', 'registered'], `${where} server ${s.name}`);
+      keys(s, ['name', 'kind', 'needed', 'configured', 'missing', 'unavailable', 'enabled', 'registered', 'env'], `${where} server ${s.name}`);
       clientMap(s.enabled, `${s.name}.enabled`);
       clientMap(s.registered, `${s.name}.registered`);
+      for (const r of s.env) checkEnvRow(r, `${where} ${s.name}.env ${r.name}`, isServedWorkspace(ws));
     }
     if (ws.doctor !== null) checkDoctor(ws.doctor, `${where}.doctor`);
   }
@@ -132,10 +148,19 @@ test('fixtures for writes and jobs match section 3', () => {
   checkDoctor(doctor.doctor, 'doctor.doctor');
   keys(logout, ['ok'], 'logout');
   for (const e of [errorBusy, errorUnauthorized]) keys(e.error, ['code', 'message'], 'error');
+  keys(envSet, ['schema', 'changed', 'mcp', 'restart_command'], 'env-set');
+  keys(envSet.changed, ['set', 'cleared'], 'env-set.changed');
+  keys(envSet.mcp, ['servers', 'restart_needed'], 'env-set.mcp');
+  for (const s of envSet.mcp.servers) {
+    keys(s, ['name', 'env'], `env-set server ${s.name}`);
+    for (const r of s.env) checkEnvRow(r, `env-set ${s.name}.env ${r.name}`, true);
+  }
+  assert.equal(envSet.restart_command, 'gojo mcp restart');
 });
 
 test('no fixture carries a credential-shaped field', () => {
-  const banned = new Set(['env', 'headers', 'command', 'args', 'token', 'user_config', 'sha256', 'upstream']);
+  // `env` is allowed only as the list of variable rows (names and states, never values)
+  const banned = new Set(['headers', 'command', 'args', 'token', 'user_config', 'sha256', 'upstream', 'value', 'values', 'secret', 'env_digests', 'digest']);
   const visit = (value, where) => {
     if (Array.isArray(value)) value.forEach((v, i) => visit(v, `${where}[${i}]`));
     else if (value && typeof value === 'object') {
@@ -145,7 +170,7 @@ test('no fixture carries a credential-shaped field', () => {
       }
     }
   };
-  for (const [name, doc] of Object.entries({ session, overview, catalog, wsGojo, wsShop, jobSucceeded })) visit(doc, name);
+  for (const [name, doc] of Object.entries({ session, overview, catalog, wsGojo, wsShop, jobSucceeded, envSet })) visit(doc, name);
 });
 
 // ---- router, commands -----------------------------------------------------------
@@ -372,12 +397,13 @@ test('toggle answers fold into the workspace and the catalog, keyed by the reque
 test('overview page renders gateway, artifacts, workspaces and environments', () => {
   const out = html(<OverviewView overview={overview} session={session} />);
   for (const text of ['Overview', 'running', 'pid 48213', 'http://127.0.0.1:3100/', 'token required', '4 served',
-    'missing credentials: JIRA_API_TOKEN', 'deprecated', 'gojo 0.37.0', 'Open artifacts', 'default', 'gateway serves it',
+    'missing credentials: JIRA_API_TOKEN', 'gojo 0.37.0', 'Open artifacts', 'default', 'gateway serves it',
     'missing or invalid', '/home/dev/scratch/old sandbox', 'used by gojo', 'not used']) {
     assert.ok(out.includes(text), `overview shows ${text}`);
   }
   assert.ok(out.includes('href="/artifacts/"'));
   assert.ok(out.includes('href="#/workspaces/old-sandbox"'));
+  for (const gone of ['Legacy URLs', 'deprecated']) assert.ok(!out.includes(gone), `overview no longer shows ${gone}`);
   assert.ok(out.includes('rel="noopener noreferrer"'));
   const off = html(<OverviewView overview={{ ...overview, artifacts: { mounted: false, url: null, enabled_pref: 'disabled', folder: null } }} session={session} />);
   assert.ok(off.includes('gojo artifacts up'));
@@ -396,7 +422,8 @@ test('workspace page: status, MCP health, terminal commands, client matrix, doct
   const out = html(<WorkspaceView ws={wsGojo} actions={{ onRefresh() {}, onDoctor() {}, onSyncClients() {}, onToggle() {} }} />);
   for (const text of ['gojo', '/home/dev/work/gojo', 'team platform', 'environment base', 'complete', 'matches',
     '4 declared, 1 not cloned, 1 dirty, 1 drifted', 'gojo sync --no-plugins --no-mcp --no-agents',
-    'JIRA_API_TOKEN', 'needs credentials', 'cd /home/dev/work/gojo', 'gojo add-mcp jira',
+    'JIRA_API_TOKEN', 'needs credentials', 'cd /home/dev/work/gojo', 'Set variables for jira', 'href="#/mcp/jira"',
+    'Restart the gateway to apply',
     'gojo mcp use artifacts bigquery github jira slack', 'gojo mcp use artifacts bigquery github jira sqlite', 'gojo mcp restart',
     'bundle sqlite-mcp needs python &gt;= 3.11', 'confluence', 'not registered yet', 'repository platform/engine-tools has uncommitted changes',
     '0 failures, 1 warnings, 2 skipped', 'Enable bigquery in Cursor', 'Disable bigquery in Claude Code']) {
@@ -407,6 +434,7 @@ test('workspace page: status, MCP health, terminal commands, client matrix, doct
   assert.equal(count(out, 'checked=""'), 14);
   assert.ok(!out.includes('Enable slack in'), 'unselected servers have no toggles');
   assert.ok(!out.includes('disabled=""'), 'nothing is busy');
+  assert.ok(!out.includes('gojo add-mcp jira'), 'the served workspace points at the editor, not the terminal');
 });
 
 test('workspace page: incomplete setup, lock problems, no doctor yet', () => {
@@ -415,6 +443,7 @@ test('workspace page: incomplete setup, lock problems, no doctor yet', () => {
     'gojo add-mcp github', 'No doctor run yet', 'release/2026.12', 'still registered', 'not registered yet']) {
     assert.ok(out.includes(text), `shop shows ${text}`);
   }
+  assert.ok(!out.includes('href="#/mcp/github"') && !out.includes('Restart the gateway to apply'), 'a workspace the gateway does not serve keeps the command');
 });
 
 test('refresh job progress, success and failure', () => {
@@ -444,10 +473,14 @@ test('refresh job progress, success and failure', () => {
   assert.ok(lost.includes('no such job') && lost.includes('not_found'));
 });
 
+const editorProps = (over = {}) => ({ open: null, busy: false, onOpen() {}, onCancel() {}, onSave() {}, onClear() {}, ...over });
+const switches = (out) => out.match(/<input[^>]*role="switch"[^>]*>/g) || [];
+
 test('MCP servers page: endpoints, states, tools, commands and the client matrix', () => {
-  const out = html(<McpView catalog={catalog} ws={wsGojo} onToggle={() => {}} />);
+  const out = html(<McpView catalog={catalog} ws={wsGojo} onToggle={() => {}} env={{ editor: editorProps(), readOnlyReason: null, last: null, error: null }} />);
+  for (const gone of ['deprecated alias', 'no legacy alias', 'Legacy URLs', 'http://127.0.0.1:3100/bigquery<']) assert.ok(!out.includes(gone), `no ${gone}`);
   for (const text of ['MCP servers', 'http://127.0.0.1:3100/mcp/&lt;name&gt;', 'http://127.0.0.1:3100/mcp/bigquery', 'Copy URL',
-    'deprecated alias http://127.0.0.1:3100/bigquery', 'no legacy alias (reserved name)', 'missing credentials: JIRA_API_TOKEN',
+    'missing credentials: JIRA_API_TOKEN',
     'allow-list', 'all upstream tools', 'bundle bigquery-mcp 1.2.0 (node)', 'variables: JIRA_API_TOKEN, JIRA_URL',
     'cd /home/dev/work/gojo', 'gojo add-mcp jira', 'wiki no longer selected', 'gojo mcp restart', 'deselected',
     'Serving workspace', 'href="#/workspaces/gojo"', 'all workspaces', 'this workspace', 'not registered yet']) {
@@ -455,7 +488,8 @@ test('MCP servers page: endpoints, states, tools, commands and the client matrix
   }
   assert.equal(count(out, 'role="switch"'), 16, 'wiki (deselected) has no toggles');
   assert.equal(count(out, 'checked=""'), 14);
-  assert.ok(!out.includes('disabled=""'));
+  assert.equal(count(out, 'disabled=""'), 1, 'only the terminal-only SLACK_BOT_TOKEN row (C8) is locked');
+  assert.ok(out.includes('id="variables"') && out.includes('Or store the missing credentials in a terminal'));
 });
 
 test('MCP servers page without a manifest or workspace detail is read-only', () => {
@@ -463,6 +497,7 @@ test('MCP servers page without a manifest or workspace detail is read-only', () 
   const out = html(<McpView catalog={bare} ws={null} onToggle={() => {}} />);
   assert.ok(out.includes('read-only') && out.includes('gojo mcp clients'));
   assert.equal(count(out, 'role="switch"'), count(out, 'disabled=""'), 'every toggle disabled');
+  assert.ok(!out.includes('id="variables"'), 'no Variables section without the workspace detail');
   assert.ok(!out.includes('cd /'), 'no workspace path known');
   const noClients = { ...catalog, servers: catalog.servers.map((s) => ({ ...s, clients: null, selected: null, configured: null })) };
   assert.ok(html(<McpView catalog={noClients} ws={null} />).includes('No selected servers'));
@@ -556,7 +591,7 @@ test('read-only tab: banner, disabled Log out, actions and switches', () => {
   assert.equal(count(ws, 'role="switch"'), 16);
   assert.equal(count(ws, 'disabled=""'), 16 + 3, 'Refresh, Run doctor, Sync clients and every switch');
   const mcp = html(<McpView catalog={catalog} ws={wsGojo} />);
-  assert.equal(count(mcp, 'role="switch"'), count(mcp, 'disabled=""'));
+  assert.ok(switches(mcp).length > 0 && switches(mcp).every((tag) => tag.includes('disabled=""')), 'every switch disabled');
   for (const code of ['csrf', 'read_only']) {
     const note = html(<ErrorNote error={new ApiError(code, 'refused', 403)} title="Could not change the client setting" />);
     assert.ok(note.includes('gojo console open') && note.includes('Sign in again to make changes'), code);
@@ -582,6 +617,7 @@ test('API strings are rendered as text, never as markup', () => {
   ws.doctor.checks[0].text = evil;
   const job = clone(jobFailed.job);
   job.steps[0].lines = ['</pre>' + evil, img];
+  ws.mcp.servers[3].env[0].used_by = [evil, img];
   const cat = clone(catalog);
   cat.servers[1].unavailable = img;
   cat.servers[1].url = 'javascript:alert(1)';
@@ -591,6 +627,7 @@ test('API strings are rendered as text, never as markup', () => {
     html(<WorkspaceView ws={ws} state={{ job, error: new ApiError(evil, img, 500) }} />),
     html(<McpView catalog={cat} ws={ws} onToggle={() => {}} />),
     html(<ProfilesView profiles={ov.profiles} workspaces={ov.workspaces} />),
+    html(<VariablesView ws={ws} editor={editorProps({ open: { server: 'jira', name: 'JIRA_API_TOKEN', mode: 'set' } })} error={new ApiError(evil, img, 400)} />),
   ];
   for (const out of pages) {
     assert.ok(!out.includes('<script'), 'no script element');
@@ -602,4 +639,271 @@ test('API strings are rendered as text, never as markup', () => {
   assert.ok(pages[1].includes('&lt;/pre&gt;&lt;script&gt;'));
   // a hostile workspace name is quoted in shell commands
   assert.ok(pages[1].includes('cd &#x27;&quot;&gt;&lt;img src=x onerror=alert(1)&gt;&#x27;'));
+});
+
+// ---- MCP server variables (phase M) ----------------------------------------------
+const SENTINEL = 'gojoSENTINEL_ui_7f3a9c';
+
+test('router: #/mcp/<server> opens the MCP page at that server', () => {
+  assert.deepEqual(parseRoute('#/mcp/jira', '/'), { page: 'mcp', server: 'jira' });
+  assert.deepEqual(parseRoute(href.mcp('a b/c'), '/'), { page: 'mcp', server: 'a b/c' });
+  assert.equal(href.mcp(), '#/mcp');
+  assert.deepEqual(parseRoute('#/mcp/%E0%A4%A', '/'), { page: 'notfound' });
+});
+
+test('client: env writes go to POST /workspaces/<ws>/env with the write headers, one name each', async () => {
+  const fetch = fakeFetch(() => ({ status: 200, body: envSet }));
+  const client = createClient({ fetch, csrf: TOKEN });
+  await client.setEnv('old sandbox', 'JIRA_API_TOKEN', SENTINEL);
+  await client.clearEnv('gojo', 'JIRA_URL');
+  assert.deepEqual(fetch.calls.map((c) => `${c.init.method} ${c.url}`), [
+    'POST /_console/api/v1/workspaces/old%20sandbox/env',
+    'POST /_console/api/v1/workspaces/gojo/env',
+  ]);
+  assert.deepEqual(JSON.parse(fetch.calls[0].init.body), { set: { JIRA_API_TOKEN: SENTINEL } });
+  assert.deepEqual(JSON.parse(fetch.calls[1].init.body), { clear: ['JIRA_URL'] });
+  for (const c of fetch.calls) {
+    assert.equal(c.init.headers['X-Gojo-CSRF'], TOKEN);
+    assert.equal(c.init.headers['X-Requested-With'], 'gojo-console');
+    assert.ok(!c.url.includes(SENTINEL), 'the value never goes in a URL');
+  }
+  const readOnly = createClient({ fetch: fakeFetch(() => ({ status: 200, body: envSet })) });
+  await assert.rejects(readOnly.setEnv('gojo', 'JIRA_API_TOKEN', SENTINEL), (e) => e.code === 'read_only' && !e.message.includes(SENTINEL));
+});
+
+test('saveValue: empties the field on every outcome and never echoes the value', async () => {
+  const applied = [];
+  const ok = { setEnv: async () => envSet };
+  const input = { value: SENTINEL };
+  await saveValue(ok, 'gojo', 'JIRA_API_TOKEN', input, (a) => applied.push(a));
+  assert.equal(input.value, '', 'field emptied');
+  assert.deepEqual(applied, [envSet]);
+  for (const [code, status] of [['invalid_value', 400], ['busy', 409], ['csrf', 403], ['untrusted_workspace', 403]]) {
+    const failing = { setEnv: async () => { throw new ApiError(code, `refused by the gateway (${code})`, status); } };
+    const field = { value: SENTINEL };
+    await assert.rejects(saveValue(failing, 'gojo', 'JIRA_API_TOKEN', field, () => assert.fail('no apply')),
+      (e) => e.code === code && !e.message.includes(SENTINEL));
+    assert.equal(field.value, '', `${code}: emptied on failure too (security-review: shortest lifetime)`);
+  }
+  const weird = { setEnv: async () => { throw new Error(`boom ${SENTINEL}`); } };
+  await assert.rejects(saveValue(weird, 'gojo', 'X', { value: SENTINEL }, () => {}), (e) => e instanceof ApiError && !e.message.includes(SENTINEL));
+  let called = false;
+  const never = { setEnv: async () => { called = true; return envSet; } };
+  // the gateway's value rules (C9(d), C11(a)), checked before any request
+  const bads = ['', '   ', 'a\nb', 'a\rb', 'a\u0000b', 'a\tb', 'a\u001bb', 'a\u007fb', 'a\u0085b', 'a\u2028b', 'a\u2029b',
+    'a\ud800b', 'a\udc00', 'pre${HOME}', '${X}', 'x'.repeat(8193), '\u{1F600}'.repeat(8193)];
+  for (const bad of bads) {
+    const field = { value: bad };
+    await assert.rejects(saveValue(never, 'gojo', 'X', field, () => {}),
+      (e) => e.code === 'invalid_value' && (bad.trim().length < 3 || !e.message.includes(bad.trim())), JSON.stringify(bad.slice(0, 12)));
+    assert.equal(field.value, '', 'a refused value is emptied too');
+  }
+  assert.equal(called, false, 'client-side checks stop bad values before any request');
+  for (const good of ['ok value', 'tok-123_ABC.xyz', '$HOME', 'a$b{c}', 'x'.repeat(8192), '\u{1F600}'.repeat(8192), 'p\u00e4ss w\u00f6rd \u20ac']) {
+    assert.equal(valueProblem(good), null, `accepted: ${good.slice(0, 12)}`);
+  }
+  assert.match(valueProblem('a\tb'), /control characters/);
+  assert.match(valueProblem('${X}'), /reference to another variable/);
+});
+
+test('env rows: state, shared note, folding an answer, served signal', () => {
+  const rows = Object.fromEntries(wsGojo.mcp.servers.flatMap((s) => s.env.map((r) => [`${s.name}/${r.name}`, r])));
+  assert.equal(envState(rows['bigquery/BQ_PROJECT']), 'set');
+  assert.equal(envState(rows['github/GITHUB_TOKEN']), 'environment');
+  assert.equal(envState(rows['jira/JIRA_API_TOKEN']), 'unset');
+  assert.equal(sharedNote(rows['jira/JIRA_URL']), "Stored in gojo's credential store on this machine (~/.gojo.json by default); shared by: jira, slack, and by every workspace that uses this name.");
+  assert.equal(isServedWorkspace(wsGojo), true);
+  assert.equal(isServedWorkspace(wsShop), false);
+  const next = applyEnvAnswer(wsGojo, envSet);
+  const token = next.mcp.servers.find((s) => s.name === 'jira').env.find((r) => r.name === 'JIRA_API_TOKEN');
+  assert.equal(token.stored, true);
+  assert.equal(next.mcp.restart_needed, true);
+  assert.deepEqual(next.mcp.servers.find((s) => s.name === 'jira').enabled, wsGojo.mcp.servers.find((s) => s.name === 'jira').enabled, 'other fields kept');
+  assert.equal(applyEnvAnswer(null, envSet), null);
+  assert.equal(applyEnvAnswer(wsGojo, { schema: 1 }), wsGojo);
+  // C8: settable must be literally true; a missing field locks the row
+  assert.equal(isSettable(rows['jira/JIRA_API_TOKEN']), true);
+  assert.equal(isSettable(rows['slack/SLACK_BOT_TOKEN']), false);
+  assert.equal(isSettable({ ...rows['jira/JIRA_API_TOKEN'], settable: undefined }), false);
+  assert.equal(isSettable({ ...rows['jira/JIRA_API_TOKEN'], settable: 'true' }), false);
+  const server = (name) => wsGojo.mcp.servers.find((s) => s.name === name);
+  assert.equal(missingSettable(server('jira')), true);
+  assert.equal(missingSettable(server('slack')), false, 'SLACK_BOT_TOKEN is terminal-only');
+  assert.equal(missingSettable(server('bigquery')), false, 'nothing missing');
+  assert.equal(missingSettable({ ...server('jira'), missing: ['JIRA_API_TOKEN', 'GOJO_RESERVED'] }), false, 'a denied name has no row (C7)');
+});
+
+test('Variables: terminal-only rows say why (C9(a), C13) and keep the add-mcp command', () => {
+  const ws = clone(wsGojo);
+  const jira = ws.mcp.servers.find((s) => s.name === 'jira');
+  Object.assign(jira.env.find((r) => r.name === 'JIRA_URL'), { settable: false, reason: 'unsafe_slot' });
+  const bq = ws.mcp.servers.find((s) => s.name === 'bigquery');
+  for (const r of bq.env) Object.assign(r, { settable: false, reason: 'bundle_unknown' });
+  const out = html(<VariablesView ws={ws} editor={editorProps()} />);
+  const block = (name) => { const from = out.indexOf(`id="vars-${name}"`); const to = out.indexOf('id="vars-', from + 1); return out.slice(from, to < 0 ? undefined : to); };
+  assert.ok(block('jira').includes('The console cannot store <code>JIRA_URL</code> here: the catalog uses it where a value could change what runs or where requests and tokens go, so only the terminal can set it.'));
+  assert.equal(lockedReason('unsafe_slot', 'x', true), 'the catalog uses them where a value could change what runs or where requests and tokens go, so only the terminal can set them');
+  assert.ok(block('jira').includes('Store the values in a terminal (asks for each value)') && block('jira').includes('gojo add-mcp jira'));
+  assert.ok(/JIRA_API_TOKEN<\/code><\/th>(?:(?!<\/tr>).)*<button type="button" class="btn btn-small">Set…/.test(block('jira')), 'the other jira row stays editable');
+  // C21 (cli): the bundle file is missing; Refresh does not fetch it, gojo mcp bundle sync does; add-mcp stays the fallback
+  assert.ok(block('bigquery').includes('The console cannot store <code>BQ_PROJECT</code>, <code>BQ_LOCATION</code> here: the bundle file of bigquery is not on this machine yet, so the console cannot check where the value goes. Run <code>gojo mcp bundle sync</code> in a terminal to fetch this server&#x27;s bundle, then reload.'));
+  assert.ok(block('bigquery').includes('gojo add-mcp bigquery'), 'add-mcp stays as the fallback');
+  assert.ok(!out.includes('Refresh or gojo mcp up') && !out.includes('not downloaded yet'), 'no claim that Refresh fetches bundles');
+  assert.equal(count(out, 'gojo mcp bundle sync'), 1, 'the bundle hint only under the bundle_unknown names');
+  assert.equal(lockHint('unsafe_slot'), null);
+  assert.equal(lockHint('not_selected'), null);
+  assert.equal(count(block('bigquery'), '>terminal only<'), 2);
+  assert.ok(block('slack').includes('Select slack and store its values'));
+  assert.equal(lockedReason('not_selected', 'x', true), 'no selected server of this workspace uses them');
+  assert.equal(lockedReason('something_new', 'x'), 'the gateway does not allow it', 'an unknown reason still locks the row');
+  // no reason from an older bridge: an unselected server still says why; a selected one gets the generic sentence
+  const bare = clone(wsGojo);
+  for (const s of bare.mcp.servers) for (const r of s.env) delete r.reason;
+  Object.assign(bare.mcp.servers.find((s) => s.name === 'github').env[0], { settable: false });
+  const b = html(<VariablesView ws={bare} editor={editorProps()} />);
+  assert.ok(b.includes('<code>SLACK_BOT_TOKEN</code> here: no selected server of this workspace uses it.') && b.includes('Select slack and store its values'));
+  assert.ok(b.includes('<code>GITHUB_TOKEN</code> here: the gateway does not allow it.'));
+});
+
+test('Variables: 409 trust_surface_change and 429 rate_limited keep the gateway\'s code and message', async () => {
+  const answers = [
+    [409, 'trust_surface_change', "storing JIRA_API_TOKEN would change this workspace's trust check, because the value appears in its trusted files; set it in a terminal with gojo add-mcp jira and review trust there"],
+    [429, 'rate_limited', 'too many console changes; wait a minute'],
+    [409, 'busy', 'another change is running for this workspace'],
+  ];
+  for (const [status, code, message] of answers) {
+    const client = createClient({ fetch: fakeFetch(() => ({ status, body: { error: { code, message } } })), csrf: TOKEN });
+    const field = { value: SENTINEL };
+    let caught = null;
+    await saveValue(client, 'gojo', 'JIRA_API_TOKEN', field, () => assert.fail('no apply')).catch((e) => { caught = e; });
+    assert.ok(caught && caught.code === code && caught.message === message && caught.status === status, `${status} ${code}`);
+    assert.equal(field.value, '', `${code}: the field is emptied`);
+    const out = html(<VariablesView ws={wsGojo} editor={editorProps()} error={caught} />);
+    assert.ok(out.includes('Could not change the variable') && out.includes(`(${code})`), `${code} shown`);
+    assert.ok(out.includes(message.replace(/'/g, '&#x27;')), `${code}: the gateway's own message is shown`);
+    assert.ok(!out.includes(SENTINEL), `${code}: never the value`);
+  }
+});
+
+test('Variables: a timeout or internal error re-reads the rows (the gateway may have written); csrf, busy and refusals do not', () => {
+  for (const code of ['timeout', 'internal', 'http_502']) assert.equal(unknownOutcome(new ApiError(code, 'x', 504)), true, code);
+  for (const code of ['csrf', 'busy', 'rate_limited', 'invalid_value', 'unknown_variable', 'trust_surface_change', 'network', 'read_only']) {
+    assert.equal(unknownOutcome(new ApiError(code, 'x', 400)), false, code);
+  }
+  assert.equal(unknownOutcome(null), false);
+});
+
+test('Variables: after a write to a route the gateway does not run, no restart and no "already uses"', () => {
+  const calm = clone(wsGojo);
+  calm.mcp.restart_needed = false;
+  for (const s of calm.mcp.servers) for (const r of s.env) if (r.restart_needed) r.restart_needed = false;
+  const out = html(<VariablesView ws={calm} editor={editorProps()} last={{ action: 'set', name: 'SLACK_BOT_TOKEN' }} />);
+  assert.ok(out.includes('Saved <code>SLACK_BOT_TOKEN</code>. No server this gateway runs uses it.'));
+  assert.ok(!out.includes('already uses this value'));
+});
+
+test('workspace page: a missing name the editor cannot set keeps the terminal command', () => {
+  const ws = clone(wsGojo);
+  const jira = ws.mcp.servers.find((s) => s.name === 'jira');
+  jira.missing = ['JIRA_API_TOKEN', 'NODE_OPTIONS'];   // a reserved name: no row, so no editor for it (C7)
+  const out = html(<WorkspaceView ws={ws} />);
+  assert.ok(!out.includes('Set variables for jira'), 'no editor link when some missing name cannot be set there');
+  assert.ok(out.includes('gojo add-mcp jira'), 'the terminal command stays');
+  const locked = clone(wsGojo);
+  for (const r of locked.mcp.servers.find((s) => s.name === 'jira').env) r.settable = false;
+  assert.ok(html(<WorkspaceView ws={locked} />).includes('gojo add-mcp jira'));
+});
+
+test('Variables: rows, states, restart notice and actions', () => {
+  const out = html(<VariablesView ws={wsGojo} editor={editorProps()} readOnlyReason={null} last={null} error={null} />);
+  for (const text of ['id="vars-bigquery"', 'id="vars-jira"', 'BQ_PROJECT', 'BQ_LOCATION', 'GITHUB_TOKEN', 'JIRA_URL',
+    '>required<', '>optional<', '>set<', '>from environment<', '>not set<', '>restart needed<', '>not served<', '>not selected<',
+    'Restart the gateway to apply.', 'gojo mcp restart', 'cd /home/dev/work/gojo', 'Set…', 'Replace…', '>Clear<']) {
+    assert.ok(out.includes(text), `variables show ${text}`);
+  }
+  assert.ok(!out.includes('Saved. '), 'no "Saved." before a save');
+  assert.ok(!out.includes('id="vars-artifacts"') && !out.includes('id="vars-sqlite"'), 'servers without variables are skipped');
+  // Clear only for stored values: BQ_PROJECT, JIRA_URL (jira) and JIRA_URL (slack)
+  assert.equal(count(out, '>Clear<'), 3);
+  assert.equal(count(out, 'Replace…'), 3);
+  assert.ok(!out.includes('type="password"'), 'no form until asked');
+  // C8: SLACK_BOT_TOKEN only has an unselected route (slack), so it is terminal-only; JIRA_URL in
+  // the slack block stays editable because jira (selected) uses it too.
+  const disabled = out.match(/<button[^>]*disabled=""[^>]*>[^<]*<\/button>/g) || [];
+  assert.deepEqual(disabled.map((b) => b.replace(/<[^>]*>/g, '')), ['Set…'], 'only the unselected-only row is locked');
+  const slack = out.slice(out.indexOf('id="vars-slack"'));
+  assert.ok(/SLACK_BOT_TOKEN<\/code><\/th>.*?disabled=""[^>]*>Set…/.test(slack), 'SLACK_BOT_TOKEN Set… is disabled');
+  assert.ok(/JIRA_URL<\/code><\/th>(?:(?!<\/tr>).)*<button type="button" class="btn btn-small">Replace…/.test(slack), 'JIRA_URL in the slack block can still be replaced');
+  assert.ok(slack.includes('The console cannot store <code>SLACK_BOT_TOKEN</code> here: no selected server of this workspace uses it.'));
+  assert.ok(slack.includes('Select slack and store its values (asks for each value)') && slack.includes('gojo add-mcp slack'));
+  assert.equal(count(out, 'The console cannot store'), 1, 'selected servers have no terminal-only note');
+  const saved = html(<VariablesView ws={applyEnvAnswer(wsGojo, envSet)} editor={editorProps()} last={{ action: 'set', name: 'JIRA_API_TOKEN' }} />);
+  assert.ok(saved.includes('Saved. Restart the gateway to apply.'));
+  const removedHeld = html(<VariablesView ws={wsGojo} editor={editorProps()} last={{ action: 'clear', name: 'BQ_PROJECT' }} />);
+  assert.ok(removedHeld.includes('Removed <code>BQ_PROJECT</code> from gojo&#x27;s credential store. Restart the gateway to apply.'));
+  const calm = clone(wsGojo);
+  calm.mcp.restart_needed = false;
+  for (const s of calm.mcp.servers) for (const r of s.env) if (r.restart_needed) r.restart_needed = false;
+  assert.ok(html(<VariablesView ws={calm} editor={editorProps()} last={{ action: 'set', name: 'BQ_PROJECT' }} />).includes('The running gateway already uses this value.'));
+  const cleared = html(<VariablesView ws={calm} editor={editorProps()} last={{ action: 'clear', name: 'GITHUB_TOKEN' }} />);
+  assert.ok(cleared.includes('Removed <code>GITHUB_TOKEN</code> from gojo&#x27;s credential store.') && cleared.includes('keeps the value it started with'));
+});
+
+test('Variables: the value form is a never-prefilled password field', () => {
+  const out = html(<VariablesView ws={wsGojo} editor={editorProps({ open: { server: 'jira', name: 'JIRA_API_TOKEN', mode: 'set' } })} />);
+  const field = out.match(/<input[^>]*>/g).filter((t) => t.includes('type="password"'));
+  assert.equal(field.length, 1);
+  // C9(g)/C12: autocomplete off and every password manager's opt-out, so nothing offers to generate or save it
+  for (const attr of ['type="password"', 'autoComplete="off"', 'data-1p-ignore="true"', 'data-lpignore="true"', 'data-bwignore="true"',
+    'data-form-type="other"', 'spellCheck="false"', 'autoCapitalize="off"', 'id="value-jira-JIRA_API_TOKEN"']) {
+    assert.ok(field[0].toLowerCase().includes(attr.toLowerCase()), `password field has ${attr}`);
+  }
+  assert.ok(!/\svalue=/.test(field[0]) && !/\sname=/.test(field[0]), 'no value and no name attribute');
+  assert.ok(!/maxlength=/i.test(field[0]), 'no maxLength: a long paste is refused with a message, never silently cut');
+  assert.ok(!/new-password/.test(out), 'not new-password: that invites a password generator');
+  assert.ok(!out.includes('<form'), 'no <form>: nothing can submit the value natively');
+  assert.ok(out.includes('Value for <code>JIRA_API_TOKEN</code>') && out.includes('>Save<') && out.includes('>Cancel<'));
+  assert.ok(out.includes('Stored in gojo&#x27;s credential store on this machine (~/.gojo.json by default); shared by: jira, and by every workspace that uses this name.'));
+  assert.ok(!/~\/\.gojo\.json on this machine/.test(out), 'the store is never named as a fixed path');
+  const replace = html(<VariablesView ws={wsGojo} editor={editorProps({ open: { server: 'jira', name: 'JIRA_URL', mode: 'set' } })} />);
+  assert.ok(replace.includes('New value for <code>JIRA_URL</code>'));
+  const confirm = html(<VariablesView ws={wsGojo} editor={editorProps({ open: { server: 'jira', name: 'JIRA_URL', mode: 'clear' } })} />);
+  assert.ok(confirm.includes('Remove <code>JIRA_URL</code> from gojo&#x27;s credential store on this machine (~/.gojo.json by default)? Every server and workspace that uses this name loses it.') && confirm.includes('>Remove JIRA_URL<'));
+  assert.ok(!confirm.includes('type="password"'));
+  const busy = html(<VariablesView ws={wsGojo} editor={editorProps({ busy: true, open: { server: 'jira', name: 'JIRA_API_TOKEN', mode: 'set' } })} />);
+  assert.ok(busy.includes('Saving…'));
+  const failed = html(<VariablesView ws={wsGojo} editor={editorProps()} error={new ApiError('unknown_variable', 'no server of gojo uses NOPE', 400)} />);
+  assert.ok(failed.includes('Could not change the variable') && failed.includes('no server of gojo uses NOPE'));
+  // C26: the gateway's message may not name the variable, so the title names the one the editor sent
+  const reserved = 'this variable is reserved for gojo or the system and cannot be set from the console';
+  const named = html(<VariablesView ws={wsGojo} editor={editorProps({ open: { server: 'jira', name: 'JIRA_API_TOKEN', mode: 'set' }, errorName: 'JIRA_API_TOKEN' })}
+    error={new ApiError('denied_variable', reserved, 400)} />);
+  assert.ok(named.includes('<strong>Could not change <code>JIRA_API_TOKEN</code></strong>') && named.includes('(denied_variable)') && named.includes(reserved));
+  assert.ok(!named.includes('Could not change the variable'));
+  assert.ok(!html(<VariablesView ws={wsGojo} editor={editorProps({ errorName: 'JIRA_API_TOKEN' })} error={null} />).includes('Could not change'), 'no alert without an error');
+});
+
+test('Variables read-only: states stay, actions are disabled, the reason is shown', () => {
+  const session2 = (over) => ({ ...session, features: { ...session.features, ...over } });
+  assert.equal(readOnlyReason({ canWrite: true, session, ws: wsGojo }), null);
+  assert.match(readOnlyReason({ canWrite: false, session, ws: wsGojo }), /read-only\. Run gojo console open to make changes/);
+  assert.match(readOnlyReason({ canWrite: true, session: session2({ env_write: false }), ws: wsGojo }), /cannot store variables from the console/);
+  assert.match(readOnlyReason({ canWrite: true, session: session2({ env_write: undefined }), ws: wsGojo }), /gojo add-mcp/);
+  assert.match(readOnlyReason({ canWrite: true, session, ws: wsShop }), /only for the workspace this gateway serves/);
+  const reason = readOnlyReason({ canWrite: false, session, ws: wsGojo });
+  const out = html(<McpView catalog={catalog} ws={wsGojo} onToggle={() => {}} env={{ editor: null, readOnlyReason: reason, last: null, error: null }} />);
+  const actions = (out.match(/<button[^>]*>(Set…|Replace…|Clear)<\/button>/g) || []);
+  assert.ok(actions.length > 0 && actions.every((b) => b.includes('disabled=""')), 'every Set/Replace/Clear is disabled');
+  assert.ok(out.includes('Run gojo console open to make changes') && out.includes('gojo add-mcp jira'));
+  assert.ok(out.includes('>set<') && out.includes('>not set<'));
+  assert.ok(!out.includes('Or store the missing credentials in a terminal'));
+});
+
+test('no deprecated-alias wording in any rendered page', () => {
+  const pages = [
+    html(<OverviewView overview={overview} session={session} />),
+    html(<McpView catalog={catalog} ws={wsGojo} onToggle={() => {}} />),
+    html(<WorkspaceView ws={wsGojo} />),
+  ];
+  for (const out of pages) for (const gone of ['deprecated alias', 'Legacy URLs', 'no legacy alias']) assert.ok(!out.includes(gone), gone);
 });

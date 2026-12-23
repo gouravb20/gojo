@@ -3,9 +3,14 @@ set -uo pipefail
 # Never the user's real gateway (default port 3100): a port of our own, no inherited gateway URL.
 export GOJO_MCP_PORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'); unset GOJO_MCP_GATEWAY
 
-R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-test.XXXXXX")
-R="$(dirname "$R")/$(basename "$R")" # normalize TMPDIR trailing slash
-trap 'rm -rf "$R"' EXIT
+R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-test.XXXXXX") || { echo "mktemp failed" >&2; exit 1; }
+# Guard: R is deleted on exit, so it must be this run's own fresh temp directory, never
+# the checkout or the directory the suite started in (an empty R once resolved to $PWD).
+R_START_PWD=$PWD
+r_ok() { [[ -n ${R:-} && -d $R && ! -L $R && ${R##*/} == gojo-test.?????? && $R != / && $R != "$R_START_PWD" && $R_START_PWD != "$R"/* ]]; }
+r_ok || { echo "refusing temp dir '${R:-}'" >&2; exit 1; }
+R="$(dirname "$R")/$(basename "$R")" && r_ok || { echo "refusing temp dir '${R:-}'" >&2; exit 1; } # normalize TMPDIR trailing slash
+trap '{ r_ok && rm -rf "$R"; }' EXIT
 B=$R/bundle; mkdir -p "$B" "$R/home"
 WS=$R/ws; mkdir -p "$WS/repos/group"
 PROF=$WS/.gojo/profile; mkdir -p "$PROF"
