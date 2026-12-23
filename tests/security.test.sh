@@ -399,12 +399,18 @@ names = sorted({n for c in cats for n in json.load(open(c)).get("servers", {})})
 if routes: names = [n for n in names if n in routes]
 fp = hashlib.sha256(json.dumps(names).encode()).hexdigest()
 port = int(opt("--port") or 0)
-if "--client-workspace" in argv: sys.exit(0)
+dump = os.environ.get("GOJO_MCP_TEST_DUMP")
+# 0.39.0: only an engine advertising the flag (the FLAGS list) reports a profile in its health
+served_profile = opt('--profile-name') if '--profile-name' in globals().get('FLAGS', []) else None
+if "--client-workspace" in argv:
+    if dump: open(dump + ".clients", "a").write(json.dumps(argv) + "\n")
+    sys.exit(0)
 if "--status" in argv:
     try: urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2); print("running")
     except Exception: print("stopped")
     sys.exit(0)
 if "--describe" in argv:
+    if dump: open(dump + ".describe", "a").write(json.dumps(argv) + "\n")
     if os.environ.get("GOJO_MCP_TEST_DESCRIBE"):
         sys.stdout.write(open(os.environ["GOJO_MCP_TEST_DESCRIBE"]).read()); sys.exit(0)
     print(json.dumps({"fingerprint": fp, "routes": names, "unavailable": {}, "bundles": {}})); sys.exit(0)
@@ -429,7 +435,9 @@ if "--serve" in argv:
             self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body)))
             self.end_headers(); self.wfile.write(body)
         def do_GET(self):
-            self._send({"engine": "gojo-mcp", "fingerprint": fp, "engine_sha256": me, "servers": names, "unavailable": {}})
+            doc = {"engine": "gojo-mcp", "fingerprint": fp, "engine_sha256": me, "servers": names, "unavailable": {}}
+            if '--profile-name' in globals().get('FLAGS', []): doc["profile"] = served_profile or None
+            self._send(doc)
         def do_POST(self):
             authorized = self.headers.get("Authorization") == f"Bearer {token}" and not os.environ.get("GOJO_MCP_TEST_REFUSE")
             open(shut_log, "a").write("authorized\n" if authorized else "refused\n")
@@ -453,8 +461,19 @@ printf '%s\n' '{"SEL_TOKEN":"sel-marker","REF_TOKEN":"ref-marker","OTHER_TOKEN":
 export GOJO_MCP_PORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 [[ $GOJO_MCP_PORT != 3100 ]] || fail 'refusing to test on port 3100'
 export GOJO_MCP_GATEWAY="http://127.0.0.1:$GOJO_MCP_PORT" GOJO_MCP_SYNC_CLIENTS=0 GOJO_MCP_TEST_DUMP=$R/dump.json
-run_gateway() { # run_gateway VARIANT: 'new' (supports --routes/--no-env-file) or 'legacy'
-  if [[ $1 == new ]]; then cp "$FAKE_TEMPLATE" "$B/mcp/engine.py"; else grep -v 'FLAGS-LINE' "$FAKE_TEMPLATE" > "$B/mcp/engine.py"; fi
+fake_engine() { # fake_engine VARIANT: 'new' (supports --routes/--no-env-file), 'profile' (also --profile-name, 0.39),
+                # 'profiledir' (also --profile-dir) or 'legacy'
+  case $1 in
+    new) cp "$FAKE_TEMPLATE" "$B/mcp/engine.py" ;;
+    profile) sed 's/^FLAGS = \["--routes", "--no-env-file"\]/FLAGS = ["--routes", "--no-env-file", "--profile-name"]/' "$FAKE_TEMPLATE" > "$B/mcp/engine.py"
+             grep -q '"--profile-name"\]  # FLAGS-LINE' "$B/mcp/engine.py" || fail 'profile fake engine' ;;
+    profiledir) sed 's/^FLAGS = \["--routes", "--no-env-file"\]/FLAGS = ["--routes", "--no-env-file", "--profile-name", "--profile-dir"]/' "$FAKE_TEMPLATE" > "$B/mcp/engine.py"
+             grep -q '"--profile-dir"\]  # FLAGS-LINE' "$B/mcp/engine.py" || fail 'profiledir fake engine' ;;
+    *) grep -v 'FLAGS-LINE' "$FAKE_TEMPLATE" > "$B/mcp/engine.py" ;;
+  esac
+}
+run_gateway() { # run_gateway VARIANT (see fake_engine)
+  fake_engine "$1"
   rm -f "$GOJO_MCP_TEST_DUMP"; mkdir -p "$GOJO_STATE_DIR/mcp"; printf 'STALE_SECRET="old"\n' > "$GOJO_STATE_DIR/mcp/.env"
   started=$WS
   # These fixtures are created by this suite, so record trust for them
@@ -500,6 +519,64 @@ node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify(
 GOJO_MCP_TEST_REFUSE=1 true
 G mcp down > "$R/down.log" 2>&1; kill -0 $INNOCENT 2>/dev/null && ok '20: a forged pidfile never gets an unrelated process killed' || fail 'innocent process killed'
 kill $INNOCENT 2>/dev/null; wait $INNOCENT 2>/dev/null
+started=''
+# 0.39.0: the profile reaches --describe, --serve and the client sync only when the engine advertises
+# "--profile-name"; the engines above never got it.
+! grep -qs -- '--profile-name' "$GOJO_MCP_TEST_DUMP" "$GOJO_MCP_TEST_DUMP.describe" && ok '20: an engine without "--profile-name" never gets the flag' || fail 'flag passed to an older engine'
+rm -f "$GOJO_MCP_TEST_DUMP.describe" "$GOJO_MCP_TEST_DUMP.clients"
+run_gateway profile
+GOJO_MCP_SYNC_CLIENTS=1 G mcp clients > "$R/pclients.log" 2>&1 || { cat "$R/pclients.log"; fail 'mcp clients (profile engine)'; }
+python3 -I - "$GOJO_MCP_TEST_DUMP" <<'PY' && ok '20: with "--profile-name" the profile is in --describe, --serve and client sync alike' || fail 'profile argv'
+import json, sys
+def prof(argv):
+    return argv[argv.index('--profile-name') + 1] if '--profile-name' in argv else None
+serve = json.load(open(sys.argv[1]))['argv']
+assert prof(serve) == 'gw', serve
+described = [json.loads(line) for line in open(sys.argv[1] + '.describe')]
+assert described and all(prof(a) == 'gw' for a in described), described
+synced = [json.loads(line) for line in open(sys.argv[1] + '.clients')]
+assert synced and prof(synced[-1]) == 'gw', synced
+PY
+! grep -q 'predates profile URLs' "$R/pclients.log" && ok '20: a running 0.39 gateway (health with profile) gets no fallback note' || { cat "$R/pclients.log"; fail 'fallback with a 0.39 gateway'; }
+! grep -qs -- '--profile-dir' "$GOJO_MCP_TEST_DUMP" "$GOJO_MCP_TEST_DUMP.describe" "$GOJO_MCP_TEST_DUMP.clients" \
+  && ok '20: an engine without "--profile-dir" never gets that flag' || fail '--profile-dir passed to an engine without it'
+G mcp down > "$R/down.log" 2>&1 || { cat "$R/down.log"; fail 'mcp down (profile)'; }
+started=''
+# --profile-dir (the resolved profile directory) goes with --profile-name to --serve and --describe
+# alike (so a second mcp up does not restart), never to the client sync.
+rm -f "$GOJO_MCP_TEST_DUMP.describe" "$GOJO_MCP_TEST_DUMP.clients"
+run_gateway profiledir
+GOJO_MCP_SYNC_CLIENTS=1 G mcp clients > "$R/pdclients.log" 2>&1 || { cat "$R/pdclients.log"; fail 'mcp clients (profiledir engine)'; }
+python3 -I - "$GOJO_MCP_TEST_DUMP" "$(cd "$GP" && pwd -P)" <<'PY' && ok '20: with "--profile-dir" the profile directory is in --describe and --serve, not the client sync' || fail 'profile-dir argv'
+import json, os, sys
+def val(argv, flag):
+    return argv[argv.index(flag) + 1] if flag in argv else None
+want = sys.argv[2]
+serve = json.load(open(sys.argv[1]))['argv']
+assert val(serve, '--profile-name') == 'gw' and os.path.realpath(val(serve, '--profile-dir') or '/nonexistent') == want, serve
+described = [json.loads(line) for line in open(sys.argv[1] + '.describe')]
+assert described and all(val(a, '--profile-name') == 'gw' and val(a, '--profile-dir') == val(serve, '--profile-dir')
+                         for a in described), described
+synced = [json.loads(line) for line in open(sys.argv[1] + '.clients')]
+assert synced and val(synced[-1], '--profile-name') == 'gw' and '--profile-dir' not in synced[-1], synced
+PY
+# (that a second mcp up then keeps the gateway is checked with the real engine in mcp-profiles.test.sh)
+G mcp down > "$R/down.log" 2>&1 || { cat "$R/down.log"; fail 'mcp down (profiledir)'; }
+started=''
+# A pre-0.39 gateway still running (health without "profile") after the engine was upgraded:
+# the client sync writes /mcp/<name> (no --profile-name) so clients keep working, and says why.
+run_gateway new
+fake_engine profile
+rm -f "$GOJO_MCP_TEST_DUMP.clients"
+GOJO_MCP_SYNC_CLIENTS=1 G mcp clients > "$R/fallback.log" 2>&1 || { cat "$R/fallback.log"; fail 'mcp clients (fallback)'; }
+python3 -I - "$GOJO_MCP_TEST_DUMP.clients" <<'PY' && grep -Fq 'the running gateway predates profile URLs; clients keep /mcp/<name> until gojo mcp up restarts it' "$R/fallback.log" \
+  && ok '20: while a pre-0.39 gateway runs, the client sync keeps /mcp/<name> and says so' || { cat "$R/fallback.log"; fail 'pre-0.39 fallback'; }
+import json, sys
+synced = [json.loads(line) for line in open(sys.argv[1])]
+assert synced and '--profile-name' not in synced[-1], synced
+PY
+fake_engine new
+G mcp down > "$R/down.log" 2>&1 || { cat "$R/down.log"; fail 'mcp down (fallback)'; }
 started=''
 run_gateway legacy
 F=$GOJO_STATE_DIR/mcp/.env

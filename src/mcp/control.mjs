@@ -14,7 +14,7 @@ import { DOMAIN_LOCAL_FILE, rawDomain, readDomainLocal } from '../domain/store.m
 import { safeDomainPath } from '../core/paths.mjs';
 import { cfg, gatewayBase, HERE, hasCmd, posixPath, secretsFile, shellQuote, stateDir, VERSION, winNative } from '../core/env.mjs';
 import { GATEWAY_ENV_ALLOW, routeCredentialNames } from '../core/credential-names.mjs';
-import { engineSource, GATEWAY_SCRIPT, gatewayHome, gatewayLogDir, gatewayManifestUrl, gatewayPidFile, gatewayRunDir, mcpPort } from './gateway.mjs';
+import { engineSource, GATEWAY_SCRIPT, gatewayHome, gatewayLogDir, gatewayManifestUrl, gatewayPidFile, gatewayRoutePath, gatewayRunDir, mcpPort, PROFILE_SEGMENT_RE } from './gateway.mjs';
 import { mcpManifestFile, writeMcpManifest } from './manifest.mjs';
 import { claudeConfigDir } from '../plugins/stage.mjs';
 import { spawn, spawnSync } from 'node:child_process';
@@ -555,6 +555,34 @@ export const engineSupports = (() => {
   };
 })();
 
+/**
+ * The profile segment of this workspace's route URLs (the engine's
+ * --profile-name): its declared profile name, or null when the engine cannot
+ * serve profile URLs or the name does not fit one (over 64 characters); routes
+ * then stay at /mcp/<name>.
+ */
+export function gatewayProfile(ws = workspaceDir()) {
+  if (!engineSupports('--profile-name')) return null;
+  const name = activeProfileName(ws);
+  return typeof name === 'string' && PROFILE_SEGMENT_RE.test(name) ? name : null;
+}
+
+/** The one warning for a profile name too long for a URL segment (fixed text: the name is never repeated). */
+export const LONG_PROFILE_TEXT = 'profile name is longer than 64 characters; MCP clients use /mcp/<name> instead of a profile address';
+/** True when the engine serves profile URLs but this workspace's profile name is over 64 characters. */
+export function profileNameTooLong(ws = workspaceDir()) {
+  if (!engineSupports('--profile-name')) return false;
+  const name = activeProfileName(ws);
+  return typeof name === 'string' && name.length > 64 && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name);
+}
+let longProfileWarned = false;
+/** Show LONG_PROFILE_TEXT once per command (through `emit`, default warn) when it applies. */
+function warnLongProfile(ws, emit = (_level, text) => warn(text)) {
+  if (longProfileWarned || gatewayProfile(ws) || !profileNameTooLong(ws)) return;
+  longProfileWarned = true;
+  emit('warn', LONG_PROFILE_TEXT);
+}
+
 /** Homebrew Node 24 installs, in the order the gateway would prefer them. */
 export const MAC_NODE24_CANDIDATES = ['/opt/homebrew/opt/node@24/bin/node', '/usr/local/opt/node@24/bin/node'];
 
@@ -743,9 +771,18 @@ export function mcpTarget(ws = workspaceDir()) {
   const catalogs = catalogFiles(ws);
   if (!catalogs.length) fail(`environment '${activeProfileName(ws)}' has no mcp-catalog.json`);
   const aliases = catalogAliases(ws);
+  // The profile this gateway serves (0.39: routes at /profile/<profile>/mcp/<name>)
+  // and its directory (R-e). In baseArgs, so --describe and --serve fold both into
+  // the same fingerprint: a gateway serving another profile, or a same-name
+  // profile from another directory, is restarted even with equal routes. The
+  // engine refuses a directory that does not exist, so a missing one is left out.
+  const profile = gatewayProfile(ws);
+  const profileDir = profile && engineSupports('--profile-dir') ? activeProfileDir(ws) : null;
+  const profileArgs = profile ? ['--profile-name', profile,
+    ...(profileDir && fs.statSync(profileDir, { throwIfNoEntry: false })?.isDirectory() ? ['--profile-dir', profileDir] : [])] : [];
   const baseArgs = [...catalogs.flatMap((c) => ['--catalog', c]),
     ...aliases.flatMap((a) => ['--route-alias', `${a.file}:${a.from}=${a.to}`]), ...control.controlArgs,
-    '--bundle-cache', path.join(dir, 'bundles')];
+    '--bundle-cache', path.join(dir, 'bundles'), ...profileArgs];
   if (pkgs) baseArgs.push('--package-dir', pkgs);
   env.PYTHONDONTWRITEBYTECODE = '1'; // hooks imports must not write __pycache__ into a locked environment
   // Launch contract: serve only the routes this workspace selects, from the
@@ -772,6 +809,7 @@ export function mcpTarget(ws = workspaceDir()) {
     ...control,
     catalog: catalogs[0],
     catalogs,
+    profile,
     profileDir: activeProfileDir(ws),
     envPath,
     env,
@@ -953,17 +991,21 @@ export async function reconcileArtifacts(ws, live) {
 export const gwRoutes = async (t) => (await gwInfo(t))?.servers || null;
 
 /** MCP initialize handshake: proves the route, its upstream and credentials work. */
-export async function checkRoute(t, name) {
+export async function checkRoute(t, name, { profile = t.profile } = {}) {
   const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
     params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'gojo', version: '1' } } });
-  // /mcp/<name> on every engine: the single-segment alias is deprecated and is
-  // disabled for reserved names (a route named `artifacts` would hit the mount).
-  const r = await gwRequest(t, 'POST', `/mcp/${encodeURIComponent(name)}`, body, 90);
+  // The address clients use: /profile/<profile>/mcp/<name>, so a gateway serving
+  // another profile fails the check with its refusal, as the clients would; or
+  // /mcp/<name> (never the deprecated alias, which is off for reserved names).
+  const r = await gwRequest(t, 'POST', gatewayRoutePath(encodeURIComponent(name), profile || null), body, 90);
   const rpc = parseRpc(r.text);
   // Do not DELETE the session: for stdio routes that kills the upstream
   // process and defeats the gateway's warm pool. Its idle reaper owns cleanup.
   if (r.status === 200 && rpc && rpc.result) return { ok: true, detail: (rpc.result.serverInfo || {}).name || 'ok' };
-  return { ok: false, detail: (rpc && rpc.error && rpc.error.message) || r.error || `HTTP ${r.status}` };
+  // The gateway's own refusals (profile, unavailable route) carry id null.
+  let refusal = null;
+  try { const m = JSON.parse(r.text); if (typeof m?.error?.message === 'string') refusal = m.error.message; } catch { /* not JSON */ }
+  return { ok: false, detail: (rpc && rpc.error && rpc.error.message) || refusal || r.error || `HTTP ${r.status}` };
 }
 
 /**
@@ -1086,9 +1128,24 @@ export async function syncClientsDetailed(ws, { nestedTrust = false, clients = C
   // path (never a literal token); Cursor and Desktop keep their 0600 literal entries
   // and Codex its bearer_token_env_var. The engine creates the token file if absent.
   const authArgs = auth.required ? ['--token-file', gatewayTokenFile(), '--client-header-helper', headerHelperCommand()] : [];
-  // Claude Code's URL form: /mcp/<name> like every client, or the deprecated
-  // /<name> alias (GOJO_MCP_CLAUDE_CODE_URLS=legacy). The engine owns both forms.
-  const urlArgs = engineSupports('--client-code-urls') ? ['--client-code-urls', claudeCodeUrlStyle()] : [];
+  // Claude Code's URL form: /profile/<profile>/mcp/<name> like every client, or
+  // /mcp/<name> or the deprecated /<name> alias (GOJO_MCP_CLAUDE_CODE_URLS=mcp|legacy).
+  // The engine recognizes every form as its own and moves entries between them.
+  let style = engineSupports('--client-code-urls') ? claudeCodeUrlStyle() : null;
+  // Every client gets the profile form, unless the gateway running now predates
+  // profile URLs (its health has no `profile` key): it would refuse them, so the
+  // clients keep /mcp/<name> until gojo mcp up restarts it and syncs again.
+  let profile = gatewayProfile(ws);
+  warnLongProfile(ws, emit);
+  if (profile) {
+    const live = await gwInfo(null, 5);
+    if (live && typeof live === 'object' && live.engine === 'gojo-mcp' && !Object.hasOwn(live, 'profile')) {
+      profile = null;
+      emit('note', 'the running gateway predates profile URLs; clients keep /mcp/<name> until gojo mcp up restarts it');
+    }
+  }
+  if (style === 'profile' && !profile) style = 'mcp';
+  const urlArgs = [...(profile ? ['--profile-name', profile] : []), ...(style ? ['--client-code-urls', style] : [])];
   const touched = wanted.filter((id) => !(id === 'claude-code' && skipCode));
   let clientArgs;
   if (engineSupports('--client-enable')) {
@@ -1124,6 +1181,7 @@ export async function mcpUp({ force = false, verify = false, ws = workspaceDir()
   say(`MCP gateway: ${t.dir}`);
   note(`engine:  ${t.engine}`);
   note(`profile: ${activeProfileName(ws)} (${t.profileDir})`);
+  warnLongProfile(ws);
   if (t.auth.forced) warn(`${REQUIRE_TOKEN_ENV}=0 is ignored: a non-loopback gateway always requires the Bearer token`);
   else if (t.auth.optOut) warn(`client auth is OFF (${REQUIRE_TOKEN_ENV}=0): any local process can call every gateway route; unset it to require the token`);
   const names = t.names;
@@ -1258,8 +1316,12 @@ export async function artifactsGatewayUp(ws, dir, { keepFullGateway = false } = 
 export async function mcpCheck(t, names) {
   say(`handshake check (${names.length} server(s))`);
   let bad = 0;
+  // A gateway from before profile URLs (health without `profile`) is checked at
+  // /mcp/<name>, the address the clients keep until gojo mcp up restarts it.
+  const info = t.profile ? await gwInfo(t) : null;
+  const profile = info && typeof info === 'object' && !Object.hasOwn(info, 'profile') ? null : t.profile;
   for (const n of names) {
-    const r = await checkRoute(t, n);
+    const r = await checkRoute(t, n, { profile });
     note(`${r.ok ? 'ok  ' : 'FAIL'} ${n.padEnd(32)} ${r.detail}`);
     if (!r.ok) bad++;
   }
@@ -1402,6 +1464,13 @@ export async function mcpStatus() {
   const owned = running && sameGateway(info, t);
   const artifactsOnly = running && artifactsOnlyGateway(info);
   note(`gateway:  ${running ? (owned ? 'running (this profile)' : artifactsOnly ? 'running (artifacts and console only; gojo mcp up adds the MCP routes)' : 'running (different catalog; gojo mcp up will restart it)') : 'stopped'} (${gatewayBase()})`);
+  // The profile the running gateway serves comes from its own health document
+  // (a name it was started with, never a client string); older engines have none.
+  const serving = running && info && Object.hasOwn(info, 'profile') ? info.profile : undefined;
+  if (serving !== undefined && serving !== t.profile && !artifactsOnly) {
+    note(`serving:  ${serving ? `profile ${serving}` : 'no profile URLs'}; this workspace uses ${t.profile ? `profile ${t.profile}` : '/mcp/<name>'} (gojo mcp up restarts it)`);
+  }
+  note(`routes:   ${gatewayBase()}${gatewayRoutePath('<name>', t.profile)}${t.profile ? ' (also /mcp/<name>)' : ''}`);
   note(`auth:     ${t.auth.required ? 'client Bearer token required' : `OFF (${REQUIRE_TOKEN_ENV}=0; any local process can call every route)`}${t.auth.forced ? ' (forced: non-loopback gateway)' : ''}${running && info && Boolean(info.auth_required) !== t.auth.required ? '; the running gateway uses the other setting, gojo mcp restart applies it' : ''}`);
   note(`artifacts: ${artifactsStatusText(workspaceDir(), { running, info })}`);
   note(`console:  ${consoleStatusText({ running, info, auth: t.auth })}`);

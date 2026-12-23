@@ -11,7 +11,8 @@
     "unavailable": {
       "jira": "missing credentials: JIRA_API_TOKEN"
     },
-    "legacy_aliases": true
+    "legacy_aliases": true,
+    "profile": "base"
   },
   "artifacts": {
     "mounted": true,
@@ -53,19 +54,22 @@
       "name": "base",
       "kind": "bundled",
       "dir": "/usr/local/lib/node_modules/@gouravb20/gojo/profiles/base",
-      "used_by": ["gojo"]
+      "used_by": ["gojo"],
+      "serving": true
     },
     {
       "name": "team",
       "kind": "workspace",
       "dir": "/home/dev/work/shop/.gojo/profiles/team",
-      "used_by": ["shop"]
+      "used_by": ["shop"],
+      "serving": false
     },
     {
       "name": "personal",
       "kind": "home",
       "dir": "/home/dev/.gojo/profiles/personal",
-      "used_by": []
+      "used_by": [],
+      "serving": false
     }
   ]
 }

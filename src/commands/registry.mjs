@@ -279,8 +279,8 @@ After add, remove or update, run gojo sync --update-lock.`,
     details: `Reconciles the workspace with domain.json: clones, submodules, skills,
 hooks, the managed CLAUDE.md section and MCP clients. --update-lock records
 the current commits; --frozen fails instead of changing the lock. --no-mcp
-skips the gateway, client registration and Git bundle sources (fetch them
-later with gojo mcp bundle sync); --no-plugins skips APM and profile
+skips the gateway and client registration (sync never fetches Git bundle
+sources; gojo mcp bundle sync does); --no-plugins skips APM and profile
 plugins and the gojo Claude Code plugin; --no-agents skips CLAUDE.md and hooks.
 The official gojo Claude Code plugin is offered after the trust gate;
 --install-plugin explicitly installs it without a terminal (-y alone never
@@ -343,8 +343,12 @@ the current content and switches to source; --mode strict switches back.`,
     ],
     details: `up runs the gateway on this machine; it serves only the routes this
 workspace selects, with only their credentials, at
-http://127.0.0.1:<port>/mcp/<name> (the older /<name> address still works
-but is deprecated). The same process serves the artifacts folder and the
+http://127.0.0.1:<port>/profile/<profile>/mcp/<name>, where <profile> is
+the workspace's gojo profile. A URL that names another profile is refused,
+so a client left pointing at another workspace's profile gets an error
+instead of this workspace's servers. /mcp/<name> and the older /<name>
+address (deprecated) reach the same routes without naming a profile.
+The same process serves the artifacts folder and the
 console (gojo console open); down stops all three. clients registers the
 declared MCPs in Claude Code, Cursor, Claude Desktop and Codex without
 starting the gateway; --status shows, without writing, which route each
@@ -353,9 +357,11 @@ disable choose that per client (--client claude-code, cursor,
 claude-desktop or codex; repeatable, default all) for routes the workspace
 selects, kept in domain.local.json on this machine; disable removes only
 entries gojo wrote. Cursor, Claude Desktop and Codex are shared by every
-workspace, so the last one to sync them wins. Claude Code's .mcp.json uses
-/mcp/<name> too; GOJO_MCP_CLAUDE_CODE_URLS=legacy keeps /<name> for a
-managed allowlist that matches one path segment. use chooses which MCPs
+workspace, so the last one to sync them wins (gojo doctor flags routes
+left at another profile's address). Claude Code's .mcp.json uses the
+profile address too; GOJO_MCP_CLAUDE_CODE_URLS=mcp keeps /mcp/<name> and
+=legacy keeps /<name>, for a managed allowlist that matches fewer path
+segments. use chooses which MCPs
 this machine enables:
 --all selects every route from the bundled, environment and workspace
 catalogs, --declared selects the shared domain set, and a bare terminal run

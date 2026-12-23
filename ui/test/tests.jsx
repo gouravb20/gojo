@@ -93,11 +93,13 @@ test('fixture session.json matches GET /session (no csrf: S3)', () => {
 
 test('fixture overview.json matches GET /overview', () => {
   keys(overview, ['schema', 'gateway', 'artifacts', 'workspaces', 'profiles'], 'overview');
-  keys(overview.gateway, ['running', 'pid', 'started_at', 'port', 'fingerprint', 'auth_required', 'mcp_routes', 'unavailable', 'legacy_aliases'], 'overview.gateway');
+  keys(overview.gateway, ['running', 'pid', 'started_at', 'port', 'fingerprint', 'auth_required', 'mcp_routes', 'unavailable', 'legacy_aliases', 'profile'], 'overview.gateway');
   keys(overview.artifacts, ['mounted', 'url', 'enabled_pref', 'folder'], 'overview.artifacts');
   for (const w of overview.workspaces) keys(w, ['name', 'path', 'team', 'default', 'serving', 'profile', 'valid'], `workspace ${w.name}`);
-  for (const p of overview.profiles) keys(p, ['name', 'kind', 'dir', 'used_by'], `profile ${p.name}`);
+  // 0.39: profiles[].serving is present only while a profile is served (gateway.profile is a string)
+  for (const p of overview.profiles) keys(p, ['name', 'kind', 'dir', 'used_by', 'serving'], `profile ${p.name}`);
   assert.equal(overview.workspaces.filter((w) => w.default).length, 1);
+  assert.deepEqual(overview.profiles.filter((p) => p.serving).map((p) => p.name), [overview.gateway.profile]);
 });
 
 test('fixtures workspace-*.json match GET /workspaces/<name>', () => {
@@ -122,12 +124,15 @@ test('fixtures workspace-*.json match GET /workspaces/<name>', () => {
 
 test('fixture catalog.json matches GET /mcp', () => {
   keys(catalog, ['schema', 'gateway', 'workspace', 'clients', 'servers', 'warnings'], 'catalog');
-  keys(catalog.gateway, ['base', 'endpoint_template', 'auth_required', 'fingerprint', 'engine_sha256'], 'catalog.gateway');
+  keys(catalog.gateway, ['base', 'endpoint_template', 'profile', 'auth_required', 'fingerprint', 'engine_sha256'], 'catalog.gateway');
   keys(catalog.workspace, ['name'], 'catalog.workspace');
   assert.deepEqual(catalog.clients, CLIENTS);
+  // 0.39: url and endpoint_template are /profile/<p>/mcp/<name> while a profile is served; mcp_url is always /mcp/<name>
+  assert.equal(catalog.gateway.endpoint_template, `${catalog.gateway.base}/profile/${catalog.gateway.profile}/mcp/<name>`);
   for (const s of catalog.servers) {
-    keys(s, ['name', 'url', 'legacy_url', 'kind', 'served', 'unavailable', 'selected', 'configured', 'required_env', 'tools', 'bundle', 'clients'], `server ${s.name}`);
-    assert.equal(s.url, `${catalog.gateway.base}/mcp/${s.name}`);
+    keys(s, ['name', 'url', 'mcp_url', 'legacy_url', 'kind', 'served', 'unavailable', 'selected', 'configured', 'required_env', 'tools', 'bundle', 'clients'], `server ${s.name}`);
+    assert.equal(s.url, `${catalog.gateway.base}/profile/${catalog.gateway.profile}/mcp/${s.name}`);
+    assert.equal(s.mcp_url, `${catalog.gateway.base}/mcp/${s.name}`);
     keys(s.tools, ['count', 'restricted'], `${s.name}.tools`);
     if (s.bundle !== null) keys(s.bundle, ['name', 'version', 'type'], `${s.name}.bundle`);
     clientMap(s.clients, `${s.name}.clients`);
@@ -479,7 +484,7 @@ const switches = (out) => out.match(/<input[^>]*role="switch"[^>]*>/g) || [];
 test('MCP servers page: endpoints, states, tools, commands and the client matrix', () => {
   const out = html(<McpView catalog={catalog} ws={wsGojo} onToggle={() => {}} env={{ editor: editorProps(), readOnlyReason: null, last: null, error: null }} />);
   for (const gone of ['deprecated alias', 'no legacy alias', 'Legacy URLs', 'http://127.0.0.1:3100/bigquery<']) assert.ok(!out.includes(gone), `no ${gone}`);
-  for (const text of ['MCP servers', 'http://127.0.0.1:3100/mcp/&lt;name&gt;', 'http://127.0.0.1:3100/mcp/bigquery', 'Copy URL',
+  for (const text of ['MCP servers', 'http://127.0.0.1:3100/profile/base/mcp/&lt;name&gt;', 'http://127.0.0.1:3100/profile/base/mcp/bigquery', 'Copy URL',
     'missing credentials: JIRA_API_TOKEN',
     'allow-list', 'all upstream tools', 'bundle bigquery-mcp 1.2.0 (node)', 'variables: JIRA_API_TOKEN, JIRA_URL',
     'cd /home/dev/work/gojo', 'gojo add-mcp jira', 'wiki no longer selected', 'gojo mcp restart', 'deselected',
@@ -560,6 +565,17 @@ test('profiles with the same name from different workspaces render without key c
   assert.equal(count(out, '<th scope="row">team</th>'), 2);
   const ov = { ...overview, profiles };
   assert.equal(count(html(<OverviewView overview={ov} session={session} />), '<strong>team</strong>'), 2);
+  // 0.39 (bridge): a cached Git profile has dir <config>/cache/profiles/<commit>, so two workspaces locked to
+  // different commits give two "git" rows with one name, told apart by dir (Profiles page) and used_by
+  const git = [
+    { name: 'shared', kind: 'git', dir: '/c/cache/profiles/1111aaaa', used_by: ['a'], serving: true },
+    { name: 'shared', kind: 'git', dir: '/c/cache/profiles/2222bbbb', used_by: ['b'], serving: false },
+  ];
+  const gitPage = html(<ProfilesView profiles={git} workspaces={[]} />);
+  assert.ok(gitPage.includes('<code>/c/cache/profiles/1111aaaa</code>') && gitPage.includes('<code>/c/cache/profiles/2222bbbb</code>'));
+  assert.equal(count(gitPage, 'gateway serves it'), 1);
+  const gitOv = html(<OverviewView overview={{ ...overview, profiles: git }} session={session} />);
+  assert.ok(gitOv.includes('used by a') && gitOv.includes('used by b'));
 });
 
 test('shell navigation, bridge banner and signed-out screens', () => {
@@ -622,6 +638,9 @@ test('API strings are rendered as text, never as markup', () => {
   cat.servers[1].unavailable = img;
   cat.servers[1].url = 'javascript:alert(1)';
   cat.warnings = [evil];
+  cat.gateway.profile = img;
+  ov.gateway.profile = evil;
+  ov.profiles[0].serving = true;
   const pages = [
     html(<OverviewView overview={ov} session={session} />),
     html(<WorkspaceView ws={ws} state={{ job, error: new ApiError(evil, img, 500) }} />),
@@ -906,4 +925,55 @@ test('no deprecated-alias wording in any rendered page', () => {
     html(<WorkspaceView ws={wsGojo} />),
   ];
   for (const out of pages) for (const gone of ['deprecated alias', 'Legacy URLs', 'no legacy alias']) assert.ok(!out.includes(gone), gone);
+});
+
+// ---- 0.39.0: MCP servers at /profile/<pname>/mcp/<name> --------------------------------
+test('profile URLs: the MCP page and overview name the served profile; older engines keep /mcp/<name>', () => {
+  // the fixtures are 0.39 documents with profile "base" served
+  const out = html(<McpView catalog={catalog} ws={wsGojo} onToggle={() => {}} />);
+  assert.ok(out.includes('Every server is at <code>http://127.0.0.1:3100/profile/base/mcp/&lt;name&gt;</code>'));
+  assert.ok(out.includes('Serving profile <code>base</code>.') && out.includes('Serving workspace'));
+  assert.ok(out.includes('<code>http://127.0.0.1:3100/profile/base/mcp/jira</code>'), 'each row shows and copies the canonical URL');
+  assert.ok(!out.includes('<code>http://127.0.0.1:3100/mcp/jira</code>'), 'the /mcp/<name> form is not listed per row');
+  // a pre-0.39 engine: no gateway.profile or mcp_url, url and the template are /mcp/<name>
+  const old = clone(catalog);
+  delete old.gateway.profile;
+  old.gateway.endpoint_template = `${old.gateway.base}/mcp/<name>`;
+  for (const s of old.servers) { s.url = s.mcp_url; delete s.mcp_url; }
+  const oldOut = html(<McpView catalog={old} ws={wsGojo} onToggle={() => {}} />);
+  assert.ok(oldOut.includes('Every server is at <code>http://127.0.0.1:3100/mcp/&lt;name&gt;</code>') && !oldOut.includes('Serving profile'));
+  assert.ok(oldOut.includes('<code>http://127.0.0.1:3100/mcp/jira</code>') && !oldOut.includes('/profile/'));
+  // a 0.39 engine serving no profile: profile null reads the same
+  const none = clone(old);
+  none.gateway.profile = null;
+  assert.ok(!html(<McpView catalog={none} ws={wsGojo} onToggle={() => {}} />).includes('Serving profile'));
+  const bare = clone(old);
+  delete bare.gateway.endpoint_template;
+  assert.ok(html(<McpView catalog={bare} ws={wsGojo} onToggle={() => {}} />).includes('Every server is at <code>http://127.0.0.1:3100/mcp/&lt;name&gt;</code>'), 'fallback template');
+  // overview: a Profile row only when the engine reports the field
+  const page = html(<OverviewView overview={overview} session={session} />);
+  assert.ok(page.includes('<dt>Profile</dt><dd><code>base</code> <span class="muted">servers at /profile/base/mcp/&lt;name&gt;</span></dd>'));
+  assert.equal(count(page, 'gateway serves it'), 2, 'the serving workspace and the serving profile');
+  const ov = clone(overview);
+  ov.gateway.profile = null;
+  for (const p of ov.profiles) delete p.serving;
+  const nonePage = html(<OverviewView overview={ov} session={session} />);
+  assert.ok(nonePage.includes('<dt>Profile</dt><dd><span class="muted">none (servers at /mcp/&lt;name&gt;)</span></dd>'));
+  assert.equal(count(nonePage, 'gateway serves it'), 1, 'only the serving workspace');
+  delete ov.gateway.profile;
+  assert.ok(!html(<OverviewView overview={ov} session={session} />).includes('<dt>Profile</dt>'), 'older engine: no row');
+  const profilesPage = html(<ProfilesView profiles={overview.profiles} workspaces={overview.workspaces} />);
+  assert.ok(profilesPage.includes('<th scope="row">base <span class="badge badge-ok">gateway serves it</span></th>'));
+  assert.equal(count(profilesPage, 'gateway serves it'), 1);
+  assert.equal(count(html(<ProfilesView profiles={ov.profiles} workspaces={ov.workspaces} />), 'gateway serves it'), 0);
+  // engine: serving is true only when name AND real dir match, so a served profile can have zero true rows
+  // (cli not passing --profile-dir yet) or, for two rows with the same name and real dir, more than one
+  const zero = clone(overview);
+  for (const p of zero.profiles) p.serving = false;
+  const zeroPage = html(<OverviewView overview={zero} session={session} />);
+  assert.ok(zeroPage.includes('<dt>Profile</dt><dd><code>base</code>'), 'the Profile row still names the served profile');
+  assert.equal(count(zeroPage, 'gateway serves it'), 1, 'only the serving workspace');
+  const two = clone(overview);
+  two.profiles.push({ ...two.profiles[0], used_by: [] });
+  assert.equal(count(html(<ProfilesView profiles={two.profiles} workspaces={two.workspaces} />), 'gateway serves it'), 2);
 });

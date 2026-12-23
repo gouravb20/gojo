@@ -453,9 +453,10 @@ gojo mcp status
 gojo mcp down          # also stops the artifacts mount and the console
 ```
 
-Routes are at `http://127.0.0.1:3100/mcp/<name>` for every client; the old
-`/<name>` address is deprecated (see [deprecations](deprecations.md)). Per
-client:
+Routes are at `http://127.0.0.1:3100/profile/<profile>/mcp/<name>` for every
+client, where `<profile>` is the profile of the workspace that started the
+gateway; `/mcp/<name>` still works, and the old `/<name>` address is
+deprecated (see [deprecations](deprecations.md)). Per client:
 
 ```bash
 gojo mcp clients --status                  # what each client should list and what it does
@@ -640,7 +641,12 @@ workspace's `.claude/settings.json` is machine-local and not published — copy
 | Bundle SHA mismatch | Restore the exact pinned artifact or deliberately update the catalog file name and hash; never bypass verification. |
 | `... is not trusted: review with gojo trust --show ...` | The workspace would run commands, plugins, hooks or MCPs this machine has not approved. Review `gojo trust --show`, then `gojo trust` (or pass `--trust` to new/init/sync/setup). Nothing ran yet. |
 | Unexpected old CLI after upgrade | Check `command -v gojo`, `gojo --version`, and competing brew/npm/pnpm installations. |
-| `gojo doctor` warns that `.mcp.json` entries use the deprecated gateway address `/<name>` | Run `gojo mcp clients` to move them to `/mcp/<name>`. If Claude Code then stops loading gojo's servers because of a managed allowlist, see [MCP client setup](mcp-clients.md#the-mcproute-address-and-claude-code). |
+| `gojo doctor` warns `.mcp.json: ... use the gateway address /mcp/<name>` (or `/<name>`), or `Cursor: ... point at another profile's gateway address` (also Claude Desktop, Codex) | Run `gojo mcp clients` to move them to `/profile/<profile>/mcp/<name>`; a tracked `.mcp.json` is never edited. If Claude Code then stops loading gojo's servers because of a managed allowlist, set `GOJO_MCP_CLAUDE_CODE_URLS=mcp` or `legacy`; see [MCP client setup](mcp-clients.md#route-addresses-and-claude-code). |
+| `gojo doctor` fails with `GOJO_MCP_CLAUDE_CODE_URLS must be profile, mcp or legacy (got '...')` | Set the variable to one of those values, or unset it for the default `profile`. Commands that register clients stop with the same message. |
+| `gojo doctor` warns `MCP gateway serves profile ...; this workspace uses profile ... (gojo mcp up restarts it)` (or `serves another profile`, `serves no profile`) | The running gateway was started from a workspace with another profile, so it refuses this workspace's client entries with a 409. Run `gojo mcp up` here; it restarts the gateway for this profile. |
+| `profile name is longer than 64 characters; MCP clients use /mcp/<name> instead of a profile address` | The workspace's profile name does not fit a URL segment, so its routes stay at `/mcp/<name>` and the gateway checks no profile. Shorten the name the environment declares if you want the profile address. |
+| `the running gateway predates profile URLs; clients keep /mcp/<name> until gojo mcp up restarts it` | A gateway from before 0.39.0 still runs. Run `gojo mcp up`: it restarts the gateway and moves the client entries to the profile address. |
+| An MCP client reports "this gateway serves gojo profile ..., not the one in this URL" or "this gateway serves no gojo profile" (HTTP 409) | The entry was written for another profile than the running gateway serves, usually after `gojo mcp up` in another workspace. Run `gojo mcp up` in the workspace you want, then reload the client; `gojo mcp clients` in that workspace rewrites its entries. |
 | `gojo console open` fails | Follow the message: start the gateway (`gojo mcp up` or `gojo artifacts up`), turn client auth back on, or `gojo mcp restart` for a gateway older than the console. See [console troubleshooting](reference/console.md#troubleshooting). |
 | The console shows a "Read-only" banner | Only the tab `gojo console open` opened can make changes. Run `gojo console open` again. |
 | `gojo artifacts open` says `the running gateway predates safe sign-in` | `gojo mcp restart`, then `gojo artifacts open`. |

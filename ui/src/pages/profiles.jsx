@@ -27,7 +27,7 @@ export function ProfilesView({ profiles, workspaces }) {
               <tbody>
                 {profiles.map((p, i) => (
                   <tr key={profileKey(p, i)}>
-                    <th scope="row">{p.name}</th>
+                    <th scope="row">{p.name}{p.serving === true ? <> <Badge tone="ok">gateway serves it</Badge></> : null}</th>
                     <td><Badge tone="muted">{p.kind}</Badge> <span className="muted">{KIND_LABEL[p.kind] || ''}</span></td>
                     <td>{p.dir ? <code>{p.dir}</code> : <span className="muted">not on disk</span>}</td>
                     <td>

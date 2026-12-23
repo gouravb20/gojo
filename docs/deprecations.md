@@ -47,21 +47,25 @@ in `domain.json` (ignored; remove it).
 
 | Item | Replacement | Target |
 |---|---|---|
-| `http://127.0.0.1:<port>/<name>`, the MCP gateway's single-segment route address (deprecated as of 0.37.0, kept as an alias) | `http://127.0.0.1:<port>/mcp/<name>` | not set |
+| `http://127.0.0.1:<port>/<name>`, the MCP gateway's single-segment route address (deprecated as of 0.37.0, kept as an alias) | `http://127.0.0.1:<port>/profile/<profile>/mcp/<name>` (since 0.39.0) | not set |
 
 The `/<name>` routes are deprecated as of 0.37.0 and kept as aliases: the old
 address keeps serving the same route. It is an HTTP address, not a
 command, so there is no stderr warning. Instead every answer on it carries
-`Deprecation: true` and `Link: <http://127.0.0.1:<port>/mcp/<name>>;
-rel="successor-version"`, and the gateway log gets one INFO line per route the
-first time a client uses it. A route named `mcp`, `artifacts` or
-`manifest.json` has no single-segment address at all.
+`Deprecation: true` and `Link: <http://127.0.0.1:<port>/profile/<profile>/mcp/<name>>;
+rel="successor-version"` (the `/mcp/<name>` form while the gateway serves no
+profile), and the gateway log gets one INFO line per route the first time a
+client uses it. A route named `mcp`, `artifacts`, `manifest.json` or `profile`
+has no single-segment address at all.
 
-gojo itself moves to the new address: every client registration pass rewrites
-the Claude Code `.mcp.json` entries gojo wrote, and Cursor, Claude Desktop and
-Codex already used `/mcp/<name>`. `gojo doctor` warns when a route Claude Code keeps
-has its `.mcp.json` entry still at `/<name>`. Clients you configured by hand need their URL changed.
+`/mcp/<name>`, the address gojo wrote from 0.37.0 to 0.38, is not deprecated:
+it answers exactly as before and reaches the route of whatever profile the
+gateway serves. gojo itself moves to the profile address: every client
+registration pass rewrites the entries gojo wrote in Claude Code, Cursor,
+Claude Desktop and Codex. `gojo doctor` warns when an entry gojo keeps uses
+another form or another profile. Clients you configured by hand need their
+URL changed.
 
-`GOJO_MCP_CLAUDE_CODE_URLS=legacy` keeps Claude Code on the old address for a
-managed allowlist that only matches one path segment (see
-[MCP client setup](mcp-clients.md#the-mcproute-address-and-claude-code)).
+`GOJO_MCP_CLAUDE_CODE_URLS` keeps Claude Code on an older address for a
+managed allowlist: `mcp` for `/mcp/<name>`, `legacy` for `/<name>` (see
+[MCP client setup](mcp-clients.md#route-addresses-and-claude-code)).

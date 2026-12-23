@@ -33,8 +33,10 @@ import { gojoConfigHome } from '../core/settings.mjs';
 import { bundleCacheRoot, bundleSourceSynced, declaredBundleSources, maskRepository } from '../mcpb-sources.mjs';
 import { cfg, gatewayBase, stateDir } from '../core/env.mjs';
 import { AZ_EXTENSION, AZ_EXTENSION_COMMAND, needsAzExtension } from '../host/az-extension.mjs';
-import { engineSupports, gatewayAuth, gatewayToken, gatewayTokenFile, gwRunning, headerHelperGojoScript, mcpInventory, mcpTarget, REQUIRE_TOKEN_ENV } from '../mcp/control.mjs';
-import { CLAUDE_CODE_URLS_ENV, clientPlan } from '../mcp/client-state.mjs';
+import { engineSupports, gatewayAuth, gatewayProfile, gatewayToken, gatewayTokenFile, gwRunning, headerHelperGojoScript, LONG_PROFILE_TEXT, mcpInventory, mcpTarget, profileNameTooLong, REQUIRE_TOKEN_ENV } from '../mcp/control.mjs';
+import { CLAUDE_CODE_URLS_ENV, claudeCodeUrlStyleProblem, clientPlan } from '../mcp/client-state.mjs';
+import { claudeDesktopConfigFile, cursorUserConfigFile, gatewayOwnedForms, readCodexServers } from '../mcp/client-servers.mjs';
+import { gatewayRoutePath, PROFILE_SEGMENT_RE } from '../mcp/gateway.mjs';
 /**
  * Gateway client auth: the effective setting (never a secret), an opt-out
  * warning, a running gateway on the other setting, and Claude Code entries that
@@ -51,6 +53,16 @@ export function doctorGatewayAuth(ws, auth, t, report, warnRow) {
     const live = running?.info?.auth_required;
     if (typeof live === 'boolean' && live !== auth.required) warnRow(`MCP gateway is running with client auth ${live ? 'on' : 'off'} but this setting is ${auth.required ? 'on' : 'off'}; run gojo mcp restart`);
     else if (live === undefined && running?.running) warnRow('MCP gateway did not report its client-auth setting (older engine or it rejected the token); run gojo mcp restart');
+    // A gateway serving another profile (its own health, no new probe) refuses
+    // every profile URL this workspace's clients use until gojo mcp up restarts
+    // it. Its name is printed only when it passes the profile name rule (C3).
+    const mine = gatewayProfile(ws);
+    const info = running?.info;
+    if (mine && info && typeof info === 'object' && Object.hasOwn(info, 'profile') && info.profile !== mine) {
+      const served = info.profile === null ? 'serves no profile'
+        : typeof info.profile === 'string' && PROFILE_SEGMENT_RE.test(info.profile) ? `serves profile ${info.profile}` : 'serves another profile';
+      warnRow(`MCP gateway ${served}; this workspace uses profile ${mine} (gojo mcp up restarts it)`);
+    }
   }
   const file = path.join(ws, '.mcp.json');
   const doc = readJson(file, null);
@@ -62,6 +74,7 @@ export function doctorGatewayAuth(ws, auth, t, report, warnRow) {
     if (bare.length) warnRow(`.mcp.json: ${bare.join(', ')} reach the gateway without the Bearer token; run gojo mcp clients (a tracked .mcp.json is never edited: add a headersHelper using gojo mcp token --header-json --token-file <token file>)`);
   }
   doctorClaudeCodeUrls(ws, ours, report, warnRow);
+  doctorClientProfiles(ws, warnRow);
   // A generated helper names this installation's gojo script; an upgrade (Homebrew)
   // can remove that path, and the helper then fails before Claude even starts.
   const stale = [];
@@ -83,24 +96,78 @@ export function doctorGatewayAuth(ws, auth, t, report, warnRow) {
 }
 
 /**
- * Claude Code's gateway address form: /mcp/<name> (default, like every other
- * client) or the deprecated /<name> alias (GOJO_MCP_CLAUDE_CODE_URLS=legacy,
- * for a managed allowlist that matches one path segment). Flags entries in
- * the other form; only once the bundled engine can write the wanted one, and
- * only for routes Claude Code keeps (a sync removes the others, it does not move them).
+ * Claude Code's gateway address form: /profile/<profile>/mcp/<name> (default,
+ * like every other client), /mcp/<name> (GOJO_MCP_CLAUDE_CODE_URLS=mcp) or the
+ * deprecated /<name> alias (=legacy, for a managed allowlist that matches one
+ * path segment; a reserved route name keeps the canonical form). Flags gojo's
+ * entries in another form, another profile's included; only once the bundled
+ * engine can write the wanted one, and only for routes Claude Code keeps (a
+ * sync removes the others, it does not move them).
  */
+const RESERVED_ALIAS_NAMES = new Set(['mcp', 'artifacts', 'manifest.json', 'profile']);
 export function doctorClaudeCodeUrls(ws, ours, report, warnRow) {
-  const raw = cfg(CLAUDE_CODE_URLS_ENV, 'mcp').trim().toLowerCase();
-  if (!['mcp', 'legacy'].includes(raw)) { report(false, `${CLAUDE_CODE_URLS_ENV} must be mcp or legacy (got '${raw}')`); return; }
+  const raw = cfg(CLAUDE_CODE_URLS_ENV, 'profile').trim().toLowerCase();
+  const problem = claudeCodeUrlStyleProblem(raw);
+  if (problem) { report(false, problem); return; }
   if (!engineSupports('--client-code-urls')) return;
+  const profile = gatewayProfile(ws);
+  const style = raw === 'profile' && !profile ? 'mcp' : raw;
+  const canonical = style === 'profile' ? `/profile/${profile}/mcp/<name>` : '/mcp/<name>';
+  const wanted = style === 'legacy' ? '/<name>' : canonical;
+  // Exactly what the engine's client sync writes: under legacy a reserved name
+  // gets the canonical address, which is the profile form when one is served.
+  const wantedPath = (name) => (style === 'legacy' && !RESERVED_ALIAS_NAMES.has(name) ? `/${name}`
+    : gatewayRoutePath(name, style === 'mcp' ? null : profile));
   const kept = clientPlan(ws).servers;
-  const pathOf = (url) => { try { return new URL(url).pathname.replace(/\/+$/, ''); } catch { return ''; } };
-  const other = ours.filter(([name, e]) => kept[name]?.['claude-code'] && pathOf(e.url) === (raw === 'mcp' ? `/${name}` : `/mcp/${name}`)).map(([name]) => name);
-  if (!other.length) return;
-  const [use, them] = other.length === 1 ? ['uses', 'it'] : ['use', 'them'];
-  warnRow(raw === 'mcp'
-    ? `.mcp.json: ${other.join(', ')} ${use} the deprecated gateway address /<name>; gojo mcp clients moves ${them} to /mcp/<name> (a tracked .mcp.json is never edited; ${CLAUDE_CODE_URLS_ENV}=legacy keeps /<name> for a managed allowlist)`
-    : `.mcp.json: ${other.join(', ')} ${use} /mcp/<name> but ${CLAUDE_CODE_URLS_ENV}=legacy; gojo mcp clients moves ${them} to /<name> (a tracked .mcp.json is never edited)`);
+  // Only entries the engine's sync owns (raw-string match), so the fix named is real.
+  const prefix = gatewayBase().replace(/\/+$/, '');
+  const groups = new Map();
+  for (const [name, e] of ours) {
+    const form = kept[name]?.['claude-code'] ? gatewayOwnedForms(name, { url: e.url }, prefix)[0] : null;
+    if (!form || e.url.slice(prefix.length) === wantedPath(name)) continue;
+    const label = form.form === 'legacy' ? 'the deprecated gateway address /<name>'
+      : form.form === 'mcp' ? 'the gateway address /mcp/<name>'
+        : form.profile === profile ? `the gateway address /profile/${profile}/mcp/<name>` : "another profile's gateway address";
+    groups.set(label, [...(groups.get(label) || []), name]);
+  }
+  const why = style === 'profile' ? `${CLAUDE_CODE_URLS_ENV}=mcp or legacy keeps an address a managed allowlist accepts` : `${CLAUDE_CODE_URLS_ENV}=${style}`;
+  for (const [label, names] of groups) {
+    const [use, them] = names.length === 1 ? ['uses', 'it'] : ['use', 'them'];
+    warnRow(`.mcp.json: ${names.join(', ')} ${use} ${label}; gojo mcp clients moves ${them} to ${wanted} (a tracked .mcp.json is never edited; ${why})`);
+  }
+}
+
+/**
+ * Cursor, Claude Desktop and Codex are shared by every workspace: after a sync
+ * from a workspace on another profile, the routes this one keeps there name
+ * that profile, and a gateway serving this one refuses them until gojo mcp
+ * clients moves them. Only entries the engine's sync owns are looked at, and
+ * the other profile is never named (C3). A profile name too long for a URL
+ * segment gets its own row: its routes stay at /mcp/<name>.
+ */
+export function doctorClientProfiles(ws, warnRow) {
+  const profile = gatewayProfile(ws);
+  if (!profile) {
+    if (profileNameTooLong(ws)) warnRow(LONG_PROFILE_TEXT);
+    return;
+  }
+  const plan = clientPlan(ws);
+  const base = gatewayBase();
+  const read = (file) => { const s = readJson(file, null)?.mcpServers; return s && typeof s === 'object' && !Array.isArray(s) ? s : {}; };
+  const clients = [['cursor', 'Cursor', () => read(cursorUserConfigFile())], ['claude-desktop', 'Claude Desktop', () => read(claudeDesktopConfigFile())],
+    ['codex', 'Codex', () => readCodexServers()]];
+  for (const [id, label, servers] of clients) {
+    const keep = plan.clients[id]?.enabled || [];
+    if (!keep.length) continue;
+    const held = servers();
+    const stale = keep.filter((name) => {
+      const forms = Object.hasOwn(held, name) ? gatewayOwnedForms(name, held[name], base) : [];
+      return forms.length > 0 && forms.every((f) => f.form === 'profile' && f.profile !== profile);
+    });
+    if (!stale.length) continue;
+    const [point, them] = stale.length === 1 ? ['points', 'it'] : ['point', 'them'];
+    warnRow(`${label}: ${stale.join(', ')} ${point} at another profile's gateway address; this workspace serves profile ${profile}, and gojo mcp clients moves ${them} to /profile/${profile}/mcp/<name>`);
+  }
 }
 
 export function doctorWikiAndArtifacts(ws, domain, report, warnRow) {
@@ -332,7 +399,7 @@ export function run(opts = {}) {
     // An invalid GOJO_MCP_REQUIRE_TOKEN stops the gateway commands; report it instead of throwing.
     const t = auth.error ? null : mcpTarget(ws);
     doctorGatewayAuth(ws, auth, t, report, warnRow);
-    if (t) report(gwRunning(t), `MCP gateway ${gatewayBase()}`);
+    if (t) report(gwRunning(t), `MCP gateway ${gatewayBase()}${t.profile ? ` (routes at /profile/${t.profile}/mcp/<name>)` : ''}`);
     // domain.json mcp.servers is what this workspace needs to work.
     const { rows, unknown } = mcpInventory(ws);
     for (const n of unknown) report(false, `needed MCP ${n}: environment ${activeProfileName(ws)} does not provide it`);

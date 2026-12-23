@@ -46,7 +46,7 @@ CSRF_HEADER = "X-Gojo-CSRF"
 XRW = ("X-Requested-With", "gojo-console")
 API = "/_console/api/v1"
 CLIENT_IDS = ["claude-code", "cursor", "claude-desktop", "codex"]
-SERVER_KEYS = {"name", "url", "legacy_url", "kind", "served", "unavailable", "selected", "configured",
+SERVER_KEYS = {"name", "url", "mcp_url", "legacy_url", "kind", "served", "unavailable", "selected", "configured",
                "required_env", "tools", "bundle", "clients"}
 LOGIN_TTL = 60
 SESSION_MAX_AGE = 28800
@@ -627,6 +627,8 @@ def main_engine_checks(E: Engine):
               and h.get("claude_code_endpoint") == h.get("endpoint")
               and h.get("legacy_endpoint") == f"http://127.0.0.1:{E.port}/<mcp-name>",
               "health endpoints: /mcp/<name> for every client, legacy_endpoint names the alias", h)
+        check(h.get("profile") is None and h.get("mcp_endpoint") == h.get("endpoint"),
+              "without --profile-name: health profile is null and mcp_endpoint is the same /mcp/<name> (0.39)", h)
         check((h.get("features") or {}).get("mcp_routes") == len(h.get("servers") or []) > 0
               and (h.get("features") or {}).get("artifacts") is False and "legacy_aliases" in h,
               "health features: mcp_routes counts served routes, artifacts off, legacy_aliases present", h)
@@ -665,6 +667,7 @@ def main_engine_checks(E: Engine):
               and g.get("endpoint_template") == f"http://127.0.0.1:{E.port}/mcp/<name>"
               and g.get("auth_required") is True and g.get("fingerprint") and g.get("engine_sha256"),
               "catalog gateway block", g)
+        check("profile" in g and g.get("profile") is None, "without --profile-name the catalog gateway.profile is null", g)
         check(doc.get("workspace") == {"name": "wsone"}, "catalog workspace comes from the manifest", doc.get("workspace"))
         check([c.get("id") for c in doc.get("clients") or []] == CLIENT_IDS
               and [c.get("scope") for c in doc["clients"]] == ["workspace", "user", "user", "user"],
@@ -678,6 +681,7 @@ def main_engine_checks(E: Engine):
         a = servers.get("alpha") or {}
         check(a.get("url") == f"http://127.0.0.1:{E.port}/mcp/alpha" and a.get("legacy_url") == f"http://127.0.0.1:{E.port}/alpha",
               "a server has its /mcp/<name> url and the legacy alias url", a)
+        check(a.get("mcp_url") == a.get("url"), "without --profile-name mcp_url equals url (/mcp/<name>)", a)
         check(a.get("kind") == "command" and a.get("served") is True and a.get("unavailable") is None
               and a.get("required_env") == ["ALPHA_SECRET"], "alpha: kind, served, required_env names only", a)
         check(a.get("tools") == {"count": 1, "restricted": True}, "tool count from allow_tools", a.get("tools"))
@@ -876,6 +880,10 @@ def main_engine_checks(E: Engine):
         check(gw.get("running") is True and gw.get("port") == E.port and gw.get("auth_required") is True
               and isinstance(gw.get("mcp_routes"), int) and isinstance(gw.get("unavailable"), dict) and "winonly" in gw["unavailable"],
               "overview gateway block is the engine's live state", gw)
+        check("profile" in gw and gw.get("profile") is None
+              and all("serving" not in row for row in doc.get("profiles") or []),
+              "without --profile-name: overview gateway.profile is null and no profile row is marked serving",
+              (gw, doc.get("profiles")))
         art = doc.get("artifacts") or {}
         check(art.get("mounted") is False, "overview artifacts block reports the live (absent) mount", art)
         check(not leaks(r, E), "overview leaks nothing", leaks(r, E))
@@ -1885,6 +1893,74 @@ def login_rate_limit_checks():
         E.stop()
 
 
+def served_profile_checks():
+    """0.39.0: a gateway started with --profile-name names that profile in health, the catalog and the overview."""
+    with section("a gateway serving a profile (own engine, --profile-name base --profile-dir)"):
+        pdir = ROOT / "served-profiles"
+        (pdir / "base").mkdir(parents=True)
+        link = ROOT / "served-profile-link"
+        link.symlink_to(pdir / "base")
+        E = start("profile", extra=["--profile-name", "base", "--profile-dir", str(link)])
+        base = f"http://127.0.0.1:{E.port}"
+        h = E.get("/", headers=E.bearer()).json() or {}
+        check(h.get("profile") == "base" and h.get("endpoint") == f"{base}/profile/base/mcp/<mcp-name>"
+              and h.get("claude_code_endpoint") == h.get("endpoint") and h.get("mcp_endpoint") == f"{base}/mcp/<mcp-name>",
+              "health: profile, the profile endpoint for every client, and mcp_endpoint", h)
+        sid, _csrf = E.login()
+        doc = E.get("/mcp", headers=E.cookie(sid, {"Accept": "application/json"})).json() or {}
+        g = doc.get("gateway") or {}
+        servers = {s.get("name"): s for s in doc.get("servers") or []}
+        a, m = servers.get("alpha") or {}, servers.get("mcp") or {}
+        check(g.get("profile") == "base" and g.get("endpoint_template") == f"{base}/profile/base/mcp/<name>",
+              "catalog gateway block names the profile and its endpoint template", g)
+        check(a.get("url") == f"{base}/profile/base/mcp/alpha" and a.get("mcp_url") == f"{base}/mcp/alpha"
+              and a.get("legacy_url") == f"{base}/alpha", "catalog rows: url (profile form), mcp_url and legacy_url", a)
+        check(m.get("url") == f"{base}/profile/base/mcp/mcp" and m.get("legacy_url") is None,
+              "a reserved route name keeps legacy_url null under a profile", m)
+        extra = {n: sorted(set(s) - SERVER_KEYS) for n, s in servers.items() if set(s) - SERVER_KEYS}
+        check(not extra, "catalog rows still carry only allowlisted fields", extra)
+        r = E.get(f"{API}/overview", headers=E.cookie(sid))
+        doc = r.json() or {}
+        rows = doc.get("profiles") or []
+        check(r.status == 200 and (doc.get("gateway") or {}).get("profile") == "base",
+              "overview gateway.profile names the served profile", doc.get("gateway"))
+        check(rows and all(row.get("serving") is False for row in rows),
+              "a profile row with the served name but another directory is not marked serving", rows)
+        check(not leaks(r, E), "the profile overview leaks nothing", leaks(r, E))
+        E.set_mode({"overview": {"raw": json.dumps({"schema": 1, "workspaces": [], "profiles": [
+            {"name": "base", "kind": "bundled", "dir": str(pdir / "base") + "/", "used_by": ["wsone"]},
+            {"name": "base", "kind": "git", "dir": str(ROOT / "elsewhere" / "base"), "used_by": []},
+            {"name": "other", "kind": "bundled", "dir": str(pdir / "base"), "used_by": []},
+            {"name": "base", "kind": "bundled", "used_by": []}]})}})
+        r = E.get(f"{API}/overview", headers=E.cookie(sid))
+        rows = (r.json() or {}).get("profiles") or []
+        check(r.status == 200 and [row.get("serving") for row in rows] == [True, False, False, False],
+              "overview marks only the row whose name and resolved directory match (a same-name profile "
+              "elsewhere, another name in that directory and a row without a directory are not serving)", rows)
+        E.stop()
+        E = start("profile-nodir", extra=["--profile-name", "base"])
+        sid, _csrf = E.login()
+        r = E.get(f"{API}/overview", headers=E.cookie(sid))
+        doc = r.json() or {}
+        rows = doc.get("profiles") or []
+        check(r.status == 200 and (doc.get("gateway") or {}).get("profile") == "base" and rows
+              and all(row.get("serving") is False for row in rows),
+              "without --profile-dir no profile row is marked serving, even one named like the served profile", rows)
+        E.stop()
+    with section("--profile-dir is refused without --profile-name or when it is not a directory"):
+        for label, extra, text in (
+                ("without --profile-name", ["--profile-dir", str(ROOT)], "gojo-mcp: --profile-dir needs --profile-name"),
+                ("a missing directory", ["--profile-name", "base", "--profile-dir", str(ROOT / "no-such-dir")],
+                 "gojo-mcp: --profile-dir is not a directory"),
+                ("a file", ["--profile-name", "base", "--profile-dir", str(ENGINE)], "gojo-mcp: --profile-dir is not a directory"),
+                ("an empty value", ["--profile-name", "base", "--profile-dir="], "gojo-mcp: --profile-dir is not a directory")):
+            p = subprocess.run([PY, "-I", str(ENGINE), "--check", "--no-mcp-routes", *extra], capture_output=True,
+                               text=True, timeout=30, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                                                           "HOME": str(HOME), "LANG": "C"}, cwd=str(ROOT))
+            check(p.returncode == 2 and text in p.stderr and str(ROOT) not in p.stderr and str(ENGINE) not in p.stderr,
+                  f"--profile-dir {label}: exit 2 with the fixed text", (p.returncode, p.stderr[-300:]))
+
+
 def main() -> int:
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, _exit_on_signal)
@@ -1910,6 +1986,7 @@ def main() -> int:
         env_write_checks()
         shutdown_bridge_checks()
         login_rate_limit_checks()
+        served_profile_checks()
     finally:
         reap_all()
         TEMP.cleanup()

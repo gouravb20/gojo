@@ -21,6 +21,7 @@ import path from 'node:path';
 import { cfg, ENV_NAME_RE, HERE } from '../core/env.mjs';
 import { spawnSync } from 'node:child_process';
 import { readJson, writeFileAtomic } from '../core/files.mjs';
+import { gatewayRouteForm, gatewayUrlParts } from './gateway.mjs';
 
 export const USER = 'user';
 export const WORKSPACE = 'workspace';
@@ -76,39 +77,57 @@ function definitionUrls(def) {
 }
 
 /**
- * True for an entry gojo's gateway wrote: a loopback http URL whose path is
- * /mcp/<name> (every client, Claude Desktop through mcp-remote) or the
- * deprecated /<name> alias (Claude Code before 0.37, or
- * GOJO_MCP_CLAUDE_CODE_URLS=legacy). Those are already gateway routes, not
- * servers to move.
+ * True for an entry that looks like one gojo's gateway wrote: a loopback http
+ * URL, any port, whose path is /profile/<any profile>/mcp/<name> (0.39 on),
+ * /mcp/<name> (every client before 0.39) or the deprecated /<name> alias. Those
+ * are gateway routes, not servers to move. Deliberately loose (the parsed,
+ * normalized path, a trailing slash ignored): it only guards gojo mcp move, where
+ * accepting too much refuses a move. Never use it to decide what to write or
+ * remove; isGatewayEntryAt and gatewayOwnedForms match raw strings like the engine.
  */
 export function isGatewayEntry(name, def) {
   return definitionUrls(def).some((value) => {
     try {
       const url = new URL(value);
-      const p = url.pathname.replace(/\/+$/, '');
-      return url.protocol === 'http:' && LOOPBACK.has(url.hostname) && (p === `/${name}` || p === `/mcp/${name}`);
+      return url.protocol === 'http:' && LOOPBACK.has(url.hostname)
+        && gatewayRouteForm(url.pathname.replace(/\/+$/, ''), name) !== null;
     } catch { return false; }
   });
 }
 
 /**
  * True for an entry that points at THIS gateway (`base`, e.g.
- * http://127.0.0.1:3100) under either route form: /<name> (legacy Claude Code
- * alias) or /mcp/<name>. Stricter than isGatewayEntry, which accepts any
- * loopback port; used to report what a client really has registered.
+ * http://127.0.0.1:3100: any loopback host, same port) under a form that
+ * reaches the route there: /mcp/<name>, the /<name> alias, or
+ * /profile/<profile>/mcp/<name>, the path matched as a raw string (see
+ * gatewayUrlParts and gatewayRouteForm). With `profile` given, a profile-form
+ * entry counts only for that profile (the gateway refuses another profile's,
+ * so it is not registered); without it, any profile. Used to report what a
+ * client really has registered.
  */
-export function isGatewayEntryAt(name, def, base) {
+export function isGatewayEntryAt(name, def, base, { profile } = {}) {
   let want;
   try { want = new URL(base); } catch { return false; }
-  const port = (u) => u.port || (u.protocol === 'https:' ? '443' : '80');
+  const wantPort = want.port || (want.protocol === 'https:' ? '443' : '80');
   return definitionUrls(def).some((value) => {
-    try {
-      const url = new URL(value);
-      const p = url.pathname.replace(/\/+$/, '');
-      return url.protocol === 'http:' && LOOPBACK.has(url.hostname) && port(url) === port(want)
-        && (p === `/${name}` || p === `/mcp/${name}`);
-    } catch { return false; }
+    const parts = gatewayUrlParts(value);
+    const form = parts && parts.port === wantPort ? gatewayRouteForm(parts.path, name) : null;
+    return Boolean(form) && (form.form !== 'profile' || profile === undefined || form.profile === profile);
+  });
+}
+
+/**
+ * The address forms of an entry's URLs that the engine's client sync treats as
+ * its own for route `name` at `base`: exactly `${base}/<name>`, `${base}/mcp/<name>`
+ * or `${base}/profile/<q>/mcp/<name>` (engine _owned_route_url). Only these
+ * does gojo mcp clients move or remove.
+ */
+export function gatewayOwnedForms(name, def, base) {
+  const prefix = String(base).replace(/\/+$/, '');
+  return definitionUrls(def).flatMap((value) => {
+    if (!value.startsWith(`${prefix}/`) || !gatewayUrlParts(value)) return [];
+    const form = gatewayRouteForm(value.slice(prefix.length), name);
+    return form ? [form] : [];
   });
 }
 

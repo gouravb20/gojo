@@ -4,8 +4,9 @@
 # sync removes only gojo-owned entries for disabled routes, the choice survives
 # gojo sync and gojo mcp use --reset, it never changes the trust surface, and
 # gojo mcp clients --status [--json] reports intent against reality. Also the
-# Claude Code URL style: /mcp/<name> by default, legacy /<name> entries upgraded
-# in place, GOJO_MCP_CLAUDE_CODE_URLS=legacy as the escape hatch.
+# Claude Code URL style: /profile/<profile>/mcp/<name> by default (0.39.0), /mcp/<name>
+# and legacy /<name> entries upgraded in place, GOJO_MCP_CLAUDE_CODE_URLS=mcp|legacy
+# as the escape hatches.
 # Temp HOME/state/config/secrets/CLAUDE_CONFIG_DIR/CODEX_HOME, an ephemeral
 # port that nothing listens on, no gateway process, no network.
 set -uo pipefail
@@ -96,7 +97,7 @@ G trust --workspace "$W" > "$R/trust.log" 2>&1 || { cat "$R/trust.log"; exit 1; 
 G mcp clients > "$R/base.log" 2>&1
 t 'baseline: every selected route in every client' "$R/base.log" \
   eval '[[ $(routes_in "$K") == alpha,beta,gamma && $(routes_in "$C") == alpha,beta,gamma && $(routes_in "$D") == alpha,beta,gamma ]] && codex_ok alpha,beta,gamma'
-t 'Claude Code entries use /mcp/<name> by default' "$K" eval '[[ $(url_of "$K" alpha) == "$BASE/mcp/alpha" ]]'
+t 'Claude Code entries use /profile/<profile>/mcp/<name> by default' "$K" eval '[[ $(url_of "$K" alpha) == "$BASE/profile/cs/mcp/alpha" ]]'
 DIGEST0=$(digest)
 t 'trust --show --json reports a surface digest' "" eval '[[ -n $DIGEST0 ]]'
 
@@ -174,7 +175,7 @@ PY
 
 # 5. re-enable restores; enable/disable with no --client means every client
 G mcp enable alpha beta --client cursor > "$R/e1.log" 2>&1; rc=$?
-t 'mcp enable restores the routes in Cursor' "$R/e1.log" eval "[[ $rc == 0 ]] && [[ \$(routes_in '$C') == alpha,beta,gamma ]] && [[ \$(url_of '$C' alpha) == '$BASE/mcp/alpha' ]]"
+t 'mcp enable restores the routes in Cursor' "$R/e1.log" eval "[[ $rc == 0 ]] && [[ \$(routes_in '$C') == alpha,beta,gamma ]] && [[ \$(url_of '$C' alpha) == '$BASE/profile/cs/mcp/alpha' ]]"
 t 'an emptied client list leaves no key behind' "$L" python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert "cursor" not in d["mcp"]["clients"], d' "$L"
 G mcp disable gamma > "$R/all-off.log" 2>&1
 t 'disable without --client removes gojo entries from every client' "$R/all-off.log" \
@@ -250,17 +251,24 @@ cp "$R/local.before" "$L"
 printf '%s\n' "{\"mcpServers\":{\"alpha\":{\"type\":\"http\",\"url\":\"$BASE/alpha\"},\"mine\":{\"type\":\"http\",\"url\":\"https://example.invalid/mine\"}}}" > "$K"
 G mcp clients > "$R/upgrade.log" 2>&1; rc=$?
 t 'a legacy /<name> Claude Code entry is upgraded in place, not a conflict' "$R/upgrade.log" \
-  eval "[[ $rc == 0 ]] && ! grep -q 'conflicting' '$R/upgrade.log' && [[ \$(url_of '$K' alpha) == '$BASE/mcp/alpha' ]]"
+  eval "[[ $rc == 0 ]] && ! grep -q 'conflicting' '$R/upgrade.log' && [[ \$(url_of '$K' alpha) == '$BASE/profile/cs/mcp/alpha' ]]"
 t 'a foreign Claude Code entry survives the upgrade' "$K" eval "[[ \$(url_of '$K' mine) == 'https://example.invalid/mine' ]]"
 GOJO_MCP_CLAUDE_CODE_URLS=legacy G mcp clients > "$R/legacy.log" 2>&1; rc=$?
 t 'GOJO_MCP_CLAUDE_CODE_URLS=legacy writes /<name> for Claude Code only' "$R/legacy.log" \
-  eval "[[ $rc == 0 ]] && [[ \$(url_of '$K' alpha) == '$BASE/alpha' && \$(url_of '$C' beta) == '$BASE/mcp/beta' ]] && ! grep -q 'conflicting' '$R/legacy.log'"
+  eval "[[ $rc == 0 ]] && [[ \$(url_of '$K' alpha) == '$BASE/alpha' && \$(url_of '$C' beta) == '$BASE/profile/cs/mcp/beta' ]] && ! grep -q 'conflicting' '$R/legacy.log'"
+GOJO_MCP_CLAUDE_CODE_URLS=mcp G mcp clients > "$R/style-mcp.log" 2>&1; rc=$?
+t 'GOJO_MCP_CLAUDE_CODE_URLS=mcp writes /mcp/<name> for Claude Code only, moving the /<name> entry' "$R/style-mcp.log" \
+  eval "[[ $rc == 0 ]] && [[ \$(url_of '$K' alpha) == '$BASE/mcp/alpha' && \$(url_of '$C' beta) == '$BASE/profile/cs/mcp/beta' ]] && ! grep -q 'conflicting' '$R/style-mcp.log'"
+GOJO_MCP_CLAUDE_CODE_URLS=PROFILE G mcp clients > "$R/style-upper.log" 2>&1; rc=$?
+t 'the style value is case-insensitive (PROFILE)' "$R/style-upper.log" \
+  eval "[[ $rc == 0 ]] && [[ \$(url_of '$K' alpha) == '$BASE/profile/cs/mcp/alpha' ]] && ! grep -q 'conflicting' '$R/style-upper.log'"
+GOJO_MCP_CLAUDE_CODE_URLS=mcp G mcp clients > /dev/null 2>&1
 SUMS=$(for f in "$K" "$C" "$D" "$X"; do SUM "$f"; done)
 GOJO_MCP_CLAUDE_CODE_URLS=auto G mcp clients > "$R/badstyle.log" 2>&1; rc=$?
 t 'an unknown GOJO_MCP_CLAUDE_CODE_URLS value fails before any write' "$R/badstyle.log" \
   eval "[[ $rc != 0 ]] && grep -q 'GOJO_MCP_CLAUDE_CODE_URLS' '$R/badstyle.log' && [[ \"\$(for f in '$K' '$C' '$D' '$X'; do SUM \"\$f\"; done)\" == \"\$SUMS\" ]]"
 G mcp clients > "$R/back.log" 2>&1
-t 'the default switches the entry back to /mcp/<name>' "$R/back.log" eval "[[ \$(url_of '$K' alpha) == '$BASE/mcp/alpha' ]]"
+t 'the default switches the entry back to /profile/<profile>/mcp/<name>' "$R/back.log" eval "[[ \$(url_of '$K' alpha) == '$BASE/profile/cs/mcp/alpha' ]] && ! grep -q 'conflicting' '$R/back.log'"
 
 # 8b. gojo doctor names Claude Code entries still on the deprecated address
 cp "$K" "$R/k.keep"; cp "$W/domain.json" "$R/domain.keep"
@@ -276,7 +284,7 @@ t 'doctor WARNs about a selected route Claude Code still reaches at /<name>, and
 t '... but not about an unselected route at /<name>' "$R/doctor-style.log" eval "! grep -F 'deprecated gateway address' '$R/doctor-style.log' | grep -q zeta"
 GOJO_MCP_CLAUDE_CODE_URLS=x G doctor --offline --workspace "$W" > "$R/doctor-badstyle.log" 2>&1
 t 'doctor FAILs an invalid GOJO_MCP_CLAUDE_CODE_URLS' "$R/doctor-badstyle.log" \
-  eval "grep -F \"GOJO_MCP_CLAUDE_CODE_URLS must be mcp or legacy (got 'x')\" '$R/doctor-badstyle.log' | grep -q FAIL"
+  eval "grep -F \"GOJO_MCP_CLAUDE_CODE_URLS must be profile, mcp or legacy (got 'x')\" '$R/doctor-badstyle.log' | grep -q FAIL"
 cp "$R/k.keep" "$K"; cp "$R/domain.keep" "$W/domain.json"
 
 # 9. a tracked .mcp.json is never edited by a toggle

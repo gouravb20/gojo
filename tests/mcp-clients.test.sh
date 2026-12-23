@@ -63,8 +63,9 @@ token_path = Path(os.environ['GOJO_MCP_TOKEN_FILE'])
 token = token_path.read_text().strip()
 assert token_path.is_absolute()
 entry = code['mcpServers']['selected']
-# Claude Code now gets the same /mcp/<name> URL as every other client.
-assert entry['type'] == 'http' and entry['url'] == f'{base}/mcp/selected'
+# 0.39.0: every client, Claude Code included, gets the profile URL /profile/<profile>/mcp/<name>.
+profile_url = f'{base}/profile/client-test/mcp/selected'
+assert entry['type'] == 'http' and entry['url'] == profile_url, entry
 helper = shlex.split(entry['headersHelper'])
 assert str(token_path) in helper and token not in str(code)
 assert 'headers' not in entry
@@ -76,11 +77,11 @@ assert headers == {'Authorization': f'Bearer {token}'}
 assert all(type(key) is str and type(value) is str for key, value in headers.items())
 assert cursor['unrelated'] is True
 assert cursor['mcpServers']['manual']['url'] == 'https://example.invalid/manual'
-assert cursor['mcpServers']['selected'] == {'url': f'{base}/mcp/selected', 'headers': {'Authorization': f'Bearer {token}'}}
+assert cursor['mcpServers']['selected'] == {'url': profile_url, 'headers': {'Authorization': f'Bearer {token}'}}
 assert 'mcpServers' in desktop, desktop
-assert desktop['mcpServers']['selected']['args'][-1] == f'{base}/mcp/selected'
+assert desktop['mcpServers']['selected']['args'][-1] == profile_url
 assert 'mcp-remote@0.17.4' in desktop['mcpServers']['selected']['args']
-assert codex['mcp_servers']['selected'] == {'url': f'{base}/mcp/selected', 'bearer_token_env_var': 'GOJO_MCP_GATEWAY_TOKEN'}
+assert codex['mcp_servers']['selected'] == {'url': profile_url, 'bearer_token_env_var': 'GOJO_MCP_GATEWAY_TOKEN'}
 assert codex['mcp_servers']['manual'] == {'command': 'manual-server'}
 assert codex['model'] == 'example-model' and codex['profiles']['review']['model'] == 'review-model'
 assert '# Preserve this comment' in codex_text and token not in codex_text
@@ -101,7 +102,7 @@ grep -Fq 'is not trusted' "$R/add-untrusted.log" && [[ $(SUM "$GOJO_WORKSPACE/do
 echo 'ok 3a - add-mcp refuses an untrusted workspace before writing domain.json'
 trust_ws
 G add-mcp extra --no-start > "$R/add.log" 2>&1 || { cat "$R/add.log"; exit 1; }
-for f in "$C" "$K" "$D" "$X"; do grep -Fq '/extra' "$f"; done
+for f in "$C" "$K" "$D" "$X"; do grep -Fq "\"$GOJO_MCP_GATEWAY/profile/$PROFILE_NAME/mcp/extra\"" "$f"; done
 [[ ! -e "$R/state/mcp/logs/custom-mcps.pid" ]]
 echo 'ok 3 - add-mcp --no-start registers the route in all clients without launching'
 started=1
@@ -112,7 +113,7 @@ printf '%s\n' '{}' > "$C"
 trust_ws
 G mcp up > "$R/up-again.log" 2>&1 || { cat "$R/up-again.log"; exit 1; }
 grep -Fq '(already up)' "$R/up-again.log"
-grep -Fq '/mcp/selected' "$C"
+grep -Fq "\"$GOJO_MCP_GATEWAY/profile/$PROFILE_NAME/mcp/selected\"" "$C"
 RUN_PID=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$R/state/mcp/logs/custom-mcps.pid")
 G mcp clients > "$R/clients-running.log"
 [[ $(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$R/state/mcp/logs/custom-mcps.pid") == "$RUN_PID" ]]
@@ -466,7 +467,7 @@ from pathlib import Path
 code, cursor, desktop = [json.loads(Path(f).read_text()) for f in sys.argv[1:4]]
 codex = tomllib.loads(Path(sys.argv[4]).read_text())
 base = __import__('os').environ['GOJO_MCP_GATEWAY']
-assert code['mcpServers']['selected'] == {'type': 'http', 'url': f'{base}/mcp/selected'}
+assert code['mcpServers']['selected'] == {'type': 'http', 'url': f'{base}/profile/client-test/mcp/selected'}
 assert 'headers' not in cursor['mcpServers']['selected']
 assert not any('Authorization' in arg for arg in desktop['mcpServers']['selected']['args'])
 assert 'bearer_token_env_var' not in codex['mcp_servers']['selected']

@@ -125,9 +125,24 @@ CONTROL_PREFIX = "/__control/"
 CONTROL_ARTIFACTS_PATH = "/__control/artifacts"
 CONTROL_CONSOLE_LOGIN_PATH = "/__control/console-login"
 # Top-level paths that a single-segment legacy alias must never shadow: a route
-# with one of these names is served at /mcp/<name> only.
-RESERVED_ALIAS_NAMES = frozenset({"mcp", "artifacts", "manifest.json"})
+# with one of these names is served at /mcp/<name> (and the profile form) only.
+RESERVED_ALIAS_NAMES = frozenset({"mcp", "artifacts", "manifest.json", "profile"})
 ROUTE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# The profile this gateway serves (--profile-name; "" = none). Its routes are
+# canonical at /profile/<name>/mcp/<route>; /mcp/<route> and /<route> stay.
+# Every allowed character is RFC 3986 unreserved, so the name goes into URLs,
+# JSON, TOML and a Windows `cmd /c npx mcp-remote <url>` argv without escaping.
+PROFILE_PREFIX = "/profile/"
+PROFILE_URL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+SERVED_PROFILE = ""
+# --profile-dir: the served profile's resolved directory ("" = not given). It
+# feeds the fingerprint, so same-name profiles from different sources differ.
+SERVED_PROFILE_DIR = ""
+# C26: fixed texts; the only variable is this gateway's own profile name.
+PROFILE_OTHER_TEXT = ("this gateway serves gojo profile {served}, not the one in this URL; "
+                      "run gojo mcp up in the workspace you want, then reload this MCP client")
+PROFILE_NONE_TEXT = ("this gateway serves no gojo profile; run gojo mcp up in the workspace you want "
+                     "(or use /mcp/<name>), then reload this MCP client")
 # --no-mcp-routes: serve no MCP route at all (an artifacts- or console-only gateway).
 NO_MCP_ROUTES = False
 # Client ids (gojo) -> sync kinds (engine) and labels.
@@ -221,7 +236,18 @@ def _gateway_base() -> str:
     return f"http://{host}:{PORT}"
 
 
+def route_path(name: str, profile: str | None = None) -> str:
+    """The canonical path of a route: /profile/<p>/mcp/<name> when a profile is served, else /mcp/<name>."""
+    profile = SERVED_PROFILE if profile is None else profile
+    return f"{PROFILE_PREFIX}{profile}{MOUNT_PREFIX}/{name}" if profile else f"{MOUNT_PREFIX}/{name}"
+
+
 def route_url(name: str) -> str:
+    return f"{_gateway_base()}{route_path(name)}"
+
+
+def mcp_url(name: str) -> str:
+    """The unprefixed /mcp/<name> address; served whatever the profile."""
     return f"{_gateway_base()}{MOUNT_PREFIX}/{name}"
 
 
@@ -231,9 +257,28 @@ def legacy_route_url(name: str) -> str | None:
 
 
 def claude_code_url(name: str) -> str:
-    # Claude Code uses /mcp/<name> like every other client now; the health field
-    # that carries this stays for older gojo versions.
+    # Claude Code uses the canonical address like every other client; the health
+    # field that carries this stays for older gojo versions.
     return route_url(name)
+
+
+def parse_profile_path(path: str) -> tuple[str, str | None]:
+    """Classify a path under /profile/ (query already removed, trailing "/" trimmed).
+
+    ("route", name) for the served profile's /profile/<p>/mcp/<name>;
+    ("other", None) / ("none", None) for a well-formed path naming another
+    profile, or when this gateway serves none; ("malformed", None) for anything
+    else. The raw path is compared byte for byte, never percent-decoded.
+    """
+    parts = path.split("/")
+    if (len(parts) != 5 or parts[0] or parts[1] != "profile" or parts[3] != MOUNT_PREFIX[1:]
+            or not parts[4] or not PROFILE_URL_RE.fullmatch(parts[2])):
+        return "malformed", None
+    if not SERVED_PROFILE:
+        return "none", None
+    if parts[2] != SERVED_PROFILE:
+        return "other", None
+    return "route", parts[4]
 
 
 def expand_env(value):
@@ -1202,6 +1247,16 @@ def configure(args) -> None:
         CATALOG, HOOKS, FINGERPRINT, UNAVAILABLE, BUNDLES = load_profile(
             args.catalog, allow_hooks=bool(args.serve), routes=selected,
             aliases=_route_aliases(getattr(args, "route_alias", None)))
+        if SERVED_PROFILE and FINGERPRINT:
+            # The digest covers catalog bytes and hooks, never the profile: two
+            # profiles serving identical routes would look like the same gateway,
+            # and gojo would keep one up while clients moved to the other's URLs.
+            # The resolved directory also tells same-name profiles from different
+            # sources apart. Neither value can hold NUL, so the separators are clean.
+            folded = f"{FINGERPRINT}\0profile:{SERVED_PROFILE}"
+            if SERVED_PROFILE_DIR:
+                folded += f"\0dir:{SERVED_PROFILE_DIR}"
+            FINGERPRINT = hashlib.sha256(folded.encode("utf-8")).hexdigest()
         ROUTE_META = dict(LOADED_ROUTE_META)
         if selected is not None:
             UNKNOWN_ROUTES = selected - set(CATALOG) - set(UNAVAILABLE)
@@ -2016,7 +2071,9 @@ def console_secret_values() -> list[str]:
                 add(value, 8, paths=False)
             elif len(arg) >= 24 and not any(c in arg for c in "/\\ @:") and not _looks_like_path(arg):
                 add(arg, 24)
-    names = set(CATALOG) | set(UNAVAILABLE)
+    # Route names and the served profile are known, non-secret names that every
+    # console URL carries; scrubbing them would turn the copyable URLs into <redacted>.
+    names = set(CATALOG) | set(UNAVAILABLE) | ({SERVED_PROFILE} if SERVED_PROFILE else set())
     return sorted((v for v in values if v not in names), key=len, reverse=True)
 
 
@@ -2832,7 +2889,9 @@ def health_document() -> dict:
         "auth_required": REQUIRE_TOKEN,
         "artifacts": ARTIFACTS_MOUNT if ARTIFACTS_DIR else None,
         "bundles": {n: {k: b[k] for k in ("name", "version", "type", "sha256")} for n, b in BUNDLES.items()},
+        "profile": SERVED_PROFILE or None,
         "endpoint": route_url("<mcp-name>"),
+        "mcp_endpoint": mcp_url("<mcp-name>"),
         "claude_code_endpoint": claude_code_url("<mcp-name>"),
         "legacy_endpoint": f"{_gateway_base()}/<mcp-name>",
         "legacy_aliases": True,
@@ -2873,6 +2932,7 @@ def catalog_document() -> dict:
         servers.append({
             "name": name,
             "url": route_url(name),
+            "mcp_url": mcp_url(name),
             "legacy_url": legacy_route_url(name),
             "kind": kind,
             "served": name in CATALOG,
@@ -2893,6 +2953,7 @@ def catalog_document() -> dict:
     return {
         "schema": 1,
         "gateway": {"base": _gateway_base(), "endpoint_template": route_url("<name>"),
+                    "profile": SERVED_PROFILE or None,
                     "auth_required": REQUIRE_TOKEN, "fingerprint": FINGERPRINT, "engine_sha256": ENGINE_SHA256},
         "workspace": {"name": ws} if ws else None,
         "clients": [{"id": c, "label": CLIENT_LABELS[c], "scope": CLIENT_SCOPES[c]} for c in CLIENT_IDS],
@@ -2921,16 +2982,25 @@ def overview_document(doc: dict) -> dict:
     if serving:
         for row in workspaces:
             row["serving"] = row.get("name") == serving
+    profiles = _list_of(_PROFILE_ROW)(doc.get("profiles"))
+    if SERVED_PROFILE:
+        # Name AND resolved directory: same-name profiles from different sources
+        # are never both marked. Without --profile-dir no row can match.
+        for row in profiles:
+            row["serving"] = bool(SERVED_PROFILE_DIR and row.get("name") == SERVED_PROFILE
+                                  and isinstance(row.get("dir"), str) and row["dir"]
+                                  and os.path.realpath(row["dir"]) == SERVED_PROFILE_DIR)
     return {
         "schema": 1,
         "gateway": {"running": True, "pid": os.getpid(), "started_at": _iso(STARTED_AT), "port": PORT,
                     "fingerprint": FINGERPRINT, "auth_required": REQUIRE_TOKEN, "mcp_routes": len(CATALOG),
-                    "unavailable": dict(UNAVAILABLE), "legacy_aliases": True},
+                    "unavailable": dict(UNAVAILABLE), "legacy_aliases": True,
+                    "profile": SERVED_PROFILE or None},
         "artifacts": {"mounted": mounted, "url": ARTIFACTS_MOUNT + "/" if mounted else None,
                       "enabled_pref": art.get("enabled_pref") if art.get("enabled_pref") in ("enabled", "disabled") else None,
                       "folder": _str(art.get("folder"))},
         "workspaces": workspaces,
-        "profiles": _list_of(_PROFILE_ROW)(doc.get("profiles")),
+        "profiles": profiles,
     }
 
 
@@ -3137,6 +3207,49 @@ def console_route_shape(sub: str) -> str:
     return "/".join(out) + ("/..." if len(parts) > 8 else "")
 
 
+def _known_route(name: str) -> bool:
+    return name in CATALOG or name in UNAVAILABLE
+
+
+def profile_route_shape(path: str) -> str:
+    """A /profile/... request path as logged (C26): the served profile and known
+    route names verbatim, every other client segment as <?>."""
+    parts = path.split("?", 1)[0].rstrip("/").split("/")
+    if len(parts) == 5 and parts[1] == "profile" and parts[3] == MOUNT_PREFIX[1:]:
+        profile = parts[2] if SERVED_PROFILE and parts[2] == SERVED_PROFILE else "<?>"
+        name = parts[4] if _known_route(parts[4]) else "<?>"
+        return f"{PROFILE_PREFIX}{profile}{MOUNT_PREFIX}/{name}"
+    return f"{PROFILE_PREFIX}<?>"
+
+
+_LOG_FIXED_PATHS = frozenset({"/", MOUNT_PREFIX, SHUTDOWN_PATH, ARTIFACTS_MOUNT, CONTROL_ARTIFACTS_PATH,
+                              CONTROL_CONSOLE_LOGIN_PATH, *MANIFEST_PATHS})
+_LOG_METHODS = frozenset({"GET", "POST", "DELETE", "HEAD", "OPTIONS", "PUT", "PATCH"})
+
+
+def request_path_shape(path: str) -> str:
+    """A non-console request path as logged (C26): fixed paths, the served profile
+    and known route names verbatim; every other client segment is <?>; no query."""
+    raw = path.split("?", 1)[0]
+    trimmed = raw.rstrip("/") or "/"
+    if trimmed in _LOG_FIXED_PATHS:
+        return trimmed
+    if raw.startswith(PROFILE_PREFIX):
+        return profile_route_shape(raw)
+    if trimmed.startswith(MOUNT_PREFIX + "/"):
+        name = trimmed[len(MOUNT_PREFIX) + 1:]
+        return f"{MOUNT_PREFIX}/{name if _known_route(name) else '<?>'}"
+    if trimmed.startswith(ARTIFACTS_MOUNT + "/"):
+        return f"{ARTIFACTS_MOUNT}/<?>"
+    if trimmed.startswith(CONTROL_PREFIX):
+        return f"{CONTROL_PREFIX}<?>"
+    if trimmed.count("/") == 1 and _known_route(trimmed[1:]):
+        return trimmed
+    return "/<?>"
+
+
+_PROFILE_REFUSAL_LOGGED = threading.Event()
+
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -3145,17 +3258,43 @@ class Handler(BaseHTTPRequestHandler):
         log.info("%s %s", self.address_string(), _redact_log_text(fmt % args))
 
     def log_request(self, code="-", size="-"):
-        # C26: a console API request line is logged by its route shape, never its raw path.
-        line = self.requestline
+        # C26: a request line is logged by its route shape, never its raw path:
+        # console API paths by console_route_shape, every other non-console path
+        # by request_path_shape (known names verbatim, anything else <?>, no query).
+        # The console's own pages keep today's redacted line.
         path = getattr(self, "path", "") or ""
-        if path.startswith(CONSOLE_API_PREFIX):
-            line = f"{self.command} {CONSOLE_API_PREFIX}{console_route_shape(path[len(CONSOLE_API_PREFIX):])} " \
-                   f"{self.request_version}"
+        command = getattr(self, "command", None)
+        if not command or not path:
+            line = "<unparsed request line>"
+        else:
+            method = command if command in _LOG_METHODS else "<?>"
+            version = self.request_version if re.fullmatch(r"HTTP/\d+\.\d+", self.request_version or "") else "<?>"
+            if path.startswith(CONSOLE_API_PREFIX):
+                line = f"{method} {CONSOLE_API_PREFIX}{console_route_shape(path[len(CONSOLE_API_PREFIX):])} {version}"
+            elif path == CONSOLE_PREFIX or path.startswith(CONSOLE_PREFIX + "/") or path.startswith(CONSOLE_PREFIX + "?"):
+                line = self.requestline
+            else:
+                line = f"{method} {request_path_shape(path)} {version}"
         self.log_message('"%s" %s %s', line, getattr(code, "value", code), size)
+
+    def send_error(self, code, message=None, explain=None):
+        # http.server's own errors (bad request line, version, method, headers)
+        # quote the raw client text; answer with the status's fixed phrase (C26).
+        super().send_error(code)
+
+    def log_error(self, fmt, *args):
+        # http.server's send_error puts the raw request line, version or method
+        # into its message (C26): log the status code only.
+        if fmt == "code %d, message %s" and args:
+            self.log_message("code %d", args[0])
+            return
+        self.log_message(fmt, *args)
 
     # One handler instance serves every request of a keep-alive connection, so
     # per-request state is reset before each request line is parsed.
     def parse_request(self):
+        self.path = ""   # a request line that fails to parse must not log the previous request's path
+        self.command = None
         clear_request_secrets()
         self._alias_route = None
         self._body_consumed = False
@@ -3286,35 +3425,61 @@ class Handler(BaseHTTPRequestHandler):
                 return False
         return True
 
-    def _route_target(self) -> tuple[str | None, bool]:
-        """(route name, via the deprecated alias) for /mcp/<name> or /<name>; (None, False) otherwise.
+    def _route_target(self) -> tuple[str | None, str | None]:
+        """(route name, form) for the request path; the one parser for routing and refusals.
 
-        The single-segment alias never exists for a reserved name, whatever is
-        mounted right now, so /mcp, /artifacts and /manifest.json can never
-        reach a route.
+        form is "profile" (/profile/<served>/mcp/<name>), "mcp" (/mcp/<name>),
+        "alias" (the deprecated /<name>), "other" / "none" (a well-formed
+        /profile/... path naming another profile, or on a gateway that serves
+        none: refused with 409), "malformed" (any other /profile/... path: 404),
+        or None. The single-segment alias never exists for a reserved name,
+        whatever is mounted right now, so /mcp, /artifacts, /manifest.json and
+        /profile can never reach a route.
         """
         path = self.path.split("?", 1)[0].rstrip("/")
+        if path.startswith(PROFILE_PREFIX):
+            form, name = parse_profile_path(path)
+            return name, ("profile" if form == "route" else form)
         if path.startswith(MOUNT_PREFIX + "/"):
-            return path[len(MOUNT_PREFIX) + 1:], False
+            return path[len(MOUNT_PREFIX) + 1:], "mcp"
         if path.count("/") == 1 and path and path[1:] not in RESERVED_ALIAS_NAMES:
-            return path[1:], True
-        return None, False
+            return path[1:], "alias"
+        return None, None
 
     def _route_name(self) -> str | None:
-        name, alias = self._route_target()
-        if alias and (name in CATALOG or name in UNAVAILABLE) and self._alias_route != name:
+        name, form = self._route_target()
+        if form == "alias" and (name in CATALOG or name in UNAVAILABLE) and self._alias_route != name:
             self._alias_route = name   # end_headers adds Deprecation + Link
             with _ALIAS_LOG_LOCK:
                 first = name not in _ALIAS_LOGGED
                 _ALIAS_LOGGED.add(name)
             if first:
-                log.info("[%s] served on the deprecated alias /%s; clients should use %s/%s",
-                         name, name, MOUNT_PREFIX, name)
+                log.info("[%s] served on the deprecated alias /%s; clients should use %s",
+                         name, name, route_path(name))
         return name
 
     def _server_name(self) -> str | None:
         name = self._route_name()
         return name if name in CATALOG else None
+
+    def _send_route_refusal(self) -> bool:
+        """Answer a /profile/... path for another (or no) profile, or an unavailable route.
+
+        C26: the refusal names only this gateway's own profile, never the
+        requested segment. 409, not 404: a Streamable-HTTP client reads a 404 on
+        a request carrying Mcp-Session-Id as an expired session.
+        """
+        _name, form = self._route_target()
+        if form in ("other", "none"):
+            with _ALIAS_LOG_LOCK:
+                first = not _PROFILE_REFUSAL_LOGGED.is_set()
+                _PROFILE_REFUSAL_LOGGED.set()
+            if first:
+                log.info("a client used a /profile/ URL this gateway does not serve; it needs the URLs gojo wrote")
+            text = PROFILE_OTHER_TEXT.format(served=SERVED_PROFILE) if form == "other" else PROFILE_NONE_TEXT
+            self._send_json({"jsonrpc": "2.0", "id": None, "error": {"code": -32001, "message": text}}, 409)
+            return True
+        return self._send_unavailable()
 
     def _send_unavailable(self) -> bool:
         name = self._route_name()
@@ -3795,7 +3960,7 @@ class Handler(BaseHTTPRequestHandler):
         if trimmed in MANIFEST_PATHS:
             self._send_manifest()
             return
-        if self._send_unavailable():
+        if self._send_route_refusal():
             return
         name = self._server_name()
         if name is None:
@@ -3831,7 +3996,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:
         if not self._request_allowed():
             return
-        if self._send_unavailable():
+        if self._send_route_refusal():
             return
         name = self._server_name()
         if name is not None and is_http_upstream(CATALOG[name]):
@@ -3898,7 +4063,7 @@ class Handler(BaseHTTPRequestHandler):
 
         name = self._server_name()
         if name is None:
-            if not self._send_unavailable():
+            if not self._send_route_refusal():
                 self._send_status(404, "Not Found")
             return
         cfg = CATALOG[name]
@@ -4502,8 +4667,10 @@ def _gateway_owned_entry(name: str, kind: str, entry: object) -> bool:
         return False
     try:
         parsed = urllib.parse.urlsplit(value)
+        path = parsed.path.rstrip("/")
+        # Any loopback port: a standalone gateway moved to another port still owns its entries.
         return (parsed.scheme == "http" and parsed.hostname in LOOPBACK_HOSTS
-                and parsed.path.rstrip("/") == f"{MOUNT_PREFIX}/{name}")
+                and (path == f"{MOUNT_PREFIX}/{name}" or _gojo_profile_route_path(path, name)))
     except ValueError:
         return False
 
@@ -4630,42 +4797,84 @@ def _remove_codex_bearer(text: str, data: dict, name: str) -> str:
     return candidate
 
 
-def _sync_codex_config(path: Path, base: str, names: list[str]) -> tuple[int, list[str]]:
-    """Append missing Codex tables, preserving every existing byte and conflict.
+_CODEX_URL_LINE = re.compile(r"""^(\s*url\s*=\s*)("(?:[^"\\]|\\.)*"|'[^']*')(\s*(?:#.*)?)$""")
 
-    The only in-place changes, each one line: gojo's own `url = ...` table gains
-    `bearer_token_env_var` when auth is on, and loses its generated
-    GOJO_MCP_GATEWAY_TOKEN line when auth is opted out. A user's own variable
-    name or any other auth key makes the route a conflict.
+
+def _rewrite_codex_url(text: str, data: dict, name: str, url: str) -> str:
+    """Point gojo's own standalone [mcp_servers.<name>] table at `url`, changing only that value.
+
+    The table must have exactly one plain `url = "..."` (or '...') line; its
+    indentation and trailing comment are kept. The result must parse to `data`
+    with only this url changed, or the route is left untouched (ValueError).
     """
+    import copy
+    import tomllib
+    lines = text.splitlines(keepends=True)
+    at = [i for i, line in enumerate(lines) if _codex_header_path(line) == ["mcp_servers", name]]
+    if len(at) != 1:
+        raise ValueError(f"Codex route {name} is not a standalone table")
+    found = []
+    for i in range(at[0] + 1, len(lines)):
+        if re.match(r"^\s*\[", lines[i]):
+            break
+        if _CODEX_URL_LINE.match(lines[i].rstrip("\r\n")):
+            found.append(i)
+    if len(found) != 1:
+        raise ValueError(f"Codex route {name} url is not a standalone line")
+    line = lines[found[0]]
+    body = line.rstrip("\r\n")
+    match = _CODEX_URL_LINE.match(body)
+    lines[found[0]] = match.group(1) + json.dumps(url, ensure_ascii=False) + match.group(3) + line[len(body):]
+    candidate = "".join(lines)
+    expected = copy.deepcopy(data)
+    expected["mcp_servers"][name]["url"] = url
+    if tomllib.loads(candidate) != expected:
+        raise ValueError(f"Codex route {name} would change more than its url")
+    return candidate
+
+
+def _sync_codex_config(path: Path, base: str, names: list[str], profile: str = "") -> tuple[int, list[str]]:
+    """(tables added or upgraded, conflicts); see _sync_codex_tables."""
+    added, upgraded, conflicts = _sync_codex_tables(path, base, names, profile)
+    return added + upgraded, conflicts
+
+
+def _sync_codex_tables(path: Path, base: str, names: list[str], profile: str = "") -> tuple[int, int, list[str]]:
+    """Append missing Codex tables and upgrade gojo's own in place; (added, upgraded, conflicts).
+
+    Every existing byte is kept except, in a table gojo wrote (any of its URL
+    forms, at most its own token variable, no other auth key): the `url` value
+    moves to the current form, and the generated `bearer_token_env_var` line is
+    added when auth is on or removed when auth is opted out. Codex options such
+    as enabled and startup_timeout_sec stay. A user's own variable name or any
+    other auth key makes the route a conflict. config.toml.bak (same mode)
+    holds the previous file whenever a table changes in place.
+    """
+    import copy
     try:
         text, data, servers, mode = _read_codex_config(path)
     except FileNotFoundError:
         text, data, servers, mode = "", {}, {}, None
+    owned = lambda route: (lambda url: _owned_route_url(base, route, url))  # noqa: E731
     additions = []
-    upgrades = []
-    downgrades = []
+    planned = []   # (name, desired url, bearer: "add" | "remove" | None, url changes)
     conflicts = []
     for name in names:
-        desired = {"url": f"{base}/mcp/{name}"}
+        desired = {"url": f"{base}{route_path(name, profile)}"}
         if REQUIRE_TOKEN:
             desired["bearer_token_env_var"] = CODEX_TOKEN_ENV
         if name in servers:
             existing = servers[name]
-            # Codex options such as enabled and startup_timeout_sec belong to
-            # the user. Only gojo's URL and optional auth reference define a
-            # matching route; any other existing values remain untouched.
-            if (not REQUIRE_TOKEN and existing.get("url") == desired["url"]
-                    and existing.get("bearer_token_env_var") == CODEX_TOKEN_ENV
-                    and not any(key in existing for key in CODEX_FOREIGN_KEYS if key != "bearer_token_env_var")):
-                downgrades.append(name)  # the line gojo generated; auth is off now
+            if _codex_entry_owned(existing, owned(name)):
+                change_url = existing.get("url") != desired["url"]
+                bearer = ("add" if REQUIRE_TOKEN and "bearer_token_env_var" not in existing
+                          else "remove" if not REQUIRE_TOKEN and "bearer_token_env_var" in existing else None)
+                if change_url or bearer:
+                    planned.append((name, desired["url"], bearer, change_url))
                 continue
+            # Not in gojo's shape: fine as long as gojo's URL and auth reference match.
             if any(existing.get(key) != value for key, value in desired.items()):
-                if (REQUIRE_TOKEN and existing.get("url") == desired["url"]
-                        and not any(key in existing for key in CODEX_FOREIGN_KEYS)):
-                    upgrades.append(name)
-                else:
-                    conflicts.append(name)
+                conflicts.append(name)
             continue
         # JSON strings are also TOML basic strings. Quoting the key handles
         # every route character accepted by the client-sync argument parser.
@@ -4675,23 +4884,27 @@ def _sync_codex_config(path: Path, base: str, names: list[str]) -> tuple[int, li
             table += f"bearer_token_env_var = {json.dumps(CODEX_TOKEN_ENV)}\n"
         additions.append(table)
     rendered = text
-    upgraded = 0
-    for name in upgrades:
+    changed = []
+    for name, url, bearer, change_url in planned:
+        # One route at a time, on copies: a step that fails leaves this route untouched.
+        candidate, expected = rendered, copy.deepcopy(data)
         try:
-            rendered = _insert_codex_bearer(rendered, data, name)
-            data["mcp_servers"][name]["bearer_token_env_var"] = CODEX_TOKEN_ENV
-            upgraded += 1
+            if change_url:
+                candidate = _rewrite_codex_url(candidate, expected, name, url)
+                expected["mcp_servers"][name]["url"] = url   # the bearer helpers compare against this
+            if bearer == "add":
+                candidate = _insert_codex_bearer(candidate, expected, name)
+                expected["mcp_servers"][name]["bearer_token_env_var"] = CODEX_TOKEN_ENV
+            elif bearer == "remove":
+                candidate = _remove_codex_bearer(candidate, expected, name)
+                del expected["mcp_servers"][name]["bearer_token_env_var"]
         except (ImportError, ValueError):
             conflicts.append(name)
-    for name in downgrades:
-        try:
-            rendered = _remove_codex_bearer(rendered, data, name)
-            del data["mcp_servers"][name]["bearer_token_env_var"]
-            upgraded += 1
-        except (ImportError, ValueError):
-            conflicts.append(name)
-    if not additions and not upgraded:
-        return 0, conflicts
+            continue
+        rendered, data = candidate, expected
+        changed.append(name)
+    if not additions and not changed:
+        return 0, 0, conflicts
     if additions:
         if rendered and not rendered.endswith("\n"):
             rendered += "\n"
@@ -4703,11 +4916,16 @@ def _sync_codex_config(path: Path, base: str, names: list[str]) -> tuple[int, li
         parsed = tomllib.loads(rendered)
     except (ImportError, ValueError) as exc:
         raise ValueError(f"could not append Codex MCP tables safely: {exc}; left untouched") from exc
-    if any(name not in parsed.get("mcp_servers", {}) for name in names if name not in conflicts):
+    tables = parsed.get("mcp_servers", {})
+    if any(name not in tables for name in names if name not in conflicts):
         raise ValueError("Codex MCP tables would not be distinct; left untouched")
+    if any(tables.get(name) != data["mcp_servers"][name] for name in changed):
+        raise ValueError("Codex MCP tables would not upgrade cleanly; left untouched")
     path.parent.mkdir(parents=True, exist_ok=True)
+    if changed and mode is not None:
+        _write_client_backup(path, Path(str(path) + ".bak"), mode)
     _atomic_write_text(path, rendered, mode if mode is not None else 0o644)
-    return len(additions) + upgraded, conflicts
+    return len(additions), len(changed), conflicts
 
 
 def _codex_header_path(line: str) -> list[str] | None:
@@ -4756,14 +4974,38 @@ def _remove_codex_route(path: Path, name: str) -> None:
                 pass
     raise ValueError(f"Codex route {name} is not a standalone table; left untouched")
 
-def _route_urls(base: str, name: str) -> set[str]:
-    """Both URL forms a gojo-written entry can name: /mcp/<name> and the legacy /<name>."""
-    return {f"{base}{MOUNT_PREFIX}/{name}", f"{base}/{name}"}
+def _gojo_profile_route_path(path: str, name: str) -> bool:
+    """True for /profile/<q>/mcp/<name>, with q any valid profile name (not only the served one)."""
+    parts = path.split("/")
+    return (len(parts) == 5 and not parts[0] and parts[1] == "profile" and parts[3] == MOUNT_PREFIX[1:]
+            and parts[4] == name and PROFILE_URL_RE.fullmatch(parts[2]) is not None)
 
 
-def _codex_entry_owned(entry: object, accepted: set[str]) -> bool:
-    """gojo's own Codex table: its URL (either form) and at most gojo's token variable; user options may remain."""
-    return (isinstance(entry, dict) and entry.get("url") in accepted
+def _owned_route_url(base: str, name: str, url: object) -> bool:
+    """A URL gojo may have written for this route at this gateway, in any of its forms.
+
+    Exactly {base}/<name>, {base}/mcp/<name> or {base}/profile/<q>/mcp/<name>,
+    where q is any profile: a profile switch upgrades entries instead of
+    leaving permanent conflicts in the machine-wide clients.
+    """
+    if not isinstance(url, str) or not url.startswith(base + "/"):
+        return False
+    path = url[len(base):]
+    return path in (f"/{name}", f"{MOUNT_PREFIX}/{name}") or _gojo_profile_route_path(path, name)
+
+
+def _url_matcher(route):
+    """A predicate from a URL, a set of URLs or a predicate."""
+    if callable(route):
+        return route
+    accepted = {route} if isinstance(route, str) else set(route)
+    return lambda url: url in accepted
+
+
+def _codex_entry_owned(entry: object, accepted) -> bool:
+    """gojo's own Codex table: its URL (any form) and at most gojo's token variable; user options may remain."""
+    matches = _url_matcher(accepted)
+    return (isinstance(entry, dict) and matches(entry.get("url"))
             and entry.get("bearer_token_env_var", CODEX_TOKEN_ENV) == CODEX_TOKEN_ENV
             and not any(key in entry for key in CODEX_FOREIGN_KEYS if key != "bearer_token_env_var"))
 
@@ -4780,7 +5022,7 @@ def _remove_codex_owned(path: Path, base: str, names: list[str]) -> tuple[int, l
     for name in names:
         if name not in servers:
             continue
-        if not _codex_entry_owned(servers[name], _route_urls(base, name)):
+        if not _codex_entry_owned(servers[name], lambda url, route=name: _owned_route_url(base, route, url)):
             kept.append(name)
             continue
         _remove_codex_route(path, name)
@@ -4791,19 +5033,19 @@ def _remove_codex_owned(path: Path, base: str, names: list[str]) -> tuple[int, l
 def _legacy_entry_owned(kind: str, entry: object, route) -> bool:
     """True only for an entry of exactly the shape a gojo wrote for this route.
 
-    `route` is the URL, or the set of URLs, gojo may have written (both the
-    /mcp/<name> and the legacy /<name> form, so switching the URL style
-    upgrades entries instead of reporting conflicts). Anything else (extra
-    keys, another URL, a foreign command, a user's own headers) is the user's
-    and is never rewritten or removed.
+    `route` is the URL, a set of URLs, or a predicate over URLs that gojo may
+    have written (every form: /<name>, /mcp/<name> and /profile/<q>/mcp/<name>,
+    so switching the URL style or the profile upgrades entries instead of
+    reporting conflicts). Anything else (extra keys, another URL, a foreign
+    command, a user's own headers) is the user's and is never rewritten or removed.
     """
-    accepted = {route} if isinstance(route, str) else set(route)
+    accepted = _url_matcher(route)
     if not isinstance(entry, dict):
         return False
     keys = set(entry)
     if kind == "code":
         if not keys <= {"type", "url", "headersHelper", "headers"} or entry.get("type") != "http" \
-                or entry.get("url") not in accepted:
+                or not accepted(entry.get("url")):
             return False
         helper = entry.get("headersHelper")
         if "headers" in entry:
@@ -4814,7 +5056,7 @@ def _legacy_entry_owned(kind: str, entry: object, route) -> bool:
                     and re.fullmatch(r"Bearer \S+", headers["Authorization"]) is not None)
         return helper is None or (isinstance(helper, str) and HEADER_HELPER_MARK in helper)
     if kind == "url":
-        if not keys <= {"url", "headers"} or entry.get("url") not in accepted:
+        if not keys <= {"url", "headers"} or not accepted(entry.get("url")):
             return False
         if "headers" not in entry:
             return True
@@ -4834,29 +5076,33 @@ def _legacy_entry_owned(kind: str, entry: object, route) -> bool:
     if not rest or not (rest[0] == "mcp-remote" or rest[0].startswith("mcp-remote@")):
         return False
     tail = rest[1:]
-    if len(tail) == 1 and tail[0] in accepted:
+    if len(tail) == 1 and accepted(tail[0]):
         return True
-    return (len(tail) == 3 and tail[0] == "--header" and tail[2] in accepted
+    return (len(tail) == 3 and tail[0] == "--header" and accepted(tail[2])
             and re.fullmatch(r"Authorization: Bearer \S+", tail[1]) is not None)
 
 
 def sync_workspace_clients(workspace: Path, base: str, names: list[str] | None, skip_code: bool = False,
                            code_helper: str = "", enable: dict | None = None, disable: dict | None = None,
-                           code_urls: str = "mcp") -> int:
+                           code_urls: str = "profile", profile: str = "") -> int:
     """Configure the standard clients without launching a gateway or a profile hook.
 
     With auth on, Cursor and Claude Desktop keep their 0600 literal-token entries,
     Codex gets bearer_token_env_var and Claude Code gets a `headersHelper`
     command (`code_helper`) so .mcp.json never holds the token. Entries gojo
-    itself wrote earlier (either URL form) are upgraded in place; every other
-    entry is kept.
+    itself wrote earlier (any URL form, any profile) are upgraded in place;
+    every other entry is kept.
 
     Per client: `names` is the default route set for every client;
     `enable` {client id: [names]} replaces one client's set; `disable`
     {client id: [names]} removes gojo's own entries of those names from that
     client (and drops them from its default set). With names=None only the
-    clients named in enable/disable are touched. `code_urls` "legacy" gives
-    Claude Code the deprecated /<name> form (never for a reserved name).
+    clients named in enable/disable are touched.
+
+    URLs: /profile/<profile>/mcp/<name> when `profile` is set, else
+    /mcp/<name>. `code_urls` picks Claude Code's form: "profile" (that same
+    canonical form), "mcp" (/mcp/<name> always) or "legacy" (the deprecated
+    /<name>, never for a reserved name).
     """
     enable, disable = dict(enable or {}), dict(disable or {})
     from urllib.parse import urlsplit
@@ -4872,6 +5118,11 @@ def sync_workspace_clients(workspace: Path, base: str, names: list[str] | None, 
         fail("client sync requires a loopback HTTP gateway URL without credentials or a path")
     host = "[::1]" if url.hostname == "::1" else url.hostname
     base = f"http://{host}{f':{port}' if port is not None else ''}"
+    if profile and not PROFILE_URL_RE.fullmatch(profile):
+        fail("invalid --profile-name value")
+    if code_urls not in ("profile", "mcp", "legacy"):
+        fail("invalid Claude Code URL style")
+    owned = lambda route: (lambda value: _owned_route_url(base, route, value))  # noqa: E731
     desktop = Path(_claude_desktop_config_path())
     paths = {"claude-code": workspace / ".mcp.json", "cursor": Path.home() / ".cursor" / "mcp.json",
              "claude-desktop": desktop, "codex": Path(_codex_config_path())}
@@ -4898,10 +5149,10 @@ def sync_workspace_clients(workspace: Path, base: str, names: list[str] | None, 
             f", {upgraded} upgraded" if upgraded else "") + (f", {removed} removed" if removed else "")
         try:
             if kind == "codex":
-                changed, conflicts = _sync_codex_config(path, base, wanted) if wanted else (0, [])
+                added, upgraded, conflicts = _sync_codex_tables(path, base, wanted, profile) if wanted else (0, 0, [])
                 removed, kept = _remove_codex_owned(path, base, removing)
                 print(f"{label}: {len(wanted) - len(conflicts)}/{len(wanted)} routes configured "
-                      f"({counts(changed, 0, removed)}) — {path}")
+                      f"({counts(added, upgraded, removed)}) — {path}")
                 if REQUIRE_TOKEN and wanted:
                     print(f"{label}: set {CODEX_TOKEN_ENV} to the gateway Bearer token before launching Codex "
                           "(the token is not written to config.toml)")
@@ -4929,8 +5180,12 @@ def sync_workspace_clients(workspace: Path, base: str, names: list[str] | None, 
             added = upgraded = removed = 0
             holds_token = False
             for name in wanted:
-                legacy = kind == "code" and code_urls == "legacy" and name not in RESERVED_ALIAS_NAMES
-                route = f"{base}/{name}" if legacy else f"{base}{MOUNT_PREFIX}/{name}"
+                if kind == "code" and code_urls == "legacy" and name not in RESERVED_ALIAS_NAMES:
+                    route = f"{base}/{name}"
+                elif kind == "code" and code_urls == "mcp":
+                    route = f"{base}{MOUNT_PREFIX}/{name}"
+                else:
+                    route = f"{base}{route_path(name, profile)}"
                 if kind == "code":
                     desired = _entry_code(route, code_helper)
                 elif kind == "url":
@@ -4942,8 +5197,8 @@ def sync_workspace_clients(workspace: Path, base: str, names: list[str] | None, 
                     added += 1
                 elif servers[name] == desired:
                     holds_token = holds_token or kind != "code"
-                elif _legacy_entry_owned(kind, servers[name], _route_urls(base, name)):
-                    # gojo's own entry (either URL form): moves to the current URL style and auth setting
+                elif _legacy_entry_owned(kind, servers[name], owned(name)):
+                    # gojo's own entry (any URL form): moves to the current URL style, profile and auth setting
                     servers[name] = desired
                     upgraded += 1
                 else:
@@ -4951,7 +5206,7 @@ def sync_workspace_clients(workspace: Path, base: str, names: list[str] | None, 
             for name in removing:
                 if name not in servers:
                     continue
-                if _legacy_entry_owned(kind, servers[name], _route_urls(base, name)):
+                if _legacy_entry_owned(kind, servers[name], owned(name)):
                     del servers[name]
                     removed += 1
                 else:
@@ -5037,6 +5292,7 @@ def _check_routes(names: list[str]) -> int:
 
 def main() -> int:
     global PORT, HOST, TOKEN_FILE, REQUIRE_TOKEN, MANIFEST_FILE, ARTIFACTS_DIR, CONSOLE_OFF, BRIDGE_PROBLEM
+    global SERVED_PROFILE, SERVED_PROFILE_DIR
     ap = argparse.ArgumentParser(description="gojo MCP gateway engine")
     ap.add_argument("--serve", action="store_true")
     ap.add_argument("--status", action="store_true")
@@ -5053,8 +5309,13 @@ def main() -> int:
                     help="client sync: exactly these routes for one client (claude-code, cursor, claude-desktop, codex)")
     ap.add_argument("--client-disable", action="append", default=None, metavar="ID=a,b",
                     help="client sync: remove gojo's own entries of these routes from one client")
-    ap.add_argument("--client-code-urls", choices=("mcp", "legacy"), default="mcp",
-                    help="client sync: Claude Code URL style, /mcp/<name> (default) or the deprecated /<name>")
+    ap.add_argument("--client-code-urls", choices=("profile", "mcp", "legacy"), default="profile",
+                    help="client sync: Claude Code URL style, the canonical /profile/<p>/mcp/<name> (default; "
+                         "/mcp/<name> without --profile-name), /mcp/<name>, or the deprecated /<name>")
+    ap.add_argument("--profile-name", default=None, metavar="NAME",
+                    help="the gojo profile served (routes at /profile/NAME/mcp/<name>), or written into client URLs")
+    ap.add_argument("--profile-dir", default=None, metavar="DIR",
+                    help="with --profile-name: that profile's directory (part of the catalog fingerprint)")
     # Internal transport for the Node client's Codex TOML
     # discovery/removal adapter. These never load or launch a gateway catalog.
     ap.add_argument("--codex-config", type=Path, help=argparse.SUPPRESS)
@@ -5095,6 +5356,18 @@ def main() -> int:
     args = ap.parse_args()
     if REQUIRE_TOKEN_ERROR:
         fail(REQUIRE_TOKEN_ERROR)
+    if args.profile_name is not None:
+        # argv only (no environment fallback); the value is never echoed back.
+        if not PROFILE_URL_RE.fullmatch(args.profile_name):
+            fail("invalid --profile-name value (1-64 characters: letters, digits, . _ -, "
+                 "starting with a letter or digit)")
+        SERVED_PROFILE = args.profile_name
+    if args.profile_dir is not None:
+        if not SERVED_PROFILE:
+            fail("--profile-dir needs --profile-name")
+        if not args.profile_dir or not os.path.isdir(args.profile_dir):
+            fail("--profile-dir is not a directory")
+        SERVED_PROFILE_DIR = os.path.realpath(args.profile_dir)
     if args.catalog is None:
         args.catalog = [p for p in os.environ.get("GOJO_MCP_CATALOG", "").split(os.pathsep) if p]
     if args.port:
@@ -5145,7 +5418,8 @@ def main() -> int:
         if helper and (HEADER_HELPER_MARK not in helper or "\n" in helper or "\r" in helper):
             fail("invalid Claude Code header helper command")
         return sync_workspace_clients(args.client_workspace, args.client_base_url, names, args.skip_code_client,
-                                      helper, enable=enable, disable=disable, code_urls=args.client_code_urls)
+                                      helper, enable=enable, disable=disable, code_urls=args.client_code_urls,
+                                      profile=SERVED_PROFILE)
 
     if args.inspect_bundle:
         try:
@@ -5188,7 +5462,8 @@ def main() -> int:
     if args.describe:
         print(json.dumps({"fingerprint": FINGERPRINT, "servers": sorted(CATALOG), "unknown": sorted(UNKNOWN_ROUTES),
                           "unavailable": UNAVAILABLE, "bundles": BUNDLES,
-                          "catalogs": [str(Path(c).resolve()) for c in args.catalog]}, indent=2))
+                          "catalogs": [str(Path(c).resolve()) for c in args.catalog],
+                          "profile": SERVED_PROFILE or None}, indent=2))
         return 0
 
     if args.status:

@@ -1,5 +1,82 @@
 # Changelog
 
+## [0.39.0] - 2026-12-23
+
+### Added
+- MCP routes have a profile address,
+  `http://127.0.0.1:<port>/profile/<profile>/mcp/<name>`, where `<profile>`
+  is the profile of the workspace that ran `gojo mcp up`: the gateway serves
+  one profile at a time. Client registration writes it for Claude Code,
+  Cursor, Claude Desktop and Codex. Once a request passes the usual `Host`,
+  `Origin` and token checks (`403` and `401` come first), a request for
+  another profile, or for any profile while the gateway serves none, gets
+  `409` with a JSON-RPC error (`-32001`) that names only the profile the
+  gateway serves and says to run `gojo mcp up` in the workspace you want; any
+  other path under `/profile` is a plain `404`. Before, an entry left by another workspace silently
+  reached whatever route of the same name the running profile served. A
+  profile name longer than 64 characters gets no profile address; its routes
+  stay at `/mcp/<name>`, with a warning.
+- Health JSON gains `profile` and `mcp_endpoint`; the catalog (`GET /mcp`)
+  gains `gateway.profile` and `servers[].mcp_url`; the console overview gains
+  `gateway.profile` and `profiles[].serving`, and its Overview and
+  Environments pages mark the served environment "gateway serves it". A Git
+  environment gets the mark only while the workspace's lock pins it and that
+  commit is cached on this machine.
+- `GOJO_MCP_CLAUDE_CODE_URLS` takes `profile` (the new default), `mcp`
+  (`/mcp/<name>`, the 0.37 and 0.38 address, for a managed allowlist of
+  `/mcp/*`) or `legacy` (`/<name>`). Any other value is an error:
+  "GOJO_MCP_CLAUDE_CODE_URLS must be profile, mcp or legacy (got '...')".
+  Cursor, Claude Desktop and Codex always get the profile address.
+
+### Changed
+- The next registration pass (`gojo sync`, `gojo setup`, `gojo mcp up`,
+  `gojo mcp clients`, `gojo add-mcp`, the console's client switches) moves
+  every entry gojo wrote, at `/<name>`, `/mcp/<name>` or another profile's
+  address, to the current profile's address in place. Codex tables gojo
+  wrote are now upgraded too instead of being reported as conflicts: only
+  the value on the table's `url` line changes, after a copy to
+  `config.toml.bak`; an inline or dotted table stays a conflict. While a
+  gateway older than 0.39.0 still runs, registration keeps writing
+  `/mcp/<name>` so the clients keep working.
+- `gojo mcp up` in a workspace with another profile restarts the gateway even
+  when both catalogs are identical: the served profile's name and directory
+  are part of the gateway's fingerprint, so two profiles of the same name
+  from different sources restart it too, and so does moving a workspace that
+  holds its own profile (`.gojo/profile` by default). Bundled and home
+  profiles are unaffected by a workspace move.
+- `/mcp/<name>` answers exactly as in 0.38 and is not deprecated. The
+  deprecated `/<name>` alias's `Link` header now names the profile address,
+  and `profile` joins `mcp`, `artifacts` and `manifest.json` as a route name
+  without an alias.
+- `gojo mcp status` shows the profile address and the served profile, and
+  `gojo doctor` warns about client entries that use another address form or
+  point at another profile; `gojo mcp clients` moves them. `gojo doctor` also
+  warns when the running gateway serves another profile than the
+  workspace's (`gojo mcp up` restarts it).
+- Downgrade note: gojo 0.38 and older neither serve `/profile/...` nor
+  recognize those entries as their own. After a downgrade they report every
+  entry 0.39 wrote as a conflict and leave it, so the clients fail until you
+  delete those entries (in `.mcp.json`, `~/.cursor/mcp.json`, the Claude
+  Desktop file and Codex's `config.toml`) and run `gojo mcp clients` again.
+
+### Fixed
+- `gojo sync --help` no longer implies that a plain sync fetches Git bundle
+  sources; only `gojo mcp bundle sync` does.
+
+### Security
+- Gateway refusals never repeat the requested profile segment and name a
+  route only when it is a known one, and every route request is logged by
+  its shape, whichever address form it uses: a known route name or the
+  served profile's name as is, any other segment as `<?>`, and no query
+  string. The profile check comes after the `Host`, `Origin` and token
+  checks, so with client auth on an unauthenticated caller never learns
+  the served profile's name.
+- The profile segment is a consistency guard, not an access or identity
+  boundary: `/mcp/<name>` and `/<name>` still reach every served route with
+  the same Bearer token. Profiles of the same name from different sources
+  share an address; `gojo mcp up` restarts the gateway between them, and
+  SECURITY.md lists the residual.
+
 ## [0.38.1] - 2026-12-23
 
 ### Fixed

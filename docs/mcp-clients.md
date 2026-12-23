@@ -21,9 +21,12 @@ gojo mcp clients --status # read-only: which client lists which route
 gojo console open         # the same view in a browser, with a switch per client
 ```
 
-Every client reaches a route at `http://127.0.0.1:3100/mcp/<route>` (your
-`GOJO_MCP_PORT`). See [the gateway console](reference/console.md) for the
-browser view.
+Every client reaches a route at
+`http://127.0.0.1:3100/profile/<profile>/mcp/<route>` (your `GOJO_MCP_PORT`).
+`<profile>` is the environment (profile) of the workspace that started the
+gateway: the gateway serves one profile at a time. See
+[Route addresses](#route-addresses-and-claude-code) for the older forms and
+[the gateway console](reference/console.md) for the browser view.
 
 If the shell sets `GOJO_WORKSPACE`, it takes precedence over the selected
 workspace. To target one workspace without changing the default, run
@@ -109,7 +112,7 @@ Client ids are `claude-code`, `cursor`, `claude-desktop` and `codex`. The
 choice is a denylist in `domain.local.json` (`mcp.clients.<id>.disabled`,
 Git-ignored); `gojo sync` and `gojo mcp use` keep it. The command then
 registers the named clients again; it does not restart the gateway. Disabling
-removes only an entry gojo wrote (at either address form); an entry you wrote
+removes only an entry gojo wrote (at any of its address forms); an entry you wrote
 yourself with the same name stays and is reported as
 `kept entry <client>:<route> (not written by gojo)`. A name must be a route the
 workspace selects.
@@ -122,10 +125,10 @@ decides what it lists. Claude Code's `.mcp.json` belongs to one workspace.
 
 | Client | Where Gojo adds entries | Gateway path |
 |---|---|---|
-| Claude Code | `<workspace>/.mcp.json` (locally Git-ignored) | `/mcp/<route>` via HTTP (`/<route>` with `GOJO_MCP_CLAUDE_CODE_URLS=legacy`) |
-| Cursor | `~/.cursor/mcp.json` (user-wide) | `/mcp/<route>` via HTTP |
-| Claude Desktop | `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS; `%APPDATA%\Claude\claude_desktop_config.json` on Windows | `/mcp/<route>` through the `mcp-remote` stdio bridge |
-| Codex | `${CODEX_HOME:-~/.codex}/config.toml` (user-wide) | `/mcp/<route>` via streamable HTTP |
+| Claude Code | `<workspace>/.mcp.json` (locally Git-ignored) | `/profile/<profile>/mcp/<route>` via HTTP (`/mcp/<route>` with `GOJO_MCP_CLAUDE_CODE_URLS=mcp`, `/<route>` with `legacy`) |
+| Cursor | `~/.cursor/mcp.json` (user-wide) | `/profile/<profile>/mcp/<route>` via HTTP |
+| Claude Desktop | `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS; `%APPDATA%\Claude\claude_desktop_config.json` on Windows | `/profile/<profile>/mcp/<route>` through the `mcp-remote` stdio bridge |
+| Codex | `${CODEX_HOME:-~/.codex}/config.toml` (user-wide) | `/profile/<profile>/mcp/<route>` via streamable HTTP |
 
 On Linux the Desktop config path, for compatible clients, is under
 `${XDG_CONFIG_HOME:-$HOME/.config}/Claude/`. Claude Desktop must be able to run
@@ -138,36 +141,73 @@ up the entries.
 Gojo leaves another entry with the same name untouched and reports the conflict.
 It also leaves malformed files and tracked Claude Code configs untouched. It
 merges new entries into existing config, so switching workspaces does not remove
-older user-wide entries. The clients share one gateway; entries left by another
-workspace are usable only if the current gateway profile serves those routes.
+older user-wide entries. The clients share one gateway, and it serves one
+profile at a time. When you start the gateway from a workspace with another
+profile, its registration pass moves the entries for the routes that
+workspace selects to the new profile's address. An entry only the other
+workspace selected keeps its old profile in the address, and the gateway
+refuses it with a message that names the profile it serves, until you run
+`gojo mcp up` in that workspace again. Before 0.39.0 such an entry silently
+reached whatever route of the same name the current profile served.
 
-### The `/mcp/<route>` address and Claude Code
+### Route addresses and Claude Code
 
-Claude Code used `http://127.0.0.1:3100/<route>` before 0.37.0. That
-address still works but is deprecated: the gateway answers it with a
-`Deprecation: true` header. The next registration pass (`gojo sync`,
-`gojo setup`, `gojo mcp up`, `gojo mcp clients`) moves every `.mcp.json` entry
-gojo wrote to `/mcp/<route>` in place; until then `gojo doctor` warns about the
-routes Claude Code keeps. A
-tracked `.mcp.json` and entries you wrote yourself are left as they are.
+A route has three addresses on the gateway:
 
-If your organization manages Claude Code with an allowlist of MCP server URLs
-that only matches one path segment, Claude Code may refuse the `/mcp/<route>`
-entries. This has not been verified against Claude Code. If Claude Code stops
-loading gojo's servers after the upgrade, keep the old form for Claude Code
-only:
+| Address | Since | Notes |
+|---|---|---|
+| `/profile/<profile>/mcp/<route>` | 0.39.0 | what gojo writes; refused when `<profile>` is not the profile the gateway serves |
+| `/mcp/<route>` | 0.37.0 | answers exactly as in 0.38: the route of whatever profile the gateway serves; not deprecated |
+| `/<route>` | before 0.37.0 | deprecated: the gateway answers it with a `Deprecation: true` header |
+
+The next registration pass (`gojo sync`, `gojo setup`, `gojo mcp up`,
+`gojo mcp clients`, `gojo add-mcp`) moves every entry gojo wrote, in any of
+these forms and for any profile, to the current profile's address in place.
+Cursor and Claude Desktop first copy their file to `<file>.bak` as before,
+and Codex's `config.toml` is copied to `config.toml.bak` before each such
+change. Until then `gojo doctor` warns about the routes whose entries
+use another form or another profile. A tracked `.mcp.json` and entries you
+wrote yourself are left as they are.
+
+While a gateway older than 0.39.0 is still running, `gojo mcp clients` and
+the console's **Sync clients** keep writing `/mcp/<route>`, so the clients
+keep working, and say "the running gateway predates profile URLs; clients
+keep /mcp/<name> until gojo mcp up restarts it". The next `gojo mcp up`
+restarts the gateway and moves them.
+
+The profile in the address is the name the environment declares, exactly as
+written. On macOS `Payoneer` and `payoneer` can name the same folder, but they
+are different addresses; gojo always writes the declared name. A profile name
+longer than 64 characters gets no profile address: its routes stay at
+`/mcp/<route>`, and `gojo mcp up`, `gojo mcp clients` and `gojo doctor` warn
+"profile name is longer than 64 characters; MCP clients use /mcp/<name>
+instead of a profile address".
+
+If your organization manages Claude Code with an allowlist of MCP server URLs,
+Claude Code refuses an address the allowlist does not match. A pattern such as
+`http://127.0.0.1:31*/*`, whose `*` matches one path segment, matches only the
+`/<route>` form. Choose the form for Claude Code only:
 
 ```bash
-export GOJO_MCP_CLAUDE_CODE_URLS=legacy   # put it in your shell profile
+export GOJO_MCP_CLAUDE_CODE_URLS=legacy   # or mcp; put it in your shell profile
 gojo mcp restart                          # the console uses the gateway's environment
 gojo mcp clients
 ```
 
+| `GOJO_MCP_CLAUDE_CODE_URLS` | Claude Code entries |
+|---|---|
+| `profile` (default) | `/profile/<profile>/mcp/<route>` |
+| `mcp` | `/mcp/<route>`, as in 0.37 and 0.38, for an allowlist that matches `/mcp/*` |
+| `legacy` | the deprecated `/<route>`, for an allowlist that matches one path segment |
+
 Every gojo run must see the variable: a run without it moves the entries back
-to `/mcp/<route>`. The [console](reference/console.md) registers clients with
-the environment the gateway started with, hence the restart. Cursor, Claude Desktop and Codex keep `/mcp/<route>`, and a
-route named `mcp`, `artifacts` or `manifest.json` always uses `/mcp/<route>`.
-The value is `mcp` (default) or `legacy`; any other value is an error.
+to the profile form. The [console](reference/console.md) registers clients
+with the environment the gateway started with, hence the restart. Cursor,
+Claude Desktop and Codex always use the profile form; there is no setting for
+them. Entries a profile's own `sync_clients` hook writes also get the profile
+form and do not follow the variable. A route named `mcp`, `artifacts`, `manifest.json` or `profile` has no
+`/<route>` address, so `legacy` gives it the profile form. Any other value of
+the variable is an error.
 
 ## Claude Desktop organization policy
 
@@ -249,7 +289,14 @@ codex
 Codex uses native streamable HTTP, so it does not need the `mcp-remote` bridge.
 Gojo preserves existing TOML settings and comments, appends missing
 `[mcp_servers."<route>"]` tables, and leaves conflicting route definitions
-untouched. Direct Codex servers also appear in `gojo mcp move` discovery;
+untouched. When the address of a table gojo wrote changes, it replaces only
+the value on that table's `url` line, keeping its quoting, indent and comment
+and every other line (`enabled`, `startup_timeout_sec`, ...), after copying
+the file to `config.toml.bak` with the same mode; if that copy fails, it
+writes nothing. It does this only for a standalone table with exactly one
+`url` line and when a re-read of the result shows no other change; a dotted
+key, an inline table or a second `url` line makes the route a conflict that
+is not touched. Direct Codex servers also appear in `gojo mcp move` discovery;
 `bearer_token_env_var` and `env_http_headers` remain environment references
 when moved into a catalog.
 

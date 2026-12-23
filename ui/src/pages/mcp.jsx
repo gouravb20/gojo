@@ -6,6 +6,9 @@ import { useResource } from '../hooks.js';
 import { applyToCatalog, applyToWorkspace, ClientMatrix, CLIENTS, KindBadge, useClientToggles } from '../matrix.jsx';
 import { Badge, CopyButton, Empty, ErrorNote, Loading, Section, Terminal } from '../ui.jsx';
 
+/** The gojo profile a 0.39+ gateway serves (gateway.profile), or null: none served, or an older engine. */
+export const servedProfile = (gateway) => (gateway && typeof gateway.profile === 'string' && gateway.profile ? gateway.profile : null);
+
 function ServerState({ server }) {
   return (
     <span className="badges">
@@ -81,6 +84,8 @@ export function McpView({ catalog, ws, wsError, onToggle, pending, feedback, env
       <p className="subtitle">
         Every server is at <code>{gw.endpoint_template || `${gw.base || ''}/mcp/<name>`}</code>
         {gw.auth_required ? ' and needs the gateway token, which gojo writes into each client for you.' : ' (client auth is off).'}
+        {/* 0.39: /profile/<p>/mcp/<name>; an older engine has no profile and keeps /mcp/<name> */}
+        {servedProfile(gw) ? <span> Serving profile <code>{servedProfile(gw)}</code>.</span> : null}
         {wsName ? <span> Serving workspace <a href={href.workspace(wsName)}>{wsName}</a>.</span> : null}
       </p>
       {(catalog.warnings || []).length ? (

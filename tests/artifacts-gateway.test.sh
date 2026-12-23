@@ -100,7 +100,10 @@ S=(-H "Cookie: gojo_console=$SID")
   && ok 'the session opens neither the health document, the manifest nor the control API (they need the Bearer token)' || fail 'session reached the gateway'
 [[ $(code "${A[@]}" -H 'Origin: http://evil.example' "$URL/artifacts/") == 403 && $(code "${A[@]}" -H 'Host: evil.example' "$URL/artifacts/") == 403 ]] && ok 'Origin and non-loopback Host are refused, as for the MCP routes' || fail 'origin/host policy'
 curl -s "${A[@]}" "$URL/" | "$PY" -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("artifacts")=="/artifacts" else 1)' && ok 'the health document reports the artifacts mount' || fail 'health'
-! grep -q "$T" "$R/log/custom-mcps.log" && grep -q 'token=<redacted>' "$R/log/custom-mcps.log" && ok 'the token is redacted from the request log' || fail 'token in log'
+! grep -q "$T" "$R/log/custom-mcps.log" && ! grep -q 'token=' "$R/log/custom-mcps.log" && ! grep -Fq 'reports/notes.md' "$R/log/custom-mcps.log" \
+  && grep -Fq '"GET /artifacts/<?> HTTP/1.1"' "$R/log/custom-mcps.log" \
+  && ok 'the request log holds neither the token nor any query or artifact path: artifact request lines are logged as /artifacts/<?>' \
+  || { sed "s/$T/<T>/g" "$R/log/custom-mcps.log" | grep -v '^\s*$' | tail -20; fail 'token, query or artifact path in log'; }
 
 # without --artifacts nothing is mounted
 kill "$ENGINE_PID"; wait "$ENGINE_PID" 2>/dev/null; ENGINE_PID=""

@@ -38,7 +38,8 @@ cat > "$CLAUDE" <<'EOF'
   "user-stdio":{"command":"user-server","args":["--stdio","--token","argv-secret-marker"],"env":{"USER_API_TOKEN":"env-secret-marker"}},
   "user-http":{"type":"http","url":"https://example.invalid/mcp","headers":{"Authorization":"Bearer header-secret-marker"}}}}
 EOF
-printf '%s\n' '{"mcpServers":{"user-stdio":{"command":"user-server","args":["--stdio","--token","argv-secret-marker"],"env":{"USER_API_TOKEN":"env-secret-marker"}},"gw":{"url":"http://127.0.0.1:3100/mcp/gw"}}}' > "$CURSOR"
+# gw and gwp are gateway entries (any profile segment); gwx only looks like one (another route name in its path).
+printf '%s\n' '{"mcpServers":{"user-stdio":{"command":"user-server","args":["--stdio","--token","argv-secret-marker"],"env":{"USER_API_TOKEN":"env-secret-marker"}},"gw":{"url":"http://127.0.0.1:3100/mcp/gw"},"gwp":{"url":"http://127.0.0.1:3100/profile/other/mcp/gwp","headers":{"Authorization":"Bearer gateway-token-marker"}},"gwx":{"url":"http://127.0.0.1:3100/profile/p/mcp/elsewhere"}}}' > "$CURSOR"
 cat > "$CODEX" <<'EOF'
 model = "keep-this-setting"
 [mcp_servers.codex-http]
@@ -48,6 +49,9 @@ http_headers = { X-Manual = "codex-header-secret-marker" }
 env_http_headers = { X-Api-Key = "CODEX_API_KEY" }
 [mcp_servers.gw]
 url = "http://127.0.0.1:3100/mcp/gw"
+[mcp_servers.gwp]
+url = "http://127.0.0.1:3100/profile/p/mcp/gwp"
+bearer_token_env_var = "GOJO_MCP_GATEWAY_TOKEN"
 EOF
 printf '%s\n' '{"mcpServers":{"ws-project":{"command":"ws-project-server","env":{"WS_KEY":"ws-secret-marker"}}}}' > "$W/.mcp.json"
 cd "$W"
@@ -55,6 +59,12 @@ cd "$W"
 # 1. bare: lists user-scope servers, never gateway entries or workspace ones
 G mcp move > "$R/list.log" 2>&1 || { cat "$R/list.log"; fail 'list'; }
 grep -Eq 'user-stdio +stdio +Claude Code, Cursor' "$R/list.log" && grep -Fq 'user-http' "$R/list.log" && grep -Fq 'codex-http' "$R/list.log" && ! grep -Eq ' gw |ws-project' "$R/list.log" && ok 'bare mcp move lists the user-scope client servers, without gateway or workspace entries' || { cat "$R/list.log"; fail 'listing'; }
+! grep -Fq 'gwp' "$R/list.log" && grep -Fq 'gwx' "$R/list.log" && ok 'a /profile/<any>/mcp/<name> gateway entry is not listed; one naming another route is' || { cat "$R/list.log"; fail 'profile-form listing'; }
+cp "$CURSOR" "$R/cursor.gwp"; cp "$CODEX" "$R/codex.gwp"
+if G mcp move gwp -y > "$R/gwp.log" 2>&1; then cat "$R/gwp.log"; fail 'a /profile/ gateway entry was moved'; fi
+grep -Fq 'is not configured directly in your user-scope clients' "$R/gwp.log" && cmp -s "$CURSOR" "$R/cursor.gwp" && cmp -s "$CODEX" "$R/codex.gwp" \
+  && ! grep -Fq '"gwp"' "$W/.gojo/profiles/p/mcp-catalog.json" && ! grep -Fq 'gateway-token-marker' "$R/gwp.log" \
+  && ok 'gojo mcp move never moves a /profile/... gateway entry, and touches no file' || { cat "$R/gwp.log"; fail 'profile-form move'; }
 
 # 2. -y: catalog + selection + store, client entries removed after a backup, gateway entry registered
 G mcp move user-stdio -y > "$R/move.log" 2>&1 || { cat "$R/move.log"; fail 'move -y'; }
@@ -69,7 +79,7 @@ ls "$CLAUDE".gojo-*.bak "$CURSOR".gojo-*.bak > /dev/null 2>&1 && grep -Fq 'user-
 grep -Fq 'gojo mcp clients' "$R/move.log" && ok 'a changed environment is not registered without trust; it says how to finish' || { cat "$R/move.log"; fail 'trust hint'; }
 G trust > "$R/trust.log" 2>&1 || { cat "$R/trust.log"; fail 'trust'; }
 G mcp clients > "$R/clients.log" 2>&1 || { cat "$R/clients.log"; fail 'mcp clients'; }
-json "$CURSOR" 'String(j.mcpServers["user-stdio"]?.url||"").endsWith("/mcp/user-stdio")' && ok 'the gateway route then replaces the client entry' || { cat "$R/clients.log"; cat "$CURSOR"; fail 'gateway entry'; }
+json "$CURSOR" 'j.mcpServers["user-stdio"]?.url === "http://127.0.0.1:39917/profile/p/mcp/user-stdio"' && ok 'the gateway route (the profile URL) then replaces the client entry' || { cat "$R/clients.log"; cat "$CURSOR"; fail 'gateway entry'; }
 ! grep -rFq 'secret-marker' "$W/.gojo" "$W/domain.json" "$W/domain.local.json" "$R/move.log" && ok 'no credential value lands in the profile, domain files or output' || fail 'secret leak'
 
 # 3. without a terminal and without -y: profile + selection only, client configs untouched
@@ -86,13 +96,13 @@ python3 -I - "$CODEX" <<'PY'
 import sys, tomllib
 d = tomllib.load(open(sys.argv[1], 'rb'))
 assert d['model'] == 'keep-this-setting'
-assert 'codex-http' not in d['mcp_servers'] and 'gw' in d['mcp_servers']
+assert 'codex-http' not in d['mcp_servers'] and 'gw' in d['mcp_servers'] and 'gwp' in d['mcp_servers']
 PY
 ok 'the Codex table is removed while unrelated TOML and gateway routes remain' || fail 'Codex removal'
 ls "$CODEX".gojo-*.bak >/dev/null 2>&1 && grep -Fq 'codex-http' "$(ls "$CODEX".gojo-*.bak | head -1)" && ok 'the Codex config is backed up before removal' || fail 'Codex backup'
 G trust > "$R/codex-trust.log" 2>&1 || { cat "$R/codex-trust.log"; fail 'Codex trust'; }
 G mcp clients > "$R/codex-clients.log" 2>&1 || { cat "$R/codex-clients.log"; fail 'Codex client registration'; }
-grep -Fq '/mcp/codex-http' "$CODEX" && ! grep -Fq 'codex-header-secret-marker' "$R/codex-move.log" && ok 'the gateway route replaces the direct Codex server without exposing its credential' || fail 'Codex gateway route'
+grep -Fxq 'url = "http://127.0.0.1:39917/profile/p/mcp/codex-http"' "$CODEX" && ! grep -Fq 'codex-header-secret-marker' "$R/codex-move.log" && ok 'the gateway route replaces the direct Codex server without exposing its credential' || fail 'Codex gateway route'
 
 # 5. --from workspace moves this workspace's own client entries
 G mcp move ws-project --from workspace -y > "$R/ws.log" 2>&1 || { cat "$R/ws.log"; fail 'move --from workspace'; }

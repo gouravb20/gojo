@@ -217,6 +217,20 @@ api "$R/sync.json" clients-sync --api 1 --name wsone <<< '{}'
 t 'clients-sync answers {schema, ok, lines}' "$R/sync.json.err" \
   eval "[[ $rc == 0 ]] && js '$R/sync.json' 'j.schema===1 && j.ok===true && j.lines.some(l=>/Cursor/.test(l))'"
 t 'clients-sync really registered the routes' "" js "$HOME/.cursor/mcp.json" 'j.mcpServers.alpha && j.mcpServers.beta'
+# 0.39: entries are at /profile/fixprof/mcp/<n>. An entry naming another profile is not
+# registered in the workspace matrix, and clients-sync moves it back.
+PF="$URL/profile/fixprof/mcp"
+t 'clients-sync writes the profile form' "$HOME/.cursor/mcp.json" js "$HOME/.cursor/mcp.json" "j.mcpServers.alpha.url==='$PF/alpha' && j.mcpServers.beta.url==='$PF/beta'"
+node -e 'const fs=require("fs");const f=process.argv[1];const j=JSON.parse(fs.readFileSync(f,"utf8"));j.mcpServers.alpha.url=process.argv[2];fs.writeFileSync(f,JSON.stringify(j,null,2))' "$HOME/.cursor/mcp.json" "$URL/profile/otherprof/mcp/alpha"
+api "$R/ws-other.json" workspace --api 1 --name wsone <<< '{}'
+t 'matrix: a Cursor entry at /profile/otherprof/ is not registered; beta still is' "$R/ws-other.json" \
+  js "$R/ws-other.json" "const s=Object.fromEntries(j.mcp.servers.map(x=>[x.name,x])); s.alpha.registered.cursor===false && s.beta.registered.cursor===true"
+t '... and the page never names the other profile' "$R/ws-other.json" eval "! grep -q otherprof '$R/ws-other.json' '$R/ws-other.json.err'"
+api "$R/sync-other.json" clients-sync --api 1 --name wsone <<< '{}'
+t 'clients-sync moves it to /profile/fixprof/, no conflict' "$R/sync-other.json" \
+  eval "[[ $rc == 0 ]] && js '$R/sync-other.json' 'j.ok===true && !j.lines.some(l=>/conflict/i.test(l))' && js '$HOME/.cursor/mcp.json' \"j.mcpServers.alpha.url==='$PF/alpha'\""
+api "$R/ws-moved.json" workspace --api 1 --name wsone <<< '{}'
+t '... and the matrix shows it registered again' "$R/ws-moved.json" js "$R/ws-moved.json" "j.mcp.servers.find(x=>x.name==='alpha').registered.cursor===true"
 : > "$R/argv.jsonl"
 api "$R/doctor.json" doctor --api 1 --name wsone <<< '{}'
 t 'doctor answers {schema, doctor:{ran_at, ok, failures, warnings, skipped, checks}}' "$R/doctor.json.err" \

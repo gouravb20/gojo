@@ -6,9 +6,11 @@ The local MCP gateway, per-machine connector selection, gateway hardening and MC
 
 One gojo installation runs **one** gateway, on `127.0.0.1:3100` by default.
 Every MCP is a route on that gateway, not its own process to supervise:
-`http://127.0.0.1:3100/mcp/<name>` for every client (Claude Code, Cursor,
-Claude Desktop, Codex). The older single-segment address
-`http://127.0.0.1:3100/<name>` still works but is deprecated (see
+`http://127.0.0.1:3100/profile/<profile>/mcp/<name>` for every client (Claude
+Code, Cursor, Claude Desktop, Codex), where `<profile>` is the environment the
+gateway serves: the profile of the workspace that ran `gojo mcp up`. The
+older addresses `http://127.0.0.1:3100/mcp/<name>` and the deprecated
+single-segment `http://127.0.0.1:3100/<name>` still work (see
 [Route addresses](#route-addresses)). The same process serves the artifacts
 folder and the [console](console.md), a local web page.
 
@@ -227,38 +229,90 @@ the flag `--status` (above) is the read-only client view.
 
 ### Route addresses
 
-Every client reaches a route at `http://127.0.0.1:<port>/mcp/<name>`. Client
-registration writes that address for Cursor, Claude Desktop (through
-`mcp-remote`), Codex and, from 0.37.0 on, Claude Code's `.mcp.json`.
+The gateway serves one profile at a time: the active profile of the
+workspace that ran `gojo mcp up`. Client registration writes
+`http://127.0.0.1:<port>/profile/<profile>/mcp/<name>` for Cursor, Claude
+Desktop (through `mcp-remote`), Codex and Claude Code's `.mcp.json`.
+`<profile>` is the name the environment declares, exactly as written (on
+macOS `Payoneer` and `payoneer` can be one folder but are two addresses).
+A profile name longer than 64 characters gets no profile address: the
+gateway then serves no profile, its routes stay at `/mcp/<name>`, and every
+command that registers clients, and `gojo doctor`, warns "profile name is
+longer than 64 characters; MCP clients use /mcp/<name> instead of a profile
+address".
 
+- **Wrong or no profile.** The gateway checks a `/profile/...` request like
+  every route request first: an `Origin` header or a `Host` that is not
+  loopback on the gateway port gets `403`, and, with client auth on, a
+  missing or wrong token gets `401`, whatever the profile segment says. An
+  accepted request for `/profile/<profile>/mcp/<name>` whose `<profile>` is
+  not the profile the gateway serves, or any such request while the gateway
+  serves none, gets `409` with a JSON-RPC error body (`code: -32001`) that
+  names only the profile the gateway serves, never the one in the address:
+  run `gojo mcp up` in the workspace you want, then reload the client. So,
+  with client auth on, an unauthenticated caller never learns the served
+  profile's name. The answer depends only on the profile segment: it is the same whether the
+  route exists or not. Any other path under `/profile` (`/profile`,
+  `/profile/<profile>`, `/profile/<profile>/mcp`, a fourth segment, a segment
+  that is not a valid name) is a plain `404 Not Found`, and so is an unknown
+  route under the served profile. The segment is compared byte for byte,
+  without percent-decoding.
+- **`/mcp/<name>`.** Serves the route of whatever profile the gateway serves,
+  exactly as in 0.38: no deprecation, no profile check. The profile segment is
+  a guard against reaching another profile's route by mistake, not an access
+  control: every address needs the same Bearer token.
 - **Deprecated alias.** `http://127.0.0.1:<port>/<name>` serves the same route
   and answers with `Deprecation: true` and
-  `Link: <http://127.0.0.1:<port>/mcp/<name>>; rel="successor-version"`. The
-  gateway logs one INFO line per route the first time the alias is used. A
-  route named `mcp`, `artifacts` or `manifest.json` has no alias: it is served
-  at `/mcp/<name>` only, so it never meets `/mcp`, `/artifacts` or
-  `/manifest.json`. See [deprecations](../deprecations.md).
-- **Upgrade.** Entries gojo wrote at `/<name>` are moved to `/mcp/<name>` in
-  place on the next registration pass (`gojo sync`, `gojo setup`,
-  `gojo mcp up`, `gojo mcp clients`, `gojo add-mcp`). A tracked `.mcp.json` is
-  never edited, and an entry you wrote yourself is kept and reported. Until
-  then `gojo doctor` warns about `.mcp.json` entries still at `/<name>` for
-  routes Claude Code keeps.
+  `Link: <http://127.0.0.1:<port>/profile/<profile>/mcp/<name>>; rel="successor-version"`.
+  The gateway logs one INFO line per route the first time the alias is used.
+  A route named `mcp`, `artifacts`, `manifest.json` or `profile` has no alias:
+  it is served at `/mcp/<name>` and the profile form only, so it never meets
+  `/mcp`, `/artifacts`, `/manifest.json` or `/profile`. See
+  [deprecations](../deprecations.md).
+- **Upgrade.** Entries gojo wrote at `/<name>`, `/mcp/<name>` or another
+  profile's address are moved to the current profile's address in place on
+  the next registration pass (`gojo sync`, `gojo setup`, `gojo mcp up`,
+  `gojo mcp clients`, `gojo add-mcp`). Codex's `config.toml` is copied to
+  `config.toml.bak` before every in-place change. A tracked `.mcp.json` is never
+  edited, and an entry you wrote yourself is kept and reported. While a
+  gateway older than 0.39.0 still runs, registration writes `/mcp/<name>` so
+  the clients keep working; the next `gojo mcp up` restarts it.
+- **Switching workspaces.** `gojo mcp up` in a workspace with another profile
+  restarts the gateway (the profile's name and resolved directory are part of
+  its fingerprint) and moves the entries of the routes that workspace selects.
+  Entries only the other workspace selected keep their profile and get the
+  `409` until that workspace serves again. Because the directory counts,
+  moving a workspace that holds its own profile (`.gojo/profile` by default) also
+  restarts the gateway on the next `gojo mcp up`; bundled and home profiles
+  do not move with the workspace.
 - **Managed allowlist.** An organization can restrict which MCP servers Claude
-  Code may use by URL. If such a policy only matches one path segment, Claude
-  Code may refuse the `/mcp/<name>` entries. gojo has not verified how those
-  patterns match. If Claude Code stops loading gojo's servers after the
-  upgrade, set `GOJO_MCP_CLAUDE_CODE_URLS=legacy` in your shell profile, run
-  `gojo mcp restart` (the console registers clients with the environment the
-  gateway started with) and then `gojo mcp clients`: Claude Code entries go
-  back to `/<name>` (never for the three reserved names). Every other client
-  keeps `/mcp/<name>`. A gojo run without the variable moves them to
-  `/mcp/<name>` again, so set it where every shell sees it. The value is `mcp`
-  (the default) or `legacy`; anything else makes `gojo doctor` fail and client
-  registration stop.
-- Health JSON (`GET /` with the Bearer token) reports `endpoint` and
-  `claude_code_endpoint` as `/mcp/<mcp-name>`, and `legacy_endpoint` as the
-  alias. `gojo mcp check` and `engine.py --check` call `/mcp/<name>`.
+  Code may use by URL. A pattern whose `*` matches one path segment matches
+  neither `/mcp/<name>` nor the profile form. Set
+  `GOJO_MCP_CLAUDE_CODE_URLS` in your shell profile, run `gojo mcp restart`
+  (the console registers clients with the environment the gateway started
+  with) and then `gojo mcp clients`: `profile` (the default) writes the
+  profile form, `mcp` writes `/mcp/<name>` as in 0.37 and 0.38, and `legacy`
+  writes `/<name>` (the profile form for the four reserved names). Only Claude
+  Code follows it; every other client gets the profile form. A gojo run
+  without the variable moves the entries back, so set it where every shell
+  sees it. Any other value makes `gojo doctor` fail and client registration
+  stop.
+- Health JSON (`GET /` with the Bearer token) reports `profile` (the served
+  profile, or null), `endpoint` and `claude_code_endpoint` as the profile
+  form, `mcp_endpoint` as `/mcp/<mcp-name>`, and `legacy_endpoint` as the
+  alias. `gojo mcp check`, the check `gojo add-mcp` runs and
+  `engine.py --check` call the profile form, the address the clients use, so
+  a gateway that serves another profile fails the check with its refusal; a
+  gateway that serves no profile, or one older than 0.39.0, is checked at
+  `/mcp/<name>`.
+- `gojo mcp status` prints
+  `routes:   http://127.0.0.1:<port>/profile/<profile>/mcp/<name> (also /mcp/<name>)`
+  and, when the running gateway serves another profile,
+  `serving:  profile X; this workspace uses profile Y (gojo mcp up restarts it)`.
+  `gojo doctor` warns the same way ("MCP gateway serves profile X; this
+  workspace uses profile Y (gojo mcp up restarts it)"; "serves another
+  profile" when that name does not fit the profile-name rule, "serves no
+  profile" when it serves none).
 
 ### Per-machine connector selection
 

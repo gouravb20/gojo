@@ -20,6 +20,7 @@ import { fail } from '../cli/output.mjs';
 import { readJson } from '../core/files.mjs';
 import { readDomainLocal } from '../domain/store.mjs';
 import { manifestMcps, updateDomainLocal } from './selection.mjs';
+import { activeProfileName } from '../domain/profiles.mjs';
 import { claudeDesktopConfigFile, cursorUserConfigFile, isGatewayEntryAt, readCodexServers } from './client-servers.mjs';
 
 export const CLIENT_IDS = Object.freeze(['claude-code', 'cursor', 'claude-desktop', 'codex']);
@@ -127,11 +128,14 @@ export function setClientEnabled(ws, name, client, enabled) {
 
 /**
  * What each client config holds right now (read-only): { [id]: { [name]: true } }
- * for every entry that points at this gateway, under either URL form. A
- * missing or unreadable file reads as empty. Codex is read through the engine's
- * TOML adapter (Python 3.11+); without it Codex reads as empty.
+ * for every entry that reaches the route on this gateway: /mcp/<name>, the
+ * /<name> alias, or /profile/<profile>/mcp/<name> for this workspace's profile
+ * (an entry naming another profile is refused there, so it is not
+ * registered; a sync moves it). A missing or unreadable file reads as empty.
+ * Codex is read through the engine's TOML adapter (Python 3.11+); without it
+ * Codex reads as empty.
  */
-export function clientRegistrations(ws, { base = gatewayBase() } = {}) {
+export function clientRegistrations(ws, { base = gatewayBase(), profile = activeProfileName(ws) } = {}) {
   const out = Object.fromEntries(CLIENT_IDS.map((id) => [id, {}]));
   const files = {
     'claude-code': path.join(ws, '.mcp.json'),
@@ -141,21 +145,26 @@ export function clientRegistrations(ws, { base = gatewayBase() } = {}) {
   for (const [id, file] of Object.entries(files)) {
     const servers = readJson(file, null)?.mcpServers;
     if (!servers || typeof servers !== 'object' || Array.isArray(servers)) continue;
-    for (const [name, def] of Object.entries(servers)) if (isGatewayEntryAt(name, def, base)) out[id][name] = true;
+    for (const [name, def] of Object.entries(servers)) if (isGatewayEntryAt(name, def, base, { profile })) out[id][name] = true;
   }
-  for (const [name, def] of Object.entries(readCodexServers())) if (isGatewayEntryAt(name, def, base)) out.codex[name] = true;
+  for (const [name, def] of Object.entries(readCodexServers())) if (isGatewayEntryAt(name, def, base, { profile })) out.codex[name] = true;
   return out;
 }
 
 /**
- * The URL form Claude Code's .mcp.json entries use: 'mcp' (/mcp/<name>, the
- * default, like every other client) or 'legacy' (the deprecated /<name>
- * alias, for a managed allowlist that only matches one path segment).
- * GOJO_MCP_CLAUDE_CODE_URLS, from the environment or gojo's .env.
+ * The URL form Claude Code's .mcp.json entries use: 'profile'
+ * (/profile/<profile>/mcp/<name>, the default, like every other client),
+ * 'mcp' (/mcp/<name>, for a managed allowlist that matches /mcp/*) or
+ * 'legacy' (the deprecated /<name> alias, for an allowlist that only matches
+ * one path segment). GOJO_MCP_CLAUDE_CODE_URLS, from the environment or
+ * gojo's .env.
  */
 export const CLAUDE_CODE_URLS_ENV = 'GOJO_MCP_CLAUDE_CODE_URLS';
+export const CLAUDE_CODE_URL_STYLES = ['profile', 'mcp', 'legacy'];
+export const claudeCodeUrlStyleProblem = (raw) => (CLAUDE_CODE_URL_STYLES.includes(raw) ? null
+  : `${CLAUDE_CODE_URLS_ENV} must be profile, mcp or legacy (got '${raw}')`);
 export function claudeCodeUrlStyle() {
-  const raw = cfg(CLAUDE_CODE_URLS_ENV, 'mcp').trim().toLowerCase();
-  if (raw === 'mcp' || raw === 'legacy') return raw;
-  return fail(`${CLAUDE_CODE_URLS_ENV} must be mcp or legacy (got '${raw}')`);
+  const raw = cfg(CLAUDE_CODE_URLS_ENV, 'profile').trim().toLowerCase();
+  const problem = claudeCodeUrlStyleProblem(raw);
+  return problem ? fail(problem) : raw;
 }

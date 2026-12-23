@@ -1,6 +1,7 @@
 import { href } from '../router.js';
 import { ARTIFACTS_UP, RESTART } from '../commands.js';
 import { useResource } from '../hooks.js';
+import { servedProfile } from './mcp.jsx';
 import { Badge, Empty, ErrorNote, Loading, Section, Short, Terminal, Time, YesNo } from '../ui.jsx';
 
 function GatewayCard({ gateway, session }) {
@@ -19,6 +20,13 @@ function GatewayCard({ gateway, session }) {
         <dd>{gateway.auth_required ? <Badge tone="ok">token required</Badge> : <Badge tone="warn">off</Badge>}</dd>
         <dt>MCP routes</dt>
         <dd>{gateway.mcp_routes} served{' · '}<a href={href.mcp()}>MCP servers</a></dd>
+        {'profile' in gateway ? (
+          <>
+            <dt>Profile</dt>
+            <dd>{servedProfile(gateway) ? <><code>{servedProfile(gateway)}</code> <span className="muted">servers at /profile/{servedProfile(gateway)}/mcp/&lt;name&gt;</span></>
+              : <span className="muted">none (servers at /mcp/&lt;name&gt;)</span>}</dd>
+          </>
+        ) : null}
         <dt>Engine</dt>
         <dd>{session && session.gateway ? <span>gojo {session.gateway.version} </span> : null}
           <Short value={session && session.gateway ? session.gateway.engine_sha256 : null} /></dd>
@@ -100,6 +108,7 @@ function ProfilesSummary({ profiles }) {
       {profiles.map((p, i) => (
         <li key={profileKey(p, i)}>
           <strong>{p.name}</strong> <Badge tone="muted">{p.kind}</Badge>{' '}
+          {p.serving === true ? <><Badge tone="ok">gateway serves it</Badge>{' '}</> : null}
           <span className="muted">{p.used_by && p.used_by.length ? `used by ${p.used_by.join(', ')}` : 'not used'}</span>
         </li>
       ))}

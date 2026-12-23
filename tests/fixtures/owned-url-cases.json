@@ -1,0 +1,307 @@
+{
+ "base": "http://127.0.0.1:3555",
+ "profile": "one",
+ "cases": [
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/mcp/alpha",
+   "owned": true,
+   "entry_any": true,
+   "entry_one": true
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/alpha",
+   "owned": true,
+   "entry_any": true,
+   "entry_one": true
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/one/mcp/alpha",
+   "owned": true,
+   "entry_any": true,
+   "entry_one": true
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/two/mcp/alpha",
+   "owned": true,
+   "entry_any": true,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/../mcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/one/../mcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/mcp/./alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/%2F/mcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/%70/mcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/o%6Ee/mcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/%6Dcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3556/profile/one/mcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://localhost:3555/profile/one/mcp/alpha",
+   "owned": false,
+   "entry_any": true,
+   "entry_one": true
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/one/mcp/alpha?",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/one/mcp/alpha#",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/one/mcp/alpha/",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://u@127.0.0.1:3555/profile/one/mcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "https://127.0.0.1:3555/profile/one/mcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "HTTP://127.0.0.1:3555/profile/one/mcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:03555/profile/one/mcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/.one/mcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/one/mcp/alpha/x",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile//mcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/one/MCP/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555//mcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/mcp/alpha",
+   "owned": true,
+   "entry_any": true,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/mcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/one/mcp/alpha\\",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/one/mcp/alph%61",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/a b/mcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://[::1]:3555/mcp/alpha",
+   "owned": false,
+   "entry_any": true,
+   "entry_one": true
+  },
+  {
+   "name": "a.b",
+   "url": "http://127.0.0.1:3555/mcp/aXb",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/mcp/alphabet",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/one/mcp/alpha.x",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:35550/mcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555.evil.example/mcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "a.b",
+   "url": "http://127.0.0.1:3555/mcp/a.b",
+   "owned": true,
+   "entry_any": true,
+   "entry_one": true
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/one/mcp/alpha?x=1",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/%2e%2e/mcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/one/mcp/",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/one/mcp/beta",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/profile/one/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  },
+  {
+   "name": "alpha",
+   "url": "http://127.0.0.1:3555/mcp/profile/one/mcp/alpha",
+   "owned": false,
+   "entry_any": false,
+   "entry_one": false
+  }
+ ]
+}

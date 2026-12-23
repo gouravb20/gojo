@@ -81,6 +81,32 @@ Each write below carries one of these labels:
   `gojo doctor` and `gojo mcp status` show whether auth is on, and `gojo doctor`
   warns when it has been turned off. Sessions are route-scoped, so a session
   id cannot be replayed against another route.
+- **Profile addresses (since 0.39.0).** The gateway serves one profile at a
+  time, and gojo registers each route at
+  `/profile/<profile>/mcp/<route>`. The segment keeps a client from reaching
+  another profile's route of the same name by mistake after a workspace
+  switch: a request for another profile, or for any profile while none is
+  served, gets `409` with a fixed JSON-RPC message that names only the
+  profile the gateway serves. The refusal depends only on the profile
+  segment: it comes before any route lookup and reads the same whether the
+  route exists or not. It is a consistency guard, not an access or identity
+  boundary: the same Bearer token reaches every route at `/mcp/<route>` and
+  `/<route>` too, whatever profile is served, and the refusal comes after the
+  `Host`, `Origin` and token checks (`403` for an `Origin` header or a
+  non-loopback `Host`, `401` for a missing or wrong token): with client auth
+  on, an unauthenticated caller never learns the served profile's name. No
+  gateway refusal repeats the requested profile segment, and one names a
+  route only when it is a known route. Every route request is logged
+  by its shape, whichever form it uses: a known route name, or the served
+  profile's name when it matches, as is; any other segment as `<?>`; no query
+  string. The refusal texts are fixed strings whose only variable part is the
+  served profile's name.
+  Residual: profiles from different sources (the workspace's, a bundled one,
+  one in your home) can share a name, and then share an address. The
+  gateway's fingerprint covers the profile's name and directory, so
+  `gojo mcp up` in the other workspace restarts the gateway, but a
+  machine-wide client that keeps an entry reaches whichever of them is
+  running, without a refusal.
 - **Gateway console (browser-facing).** The gateway also serves a local web
   console at `http://127.0.0.1:<port>/` ([reference](docs/reference/console.md)).
   It is off while client auth is off or the gateway is not on loopback.
@@ -326,23 +352,29 @@ or with `GOJO_MCP_SYNC_CLIENTS=0` in the environment. `gojo mcp clients` and
 missing, even if that client is not installed. It adds entries for the routes the workspace selects; it never
 overwrites an entry that differs from the one it would write, it reports the
 conflict instead, and it leaves unparseable, symlinked and tracked files alone.
-Every entry points at `http://127.0.0.1:<port>/mcp/<route>`; Claude Code
-entries use the deprecated `/<route>` instead when
-`GOJO_MCP_CLAUDE_CODE_URLS=legacy` is set.
+Every entry points at `http://127.0.0.1:<port>/profile/<profile>/mcp/<route>`,
+where `<profile>` is the profile the gateway serves. Claude Code entries use
+`/mcp/<route>` instead when `GOJO_MCP_CLAUDE_CODE_URLS=mcp`, and the
+deprecated `/<route>` when it is `legacy`; entries a profile's
+`sync_clients` hook writes get the profile form whatever the variable says.
+While a gateway older than 0.39.0 runs, every client gets `/mcp/<route>`. gojo counts an entry as its own when
+it points at this gateway's host and port in any of the three forms, for any
+profile name, and otherwise has exactly the shape gojo writes; it moves such
+entries to the current address in place.
 
 `gojo mcp disable <route> [--client ID]` (Command, also a client switch in the
 gateway console) removes entries: only the named clients' entries for that
-route, and only when the entry has exactly the shape gojo writes (at either
-address form). Any other entry with that name is kept and reported. The choice
+route, and only when the entry has exactly the shape gojo writes (at any of
+its address forms). Any other entry with that name is kept and reported. The choice
 is kept in the workspace's Git-ignored `domain.local.json`, and later
 registration passes leave the route out of those clients until
 `gojo mcp enable <route>` turns it back on.
 
 | Path | What gojo writes | Notes |
 |---|---|---|
-| `~/.cursor/mcp.json` | `mcpServers.<route>` entries pointing at `http://127.0.0.1:<port>/mcp/<route>` | the file and `~/.cursor/` are created if missing; while client auth is on (the default) each entry also carries the gateway Bearer token in an `Authorization` header and the file is set to mode 0600 |
+| `~/.cursor/mcp.json` | `mcpServers.<route>` entries pointing at `http://127.0.0.1:<port>/profile/<profile>/mcp/<route>` | the file and `~/.cursor/` are created if missing; while client auth is on (the default) each entry also carries the gateway Bearer token in an `Authorization` header and the file is set to mode 0600 |
 | Claude Desktop: `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS), `%APPDATA%\Claude\claude_desktop_config.json` (Windows), `${XDG_CONFIG_HOME:-~/.config}/Claude/claude_desktop_config.json` (Linux) | `mcpServers.<route>` entries that run `npx -y mcp-remote@<pinned version> <url>` | skipped when the file says an organization policy disables local MCPs; while client auth is on the token is part of the `mcp-remote` arguments and the file is set to mode 0600. Claude Desktop, not gojo, downloads `mcp-remote` through `npx` when it launches the entry |
-| `${CODEX_HOME:-~/.codex}/config.toml` | appended `[mcp_servers."<route>"]` tables with `url` | existing bytes, comments and unrelated settings are preserved; needs Python 3.11+, otherwise Codex is skipped; while client auth is on the table names the environment variable `GOJO_MCP_GATEWAY_TOKEN` (`bearer_token_env_var`), never the token; you export that variable yourself before launching Codex |
+| `${CODEX_HOME:-~/.codex}/config.toml` | appended `[mcp_servers."<route>"]` tables with `url`; for a table gojo wrote whose address changes, only the value on its single `url` line is replaced (a round-trip parse must show nothing else changed), after a copy to `config.toml.bak` | existing bytes, comments and unrelated settings are preserved; a dotted key, an inline table or a second `url` line is a conflict and is not touched; needs Python 3.11+, otherwise Codex is skipped (its older entries stay and keep working); while client auth is on the table names the environment variable `GOJO_MCP_GATEWAY_TOKEN` (`bearer_token_env_var`), never the token; you export that variable yourself before launching Codex |
 | `<workspace>/.mcp.json` (Claude Code) | route entries; while client auth is on each carries a `headersHelper` command that runs gojo's internal `mcp token` command with `--header-json`, `--token-file` and the absolute path of the token file and reads the token file at connect time. The command names a stable PATH `gojo` (and `node`) when one resolves to the same installation, otherwise the script path; on Windows it keeps the gojo script path (its PATH holds `gojo.cmd`, which Node cannot run) | inside the workspace, listed for completeness; never receives the token itself, only the command and the path of the token file. The helper accepts only an absolute path to a mode 0600 file you own |
 
 Entries gojo wrote earlier are moved to the current auth setting in place: an
@@ -356,8 +388,15 @@ the existing Cursor or Desktop JSON to `<file>.bak` before changing it, with
 the same mode as the original, and so does registration (`gojo mcp clients`,
 `gojo setup`, `gojo add-mcp`) when it rewrites an existing Cursor or Desktop
 file to upgrade or downgrade entries gojo wrote earlier, or to remove one
-(`gojo mcp disable <route>`). Registration that only adds new entries makes no backup,
-and `.mcp.json` gets none. A backup made while auth was on contains the token.
+(`gojo mcp disable <route>`). Registration copies Codex's `config.toml` to
+`config.toml.bak` (same mode) whenever it changes a table gojo wrote in
+place (its address, or the generated `bearer_token_env_var` line when client
+auth is turned on or off), and writes nothing if that copy fails.
+Registration that only adds new entries makes no backup,
+and `.mcp.json` gets none. A Cursor or Desktop backup made while auth was on
+contains the token; Codex's never does. Each switch between workspaces with
+different profiles rewrites the machine-wide files again and overwrites
+their one `.bak`.
 
 `gojo mcp move` (Command) removes entries from your hand-made client configs:
 `~/.claude.json` or `$CLAUDE_CONFIG_DIR/.claude.json` (Claude Code user scope),

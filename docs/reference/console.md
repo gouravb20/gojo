@@ -85,10 +85,10 @@ The page is one application served at `/` and at `/mcp`. Deeper views use
 
 | Page | Address | Shows | Actions |
 |---|---|---|---|
-| Overview | `/#/` | gateway (port, routes, auth, unavailable routes), artifacts mount, registered workspaces (default and serving), environments | links; commands to run |
+| Overview | `/#/` | gateway (port, routes, auth, unavailable routes, the profile it serves), artifacts mount, registered workspaces (default and serving), environments (the served one marked "gateway serves it") | links; commands to run |
 | Workspace | `/#/workspaces/<name>` | setup, lock, repositories (cloned, dirty, drift), active tasks, MCP servers by client (enabled and registered), last doctor result | client switches, **Sync clients**, **Run doctor**, **Refresh** |
-| MCP servers | `/mcp` or `/#/mcp` | every route the gateway serves or cannot serve here: kind, state, tool count, needed variable names, `/mcp/<name>` address; for the serving workspace, each server's [variables](#variables) and whether a restart is needed | client switches and variables for the serving workspace |
-| Environments | `/#/profiles` | environments (bundled, home, workspace, Git) and the workspaces that use them | the command to switch |
+| MCP servers | `/mcp` or `/#/mcp` | every route the gateway serves or cannot serve here: kind, state, tool count, needed variable names, the address with a copy button (`/profile/<profile>/mcp/<name>` while a profile is served, `/mcp/<name>` otherwise) and "Serving profile NAME."; for the serving workspace, each server's [variables](#variables) and whether a restart is needed | client switches and variables for the serving workspace |
+| Environments | `/#/profiles` | environments (bundled, home, workspace, Git), the workspaces that use them, and the one the gateway serves ("gateway serves it"; a Git environment gets the mark only while the workspace's lock pins it and that commit is cached on this machine) | the command to switch |
 
 ## What the console can change
 
@@ -436,8 +436,12 @@ gateway's port.
 |---|---|---|
 | `GET /` | Bearer, or a browser session | Bearer: health JSON. Session: the console page for a browser (`Accept: text/html`), otherwise health JSON. Neither: `401`, as a short sign-in page (no script) for a browser |
 | `GET /mcp`, `GET /mcp/` | Bearer, or a browser session | the same, with the catalog JSON (below) instead of health |
-| `GET/POST/DELETE /mcp/<name>` | Bearer | the MCP route |
-| `GET/POST/DELETE /<name>` | Bearer | deprecated alias of `/mcp/<name>` with `Deprecation: true` and `Link: <http://127.0.0.1:<port>/mcp/<name>>; rel="successor-version"`; none for the names `mcp`, `artifacts`, `manifest.json` |
+| `GET/POST/DELETE /profile/<profile>/mcp/<name>` | Bearer | the MCP route, when `<profile>` is the profile the gateway serves (compared byte for byte, not percent-decoded) |
+| `GET/POST/DELETE /profile/<other>/mcp/<name>` | Bearer | `409`, JSON-RPC error `-32001`: "this gateway serves gojo profile SERVED, not the one in this URL; run gojo mcp up in the workspace you want, then reload this MCP client" |
+| `GET/POST/DELETE /profile/<profile>/mcp/<name>` while no profile is served | Bearer | `409`, JSON-RPC error `-32001`: "this gateway serves no gojo profile; run gojo mcp up in the workspace you want (or use /mcp/<name>), then reload this MCP client" |
+| any other path under `/profile` (`/profile`, `/profile/<profile>`, `/profile/<profile>/mcp`, a fourth segment, a segment that is not a valid name), or an unknown route under the served profile | Bearer | `404 Not Found` |
+| `GET/POST/DELETE /mcp/<name>` | Bearer | the MCP route of whatever profile the gateway serves, unchanged from 0.38 (not deprecated) |
+| `GET/POST/DELETE /<name>` | Bearer | deprecated alias with `Deprecation: true` and `Link: <http://127.0.0.1:<port>/profile/<profile>/mcp/<name>>; rel="successor-version"`; none for the names `mcp`, `artifacts`, `manifest.json`, `profile` |
 | `GET /manifest.json`, `GET /.well-known/gojo-mcp-manifest.json` | Bearer | the MCP manifest |
 | `GET /artifacts/...` | Bearer, or a browser session (console or artifacts sign-in) | the artifacts folder, while it is mounted; every answer is sandboxed (see [Response headers](#response-headers)) |
 | `POST /__shutdown` | Bearer only, also with client auth off | stops the gateway |
@@ -446,6 +450,11 @@ gateway's port.
 | `GET /_console/login?code=<code>` | the one-time code; refused for a cross-site or same-site request | `200`, the "Signed in" page with the session cookie; it moves on to `/#csrf=<write token>` (console) or `/artifacts/` (artifacts) |
 | `GET /_console/assets/<file>` | none (static files, no data) | one file of the verified bundle, looked up by exact name in memory |
 | `GET`, `POST /_console/api/v1/...` | browser session; writes also need the write token and headers | the console API (below) |
+
+The `/profile/...` rows are checked like every Bearer row before the profile
+segment is read: an `Origin` header or a non-loopback `Host` gets `403`, and,
+with client auth on, a missing or wrong token gets `401`. Only a request that
+passes these checks gets a `409` naming the served profile.
 
 With client auth off (`GOJO_MCP_REQUIRE_TOKEN=0`), the rows marked Bearer need
 no token, except `/__shutdown` and `/__control/*`, which always do.
@@ -471,8 +480,12 @@ On a non-loopback bind it answers `403` instead. The raw-token
 `gojo_artifacts` cookie that earlier versions set is no longer set or
 accepted (`401`); the next sign-in deletes it.
 
-Health JSON (`GET /`) keeps its earlier fields. `endpoint` and
-`claude_code_endpoint` are both `http://127.0.0.1:<port>/mcp/<mcp-name>`, and
+Health JSON (`GET /`) keeps its earlier fields. `profile` is the profile the
+gateway serves (null when it serves none). `endpoint` and
+`claude_code_endpoint` are both
+`http://127.0.0.1:<port>/profile/<profile>/mcp/<mcp-name>` (the `/mcp/` form
+when no profile is served), `mcp_endpoint` is
+`http://127.0.0.1:<port>/mcp/<mcp-name>`, and
 it adds `legacy_endpoint` (the deprecated `/<mcp-name>` form),
 `legacy_aliases: true`, `console` (`"/"` or null),
 `features: {console, artifacts, mcp_routes, console_login_bounce}` and
@@ -482,11 +495,14 @@ browsers in with the "Signed in" page and never sets a token cookie;
 predates safe sign-in; gojo mcp restart updates it").
 
 The catalog (`GET /mcp`) is `{schema: 1, gateway, workspace, clients, servers,
-warnings}`. `gateway` has `base`, `endpoint_template`, `auth_required`,
-`fingerprint` and `engine_sha256`; `workspace` is `{name}` of the serving
-workspace (null before the first manifest); `clients` lists the four client
-ids with label and scope (`workspace` or `user`). Each server has `name`,
-`url`, `legacy_url` (null for a reserved name), `kind`
+warnings}`. `gateway` has `base`, `profile` (the served profile or null),
+`endpoint_template` (the profile form when a profile is served),
+`auth_required`, `fingerprint` and `engine_sha256`; `workspace` is `{name}`
+of the serving workspace (null before the first manifest); `clients` lists
+the four client ids with label and scope (`workspace` or `user`). Each
+server has `name`, `url` (the profile form when a
+profile is served), `mcp_url` (the `/mcp/<name>` form), `legacy_url` (null
+for a reserved name), `kind`
 (`command`, `url` or `mcpb`), `served`, `unavailable` (the reason or null),
 `selected`, `configured`, `required_env` (names only), `tools`
 (`{count, restricted}`; `count` is known only from an allow-list or a bundle
@@ -502,7 +518,7 @@ Base path `/_console/api/v1`. JSON in and out, `Cache-Control: no-store`.
 |---|---|---|
 | `GET /session` | | `{schema, expires_at, gateway: {version, port, auth_required, engine_sha256}, features: {console, artifacts, bridge, console_login_bounce, env_write}}`; `version` is the gojo version that started the gateway, or null; `env_write` is true when this gateway can set variables and the session came from a console sign-in (false for an artifacts or `?token=` session); never the write token |
 | `POST /logout` | `{}` | `{"ok": true}`; the session ends and the cookie is cleared |
-| `GET /overview` | | `{schema, gateway: {running, pid, started_at, port, fingerprint, auth_required, mcp_routes, unavailable, legacy_aliases}, artifacts: {mounted, url, enabled_pref, folder}, workspaces: [{name, path, team, default, serving, profile, valid}], profiles: [{name, kind, dir, used_by}]}` |
+| `GET /overview` | | `{schema, gateway: {running, pid, started_at, port, fingerprint, auth_required, mcp_routes, unavailable, legacy_aliases, profile}, artifacts: {mounted, url, enabled_pref, folder}, workspaces: [{name, path, team, default, serving, profile, valid}], profiles: [{name, kind, dir, used_by, serving}]}`; `gateway.profile` is the served profile or null; while a profile is served, each profile row has `serving`, true only for the one whose name and resolved directory both match it; a Git profile's `dir` is its locked commit's cache on this machine, or null when the workspace's lock does not pin it or the commit is not cached, and a row without `dir` is never `serving` |
 | `GET /workspaces/<name>` | | `{schema, workspace: {name, path, team, branch, profile}, setup: {complete}, lock: {present, ok, problems}, repositories: [{ref, cloned, dirty, drift}], tasks: {active}, mcp: {servers: [{name, kind, needed, configured, missing, unavailable, enabled, registered, env}], unknown, restart_needed}, doctor}`; `doctor` is the last result the gateway holds for that workspace, or null; `env` is described below the table |
 | `POST /workspaces/<name>/doctor` | `{}` | `{schema, doctor: {ran_at, ok, failures, warnings, skipped, checks: [{level, text}]}}` (offline checks) |
 | `POST /workspaces/<name>/mcp/<server>/clients/<client>` | `{"enabled": true}` or `false` | `{schema, server, client, enabled, registered, changed, notes}`; `registered` is read back from the client's file |
