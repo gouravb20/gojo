@@ -445,6 +445,22 @@ fs.rmSync(dir, { recursive: true, force: true });
 "
 echo 'ok 34 - the macOS node@24 auto-pick only uses a binary that runs and reports 24.x, and names one that does not'
 
+# mcp up quotes the running gateway's fingerprint when it serves another catalog;
+# whatever answers on the port is not necessarily gojo's, so only hex is shown.
+node --input-type=module - "$B" <<'JS'
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+const { shortFingerprint } = await import(pathToFileURL(path.join(process.argv[2], 'src/mcp/control.mjs')).href);
+assert.equal(shortFingerprint('aabb95c6f781159f739101f2263170b1f82fa7d85ae1d4b3e2ecb45d2af2ee79'), 'aabb95c6f781');
+assert.equal(shortFingerprint('0123456789ab'), '0123456789ab');
+for (const odd of ['\u001b]0;pwn\u0007aaaaaaaaaaaa', 'AABB95C6F781159F', 'aabb95c6f78', '', 'none', 42,
+  { fingerprint: 'aabb95c6f781' }, ['aabb95c6f781'], null, undefined]) {
+  assert.equal(shortFingerprint(odd), 'unknown', JSON.stringify(odd));
+}
+JS
+echo 'ok 41 - mcp up shows only a hex gateway fingerprint, otherwise unknown (never text from the port)'
+
 # Node and Python must resolve the same effective auth value. Invalid text fails
 # before changing any client file or creating a backup.
 K_SUM=$(SUM "$K"); C_SUM=$(SUM "$C"); D_SUM=$(SUM "$D"); X_SUM=$(SUM "$X")

@@ -932,6 +932,17 @@ export async function gwInfo(t, seconds = 10) {
 export const sameGateway = (info, t) => Boolean(info && info.fingerprint === t.fingerprint && info.engine_sha256 === t.engineSha256);
 
 /**
+ * The first 12 characters of a running gateway's fingerprint, for a message:
+ * shown only when they are lowercase hex (what gojo's engine reports), else
+ * "unknown", so whatever answers on the port cannot put its own text or
+ * terminal escapes into gojo's output.
+ */
+export function shortFingerprint(value) {
+  const head = typeof value === 'string' ? value.slice(0, 12) : '';
+  return /^[0-9a-f]{12}$/.test(head) ? head : 'unknown';
+}
+
+/**
  * A gateway started for artifacts (and the console) alone, with no MCP route:
  * features.mcp_routes is 0, or (an engine without `features`) it serves no
  * route and has no catalog fingerprint.
@@ -1229,7 +1240,7 @@ export async function mcpUp({ force = false, verify = false, ws = workspaceDir()
   note(`gateway: running at ${gatewayBase()}${was && !force ? ' (already up)' : ''}`);
 
   const live = await gwInfo(t);
-  if (!sameGateway(live, t)) fail(`gateway is up but serves a different catalog (gateway ${String(live?.fingerprint || 'none').slice(0, 12)}, profile ${t.fingerprint.slice(0, 12)})`);
+  if (!sameGateway(live, t)) fail(`gateway is up but serves a different catalog (gateway ${shortFingerprint(live?.fingerprint)}, profile ${t.fingerprint.slice(0, 12)})`);
   // A gateway that was already up keeps running: mount, move or unmount the
   // artifacts folder in place instead of restarting it.
   if (was && !force) await reconcileArtifacts(ws, live);
@@ -1464,11 +1475,16 @@ export async function mcpStatus() {
   const owned = running && sameGateway(info, t);
   const artifactsOnly = running && artifactsOnlyGateway(info);
   note(`gateway:  ${running ? (owned ? 'running (this profile)' : artifactsOnly ? 'running (artifacts and console only; gojo mcp up adds the MCP routes)' : 'running (different catalog; gojo mcp up will restart it)') : 'stopped'} (${gatewayBase()})`);
-  // The profile the running gateway serves comes from its own health document
-  // (a name it was started with, never a client string); older engines have none.
+  // The profile the running gateway serves comes from its own health document;
+  // older engines have none. gojo's engine only ever reports a valid profile
+  // name, but whatever answers on the port is not necessarily gojo's: the name
+  // is printed only when it passes the profile name rule (as doctor does), so a
+  // squatter's text or terminal escapes never reach the output.
   const serving = running && info && Object.hasOwn(info, 'profile') ? info.profile : undefined;
   if (serving !== undefined && serving !== t.profile && !artifactsOnly) {
-    note(`serving:  ${serving ? `profile ${serving}` : 'no profile URLs'}; this workspace uses ${t.profile ? `profile ${t.profile}` : '/mcp/<name>'} (gojo mcp up restarts it)`);
+    const served = serving === null ? 'no profile URLs'
+      : typeof serving === 'string' && PROFILE_SEGMENT_RE.test(serving) ? `profile ${serving}` : 'another profile';
+    note(`serving:  ${served}; this workspace uses ${t.profile ? `profile ${t.profile}` : '/mcp/<name>'} (gojo mcp up restarts it)`);
   }
   note(`routes:   ${gatewayBase()}${gatewayRoutePath('<name>', t.profile)}${t.profile ? ' (also /mcp/<name>)' : ''}`);
   note(`auth:     ${t.auth.required ? 'client Bearer token required' : `OFF (${REQUIRE_TOKEN_ENV}=0; any local process can call every route)`}${t.auth.forced ? ' (forced: non-loopback gateway)' : ''}${running && info && Boolean(info.auth_required) !== t.auth.required ? '; the running gateway uses the other setting, gojo mcp restart applies it' : ''}`);

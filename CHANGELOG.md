@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.39.1] - 2026-12-23
+
+### Security
+- `gojo mcp status` and `gojo mcp up` no longer print unchecked text from
+  whatever answers on the gateway port. The `serving:` line shows the
+  gateway's profile only when it is a valid profile name ("another profile"
+  otherwise, "no profile URLs" when there is none), and the `gojo mcp up`
+  error "gateway is up but serves a different catalog" shows the gateway's
+  fingerprint only when it is 12 lowercase hex characters ("unknown"
+  otherwise). Before, a non-gojo process
+  holding the port could put arbitrary text, including terminal escape
+  sequences, into this local output.
+
 ## [0.39.0] - 2026-12-23
 
 ### Added
