@@ -8,6 +8,7 @@ import { workspaceDir } from '../core/workspace.mjs';
 import { declaredRepositories, loadDomain, normalizeRepo, slashTrim } from '../domain/load.mjs';
 import { gitOriginUrl, gitRefProblem, gitText, maskTextUrls } from '../core/git.mjs';
 import { shellQuote } from '../agent.mjs';
+import { codeTaskProblem } from '../gojo-branch.mjs';
 import { worktreeIdentity } from '../worktrees/identity.mjs';
 import { azureProjectOf, githubRepoOf, readTaskRecord } from './record.mjs';
 import { fail } from '../cli/output.mjs';
@@ -146,6 +147,8 @@ function inspectRepository(ws, domain, record, ref) {
   if (dirty === null) row.problems.push('could not read Git status');
   else row.dirty = Boolean(dirty);
   if (row.dirty) row.problems.push('uncommitted changes');
+  const local = codeTaskProblem(destination, row.head);
+  if (local) row.problems.push(local);
   row.upstream = gitText(destination, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']);
   if (!gitText(destination, ['remote', 'get-url', 'origin'])) row.problems.push('no origin remote');
   if (saved.baseCommit) {

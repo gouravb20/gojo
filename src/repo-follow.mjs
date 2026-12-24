@@ -146,7 +146,7 @@ export function fastForwardFetched(ws, domain, sources) {
  * it. Tell Git to leave that out of the workspace's own status (local config,
  * never committed); gojo publish writes gitlinks explicitly and is unaffected.
  */
-function quietGitlinks(ws, items) {
+export function quietGitlinks(ws, items) {
   try {
     if (!fs.existsSync(path.join(ws, '.gitmodules')) || !fs.existsSync(path.join(ws, '.git'))) return;
     const listed = spawnSync('git', ['--no-optional-locks', '-C', ws, 'config', '-f', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$'], { encoding: 'utf8' });
@@ -167,6 +167,7 @@ export function summarizeRows(rows) {
   const problems = rows.filter((r) => r.status === 'skipped' || r.status === 'error').map((r) => ({ path: r.path, status: r.status, reason: r.reason }));
   return {
     total: rows.length, current: count('up-to-date'), updated: count('updated'), skipped: count('skipped'), errors: count('error'),
+    ...(rows.some((r) => r.gojo) ? { gojo: rows.filter((r) => r.gojo).length } : {}),
     problems: problems.slice(0, 20),
     auth: problems.some((p) => AUTH_FAILURE.test(String(p.reason || ''))),
   };
@@ -250,6 +251,7 @@ export function followStatusLine(ws, domain, now = Date.now()) {
     const first = s.problems.slice(0, 2).map((p) => `${p.path}: ${p.reason}`).join('; ');
     line += `, ${skipped} skipped (${first}${s.problems.length > 2 || skipped > 2 ? '; gojo repo update shows all' : ''})`;
   }
+  if (s.gojo) line += `; ${s.gojo} on a local gojo branch (team docs in gojo-docs/, this machine only)`;
   line += `; updated ${ago(state.lastRunAt, now)}`;
   if (s.auth) line += '; some fetches were refused for authentication: load your key with ssh-add (macOS: ssh-add --apple-use-keychain ~/.ssh/<key>)';
   return line;

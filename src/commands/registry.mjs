@@ -177,7 +177,7 @@ Exits 1 outside a workspace.`,
     load: () => import('./start.mjs'),
     arity: 1,
     summary: 'begin a task across several repositories at once',
-    usage: ['start <work-item> [--repos group/repo,...] [--branch NAME] [--base REF] [--locked-base] [--order LIST] [--title TEXT | -m TEXT] [--json]'],
+    usage: ['start <work-item> [--repos group/repo,...] [--branch NAME] [--base REF] [--locked-base] [--order LIST] [--docs] [--title TEXT | -m TEXT] [--json]'],
     details: `One command per task: for each repository --repos names, it
 creates a task worktree on one shared branch (named after the work item,
 or --branch), records the task and prints the merge order and a launch line
@@ -189,6 +189,8 @@ is missing. --order restates the merge order of the given repositories.
 --title TEXT (or -m TEXT) names the task; without one, an Azure Boards or
 GitHub work item's own title is read with az or gh when they are installed and
 signed in (a failure is silent; GOJO_TITLE_LOOKUP=0 turns it off).
+--docs starts the worktrees from each clone's local gojo branch, to edit the
+team docs in gojo-docs/ (gojo repo branch).
 Legacy: gojo task start --worktrees does the same one task at a time.`,
     examples: ['gojo start ADO-1234 --repos shop/schema,shop/producer,shop/consumer', 'gojo start 1281-fix-login --repos shop/api --branch fix-login'],
   },
@@ -215,6 +217,9 @@ changes, tests and every sibling PR. Progress and links are written into the
 task record after each repository. It never force-pushes, merges, removes a
 worktree or edits a main clone, and it refuses a blocked, dirty or diverged
 plan.
+
+A docs task (gojo start --docs) is different: --apply puts its gojo-docs/
+changes on each clone's local gojo branch as one commit. Nothing is pushed.
 
 --cleanup runs after the PRs are merged. For each repository whose PR is
 merged at the worktree's current commit it removes the clean, fully pushed
@@ -254,20 +259,29 @@ reached their base. list shows each worktree's agent name (<repo>/<task>).`,
   {
     name: 'repo', group: 'Daily work', aliases: ['repos'],
     load: () => import('./repo.mjs'),
-    arity: { list: 0, add: 1, remove: 1, update: 1 },
+    arity: { list: 0, add: 1, remove: 1, update: 1, branch: Infinity },
     summary: 'declare, list and update repositories',
     usage: [
       'repo list [--json]',
       'repo add <url|group/repo> [--ref BRANCH] [--path PATH] [--group G]',
       'repo remove <path|group/repo> [--force]',
       'repo update [group/repo] [--ff-only] [--quiet] [--json]',
+      'repo branch [group/repo ...|--all] [--apply] [--untrack] [--json]',
     ],
     details: `add declares a repository in domain.json without cloning it; the path
 comes from the URL and the branch is develop, else master, else main. remove
 drops the declaration and leaves the clone on disk (--force skips the
 dirty-clone check). update fetches and fast-forwards each main clone's
 declared branch only; anything it cannot move is reported and exits 1.
-After add, remove or update, run gojo sync --update-lock.`,
+After add, remove or update, run gojo sync --update-lock.
+
+branch gives a main clone a local gojo branch: the declared branch's files
+plus team docs in gojo-docs/ (Markdown and Mermaid). Without --apply it only
+shows what it would do. The branch stays on this machine: it is never pushed,
+and domain.json and the lock keep the declared branch. gojo sync and repo
+update merge the declared branch into it. --untrack returns the clone to the
+declared branch and keeps the gojo branch and its docs. Edit the docs with
+gojo start --docs. Deleting the clone deletes them.`,
     examples: ['gojo repo add git@host:shop/api.git', 'gojo repo update --json'],
   },
   {

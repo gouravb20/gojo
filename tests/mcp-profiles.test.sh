@@ -350,7 +350,25 @@ t "doctor: a served name that is not a valid segment is never printed (generic r
 GB mcp check alpha > "$R/check-evil.log" 2>&1
 t "gojo mcp check against a 0.39 gateway POSTs B's profile form" "$R/check-evil.log" \
   eval "grep -qx 'POST /profile/pb/mcp/alpha' '$R/fake-requests.log' && ! grep -qx 'POST /mcp/alpha' '$R/fake-requests.log'"
+GB mcp status > "$R/status-evil.log" 2>&1
+t "gojo mcp status: a served name that is not a valid segment is never printed (fixed text)" "$R/status-evil.log" \
+  eval "grep -Fq 'serving:  another profile; this workspace uses profile pb (gojo mcp up restarts it)' '$R/status-evil.log' && ! grep -q evilname '$R/status-evil.log'"
 mcp_enabled "$WB" false
+fake_stop
+# whatever answers on the port may not be gojo's: a served "profile" that is a terminal
+# escape, an object or a number is never echoed by gojo mcp status; null still reads as such
+# (987654321 cannot be a port or pid, so it cannot appear in the output by chance)
+for odd in esc:'"\u001b]0;pwnedtitle\u0007tail"' object:'{"name":"objectname"}' number:'987654321'; do
+  fake_gw "{\"status\":\"ok\",\"engine\":\"gojo-mcp\",\"servers\":[\"alpha\",\"beta\"],\"auth_required\":true,\"profile\":${odd#*:}}" || bad 'the stand-in gateway did not start'
+  GB mcp status > "$R/status-odd.log" 2>&1
+  t "gojo mcp status: a served profile that is ${odd%%:*} prints the fixed text, never the value" "$R/status-odd.log" \
+    eval "grep -Fq 'serving:  another profile; this workspace uses profile pb (gojo mcp up restarts it)' '$R/status-odd.log' && ! grep -q \$'[\\x1b\\x07]' '$R/status-odd.log' && ! grep -Eq 'pwnedtitle|objectname|object Object|987654321' '$R/status-odd.log'"
+  fake_stop
+done
+fake_gw '{"status":"ok","engine":"gojo-mcp","servers":["alpha","beta"],"auth_required":true,"profile":null}' || bad 'the stand-in gateway did not start'
+GB mcp status > "$R/status-null.log" 2>&1
+t "gojo mcp status: a gateway serving no profile reads 'no profile URLs'" "$R/status-null.log" \
+  eval "grep -Fq 'serving:  no profile URLs; this workspace uses profile pb (gojo mcp up restarts it)' '$R/status-null.log'"
 fake_stop
 GB mcp clients > "$R/clients-none.log" 2>&1
 t "with no gateway running, client sync writes the profile form again, with no note" "$R/clients-none.log" \

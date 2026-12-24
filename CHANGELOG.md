@@ -13,6 +13,36 @@
   An older gojo rejects a `domain.json` that has `guards`, so upgrade the
   team first.
 
+## [0.40.0] - 2026-12-24
+
+### Added
+- `gojo repo branch` gives main clones a local `gojo` branch: the declared
+  branch's files plus team docs in `gojo-docs/` (Markdown and Mermaid only).
+  It is a dry run without `--apply`. The branch is never pushed, and
+  `domain.json` and the lock keep the declared branch. `gojo sync` and
+  `gojo repo update` merge the declared branch into it, and `--untrack`
+  returns a clone to the declared branch.
+- `gojo start --docs` opens worktrees on those docs, and `gojo finish --apply`
+  puts the change on the local `gojo` branch as one commit, without a push or a
+  pull request.
+
+### Changed
+- `gojo finish` refuses a code task that contains commits from a local `gojo`
+  branch.
+
+## [0.39.1] - 2026-12-23
+
+### Security
+- `gojo mcp status` and `gojo mcp up` no longer print unchecked text from
+  whatever answers on the gateway port. The `serving:` line shows the
+  gateway's profile only when it is a valid profile name ("another profile"
+  otherwise, "no profile URLs" when there is none), and the `gojo mcp up`
+  error "gateway is up but serves a different catalog" shows the gateway's
+  fingerprint only when it is 12 lowercase hex characters ("unknown"
+  otherwise). Before, a non-gojo process
+  holding the port could put arbitrary text, including terminal escape
+  sequences, into this local output.
+
 ## [0.39.0] - 2026-12-23
 
 ### Added

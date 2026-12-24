@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { UserError } from './errors.mjs';
+import { gojoCheckout, localHeadProblem } from './gojo-branch.mjs';
 
 // `gojo publish`: turn a workspace (domain.json + declared repositories) into a
 // Git superproject. Planning is read-only; only applySuperproject mutates, and
@@ -406,8 +407,10 @@ export function planSuperproject(opts = {}) {
       // pinRef (the tasks clone, which sits on a user branch) publishes the
       // shared branch tip instead of the checked-out commit.
       const headSpec = repo.pinRef ? `refs/heads/${repo.pinRef}` : 'HEAD';
-      try { head = gitOutput(dest, ['rev-parse', '--verify', headSpec], `${rel}: could not resolve ${repo.pinRef || 'HEAD'}`); }
+      try { head = (repo.pinRef ? null : gojoCheckout(dest)?.commit) || gitOutput(dest, ['rev-parse', '--verify', headSpec], `${rel}: could not resolve ${repo.pinRef || 'HEAD'}`); }
       catch (e) { blocking.push(e.message); }
+      const local = repo.pinRef ? null : localHeadProblem(dest);
+      if (local) blocking.push(`${rel}: ${local}`);
       entry.dirty = Boolean(git(dest, ['status', '--porcelain']).stdout?.trim());
       if (entry.dirty) warnings.push(`${rel}: uncommitted changes are not part of the gitlink`);
       if (head) {

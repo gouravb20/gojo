@@ -5,11 +5,12 @@ import { fail, invocation, note, say, softly, warn } from '../cli/output.mjs';
 import { workspaceDir } from '../core/workspace.mjs';
 import { assertNoClaudeHomeShim } from '../host/guards.mjs';
 import { rawDomain, readDomainLock } from '../domain/store.mjs';
-import { ensureDomainIgnores, ensureWorkspaceGit, syncSubmodules } from '../domain/workspace-git.mjs';
+import { ensureDomainIgnores, ensureWorkspaceGit, recordsLocalCommit, syncSubmodules } from '../domain/workspace-git.mjs';
 import { readGojoSettings, updateGojoSettings, usernameOverride } from '../core/settings.mjs';
 import { ensureProfileSshKey, ensureSshAccess } from '../ssh/access.mjs';
 import { spawnSync } from 'node:child_process';
-import { assertGitSource } from '../core/git.mjs';
+import { assertGitSource, gitText } from '../core/git.mjs';
+import { gojoCheckout } from '../gojo-branch.mjs';
 import { setupProfile, offerUserScopeHooks, offerAzExtension, runEnvironmentChecks, setupDeclaredTools } from '../services/setup.mjs';
 import { pluginConfig } from '../domain/plugin-config.mjs';
 import { lockedPluginMismatches, preparePlugins } from '../plugins/stage.mjs';
@@ -46,7 +47,13 @@ export async function run(opts) {
     note('inventory-only workspace; skipping submodule checkout');
   } else if (fs.existsSync(path.join(ws, '.git'))) {
     note('already a git clone; initialising submodules');
-    const r = spawnSync('git', ['-C', ws, 'submodule', 'update', '--init'], { stdio: 'inherit' });
+    // `submodule update` checks out the recorded commit, which would take a clone off its local gojo branch.
+    const paths = (gitText(ws, ['config', '-f', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$']) || '').split('\n').filter(Boolean).map((line) => line.replace(/^submodule\..*?\.path /, ''));
+    const isGitlink = (rel) => (gitText(ws, ['ls-files', '--stage', '--', rel]) || '').startsWith('160000 ');
+    // Nor may it check out a local gojo commit that a routine `git add -A` recorded.
+    const keep = new Set(paths.filter((rel) => fs.existsSync(path.join(ws, rel, '.git')) && (gojoCheckout(path.join(ws, rel)) || recordsLocalCommit(ws, rel))));
+    const only = keep.size ? ['--', ...paths.filter((rel) => isGitlink(rel) && !keep.has(rel))] : [];
+    const r = only.length === 1 ? { status: 0 } : spawnSync('git', ['-C', ws, 'submodule', 'update', '--init', ...only], { stdio: 'inherit' });
     if (r.status !== 0) warn('submodule update failed; re-run later with git submodule update --init');
   } else if (!url) {
     warn(`no workspace at ${ws}, so nothing was cloned.`);
