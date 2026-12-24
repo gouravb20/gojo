@@ -6,9 +6,10 @@ import { workspaceDir } from '../core/workspace.mjs';
 import { loadDomain, normalizeRepo, reservedDestinationProblem, slashTrim } from '../domain/load.mjs';
 import { AGENT_NAME_RE, isWithin, realpathLoose, safeDomainPath } from '../core/paths.mjs';
 import { assertGitSource, gitRefProblem, gitText, maskGitUrl, maskTextUrls } from '../core/git.mjs';
-import { fail, note, say } from '../cli/output.mjs';
-import { formatUpdateRow, needsAttention } from '../repo-update.mjs';
-import { followedItems, runFollowUpdate, updateRepositories } from '../repo-follow.mjs';
+import { fail, note, say, warn } from '../cli/output.mjs';
+import { fetchOrigin, formatUpdateRow, indexLocked, needsAttention } from '../repo-update.mjs';
+import { applyGojoBranch, applyUntrack, commitOf, hasDocs, planGojoBranch, planUntrack } from '../gojo-branch.mjs';
+import { acquireFollowLock, followedItems, quietGitlinks, runFollowUpdate, updateRepositories } from '../repo-follow.mjs';
 import { cfg } from '../core/env.mjs';
 import { remoteLocation, resolveRemoteRef } from '../services/adoption.mjs';
 import { updateDomain } from '../host/domain-config.mjs';
@@ -63,6 +64,50 @@ export async function run(opts) {
       note('next: gojo sync --update-lock (pins the new commits; ask before committing a shared lock)');
     }
     if (attention) note(`${attention} ${attention === 1 ? 'repository needs' : 'repositories need'} attention (gojo repo update --json for details)`);
+    return;
+  }
+  if (sub === 'branch') {
+    const names = opts.positionals.slice(1).map(slashTrim);
+    if (opts.all && names.length) fail('name repositories or pass --all, not both');
+    if (opts.apply && !opts.all && !names.length) fail('gojo repo branch --apply needs repository names or --all');
+    // The wiki is documentation already: it gets no gojo branch.
+    const candidates = (domain.repositories.items || []).map(normalizeRepo).filter((item) => item.repo && item.ref !== 'wiki');
+    const matches = (item, name) => slashTrim(item.path) === name || slashTrim(item.path) === `${rootRel}/${name}`;
+    for (const name of names) if (!candidates.some((item) => matches(item, name))) fail(`${name} is not a declared repository that can have a gojo branch (gojo repo list)`);
+    const chosen = candidates.filter((item) => !names.length || names.some((name) => matches(item, name)));
+    const release = opts.apply ? acquireFollowLock(ws) : () => {};
+    if (!release) fail('another gojo update is running; try again in a minute');
+    const rows = [];
+    try {
+      for (const item of chosen) {
+        const dest = safeDomainPath(ws, item.path, 'repository path');
+        let plan;
+        if (!fs.existsSync(path.join(dest, '.git'))) plan = { action: 'skip', reason: 'not cloned; run gojo sync' };
+        else if (indexLocked(dest)) plan = { action: 'skip', reason: 'another Git process is using it (index.lock)' };
+        else {
+          try {
+            // A declared branch created after the clone was made has never been fetched.
+            const unknown = !opts.untrack && item.ref && !commitOf(dest, `refs/remotes/origin/${item.ref}`);
+            const fetched = unknown && opts.apply ? fetchOrigin(dest, { mask: maskTextUrls }) : { ok: true };
+            if (!fetched.ok) plan = { action: 'error', reason: fetched.reason };
+            else if (opts.untrack) plan = opts.apply ? applyUntrack(dest) : planUntrack(dest);
+            else plan = opts.apply ? applyGojoBranch(dest, item.ref) : planGojoBranch(dest, item.ref);
+            if (unknown && !opts.apply && plan.action === 'skip' && plan.reason === `origin/${item.ref} missing`) plan = { ...plan, reason: `${plan.reason}; --apply fetches it` };
+          } catch (e) { plan = { action: 'error', reason: maskTextUrls(e.message) }; }
+        }
+        rows.push({ path: item.path, base: item.ref || null, action: plan.action, reason: plan.reason || null });
+      }
+      // A gojo clone always differs from the workspace's recorded commit: keep that out of status.
+      if (opts.apply && !opts.untrack) quietGitlinks(ws, rows.filter((r) => ['create', 'switch', 'retarget', 'none'].includes(r.action)));
+    } finally { release(); }
+    const bad = rows.filter((r) => r.action === 'skip' || r.action === 'error');
+    if (opts.apply && bad.length) process.exitCode = 1;
+    if (opts.json) { process.stdout.write(`${JSON.stringify({ applied: Boolean(opts.apply), repositories: rows }, null, 2)}\n`); return; }
+    const words = opts.apply
+      ? { create: 'created a local gojo branch', switch: 'back on its local gojo branch', retarget: 'its gojo branch now follows the declared ref', untrack: 'back on its reference branch; the gojo branch is kept' }
+      : { create: 'would create a local gojo branch', switch: 'would return to its local gojo branch', retarget: 'would make its gojo branch follow the declared ref', untrack: 'would return to its reference branch' };
+    for (const r of rows) note(`${r.path}: ${words[r.action] || (r.action === 'none' ? 'nothing to do' : `${r.action === 'error' ? 'error' : 'skipped'} (${r.reason})`)}`);
+    say(opts.apply ? 'done; nothing was pushed, and domain.json and the lock are unchanged' : 'dry run; add --apply with repository names or --all. Nothing is ever pushed');
     return;
   }
   if (sub === 'list') {
@@ -150,6 +195,7 @@ export async function run(opts) {
     });
     say(`removed ${pathRel} from ${domainFile(ws)}`);
     if (fs.existsSync(dest)) note(`clone: left on disk at ${dest}; delete it yourself if you want the space back`);
+    if (fs.existsSync(path.join(dest, '.git')) && hasDocs(dest)) warn(`${pathRel} has team docs on its local gojo branch and they exist nowhere else; copy gojo-docs/ before deleting the clone`);
     if (workspaceIsGitRoot(ws) && (gitText(ws, ['ls-files', '--stage', '--', slashTrim(pathRel)]) || '').startsWith('160000 ')) {
       note(`submodule: ${pathRel} is still registered; ${domain.repositories.submodules === false ? 'gojo publish' : 'gojo sync'} unregisters it`);
       const modulesFile = path.join(ws, '.gitmodules');
@@ -169,5 +215,5 @@ export async function run(opts) {
     note('next: gojo sync --update-lock   (drops its domain.lock.json entry and unregisters the gitlink)');
     return;
   }
-  return fail(`unknown repo subcommand: ${sub} (list|add|remove|update)`);
+  return fail(`unknown repo subcommand: ${sub} (list|add|remove|update|branch)`);
 }

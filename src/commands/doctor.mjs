@@ -4,7 +4,7 @@ import { safeDomainPath } from '../core/paths.mjs';
 import { gitText, maskGitUrl, repositoryDirty } from '../core/git.mjs';
 import { adoptionLeftovers, isAdoptableFolder } from '../adopt.mjs';
 import { wikiNonMarkdownFiles } from '../services/adoption.mjs';
-import { loadDomain, SHARED_FOLDERS, slashTrim } from '../domain/load.mjs';
+import { declaredRepositories, loadDomain, SHARED_FOLDERS, slashTrim } from '../domain/load.mjs';
 import { agentsMdState } from '../agent-files.mjs';
 import { HOOK_ERROR_WINDOW_DAYS, hookErrorLog, hooksHealth, recentHookErrors } from '../hooks/infra.mjs';
 import { mainCloneDirs } from '../worktrees/paths.mjs';
@@ -15,9 +15,10 @@ import { claudeHomeShimProblems } from '../host/guards.mjs';
 import { claudeConfigDir, claudeSkillsDir } from '../plugins/stage.mjs';
 import { activeProfileDir, activeProfileInfo, activeProfileName, profileDeclaration } from '../domain/profiles.mjs';
 import { domainIgnoreRules } from '../domain/layout.mjs';
-import { IGNORED_SUBMODULES_TEXT, ignoredRepositorySubmodules, sharedUntrackedText, trackedIgnoredPaths, undeclaredRepositoryGitlinks } from '../domain/workspace-git.mjs';
+import { IGNORED_SUBMODULES_TEXT, ignoredRepositorySubmodules, recordsLocalCommit, sharedUntrackedText, trackedIgnoredPaths, undeclaredRepositoryGitlinks } from '../domain/workspace-git.mjs';
 import { spawnSync } from 'node:child_process';
 import { rawDomain, readDomainLock } from '../domain/store.mjs';
+import { gojoBase } from '../gojo-branch.mjs';
 import { followStatusLine, followedItems, readFollowState } from '../repo-follow.mjs';
 import { findOnPath, installForPlatform, mergeTools, pathWith, userToolDirs } from '../core/tools.mjs';
 import { schemaDoctorRows } from '../domain/schema-files.mjs';
@@ -342,6 +343,10 @@ export function run(opts = {}) {
     if (domain.repositories.submodules === false) warnRow(`${rel}: submodule of a repository no longer declared; gojo publish drops it`);
     else if (lockedPaths.has(rel)) warnRow(`${rel}: submodule of a repository no longer declared; run gojo sync to unregister it (gojo publish also drops it)`);
     else warnRow(`${rel}: submodule under ${slashTrim(domain.repositories.root || 'repos')}/ that domain.json does not declare; gojo sync leaves it alone, gojo publish drops it, or remove it yourself with git rm --cached ${rel}`);
+  }
+  for (const item of declaredRepositories(domain)) {
+    const rel = slashTrim(item.path);
+    if (gojoBase(path.join(ws, rel)) && recordsLocalCommit(ws, rel)) report(false, `${rel}: the workspace records a local gojo commit teammates cannot fetch; run gojo sync --commit before you push`);
   }
   report(Boolean(lock), 'domain.lock.json exists');
   if (lock) {

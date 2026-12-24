@@ -112,6 +112,8 @@ async function main(argv) {
     else if (a === '--branch') opts.branch = value('--branch');
     else if (a === '--apply') opts.apply = true;
     else if (a === '--draft') opts.draft = true;
+    else if (a === '--docs') opts.docs = true;
+    else if (a === '--untrack') opts.untrack = true;
     else if (a === '--commit') opts.commit = true;
     else if (a === '--push') opts.push = true;
     else if (a === '--force-origin') opts.forceOrigin = true;
@@ -238,6 +240,8 @@ async function main(argv) {
   if (opts.home && cmd !== 'clone') fail('--home is only valid with gojo clone');
   if (opts.repos && !['init', 'start'].includes(cmd)) fail('--repos is only valid with gojo init or gojo start');
   if (opts.order && cmd !== 'start') fail('--order is only valid with gojo start');
+  if (opts.docs && cmd !== 'start') fail('--docs is only valid with gojo start');
+  if (opts.untrack && !(canonical === 'repo' && opts.positionals[0] === 'branch')) fail('--untrack is only valid with gojo repo branch');
   if (opts.title && cmd !== 'start') fail('--title is only valid with gojo start');
   if (opts.noSetup && cmd !== 'clone') fail('--no-setup is only valid with gojo clone');
   if (opts.installTools && !['setup', 'clone'].includes(cmd)) fail('--install-tools is only valid with gojo setup or clone');

@@ -13,6 +13,23 @@
   a `.gojo/heal/` folder (an existing `.claude/heal/` also works).
   `gojo publish` includes `.gojo/heal/`.
 
+## [0.40.0] - 2026-12-24
+
+### Added
+- `gojo repo branch` gives main clones a local `gojo` branch: the declared
+  branch's files plus team docs in `gojo-docs/` (Markdown and Mermaid only).
+  It is a dry run without `--apply`. The branch is never pushed, and
+  `domain.json` and the lock keep the declared branch. `gojo sync` and
+  `gojo repo update` merge the declared branch into it, and `--untrack`
+  returns a clone to the declared branch.
+- `gojo start --docs` opens worktrees on those docs, and `gojo finish --apply`
+  puts the change on the local `gojo` branch as one commit, without a push or a
+  pull request.
+
+### Changed
+- `gojo finish` refuses a code task that contains commits from a local `gojo`
+  branch.
+
 ## [0.39.1] - 2026-12-23
 
 ### Security

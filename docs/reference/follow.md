@@ -68,3 +68,42 @@ records the commit each clone had when `gojo sync --update-lock` last ran, and
 Only the day-to-day drift check changes: a followed clone that is ahead of the
 lock is no longer reported as drift. Pin what must not move with
 `"pinned": true`, or set `repositories.follow` to `"lock"`.
+
+## A local gojo branch for team docs
+
+`gojo repo branch <group/repo> --apply` (or `--all`) gives a clone a local
+branch named `gojo`: the declared branch's files plus team docs in
+`gojo-docs/`. Without `--apply` it only shows what it would do.
+
+- **Local only.** gojo never pushes the branch, and teammates do not see it.
+  The docs exist on this machine only: deleting the clone deletes them.
+- **Shared files do not change.** `domain.json` and `domain.lock.json` keep the
+  declared branch, and the lock records the declared branch's commit. The
+  switch is `gojo.branchBase` in the clone's own Git config.
+- **Updates merge instead of fast-forwarding.** Wherever this page says a clone
+  is fast-forwarded, a clone on `gojo` gets a merge commit of the declared
+  branch. It cannot conflict, because `gojo-docs/` is the only difference.
+- **Nothing moves when the check fails.** Everything outside `gojo-docs/` must
+  equal a commit of the declared branch. A hand-made commit on `gojo`, or a
+  rewritten upstream branch, is reported and the clone stays where it is.
+- **Skipped:** dirty clones, clones on another branch, repositories that have
+  their own `gojo-docs`, and the wiki.
+- **Commit workspace files by name.** In a workspace that records clones as
+  submodules, `git add -A` or `git commit -a` records the local `gojo` commit,
+  which teammates cannot fetch, and `git status` does not show it.
+  `gojo doctor` fails when that happened, and `gojo sync --commit` puts the
+  declared branch's commit back.
+
+Edit the docs in a docs worktree. Only Markdown (`.md`, `.markdown`) and Mermaid
+(`.mmd`, `.mermaid`) files are accepted, up to 1 MiB each and 4 MiB together:
+
+```sh
+gojo start api-notes --repos shop/api --docs
+gojo finish api-notes            # shows the change
+gojo finish api-notes --apply    # one commit on the local gojo branch; no push, no PR
+gojo finish api-notes --cleanup
+```
+
+Code tasks still start from the declared branch, and `gojo finish` refuses one
+that contains commits from `gojo`. `gojo repo branch <group/repo> --untrack
+--apply` returns the clone to the declared branch and keeps the `gojo` branch.

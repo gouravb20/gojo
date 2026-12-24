@@ -7,6 +7,7 @@ import { fail, note, say } from '../cli/output.mjs';
 import { domainFile, rawDomain } from '../domain/store.mjs';
 import { rememberWorkspace, setDefaultWorkspace } from '../domain/workspaces.mjs';
 import { assertGitSource, gitRefProblem, gitText, maskTextUrls } from '../core/git.mjs';
+import { gojoCheckout } from '../gojo-branch.mjs';
 import { DEFAULT_PROFILE, envProfile, namedProfile } from '../domain/profiles.mjs';
 import { readJson, writeJson } from '../core/files.mjs';
 import { cfg, HERE } from '../core/env.mjs';
@@ -52,7 +53,7 @@ export function detectLocalRepos(ws) {
   const consider = (rel) => {
     const dir = path.join(ws, rel);
     const origin = gitText(dir, ['remote', 'get-url', 'origin']) || '';
-    const branch = gitText(dir, ['symbolic-ref', '-q', '--short', 'HEAD']) || '';
+    const branch = gojoCheckout(dir)?.base || gitText(dir, ['symbolic-ref', '-q', '--short', 'HEAD']) || '';
     found.push({ path: rel, ...(origin ? { repo: origin } : {}), ...(branch ? { ref: branch } : {}) });
   };
   const visible = (dir) => { try { return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.') && !INIT_SKIP_DIRS.has(e.name)); } catch { return []; } };

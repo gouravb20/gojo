@@ -9,6 +9,7 @@ import { declaredRepositories, loadDomain } from '../domain/load.mjs';
 import { readDomainLock } from '../domain/store.mjs';
 import { lockIdentityProblems } from '../domain/lock.mjs';
 import { fastForwardFetched } from '../repo-follow.mjs';
+import { blockPush, DOCS_DIR, GOJO_BRANCH, GOJO_REF, gojoCheckout } from '../gojo-branch.mjs';
 import { gitRefProblem, gitText } from '../core/git.mjs';
 import { loadWorktreePolicy, taskDirectoryName } from '../worktrees/policy.mjs';
 import { activeProfileDir } from '../domain/profiles.mjs';
@@ -18,7 +19,7 @@ import { hooksState } from '../hooks/infra.mjs';
 import { TASK_ID_RE, readTaskRecord, taskSlug, workItemOf, writeTaskRecord } from './record.mjs';
 import { UserError } from '../errors.mjs';
 import { cleanTitle, lookupWorkItemTitle } from './title.mjs';
-import { fail, note, say, warn } from '../cli/output.mjs';
+import { fail, note, say, softly, warn } from '../cli/output.mjs';
 
 const REF_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 
@@ -69,6 +70,11 @@ export function startTask(opts) {
     fail(`task ${id} is already on branch ${existing.branch}; re-run with --branch ${existing.branch} to resume it`);
   }
 
+  if (branch === GOJO_BRANCH || branch.startsWith(`${GOJO_BRANCH}/`)) fail(`branch '${branch}' is reserved for gojo's local docs branch; pass --branch`);
+  if (opts.docs && (opts.base || opts.lockedBase)) fail(`--docs starts from the local ${GOJO_BRANCH} branch; it cannot be combined with --base or --locked-base`);
+  if (opts.docs && existing && existing.docs !== true) fail(`task ${id} is a code task; use another task name for docs`);
+  const docs = Boolean(opts.docs || existing?.docs);
+
   // Which repositories: the names given (in merge order), else the record's.
   const requested = [...new Set((opts.repoFlags || [])
     .flatMap((value) => String(value).split(','))
@@ -101,6 +107,11 @@ export function startTask(opts) {
     const source = worktreeSource(ws, domain, group, repo);
     if (!fs.existsSync(path.join(source, '.git'))) fail(`${ref}: ${source} is not cloned; run gojo sync first`);
     if (policy.repositoryGroups.length && !policy.repositoryGroups.includes(group)) fail(`${ref}: group ${group} is not allowed by worktree policy`);
+    if (docs) {
+      const state = gojoCheckout(source);
+      if (!state) fail(`${ref}: the main clone has no local ${GOJO_BRANCH} branch checked out; run gojo repo branch ${ref} --apply first`);
+      if (state.problem) fail(`${ref}: ${state.problem}`);
+    }
     const dest = worktreeDestination(ws, domain, group, repo, branch, taskDirectoryName(branch, policy));
     // gojo finish --cleanup already removed this repository's worktree after
     // its PR merged: resuming the task keeps it finished instead of recreating it.
@@ -133,13 +144,15 @@ export function startTask(opts) {
     for (const step of plan) {
       if (step.adopt || step.cleaned) continue;
       const result = createTaskWorktree(ws, domain, policy, topLevel, step.group, step.repo, branch, {
-        taskId: id, base: opts.base, lockedBase: opts.lockedBase });
+        taskId: id, base: docs ? GOJO_REF : opts.base, lockedBase: opts.lockedBase });
       created.push({ ...step, result });
+      if (docs) blockPush(step.source, branch);
     }
   } catch (e) {
     for (const step of created) {
       try {
-        removeTaskWorktree(step.source, step.dest);
+        // A docs branch starts at local commits that are on no remote: attest the untouched start commit.
+        softly(() => removeTaskWorktree(step.source, step.dest, docs ? { providerMerged: { head: step.result.commit, branch } } : {}));
         dropEmptyContext(step.result.context);
       } catch (rollback) { warn(`${step.ref}: could not roll back its worktree: ${rollback.message}`); }
     }
@@ -163,6 +176,7 @@ export function startTask(opts) {
   const record = {
     ...existing,
     schema: 1, id, slug, branch,
+    ...(docs ? { docs: true } : {}),
     title,
     workItem,
     status: existing?.status === 'merged' && plan.every((step) => step.cleaned)
@@ -193,6 +207,7 @@ export function startTask(opts) {
   say(`task ${id} - branch ${branch}`);
   for (const step of plan) note(`${step.ref}: ${step.dest}${step.adopt ? ' (existing worktree adopted)' : ''}${step.cleaned ? ' (already finished and cleaned up; not recreated)' : ''}`);
   if (plan.length > 1) note(`merge order: ${plan.map((step) => step.ref).join(' -> ')}`);
+  if (docs) note(`docs task: edit ${DOCS_DIR}/ only (Markdown and Mermaid); gojo finish ${id} --apply puts it on the local ${GOJO_BRANCH} branch`);
   if (record.workItem?.url) note(`work item: ${record.workItem.url}`);
   const live = plan.filter((step) => !step.cleaned);
   if (live.length > 1) {

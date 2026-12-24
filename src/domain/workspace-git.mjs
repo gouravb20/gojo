@@ -13,6 +13,7 @@ import { settingsUsername } from '../core/settings.mjs';
 import { domainIgnoreRules, ensureIgnoreRules, localWorktreePath, removeIgnoreRules } from './layout.mjs';
 import { gitmodulesNamesForPaths, undeclaredGitlinks } from '../superproject.mjs';
 import { writeJson } from '../core/files.mjs';
+import { commitOf, contentCommit, isLocalOnly, localHeadProblem, publishedBase } from '../gojo-branch.mjs';
 /**
  * Initialise workspace submodules that are not cloned yet (a fresh `git clone`
  * of a published workspace). Submodules that already exist are left alone: gojo
@@ -243,16 +244,34 @@ function clearPendingUnregister(ws) {
   if (file) fs.rmSync(file, { force: true });
 }
 
-function commitStagedSubmodules(ws, message, rels, commit) {
+function commitStagedSubmodules(ws, message, rels, commit, pins = null) {
   if (readPendingUnregister(ws)) {
     warn('pending submodule removals must be committed before other .gitmodules changes; rerun gojo sync --commit');
     return false;
   }
   const paths = ['.gitmodules', ...rels];
-  const staged = spawnSync('git', ['-C', ws, 'diff', '--cached', '--quiet', '--', ...paths], { encoding: 'utf8' });
+  // `git commit -- <path>` records a clone's HEAD again, not the staged gitlink. When that HEAD, or the
+  // gitlink committed earlier, is a local gojo commit, build the commit from the reference commits instead.
+  const local = rels.some((rel) => {
+    const dest = path.resolve(ws, rel);
+    return isLocalOnly(dest, gitText(dest, ['rev-parse', '--verify', '-q', 'HEAD'])) || isLocalOnly(dest, recordedGitlink(ws, rel));
+  });
+  // submodule.<name>.ignore=all hides a staged gitlink from this comparison.
+  const staged = spawnSync('git', ['-C', ws, 'diff', '--cached', '--quiet', ...(local ? ['--ignore-submodules=none'] : []), '--', ...paths], { encoding: 'utf8' });
   if (staged.status === 0) return false;
   if (!commit) {
     note(`submodule changes staged, not committed: ${rels.join(', ')}; rerun gojo sync --commit or commit exactly ${paths.join(' ')}`);
+    return false;
+  }
+  if (local) {
+    const gitlinks = rels.map((rel) => ({ rel, commit: gitlinkCommit(ws, rel, pins) })).filter((link) => link.commit);
+    for (const { rel, commit: oid } of gitlinks) spawnSync('git', ['-C', ws, 'update-index', '--cacheinfo', `160000,${oid},${rel}`], { encoding: 'utf8' });
+    if (commitPathsFromHead(ws, message, { files: ['.gitmodules'], gitlinks })) {
+      // The commit took .gitmodules from the working tree, as `git commit -- <path>` does: so must the index.
+      if (fs.existsSync(path.join(ws, '.gitmodules'))) spawnSync('git', ['-C', ws, 'add', '--', '.gitmodules'], { encoding: 'utf8' });
+      return true;
+    }
+    warn(`${rels.join(', ')}: staged as submodules but not committed (the workspace needs a first commit and a Git identity); rerun gojo sync --commit`);
     return false;
   }
   const result = spawnSync('git', ['-C', ws, 'commit', '--no-verify', '-q', '-m', message, '--', ...paths], { encoding: 'utf8' });
@@ -263,7 +282,36 @@ function commitStagedSubmodules(ws, message, rels, commit) {
   return true;
 }
 
-export function registerWorkspaceSubmodules(ws, entries, { message, commit = false }) {
+/** The commit staged for a gitlink path, or ''. */
+const stagedGitlink = (ws, rel) => /^160000 ([0-9a-f]+) /.exec(gitText(ws, ['ls-files', '--stage', '--', rel]) || '')?.[1] || '';
+
+/** The commit the workspace's HEAD records for a gitlink path, or ''. */
+const recordedGitlink = (ws, rel) => /^160000 commit ([0-9a-f]+)/.exec(gitText(ws, ['ls-tree', 'HEAD', '--', rel]) || '')?.[1] || '';
+
+/**
+ * True when the workspace has staged or committed a local gojo commit for this
+ * clone. A plain `git add -A` or `git commit -a` does that, and `git status`
+ * does not show it (gojo sets submodule.<name>.ignore=all).
+ */
+export const recordsLocalCommit = (ws, rel) => [stagedGitlink(ws, rel), recordedGitlink(ws, rel)].some((oid) => isLocalOnly(path.resolve(ws, rel), oid));
+
+/**
+ * What a gitlink should record for a registered clone: the locked commit
+ * (`pins`: the lock's repositories, null while it is being rewritten), else the
+ * clone's reference commit. A clone in an unsafe state keeps what is staged, or
+ * the reference commit under it when that is a local gojo commit. '' = nothing safe.
+ */
+function gitlinkCommit(ws, rel, pins) {
+  const dest = path.resolve(ws, rel);
+  const staged = stagedGitlink(ws, rel);
+  if (!staged || !fs.existsSync(path.join(dest, '.git'))) return staged;
+  const pin = Object.entries(pins || {}).find(([key]) => key.replace(/^\/+|\/+$/g, '') === rel)?.[1]?.commit;
+  if (pin && commitOf(dest, pin) && !isLocalOnly(dest, pin)) return pin;
+  if (!localHeadProblem(dest)) return contentCommit(dest) || staged;
+  return isLocalOnly(dest, staged) ? publishedBase(dest, staged) || '' : staged;
+}
+
+export function registerWorkspaceSubmodules(ws, entries, { message, commit = false, pins = null }) {
   if (!entries.length || !workspaceIsGitRoot(ws) || readPendingUnregister(ws)) return [];
   const registered = [];
   for (const entry of entries) {
@@ -278,14 +326,29 @@ export function registerWorkspaceSubmodules(ws, entries, { message, commit = fal
       warn(`${rel} is tracked as normal files in the workspace repository; refusing to turn it into a submodule`);
       continue;
     }
+    const dest = path.resolve(ws, rel);
+    const unsafe = fs.existsSync(path.join(dest, '.git')) ? localHeadProblem(dest) : null;
+    if (unsafe) { warn(`${rel}: not registered as a submodule: ${unsafe}`); continue; }
     const args = ['submodule', 'add', '--force', ...(entry.branch ? ['--branch', entry.branch] : []), '--', entry.repo, rel];
     const r = spawnSync('git', ['-C', ws, ...args], { encoding: 'utf8' });
     if (r.status !== 0) { warn(`could not register ${rel} as a submodule: ${maskTextUrls((r.stderr || '').trim().slice(-300))}`); continue; }
     registered.push({ rel, branch: entry.branch || null, added: true });
   }
+  // A local gojo commit exists in one clone only: a gitlink records the reference commit under it.
+  for (const entry of [...registered]) {
+    const dest = path.resolve(ws, entry.rel);
+    if (!isLocalOnly(dest, stagedGitlink(ws, entry.rel))) continue;
+    const oid = gitlinkCommit(ws, entry.rel, pins);
+    if (oid && spawnSync('git', ['-C', ws, 'update-index', '--cacheinfo', `160000,${oid},${entry.rel}`], { encoding: 'utf8' }).status === 0) continue;
+    warn(`${entry.rel}: not registered as a submodule: ${localHeadProblem(dest) || 'its reference commit could not be staged'}`);
+    // Back to what the workspace has committed for it, or out of the index.
+    const recorded = recordedGitlink(ws, entry.rel);
+    spawnSync('git', ['-C', ws, 'update-index', ...(recorded ? ['--cacheinfo', `160000,${recorded},${entry.rel}`] : ['--force-remove', '--', entry.rel])], { encoding: 'utf8' });
+    registered.splice(registered.indexOf(entry), 1);
+  }
   if (!registered.length) return [];
   const rels = registered.map((r) => r.rel);
-  commitStagedSubmodules(ws, message(rels), rels, commit);
+  commitStagedSubmodules(ws, message(rels), rels, commit, pins);
   for (const r of registered.filter((r) => r.added)) note(`${r.rel}: registered as a submodule${r.branch ? ` on ${r.branch}` : ''}`);
   return rels;
 }
@@ -395,20 +458,23 @@ export const submoduleCommitMessage = (rels) =>
   `gojo: register ${rels.length} ${rels.length === 1 ? 'repository as a submodule' : 'repositories as submodules'}`;
 
 /** Declared repositories (those with a URL) that are cloned and not yet a gitlink in the workspace. */
-export function registerDeclaredRepositories(ws, domain, { commit = false } = {}) {
-  if (domain.repositories.submodules === false) return [];
+export function registerDeclaredRepositories(ws, domain, { commit = false, pins = null } = {}) {
+  // An inventory-only workspace registers nothing, but a recorded local gojo commit is still put right.
+  const repairOnly = domain.repositories.submodules === false;
   const pending = declaredRepositories(domain).filter((repo) => {
     const rel = String(repo.path).replace(/^\/+|\/+$/g, '');
     const dest = safeDomainPath(ws, repo.path, 'repository path');
     // Compare with HEAD, not the index: a default sync intentionally leaves
     // registration staged, and a later --commit must be able to finish it.
     return fs.existsSync(path.join(dest, '.git')) && workspaceIsGitRoot(ws)
-      && !(gitText(ws, ['ls-tree', 'HEAD', '--', rel]) || '').startsWith('160000 ');
+      && ((!repairOnly && !recordedGitlink(ws, rel)) || recordsLocalCommit(ws, rel))
+      // An inventory-only workspace: a gitlink the user has just taken out of the index is not put back.
+      && (!repairOnly || stagedGitlink(ws, rel));
   });
   if (!pending.length) return [];
   // Not a Git repository yet (a fresh `gojo new` workspace): nothing to register; a later sync does it.
   if (!workspaceIsGitRoot(ws)) return [];
-  return registerWorkspaceSubmodules(ws, pending.map((repo) => ({ path: repo.path, repo: repo.repo, branch: repo.ref || null })), { message: submoduleCommitMessage, commit });
+  return registerWorkspaceSubmodules(ws, pending.map((repo) => ({ path: repo.path, repo: repo.repo, branch: repo.ref || null })), { message: submoduleCommitMessage, commit, pins });
 }
 
 /** Gitlinks under repositories.root that no declaration claims any more (needs a Git workspace). */
@@ -426,9 +492,9 @@ export function undeclaredRepositoryGitlinks(ws, domain) {
  * else the user staged. `git commit -- <path>` cannot do this for a removed gitlink: it would
  * re-add the clone that is still on disk. Built with plumbing in a temporary index.
  * `remove` paths are deleted from the tree; `files` take their working-tree content (or are
- * deleted when absent). Returns false when it could not commit (no HEAD, no identity, ...).
+ * deleted when absent); `gitlinks` record the given commit. Returns false when it could not commit (no HEAD, no identity, ...).
  */
-export function commitPathsFromHead(ws, message, { remove = [], files = [] }) {
+export function commitPathsFromHead(ws, message, { remove = [], files = [], gitlinks = [] }) {
   const head = gitText(ws, ['rev-parse', '--verify', '-q', 'HEAD']);
   const gitDir = gitText(ws, ['rev-parse', '--absolute-git-dir']);
   if (!head || !gitDir) return false;
@@ -437,6 +503,7 @@ export function commitPathsFromHead(ws, message, { remove = [], files = [] }) {
   try {
     if (git(['read-tree', 'HEAD']).status !== 0) return false;
     for (const rel of remove) if (git(['update-index', '--force-remove', '--', rel]).status !== 0) return false;
+    for (const { rel, commit } of gitlinks) if (git(['update-index', '--add', '--cacheinfo', `160000,${commit},${rel}`]).status !== 0) return false;
     for (const rel of files) {
       if (!fs.existsSync(path.join(ws, rel))) { git(['update-index', '--force-remove', '--', rel]); continue; }
       const blob = git(['hash-object', '-w', '--', rel]);
