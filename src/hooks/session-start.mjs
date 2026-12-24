@@ -37,7 +37,7 @@ export async function agentHook(event, input) {
     const decision = tool === 'Bash' || tool === 'Monitor'
       ? agent.decideBash({ command: args.command, cwd, secrets: secretsFile(), guardDenial })
       : agent.decideFileTool({ tool, input: args, cwd, secrets: secretsFile() });
-    if (decision) countGuardBlock(tool, args, cwd, decision);
+    if (decision && !decision.ask) countGuardBlock(tool, args, cwd, decision);
     return agent.preToolUseDecision(decision) || approveSkillShow(tool, args.command, cwd);
   }
   const info = agent.findWorkspace(cwd);

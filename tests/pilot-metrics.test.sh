@@ -104,7 +104,7 @@ assert.equal(j.pullRequests.createSuccessRate, null); assert.equal(j.cleanup.com
 // Timing medians without data are null, with the coverage said out loud.
 assert.deepEqual(j.timing.startToFirstPr, { medianHours: null, count: 0, missing: 0 });
 assert.deepEqual(j.timing.startToProviderMerge, { medianHours: null, count: 0, missing: 0 });
-assert.deepEqual(j.guard.byCategory, { 'main-clone-write': 0, 'main-clone-git': 0, 'main-clone-remove': 0, credentials: 0, 'env-export': 0, 'guard-failure': 0, other: 0 });
+assert.deepEqual(j.guard.byCategory, { 'main-clone-write': 0, 'main-clone-git': 0, 'main-clone-remove': 0, credentials: 0, 'env-export': 0, destructive: 0, 'guard-failure': 0, other: 0 });
 assert.equal(j.guard.blocks, 0);
 JS
 
@@ -259,7 +259,7 @@ node - "$R/guard.json" <<'JS' && ok 'metrics reports the guard blocks by categor
 const assert = require('node:assert/strict');
 const j = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'));
 assert.equal(j.guard.blocks, 5);
-assert.deepEqual(j.guard.byCategory, { 'main-clone-write': 1, 'main-clone-git': 1, 'main-clone-remove': 1, credentials: 1, 'env-export': 1, 'guard-failure': 0, other: 0 });
+assert.deepEqual(j.guard.byCategory, { 'main-clone-write': 1, 'main-clone-git': 1, 'main-clone-remove': 1, credentials: 1, 'env-export': 1, destructive: 0, 'guard-failure': 0, other: 0 });
 JS
 G metrics --json > "$R/guard-noleak.json" 2>&1 || fail 'metrics guard re-run'
 for canary in 'pwn-canary' 'read-only main clone' 'gojo env'; do
