@@ -12,6 +12,7 @@ import { loadWorktreePolicy } from '../worktrees/policy.mjs';
 import { activeProfileDir } from '../domain/profiles.mjs';
 import { gitText } from '../core/git.mjs';
 import { ensureActiveContext } from '../worktrees/lifecycle.mjs';
+import { healQuestion, healSessionEdit, healSessionStart } from '../heal.mjs';
 import { fail, invocation } from '../cli/output.mjs';
 import { HOOK_GUARDED_TOOLS, guardCategory, hookErrorLog, logHookError, readAllStdin, recordGuardBlock } from './infra.mjs';
 
@@ -27,6 +28,43 @@ export function countGuardBlock(tool, args, cwd, decision) {
   } catch { /* the counter is best effort; the denial stands */ }
 }
 
+/** Tell the heal loop that an allowed edit touched a workspace file. Never throws. */
+function noteEdit(session, args, cwd) {
+  try {
+    const target = args.file_path || args.notebook_path;
+    if (!session || !target) return;
+    const file = path.resolve(cwd, String(target));
+    const info = agent.findWorkspace(path.dirname(file));
+    if (info) healSessionEdit(info.ws, session, file);
+  } catch { /* the edit is allowed either way */ }
+}
+
+/**
+ * A managed task worktree at the end of a turn: { changedAt, reminder }.
+ * changedAt is the newest uncommitted change or the HEAD commit (ms);
+ * reminder is set when the task notes are older than the uncommitted changes.
+ */
+function worktreeAtStop(ws, cwd) {
+  const id = worktreeIdentity(ws, loadDomain(ws), cwd);
+  if (id?.kind !== 'worktree' || !id.managed) return { changedAt: 0, reminder: null };
+  const committed = Number(gitText(id.path, ['log', '-1', '--format=%ct'])) * 1000 || 0;
+  // Not gitText: it trims, which would eat the first status column.
+  const changes = (spawnSync('git', ['-C', id.path, 'status', '--porcelain'], { encoding: 'utf8' }).stdout || '').split('\n').filter(Boolean);
+  if (!changes.length) return { changedAt: committed, reminder: null };
+  const newest = (files) => files.reduce((m, f) => { try { return Math.max(m, fs.statSync(f).mtimeMs); } catch { return m; } }, 0);
+  const changed = newest(changes.map((l) => path.join(id.path, l.slice(3).replace(/^.* -> /, '').replace(/^"|"$/g, ''))));
+  const policy = loadWorktreePolicy(ws, activeProfileDir(ws));
+  // The marker keeps the exact notes directory name (a nested task name is not a valid agent name).
+  const common = gitText(id.path, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const marker = findWorktreeMarker(common, id.path)?.marker ?? null;
+  const dir = ensureActiveContext(ws, policy.contextRoot, id.group, id.repo, marker?.task || id.task);
+  const behind = newest(fs.readdirSync(dir).map((n) => path.join(dir, n))) < changed;
+  return {
+    changedAt: Math.max(changed, committed),
+    reminder: behind ? `Your task notes are behind your changes in ${id.agent}. Update ${path.join(dir, 'README.md')} (what changed, decisions, how to verify, PR links)${' and, for a tracked task, gojo task note <id> "<update>"'}, then finish.` : null,
+  };
+}
+
 export async function agentHook(event, input) {
   const cwd = input.cwd || process.cwd();
   if (event === 'pre-tool-use') {
@@ -37,11 +75,13 @@ export async function agentHook(event, input) {
       ? agent.decideBash({ command: args.command, cwd, secrets: secretsFile(), guardDenial })
       : agent.decideFileTool({ tool, input: args, cwd, secrets: secretsFile() });
     if (decision) countGuardBlock(tool, args, cwd, decision);
+    else noteEdit(tool === 'Read' ? null : input.session_id, args, cwd);
     return agent.preToolUseDecision(decision);
   }
   const info = agent.findWorkspace(cwd);
   if (!info) return null; // outside a gojo workspace the hooks do nothing
   if (event === 'session-start') {
+    healSessionStart(info.ws, input.session_id);
     const status = await buildStatus(info.ws, { cwd, light: true });
     // Keep followed main clones current without making the session wait: a detached, throttled refresh.
     startBackgroundUpdate(info.ws, rawDomain(info.ws) || {});
@@ -50,21 +90,10 @@ export async function agentHook(event, input) {
   }
   if (event === 'stop') {
     if (input.stop_hook_active) return null;
-    const domain = loadDomain(info.ws);
-    const id = worktreeIdentity(info.ws, domain, cwd);
-    if (id?.kind !== 'worktree' || !id.managed) return null;
-    // Not gitText: it trims, which would eat the first status column.
-    const changes = (spawnSync('git', ['-C', id.path, 'status', '--porcelain'], { encoding: 'utf8' }).stdout || '').split('\n').filter(Boolean);
-    if (!changes.length) return null;
-    const newest = (files) => files.reduce((m, f) => { try { return Math.max(m, fs.statSync(f).mtimeMs); } catch { return m; } }, 0);
-    const changed = newest(changes.map((l) => path.join(id.path, l.slice(3).replace(/^.* -> /, '').replace(/^"|"$/g, ''))));
-    const policy = loadWorktreePolicy(info.ws, activeProfileDir(info.ws));
-    // The marker keeps the exact notes directory name (a nested task name is not a valid agent name).
-    const common = gitText(id.path, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-    const marker = findWorktreeMarker(common, id.path)?.marker ?? null;
-    const dir = ensureActiveContext(info.ws, policy.contextRoot, id.group, id.repo, marker?.task || id.task);
-    if (newest(fs.readdirSync(dir).map((n) => path.join(dir, n))) >= changed) return null;
-    return { decision: 'block', reason: `Your task notes are behind your changes in ${id.agent}. Update ${path.join(dir, 'README.md')} (what changed, decisions, how to verify, PR links)${' and, for a tracked task, gojo task note <id> "<update>"'}, then finish.` };
+    const { changedAt, reminder } = worktreeAtStop(info.ws, cwd);
+    // One prompt for both, so a turn is never held up twice.
+    const reasons = [reminder, healQuestion(info.ws, input.session_id, changedAt)].filter(Boolean);
+    return reasons.length ? { decision: 'block', reason: reasons.join('\n\n') } : null;
   }
   return null;
 }

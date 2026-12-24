@@ -62,6 +62,7 @@ except inside a gojo workspace.
 | `gojo-doctor` | sort `doctor` output into "safe for the agent" and "needs the user" |
 | `gojo-outputs` | HTML -> `artifacts/`, human Markdown -> `wiki/`, agent context -> `docs/` |
 | `gojo-publish` | dry run, then ask before `--apply`, then ask before `--push` |
+| `gojo-heal` | turn a lesson into a proposal to fix the workspace's own guidance; apply it only after the user approves |
 
 ## Managed `CLAUDE.md` section
 
@@ -71,6 +72,45 @@ workspace rules and a repository table between `<!-- gojo:begin -->` and
 Everything outside the markers is yours. The table's Purpose column comes from
 an optional `description` on each repository in `domain.json`. `--check` exits 1
 when the block is stale; `gojo doctor` warns about it.
+
+## Heal loop
+
+Agents learn things that the workspace's own guidance should have told them: a
+skill was wrong, a doc was missing, the user had to correct the same mistake
+again. The heal loop turns such a lesson into a small proposal that a person
+approves or rejects.
+
+```mermaid
+flowchart LR
+  A[Session changes something] --> B[Stop hook asks once]
+  B -->|a lesson applies| C[proposals/]
+  B -->|nothing to report| D[Finish]
+  C --> E{User decides}
+  E -->|approve| F[Guidance edited, moved to applied/]
+  E -->|reject| G[Moved to rejected/ with the reason]
+```
+
+It is off until the workspace has a heal folder. Ask the agent to "turn on the
+heal loop" (the `gojo-heal` skill creates it) or run
+`mkdir -p .gojo/heal/proposals`; remove the folder to turn it off. An existing
+`.claude/heal/` is used when `.gojo/heal/` is absent, but `.claude/` is ignored
+by Git, so those proposals stay on one machine.
+
+- The `Stop` hook asks once per session, and only after a change: the session
+  edited a workspace file with the file tools, or it runs in a task worktree that
+  has a change or commit newer than the start of the session. Files changed only
+  through shell commands from the workspace root are not noticed; the
+  `gojo-task-finish` skill covers that case. The question is joined with the task
+  notes reminder in one prompt.
+- `gojo status` and `SessionStart` show how many proposals wait. They give only
+  the number, never names or text. `gojo status --json` reports
+  `heal: { path, pending }`, or `null` when the loop is off.
+- `gojo publish` includes `.gojo/heal/`; proposals are shared, so they must not
+  hold secrets or customer data.
+
+gojo itself never writes or applies a proposal. That a person approves each one
+is an instruction in the skill, not something gojo enforces: review the diff
+before you commit it.
 
 ## Hooks
 
@@ -84,7 +124,7 @@ ignored by Git; other settings and hooks are kept). `gojo hooks
 | `PreToolUse` Edit/Write/MultiEdit/NotebookEdit | blocks paths inside `repos/<group>/<repo>`, with the exact `gojo worktree create` command; also blocks the gateway token file |
 | `PreToolUse` Bash and Monitor | blocks git writes in a main clone (same allowlist as `worktree guard`, follows `cd` and `git -C`) and any route to `~/.gojo.json` or `gojo env --export`; also blocks commands that name the MCP gateway token file and running the internal `mcp token` command. Inside a workspace it also blocks recording trust (`gojo trust`, or `--trust` on any gojo command; `gojo trust --show` and `--revoke` stay allowed), which is the user's decision. `Monitor` gets the same rules as `Bash` |
 | `PreToolUse` Read | blocks reading the credentials file and the gateway token file |
-| `Stop` | once per stop, when a task worktree has changes newer than its notes |
+| `Stop` | once per stop, when a task worktree has changes newer than its notes; once per session, the heal check, when the workspace has a heal folder (see [Heal loop](#heal-loop)) |
 
 The handlers are `gojo hook <event>` when `gojo` on PATH is this same
 installation, and otherwise an absolute `'<node>' '<path>/gojo.mjs' hook <event>`,

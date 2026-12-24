@@ -38,6 +38,7 @@ Skills (each stops outside a gojo workspace, except `setup`):
 
 - `/gojo:cross-repo-change`
 - `/gojo:doctor`
+- `/gojo:heal`
 - `/gojo:mcp`
 - `/gojo:outputs`
 - `/gojo:publish`

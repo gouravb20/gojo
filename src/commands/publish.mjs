@@ -24,6 +24,8 @@ export async function run(opts) {
   // Workspace tasks are team state. User+workspace tasks belong to user
   // branches only, so they are staged only while a user branch is checked out.
   assetPaths.add('.gojo/tasks/workspace');
+  // Heal proposals are team state too; a legacy .claude/heal stays local.
+  assetPaths.add('.gojo/heal');
   const publishBranch = gitText(ws, ['branch', '--show-current']);
   if (publishBranch && domain.teamName && publishBranch !== domain.teamName) assetPaths.add('.gojo/tasks/mine');
   const declared = declaredRepositories(domain);

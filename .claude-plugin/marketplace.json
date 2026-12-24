@@ -8,7 +8,7 @@
     {
       "name": "gojo",
       "source": "./plugins/gojo",
-      "description": "Skills for gojo agent workspaces: orientation, task worktrees, cross-repo changes, finishing tasks, onboarding repositories, MCP connectors, doctor, outputs, publishing, and machine setup."
+      "description": "Skills for gojo agent workspaces: orientation, task worktrees, cross-repo changes, finishing tasks, onboarding repositories, MCP connectors, doctor, outputs, publishing, healing the workspace's own guidance, and machine setup."
     }
   ]
 }

@@ -30,7 +30,7 @@ const rewrite = (text) => text
   .replace(/^name: gojo-([a-z0-9-]+)\s*$/m, 'name: $1')
   .replace(reference, (_, slash, n) => `${slash}gojo:${short(n)}`);
 
-const DESCRIPTION = 'Skills for gojo agent workspaces: orientation, task worktrees, cross-repo changes, finishing tasks, onboarding repositories, MCP connectors, doctor, outputs, publishing, and machine setup.';
+const DESCRIPTION = 'Skills for gojo agent workspaces: orientation, task worktrees, cross-repo changes, finishing tasks, onboarding repositories, MCP connectors, doctor, outputs, publishing, healing the workspace\'s own guidance, and machine setup.';
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 
 // Plugin hooks run the launcher scripts/plugin-hook.sh (copied to

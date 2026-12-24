@@ -112,6 +112,7 @@ gojo workspace.
 | `/gojo:doctor` | `gojo-doctor` | Sort `gojo doctor` output into agent fixes and user actions |
 | `/gojo:outputs` | `gojo-outputs` | Decide where reports, pages and documents are written |
 | `/gojo:publish` | `gojo-publish` | Share the workspace as a Git superproject |
+| `/gojo:heal` | `gojo-heal` | Propose, review and apply fixes to the workspace's own guidance |
 | `/gojo:setup` | `gojo-setup` | Set up a machine and a fresh workspace from the home directory |
 
 The plugin and standalone skills are the same text. `plugins/gojo/skills` is
@@ -126,7 +127,7 @@ runs `gojo hook <event>`:
 |---|---|---|
 | `SessionStart` | `startup\|resume\|clear\|compact\|fork` | Tells the agent it is in a gojo workspace and what the rules are |
 | `PreToolUse` | `Bash\|Monitor\|Edit\|Write\|MultiEdit\|NotebookEdit\|Read` | The guard. Fails closed (`onFailure: block`): a guard that cannot run denies the tool call |
-| `Stop` | none | End-of-turn checks |
+| `Stop` | none | End-of-turn checks: task notes, and the once-per-session [heal check](agents.md#heal-loop) |
 
 The launcher finds gojo and the node it needs on `PATH`, then in the usual
 install directories (`/opt/homebrew/bin`, `/usr/local/bin`,
