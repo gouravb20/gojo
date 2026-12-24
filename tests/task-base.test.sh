@@ -1,6 +1,7 @@
 #!/bin/bash
 # Where task work starts and what it merges into: the branch domain.json declares
-# (ref) decides, and the worktree policy only fills the gaps.
+# (ref) decides, the worktree policy only fills the gaps, and `worktree prune
+# --merged` measures against that branch, never against the work's own branch.
 set -uo pipefail
 # Never the user's real gateway (default port 3100): a port of our own, no inherited gateway URL.
 export GOJO_MCP_PORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'); unset GOJO_MCP_GATEWAY
@@ -91,6 +92,22 @@ old_marker() { node -e "const fs=require('fs');const f=process.argv[1];const j=J
 old_marker origin/feature/pushed "$(tip feature/pushed)"
 G start T-5 --repos api --branch feature/pushed > "$R/r2.log" 2>&1 || { cat "$R/r2.log"; fail 'adopt'; }
 json "$WS/.gojo/context/tasks/T-5.json" "j.repos[0].baseRef==='origin/develop' && j.repos[0].baseCommit==='$(tip develop)'" && ok 'adopting an older worktree of that kind corrects its pull request target' || { cat "$WS/.gojo/context/tasks/T-5.json"; fail 'adopt target'; }
+
+# ── prune --merged: pushed is not merged ────────────────────────────────────
+API=$WS/repos/shop/api; WT=$(wt api feature/pushed)
+echo more > "$WT/more.txt"; commit "$WT" more; git -C "$WT" push -q origin HEAD:refs/heads/feature/pushed; git -C "$API" fetch -q origin
+prune() { G worktree prune --merged "$@" > "$R/p.log" 2>&1; }
+prune; grep -q 'kept shop/api feature/pushed: not merged into origin/develop' "$R/p.log" && ok 'work pushed to its own branch is not merged' || { cat "$R/p.log"; fail 'own branch'; }
+# the same work under a local name that differs from the branch on the server
+G worktree create shop api local-name --base origin/feature/pushed > /dev/null 2>&1; LN=$(wt api local-name)
+echo again > "$LN/again.txt"; commit "$LN" again; git -C "$LN" push -q origin HEAD:refs/heads/feature/pushed; git -C "$API" fetch -q origin
+prune --apply; [[ -d $LN && -d $WT ]] && grep -q 'kept shop/api local-name: not merged into origin/develop' "$R/p.log" && ok 'nor is work pushed to the feature branch it was cut from, and --apply keeps both' || { cat "$R/p.log"; fail 'other name'; }
+grep -q 'kept shop/api T-1: no commits of its own yet' "$R/p.log" && ok 'a worktree without commits of its own is kept, and the reason says so' || { cat "$R/p.log"; fail 'fresh reason'; }
+git -C "$LN" push -q origin HEAD:refs/heads/develop; git -C "$API" fetch -q origin
+prune; [[ $(grep -c 'would remove shop/api .*(merged)' "$R/p.log") == 2 ]] && ok 'once it reaches the declared branch both count as merged' || { cat "$R/p.log"; fail 'merged'; }
+prune --apply; [[ ! -e $LN && ! -e $WT && -d $(wt api T-1) ]] && ok 'and --apply removes exactly those' || { cat "$R/p.log"; fail 'prune apply'; }
+prune; grep -q 'kept shop/missing T-4: no commits of its own yet' "$R/p.log" && echo x > "$(wt missing T-4)/x" && commit "$(wt missing T-4)" x && prune \
+  && grep -q 'kept shop/missing T-4: shop/missing: domain.json declares branch gone' "$R/p.log" && ok 'without a branch to compare with, the worktree is kept with the reason' || { cat "$R/p.log"; fail 'no target'; }
 
 # ── gojo repo add says what the branch is for ───────────────────────────────
 G repo add "$R/api.git" --ref develop --path repos/shop/added > "$R/add.log" 2>&1 || { cat "$R/add.log"; fail 'repo add'; }

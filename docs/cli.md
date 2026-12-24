@@ -274,8 +274,8 @@ the worktree policy decides only when it declares none. --base overrides both,
 and --locked-base falls back to the commit the lock pins. remove refuses
 uncommitted or unpushed work without --force and keeps the notes. prune
 forgets vanished worktrees; --merged lists, and with --apply removes, clean
-worktrees whose commits all reached their base. list shows each worktree's
-agent name (<repo>/<task>).
+worktrees whose commits all reached that branch, and says why it keeps the
+others. list shows each worktree's agent name (<repo>/<task>).
 
 Examples:
   gojo worktree create shop api 123-add-coupon

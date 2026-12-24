@@ -81,6 +81,8 @@ has one branch to maintain: to change it, edit its `ref` in `domain.json`.
 `--base` changes both for one worktree. The exception is `--base
 origin/<task>`, which resumes a branch that is already on origin: the worktree
 starts at that branch, and the pull request still targets the declared one.
+`gojo worktree prune --merged` also measures against the declared branch, not
+against the base a worktree was cut from.
 
 Without `--locked-base`, a lock entry alone is never used as the base. A
 local-only repository with no origin needs `--base` or `--locked-base`.

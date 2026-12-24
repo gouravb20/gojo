@@ -19,6 +19,10 @@
 - `--base origin/<branch>`, used to resume a branch that is already on origin,
   recorded that branch as its own pull request target. The target is now the
   declared branch; the worktree still starts at the resumed one.
+- `gojo worktree prune --merged` listed unmerged work as merged, and `--apply`
+  removed its worktree, when the worktree had been cut from a feature branch:
+  pushing to that branch counted as the merge. It now compares with the
+  declared branch, and gives the reason for each worktree it keeps.
 
 ## [0.40.0] - 2026-12-24
 

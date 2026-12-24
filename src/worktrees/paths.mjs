@@ -1,6 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
-import { resolveContextRoot, taskDirectoryName } from './policy.mjs';
+import { resolveContextRoot, selectBaseBranch, taskDirectoryName } from './policy.mjs';
 import { fail, softly } from '../cli/output.mjs';
 import { isWithin, realpathLoose, safeDomainPath } from '../core/paths.mjs';
 import { normalizeRepo, SHARED_FOLDERS, slashTrim } from '../domain/load.mjs';
@@ -8,6 +8,7 @@ import { readDomainLock } from '../domain/store.mjs';
 import { lockIdentityProblems } from '../domain/lock.mjs';
 import { ensureDomainIgnores } from '../domain/workspace-git.mjs';
 import { gitOutput, gitText } from '../core/git.mjs';
+import { GOJO_REF } from '../gojo-branch.mjs';
 import { createLifecycleWorktree, markerPath } from './lifecycle.mjs';
 import { findWorktreeMarker } from './identity.mjs';
 import { spawnSync } from 'node:child_process';
@@ -158,8 +159,25 @@ export function removeTaskWorktree(source, dest, { force = false, providerMerged
   };
 }
 
+/**
+ * The ref a worktree's work has to reach to count as merged, or { reason } when
+ * there is none. It is the branch new work starts from, not the base the marker
+ * recorded: that can be a feature branch, even this work's own branch on the
+ * server, where every push would look like a merge. Docs worktrees merge into the
+ * local gojo branch, and a clone without origin only has the recorded base.
+ */
+function mergedInto(source, domain, policy, group, repo, marker) {
+  if (marker.base_ref === GOJO_REF) return { ref: GOJO_REF };
+  if (gitText(source, ['remote', 'get-url', 'origin']) === null) {
+    return marker.base_ref && marker.base_ref !== marker.branch ? { ref: marker.base_ref } : { reason: 'no origin and no recorded base branch' };
+  }
+  const repository = { git: (args) => spawnSync('git', ['-C', source, ...args], { encoding: 'utf8' }) };
+  try { return { ref: selectBaseBranch(repository, group, repo, policy, declaredRef(domain, group, repo)).baseRef }; }
+  catch (error) { return { reason: error.message }; }
+}
+
 /** `worktree prune`: forget vanished worktrees; with --merged, list (or with --apply remove) finished ones. */
-export function pruneWorktrees(ws, domain, opts) {
+export function pruneWorktrees(ws, domain, policy, opts) {
   const report = { pruned: [], merged: [], removed: [], kept: [] };
   for (const c of mainCloneDirs(ws, domain)) {
     const out = spawnSync('git', ['-C', c.source, 'worktree', 'prune', '-v'], { encoding: 'utf8' });
@@ -177,10 +195,15 @@ export function pruneWorktrees(ws, domain, opts) {
       const label = `${c.group}/${c.repo} ${marker.task}`;
       const tip = gitText(wt, ['rev-parse', 'HEAD']);
       const clean = !gitText(wt, ['status', '--porcelain']);
-      // A fresh worktree has no commits of its own: only finished work (commits that reached the base) is a candidate.
-      const finished = marker.base_commit && marker.base_ref && tip && tip !== marker.base_commit
-        && spawnSync('git', ['-C', wt, 'merge-base', '--is-ancestor', 'HEAD', marker.base_ref], { encoding: 'utf8' }).status === 0;
-      if (!clean || !finished) { report.kept.push(`${label}: ${!marker.base_commit ? 'created before merge tracking' : !clean ? 'uncommitted changes' : 'not merged into ' + marker.base_ref}`); continue; }
+      // A fresh worktree has no commits of its own: only finished work (commits that reached the target) is a candidate.
+      const target = mergedInto(c.source, domain, policy, c.group, c.repo, marker);
+      const reason = !marker.base_commit ? 'created before merge tracking'
+        : !clean ? 'uncommitted changes'
+        : !tip || tip === marker.base_commit ? 'no commits of its own yet'
+        : !target.ref ? target.reason
+        : spawnSync('git', ['-C', wt, 'merge-base', '--is-ancestor', 'HEAD', target.ref], { encoding: 'utf8' }).status === 0 ? null
+        : `not merged into ${target.ref}`;
+      if (reason) { report.kept.push(`${label}: ${reason}`); continue; }
       report.merged.push(label);
       if (opts.apply) {
         try { softly(() => removeTaskWorktree(c.source, wt)); report.removed.push(label); } catch (e) { report.kept.push(`${label}: ${e.message}`); }

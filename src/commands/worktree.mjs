@@ -106,7 +106,7 @@ export async function run(opts) {
     return;
   }
   if (sub === 'prune') {
-    const report = pruneWorktrees(ws, domain, opts);
+    const report = pruneWorktrees(ws, domain, policy, opts);
     if (opts.json) { process.stdout.write(`${JSON.stringify(report, null, 2)}\n`); return; }
     for (const line of report.pruned) note(`pruned ${line}`);
     for (const label of report.merged) note(`${opts.apply ? 'removed' : 'would remove'} ${label} (merged)`);

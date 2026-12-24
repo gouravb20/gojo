@@ -46,7 +46,7 @@ shared roll-up.
 | Task record | `<workspace>/.gojo/context/tasks/<task>.json`, one per `gojo start` task | `created` and `updated` timestamps (ISO 8601), `status` (`active`, then `merged` once every repository is cleaned up), per repository `cleanedAt`, the provider-observed merge (`mergedPr`, `finish.mergedAt`) that `finish --cleanup` recorded, and the pull request links `finish --apply` recorded |
 | Status | `gojo status --json`, `tasks.active` | tasks still open on this machine, including ones whose pull requests merged long ago |
 | Finish plan and result | `gojo finish <task> --json`, with `--cleanup --json` for the cleanup result | per repository status and blockers; `removed`, `kept` (with the reason) and `taskStatus` for cleanup |
-| Merged leftovers | `gojo worktree prune --merged` (a dry run: it lists, and removes only with `--apply`) | clean worktrees whose commits all reached their base but that still exist |
+| Merged leftovers | `gojo worktree prune --merged` (a dry run: it lists, and removes only with `--apply`) | clean worktrees whose commits all reached the declared branch but that still exist |
 | Hook errors | `<state>/hook-errors.log` (default state dir `~/.local/share/gojo`) and the warning `gojo doctor` prints for entries from the last 7 days | hooks that failed. This is not a count of guard blocks |
 | Guard blocks | the guard-block counter under `<state>/guard-blocks/`, read through `gojo metrics` | how often a guard denied a tool call, by category. Whether a block was correct still needs the member's answer |
 

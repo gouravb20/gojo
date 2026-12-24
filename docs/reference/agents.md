@@ -136,8 +136,10 @@ gojo repo update [group/repo] [--ff-only]
 worktrees gojo did not create, and being run from inside the worktree; it keeps
 the local notes and only deletes a branch Git considers merged. `worktree
 prune` forgets worktrees whose folder vanished; `--merged` lists (and with
-`--apply` removes) clean worktrees whose commits all reached their base (older
-worktrees without a recorded base commit are never auto-removed). `foreach`
+`--apply` removes) clean worktrees whose commits all reached the branch
+`domain.json` declares for the repository, and says why it keeps each other one.
+Work pushed to its own branch is not merged, and older worktrees without a
+recorded base commit are never auto-removed. `foreach`
 without `--task` runs in every main clone and refuses git writes there.
 `repo update` (and `repos update`) only fast-forwards the declared ref to
 `origin/<ref>`. A clone checked out on another branch is skipped without a fetch
