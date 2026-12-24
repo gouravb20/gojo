@@ -56,4 +56,5 @@ skill does not apply here. If the command is unknown, the CLI is older than
 
 Flags change between versions: use `gojo <command> --help`, not memory.
 Related skills: `gojo:task-start`, `gojo:cross-repo-change`, `gojo:task-finish`,
-`gojo:repo-onboard`, `gojo:mcp`, `gojo:doctor`, `gojo:outputs`, `gojo:publish`.
+`gojo:repo-onboard`, `gojo:mcp`, `gojo:doctor`, `gojo:outputs`, `gojo:publish`,
+`gojo:heal`.

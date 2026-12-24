@@ -310,6 +310,7 @@ repeated here.
 | `shims/sudo` | pass-through `sudo` for root without sudo | Consent (tool installs, only as root with no `sudo`) | mode 0755 |
 | `hook-errors.log` | event, tool and error message of a failed hook; never the hook input | Default, only when a hook errors | mode 0600; last 200 lines kept |
 | `guard-blocks/<hash>.jsonl` | one line per guard denial in a workspace: time, tool name and a fixed category, read by `gojo metrics`. The file name is a hash of the workspace's real path; no path, command or reason is stored | Default, only when the PreToolUse guard denies a call | mode 0600; newest 1000 entries kept; never sent anywhere |
+| `heal-sessions/<hash>.<started\|edited\|asked>` | empty marker files, so the heal check is asked once per session. The file name is a hash of the session id; no id, path or content is stored | Default, only in a workspace with a heal folder | mode 0600; removed after 30 days; never sent anywhere |
 | `herdr/mapping.json`, `herdr/locks/` | ids of herdr spaces and tabs gojo created | Command (`gojo herdr sync|open`) | gojo never adopts objects it did not create |
 | `orca-serve.pid`, `orca-serve.log` | Orca server process record | Command (`gojo orca start`) | |
 

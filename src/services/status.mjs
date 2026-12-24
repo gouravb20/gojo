@@ -22,6 +22,7 @@ import { gwRunning, mcpInventory, mcpTarget } from '../mcp/control.mjs';
 import { haveCmd } from '../plugins/stage.mjs';
 import { agentsMdState } from '../agent-files.mjs';
 import { hooksState } from '../hooks/infra.mjs';
+import { healStatus } from '../heal.mjs';
 export function requireWorkspace(opts) {
   const ws = opts.workspacePath || workspaceDir();
   if (!fs.existsSync(domainFile(ws))) fail(`${ws} is not a gojo workspace (no domain.json); run gojo from inside one or pass --workspace`);
@@ -136,6 +137,7 @@ export async function buildStatus(ws, { cwd = process.cwd(), light = false } = {
       gateway: light ? null : (() => { try { return gwRunning(mcpTarget(ws)); } catch { return false; } })() };
   } else status.mcp = { enabled: false, needed: [], unknown: [], missing: [], gateway: null };
   if (!light) status.herdr = { installed: haveCmd('herdr') };
+  status.heal = healStatus(ws);
   status.agents = {
     claudeMd: agentsMdState(ws, domain),
     hooks: { workspace: hooksState('workspace', ws), user: hooksState('user', ws) } };
@@ -171,6 +173,7 @@ export function statusLines(s) {
   if (s.tasks.completedTotal) lines.push(`completed tasks: ${s.tasks.completedTotal}${s.tasks.completed.length ? ` (latest ${s.tasks.completed.slice(0, 3).map((t) => t.id).join(', ')})` : ''}`);
   if (s.tasks.legacy?.length) lines.push(`legacy tasks: ${s.tasks.legacy.map((t) => `${t.id} "${t.title}"${t.repos.length ? ` [${t.repos.join(', ')}]` : ''}`).join('; ')}`);
   if (s.tasks.invalid) lines.push(`task records: ${s.tasks.invalid} unreadable - fix or remove .gojo/context/tasks/*.json`);
+  if (s.heal?.pending) lines.push(`heal: ${s.heal.pending} proposal${s.heal.pending === 1 ? '' : 's'} waiting for the user's decision (gojo-heal skill)`);
   if (s.mcp.enabled) lines.push(`mcp: ${s.mcp.needed.length} needed${s.mcp.missing.length ? `, MISSING ${s.mcp.missing.join(', ')} (gojo mcps missing; the user enters credentials)` : ', none missing'}${s.mcp.gateway === null ? '' : `, gateway ${s.mcp.gateway ? 'up' : 'down'}`}`);
   return lines;
 }

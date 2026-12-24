@@ -90,6 +90,12 @@ legacy task and removes clean, pushed worktrees; anything dirty or unpushed
 stays and is reported. Local notes are kept. If the user wants to keep working,
 skip `--cleanup`.
 
+## 6. Record what the workspace should learn
+
+When `.gojo/heal/` (or `.claude/heal/`) exists and this task showed that a
+skill, agent, command or doc was wrong or missing, record a proposal with the
+`gojo-heal` skill. Skip this silently when nothing applies.
+
 ## Rules
 
 - Do not use `--force` on worktree removal unless the user asks.

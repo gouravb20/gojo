@@ -13,6 +13,15 @@
   Denials count under the new `destructive` category in `gojo metrics`.
   An older gojo rejects a `domain.json` that has `guards`, so upgrade the
   team first.
+- Heal loop: agents can propose fixes to the workspace's own guidance (skills,
+  agents, commands, docs) and a person decides on each one. The new `gojo-heal`
+  skill (`/gojo:heal`) records, reviews and applies proposals. The `Stop` hook
+  asks once per session, only when the session changed something, whether a
+  lesson is worth recording, in the same prompt as the task notes reminder.
+  `gojo status` and `SessionStart` show how many proposals wait, and
+  `gojo status --json` has a new `heal` field. It is off until the workspace has
+  a `.gojo/heal/` folder (an existing `.claude/heal/` also works).
+  `gojo publish` includes `.gojo/heal/`.
 
 ### Changed
 - Task worktrees start from the branch `domain.json` declares for the

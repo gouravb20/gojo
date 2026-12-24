@@ -93,6 +93,7 @@ migration has been performed beyond the `gojo.json` profile manifest.
     plugins/               future local plugin sources
     mcp/                   optional workspace gateway and policy
     claude/                optional complete shared Claude configuration
+    heal/                  optional proposals to fix the workspace's guidance
 
   docs/                    curated agent-related context
   wiki/                    Markdown-only documentation, written for humans
