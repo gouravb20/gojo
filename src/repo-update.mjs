@@ -3,10 +3,12 @@
 // mutation exceptions (with worktree prune's fetch): it fetches, then moves only
 // the declared branch, and only by fast-forward. It never checks out another
 // branch, merges, rebases, resets, stashes, touches task worktrees, recurses into
-// submodules, or writes the lock.
+// submodules, or writes the lock. A clone on its local `gojo` branch is the one
+// variation: the reference branch is merged into it (src/gojo-branch.mjs).
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { GOJO_BRANCH, gojoCheckout, mergeBase } from './gojo-branch.mjs';
 
 export const FETCH_TIMEOUT_MS = 120000;
 const DIAGNOSTIC_LIMIT = 200;
@@ -94,7 +96,13 @@ export function preflightMainClone(dest, declaredRef, { mask = (s) => s } = {}) 
   const status = git(dest, ['status', '--porcelain', '--untracked-files=normal']);
   if (status.status !== 0) return { skip: row('error', { reason: `cannot read the working tree: ${gitDiagnostic(status.stderr, mask, 'git status failed')}` }) };
   if ((status.stdout || '').trim()) return { skip: row('skipped', { reason: 'uncommitted changes' }) };
-  const onBranch = gitText(dest, ['symbolic-ref', '-q', '--short', 'HEAD']) || '';
+  const onBranch = (gitText(dest, ['symbolic-ref', '-q', 'HEAD']) || '').replace(/^refs\/heads\//, '');
+  const gojo = onBranch === GOJO_BRANCH ? gojoCheckout(dest) : null;
+  if (gojo) {
+    if (declaredRef && gojo.base !== declaredRef) return { skip: row('skipped', { reason: `${GOJO_BRANCH} follows ${gojo.base}, declared ref ${declaredRef}; run gojo repo branch <group/repo> --apply`, gojo: true }) };
+    if (gojo.problem) return { skip: row('skipped', { reason: gojo.problem, gojo: true }) };
+    return { ref: gojo.base, onBranch, head: gojo.commit, gojo };
+  }
   if (onBranch && declaredRef && onBranch !== declaredRef) return { skip: row('skipped', { reason: `on branch ${onBranch}, declared ref ${declaredRef}` }) };
   if (!onBranch && !declaredRef) return { skip: row('skipped', { reason: 'no declared ref and a detached HEAD' }) };
   const ref = declaredRef || onBranch;
@@ -112,15 +120,20 @@ export function preflightMainClone(dest, declaredRef, { mask = (s) => s } = {}) 
 export function updateMainClone(dest, declaredRef, { fetch = fetchOrigin, mask = (s) => s } = {}) {
   const pre = preflightMainClone(dest, declaredRef, { mask });
   if (pre.skip) return pre.skip;
-  const { ref, onBranch, head } = pre;
+  const { ref, onBranch, head, gojo } = pre;
+  const extra = gojo ? { gojo: true } : {};
   const fetched = fetch(dest, { mask });
-  if (!fetched.ok) return row('error', { reason: fetched.reason });
+  if (!fetched.ok) return row('error', { reason: fetched.reason, ...extra });
   const target = gitText(dest, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${ref}^{commit}`]);
   if (!target) return row('skipped', { reason: `origin/${ref} missing` });
-  if (head === target) return row('up-to-date');
+  if (head === target) return row('up-to-date', extra);
   if (git(dest, ['merge-base', '--is-ancestor', head, target]).status !== 0) {
     const ahead = Number(gitText(dest, ['rev-list', '--count', head, '--not', target]) || 0);
-    return row('skipped', { reason: `diverged (${ahead} local commit${ahead === 1 ? '' : 's'} not on origin/${ref})` });
+    return row('skipped', { reason: `diverged (${ahead} local commit${ahead === 1 ? '' : 's'} not on origin/${ref})`, ...extra });
+  }
+  if (gojo) {
+    try { mergeBase(dest, gojo, target); } catch (e) { return row('error', { reason: gitDiagnostic(e.message, mask), ...extra }); }
+    return row('updated', { from: head, to: target, ...extra });
   }
   const moved = onBranch
     ? git(dest, ['-c', 'submodule.recurse=false', 'merge', '--ff-only', '--no-stat', '-q', target])

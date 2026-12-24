@@ -12,6 +12,7 @@ import { activeProfileName } from '../domain/profiles.mjs';
 import { resumeCommand, tryReadIncompleteSetup } from '../new-setup.mjs';
 import { groupedWorktrees, worktreeIdentity } from '../worktrees/identity.mjs';
 import { lockedRepositoryProblems, lockIdentityProblems } from '../domain/lock.mjs';
+import { contentCommit } from '../gojo-branch.mjs';
 import { followStatusLine, isFollowed } from '../repo-follow.mjs';
 import { safeDomainPath } from '../core/paths.mjs';
 import { taskContext } from '../tasks/state.mjs';
@@ -77,7 +78,7 @@ export async function buildStatus(ws, { cwd = process.cwd(), light = false } = {
   status.repositories = (domain.repositories.items || []).map(normalizeRepo).map((item) => {
     const dest = safeDomainPath(ws, item.path, 'repository path');
     const cloned = fs.existsSync(path.join(dest, '.git'));
-    const commit = cloned ? gitText(dest, ['rev-parse', 'HEAD']) : null;
+    const commit = cloned ? contentCommit(dest) : null;
     const locked = lock?.repositories?.[slashTrim(item.path)]?.commit || null;
     return {
       path: item.path, ref: item.ref || null, description: item.description || null, cloned,

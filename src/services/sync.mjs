@@ -108,7 +108,7 @@ export async function syncDomain(opts = {}) {
   if (!opts.frozen && !updateLock && followedItems(domain).length) await followClones(ws, domain);
   if (!opts.frozen && !opts.deferSubmoduleRegistration) {
     unregisterUndeclaredRepositories(ws, domain, new Set(Object.keys(previous?.repositories || {}).map(slashTrim)), { commit: Boolean(opts.commit) });
-    registerDeclaredRepositories(ws, domain, { commit: Boolean(opts.commit) });
+    registerDeclaredRepositories(ws, domain, { commit: Boolean(opts.commit), pins: updateLock ? null : previous?.repositories });
   }
   for (const key of SHARED_FOLDERS) reconcileSharedFolder(ws, domain, key, { deferSubmoduleRegistration: Boolean(opts.deferSubmoduleRegistration), commit: Boolean(opts.commit) });
   const nonMarkdown = wikiNonMarkdownFiles(ws, domain);

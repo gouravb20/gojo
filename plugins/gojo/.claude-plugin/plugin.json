@@ -1,6 +1,6 @@
 {
   "name": "gojo",
-  "version": "0.39.1",
+  "version": "0.40.0",
   "description": "Skills for gojo agent workspaces: orientation, task worktrees, cross-repo changes, finishing tasks, onboarding repositories, MCP connectors, doctor, outputs, publishing, and machine setup.",
   "author": {
     "name": "Gourav Bansal"

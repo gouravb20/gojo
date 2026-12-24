@@ -8,7 +8,8 @@ import { activeProfileDir, activeProfileInfo, activeProfileName } from './profil
 import { fail } from '../cli/output.mjs';
 import { readJson } from '../core/files.mjs';
 import { pluginConfig } from './plugin-config.mjs';
-import { repositoryDirty, repositoryHead } from '../core/git.mjs';
+import { repositoryDirty } from '../core/git.mjs';
+import { contentCommit, localHeadProblem } from '../gojo-branch.mjs';
 import { declaredRepositories } from './load.mjs';
 import { isFollowed } from '../repo-follow.mjs';
 import { VERSION } from '../core/env.mjs';
@@ -118,7 +119,11 @@ export function packageLocks(ws, domain, previous, resolutions, { allowPending =
 
 export function repositoryLock(ws, repo) {
   const dest = safeDomainPath(ws, repo.path, 'repository path');
-  return { commit: repositoryHead(dest), requestedRef: repo.ref || null };
+  const commit = contentCommit(dest);
+  const local = localHeadProblem(dest);
+  if (local) fail(`cannot lock ${repo.path}: ${local}`);
+  if (!commit) fail(`could not resolve repository HEAD in ${dest}`);
+  return { commit, requestedRef: repo.ref || null };
 }
 
 export function assertLockableRepositories(ws, domain, allowMissing = true, { adopted = new Set() } = {}) {
@@ -132,6 +137,9 @@ export function assertLockableRepositories(ws, domain, allowMissing = true, { ad
     const origin = repositoryOriginProblem(ws, repo, dest);
     // A lock records what this clone contains, so it must be the declared repository.
     if (origin && !origin.missing) fail(`cannot lock ${repo.path}: ${origin.text}`);
+    // On a local gojo branch the lock records the reference commit under it, never the local one.
+    const local = localHeadProblem(dest);
+    if (local) fail(`cannot lock ${repo.path}: ${local}`);
     // Files adopted from the local folder are uncommitted by design; the lock records HEAD.
     if (!adopted.has(repo.path) && repositoryDirty(dest)) fail(`cannot lock ${repo.path}: commit, stash, or remove its uncommitted changes first`);
   }
@@ -157,7 +165,9 @@ export function lockedRepositoryProblems(ws, domain, lock, allowMissing = false,
       problems.push(`${repo.path}: ${repo.path === domain.wiki?.path ? notClonedMessage('wiki', repo.path) : 'exists but is not a Git repository'}`);
       continue;
     }
-    if (repositoryHead(dest) !== entry.commit && (strict || !isFollowed(domain, repo.path))) problems.push(`${repo.path}: HEAD differs from domain.lock.json`);
+    if (contentCommit(dest) !== entry.commit && (strict || !isFollowed(domain, repo.path))) problems.push(`${repo.path}: HEAD differs from domain.lock.json`);
+    const local = localHeadProblem(dest);
+    if (local) problems.push(`${repo.path}: ${local}`);
     if (repositoryDirty(dest)) problems.push(`${repo.path}: uncommitted changes`);
     // A clean HEAD from another repository is still the wrong content: fail
     // closed so --frozen cannot bless a clone whose origin was repointed.

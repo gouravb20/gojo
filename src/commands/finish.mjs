@@ -1,6 +1,7 @@
 import { buildFinishPlan, finishPlanLines } from '../tasks/finish-plan.mjs';
 import { applyFinishPlan } from '../tasks/finish-apply.mjs';
 import { cleanupFinishedTask } from '../tasks/finish-cleanup.mjs';
+import { finishDocsTask } from '../tasks/finish-docs.mjs';
 import { loadDomain } from '../domain/load.mjs';
 import { readTaskRecord, withTaskApplyLock } from '../tasks/record.mjs';
 import { workspaceDir } from '../core/workspace.mjs';
@@ -12,6 +13,9 @@ import { refreshSourceTrust } from '../services/trust-gate.mjs';
 export async function run(opts) {
   if (opts.push) fail('gojo finish supports --apply and --cleanup; --push is not implemented');
   if (opts.apply && opts.cleanup) fail('choose one of --apply (push and open PRs) or --cleanup (remove merged worktrees)');
+  const docsWs = opts.workspacePath || workspaceDir();
+  const docsId = opts.positionals?.[0];
+  if (docsId && readTaskRecord(docsWs, docsId)?.docs === true) return finishDocsTask(opts, docsWs, docsId);
   if (opts.apply) return applyWithLock(opts);
   if (opts.cleanup) return cleanupWithLock(opts);
   const plan = buildFinishPlan(opts);
