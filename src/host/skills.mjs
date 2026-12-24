@@ -12,6 +12,19 @@ export const bundledSkillNames = () => (fs.existsSync(bundledSkillsDir())
   ? fs.readdirSync(bundledSkillsDir()).filter((n) => fs.existsSync(path.join(bundledSkillsDir(), n, 'SKILL.md')))
   : []);
 
+/** The bundled skill meant by gojo-task-start, task-start, gojo:task-start or /gojo:task-start; null when there is none. */
+export function findBundledSkill(name) {
+  const wanted = `gojo-${String(name).replace(/^\/?gojo[:-]/, '')}`;
+  return bundledSkillNames().includes(wanted) ? wanted : null;
+}
+
+/** A bundled skill's description, and its instructions without the frontmatter. */
+export function bundledSkill(name) {
+  const text = fs.readFileSync(path.join(bundledSkillsDir(), name, 'SKILL.md'), 'utf8');
+  const [front, meta] = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text) || ['', ''];
+  return { description: /^description:\s*(.*)$/m.exec(meta)?.[1].trim() || '', body: text.slice(front.length).trim() };
+}
+
 // Skills come in two kinds. `gojo-setup` runs from the home directory and lives
 // in the Claude config home. Every other bundled skill drives work *inside* a
 // gojo workspace: it installs into one workspace's `.claude/skills`, into the

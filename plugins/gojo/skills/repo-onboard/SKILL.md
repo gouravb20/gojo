@@ -1,5 +1,6 @@
 ---
 name: repo-onboard
+disable-model-invocation: true
 description: Add a repository to a gojo workspace - declare it, clone and lock it, and update the repository map in docs/. Use for "add repo X to the workspace", "onboard this repository". Asks before changing the lock or committing domain.json. Applies only inside a gojo workspace.
 metadata:
   gojo-scope: workspace

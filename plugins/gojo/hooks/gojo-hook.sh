@@ -35,6 +35,8 @@ fi
 if [ -n "$gojo_bin" ]; then
   PATH="$(dirname "$gojo_bin"):$PATH"
   export PATH
+  # A gojo older than this plugin does not know this event: no list, but no error either.
+  [ "$event" = subagent-start ] && { "$gojo_bin" hook "$event" 2>/dev/null; exit 0; }
   exec "$gojo_bin" hook "$event"
 fi
 

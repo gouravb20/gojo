@@ -472,13 +472,16 @@ The workspace must already be trusted.`,
   {
     name: 'skills', group: 'Agents',
     load: () => import('./skills.mjs'),
-    arity: { list: 0, install: Infinity },
-    summary: "install gojo's Claude Code skills",
-    usage: ['skills [list]', 'skills install [--scope user|workspace|directory] [name...]'],
-    details: `gojo-setup installs into the Claude config home; the gojo-* workspace
-skills install into the current workspace (--scope workspace) or the gojo
-directory ~/gojo (--scope directory), never the config home.`,
-    examples: ['gojo skills list', 'gojo skills install'],
+    arity: { list: 0, show: 1, install: Infinity },
+    summary: "list, read and install gojo's Claude Code skills",
+    usage: ['skills [list]', 'skills show <name>', 'skills install [--scope user|workspace|directory] [name...]'],
+    details: `list shows the skills that ship with gojo and where each is installed.
+show prints one; task-start, gojo-task-start and gojo:task-start all work.
+With the gojo plugin, Claude loads the skills this way inside a workspace.
+install copies them, if you do not use the plugin: gojo-setup into the Claude
+config home, the others into the current workspace (--scope workspace), the
+gojo directory ~/gojo (--scope directory) or the config home (--scope user).`,
+    examples: ['gojo skills list', 'gojo skills show task-start', 'gojo skills install'],
   },
   {
     name: 'autoupdate', group: 'Workspace and machine', topLevel: false,
@@ -538,7 +541,7 @@ herdr. Add eval "$(gojo shell-init zsh)" to your rc file.`,
     load: () => import('./hook.mjs'),
     arity: 1,
     summary: 'the handler Claude Code hooks call',
-    internal: ['hook session-start|pre-tool-use|stop   event JSON on stdin; called by Claude Code, not by you'],
+    internal: ['hook session-start|pre-tool-use|stop|subagent-start   event JSON on stdin; called by Claude Code, not by you'],
   },
 
   // ── Workspace and machine ────────────────────────────────────────────────

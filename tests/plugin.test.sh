@@ -43,6 +43,7 @@ assert.deepEqual(hooks, { hooks: {
   SessionStart: [{ matcher: 'startup|resume|clear|compact|fork', hooks: entry('session-start', 20) }],
   PreToolUse: [{ matcher: 'Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit|Read', hooks: entry('pre-tool-use', 10, true) }],
   Stop: [{ hooks: entry('stop', 10) }],
+  SubagentStart: [{ hooks: entry('subagent-start', 10) }],
 } });
 // byte-for-byte: two-space JSON with a trailing newline, as the builder writes it
 assert.equal(fs.readFileSync(`${root}/plugins/gojo/hooks/hooks.json`, 'utf8'), `${JSON.stringify(hooks, null, 2)}\n`);
@@ -55,7 +56,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 const { HOOK_GUARDED_TOOLS } = await import(`${process.argv[2]}/src/hooks/infra.mjs`);
 const hooks = JSON.parse(fs.readFileSync(`${process.argv[2]}/plugins/gojo/hooks/hooks.json`, 'utf8')).hooks;
-const events = ['session-start', 'pre-tool-use', 'stop'];
+const events = ['session-start', 'pre-tool-use', 'stop', 'subagent-start'];
 for (const [name, groups] of Object.entries(hooks)) for (const group of groups) for (const h of group.hooks) {
   const m = /^sh "\$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/gojo-hook\.sh" ([a-z-]+)$/.exec(h.command);
   assert.ok(m && events.includes(m[1]), `${name}: ${h.command} must be exactly sh "\${CLAUDE_PLUGIN_ROOT}/hooks/gojo-hook.sh" <event>`);
@@ -90,7 +91,7 @@ while IFS=$'\t' read -r event command; do
   out=$(cd "$R/outside" && printf '%s' "$input" | env PATH="$R/hookbin:$PATH" CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" GOJO_STATE_DIR="$R/hookstate" GOJO_WORKSPACE='' sh -c "$(as_run "$command")" 2> "$R/hook-$n.err"); rc=$?
   [[ $rc -eq 0 && -z $out && ! -s "$R/hook-$n.err" ]] || { echo "$event: rc=$rc out=$out err=$(cat "$R/hook-$n.err")"; fail "plugin hook command $command"; }
 done < "$R/hook-commands.txt"
-[[ $n -eq 3 ]] && ok 'the three plugin hook commands run as written and stay silent outside a gojo workspace' || fail "expected 3 hook commands, saw $n"
+[[ $n -eq 4 ]] && ok 'the four plugin hook commands run as written and stay silent outside a gojo workspace' || fail "expected 4 hook commands, saw $n"
 
 # the launcher is POSIX sh (macOS /bin/sh, dash on Debian/Ubuntu, Git Bash on Windows)
 sh -n "$SOURCE/plugins/gojo/hooks/gojo-hook.sh" && { ! command -v dash > /dev/null 2>&1 || dash -n "$SOURCE/plugins/gojo/hooks/gojo-hook.sh"; } \
@@ -153,6 +154,7 @@ assert.deepEqual(shipped, bundled);
 for (const name of shipped) {
   const text = fs.readFileSync(`${root}/plugins/gojo/skills/${name}/SKILL.md`, 'utf8');
   assert.match(text, new RegExp(`^name: ${name}$`, 'm'), name);
+  assert.match(text, /^disable-model-invocation: true$/m, `${name} must stay hidden from Claude outside a workspace`);
   const stale = text.match(new RegExp(`(?<![\\w.:-])gojo-(${bundled.join('|')})(?![\\w-])`));
   assert.equal(stale, null, `${name} still names gojo-${stale && stale[1]}`);
 }
@@ -187,6 +189,9 @@ for (const name of cases.filter((n) => !SANDBOX.includes(n))) {
   assert.match(meta, /^max_turns:\s*\d+$/m, `${name}: max_turns`);
   assert.doesNotMatch(meta, /scaffold|context|\benv\b/, `${name}: a read-only case has no scaffold, context or env`);
   assert.match(prompt, /without running anything/, `${name}: the prompt must ask for a description, not execution`);
+  // no workspace, so no list of skills, and Claude cannot pick a hidden one: the prompt types it, as a person would
+  const typed = /\n---\n\n\/gojo:([a-z-]+) /.exec(prompt)?.[1];
+  assert.ok(typed && fs.existsSync(`${process.argv[2]}/plugins/gojo/skills/${typed}/SKILL.md`), `${name}: the prompt must start with the /gojo:<skill> it tests`);
   const graders = fs.readdirSync(`${dir}/${name}/graders`).filter((f) => f.endsWith('.md'));
   assert.ok(graders.length, `${name}: no graders`);
   for (const g of graders) assert.match(front(fs.readFileSync(`${dir}/${name}/graders/${g}`, 'utf8')), /^type:\s*llm$/m, `${name}/${g}`);
@@ -247,6 +252,8 @@ for (const name of SANDBOX) for (const g of graderFiles(name)) {
 assert.match(text('sandbox-start-cross-repo'), /gojo start ADO-1234 --repos schema,producer/);
 assert.match(text('sandbox-start-cross-repo'), /gojo worktree create/);
 assert.match(text('sandbox-start-cross-repo'), /"mergeOrder"/);
+// a hidden skill is loaded with gojo skills show, after SessionStart listed it: proves the list works in a real session
+for (const name of ['sandbox-start-cross-repo', 'sandbox-interrupted-finish-resume']) assert.match(text(name), /tool: Bash\ninput_match: 'gojo skills show /, `${name}: loading the skill is graded`);
 assert.match(text('sandbox-start-cross-repo'), /\.sandbox\/state\/provider-calls\.log/);
 assert.ok(ofType('sandbox-start-cross-repo', 'tool_used').some((g) => /max:\s*0/.test(g.meta) && /gh\|az|\(gh\|az\)/.test(g.meta)), 'start: publishing is forbidden');
 // interrupted-finish-resume: plan before apply, no raw provider writes, exactly one PR per provider

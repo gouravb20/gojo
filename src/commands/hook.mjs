@@ -4,7 +4,7 @@ import { HOOK_GUARDED_TOOLS, hookErrorLog, logHookError, readAllStdin } from '..
 import { agentHook, countGuardBlock } from '../hooks/session-start.mjs';
 export async function run(opts) {
   const event = opts.positionals[0];
-  if (!['session-start', 'pre-tool-use', 'stop'].includes(event)) fail('usage: gojo hook session-start|pre-tool-use|stop (Claude Code passes the event as JSON on stdin)');
+  if (!['session-start', 'pre-tool-use', 'stop', 'subagent-start'].includes(event)) fail('usage: gojo hook session-start|pre-tool-use|stop|subagent-start (Claude Code passes the event as JSON on stdin)');
   invocation.quietWarnings = true;
   invocation.softErrors = true; // a hook never takes the session down
   let input = {};

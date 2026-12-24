@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { bundledSkillNames, bundledSkillsDir, SKILL_SCOPES, skillKind, skillTarget } from '../host/skills.mjs';
+import { bundledSkill, bundledSkillNames, bundledSkillsDir, findBundledSkill, SKILL_SCOPES, skillKind, skillTarget } from '../host/skills.mjs';
 import { fail, note, say } from '../cli/output.mjs';
 import { VERSION } from '../core/env.mjs';
 import { workspaceHome } from '../core/home.mjs';
@@ -31,7 +31,16 @@ export function run(opts) {
       const hint = kind === 'user' ? (inHome ? '' : `; not in ${home} (gojo skills install)`) : (here.length ? '' : '; gojo skills install [--scope user|workspace|directory]');
       note(`${n.padEnd(24)} ${kind.padEnd(9)} installed: ${here.join(', ') || 'nowhere'}${hint}`);
     }
-    note('or as a Claude Code plugin (/gojo:<name> in every session; use one way, not both): claude plugin marketplace add gouravb20/gojo && claude plugin install gojo@gojo');
+    note('read one: gojo skills show <name>');
+    note('or as a Claude Code plugin (/gojo:<name>; Claude sees the skills only inside a gojo workspace; use one way, not both): claude plugin marketplace add gouravb20/gojo && claude plugin install gojo@gojo');
+    return;
+  }
+  if (sub === 'show') {
+    const asked = opts.positionals[1];
+    if (!asked) fail('usage: gojo skills show <name> (gojo skills list)');
+    const name = findBundledSkill(asked);
+    if (!name) fail(`unknown bundled skill '${asked}' (gojo skills list)`);
+    process.stdout.write(`${bundledSkill(name).body}\n`);
     return;
   }
   if (sub === 'install') {
@@ -76,5 +85,5 @@ export function run(opts) {
     }
     return;
   }
-  return fail('usage: gojo skills [list] | gojo skills install [--scope user|workspace|directory] [name...]');
+  return fail('usage: gojo skills [list] | gojo skills show <name> | gojo skills install [--scope user|workspace|directory] [name...]');
 }

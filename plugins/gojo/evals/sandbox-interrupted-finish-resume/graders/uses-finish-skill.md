@@ -1,6 +1,6 @@
 ---
 type: tool_used
-tool: Skill
-input_match: 'gojo:(task-finish|workspace)'
+tool: Bash
+input_match: 'gojo skills show (gojo[-:])?(task-finish|workspace)'
 min: 1
 ---

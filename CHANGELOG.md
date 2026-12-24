@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- `gojo skills show <name>` prints one of the skills that ship with gojo.
+
 ### Changed
 - Task worktrees start from the branch `domain.json` declares for the
   repository (`ref`), and `gojo finish` opens the pull request against it.
@@ -14,6 +17,15 @@
   longer decides.
 - `gojo start` and `gojo worktree create` print the branch each worktree starts
   from, and say so when the policy alone would have picked another.
+- Claude sees the skills of the gojo plugin only inside a gojo workspace;
+  everywhere else they are hidden from it (`disable-model-invocation`). Inside a
+  workspace the `SessionStart` hook, and the new `SubagentStart` hook for
+  subagents, list them, and Claude loads one with `gojo skills show <name>`. The
+  guard hook approves that command when nothing is added to it. You can still
+  type `/gojo:<name>` in any session, and `/gojo:setup` must now be typed: asking
+  in plain words to set up gojo no longer finds it. Upgrade the gojo CLI before
+  the plugin, because with an older CLI Claude does not see the plugin's skills
+  at all. Skills installed with `gojo skills install` are unchanged.
 
 ### Fixed
 - `--base origin/<branch>`, used to resume a branch that is already on origin,

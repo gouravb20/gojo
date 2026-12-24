@@ -13,6 +13,7 @@ import { activeProfileDir } from '../domain/profiles.mjs';
 import { gitText } from '../core/git.mjs';
 import { ensureActiveContext } from '../worktrees/lifecycle.mjs';
 import { fail, invocation } from '../cli/output.mjs';
+import { approveSkillShow, skillListing, subagentSkills } from './skill-listing.mjs';
 import { HOOK_GUARDED_TOOLS, guardCategory, hookErrorLog, logHookError, readAllStdin, recordGuardBlock } from './infra.mjs';
 
 /**
@@ -37,15 +38,16 @@ export async function agentHook(event, input) {
       ? agent.decideBash({ command: args.command, cwd, secrets: secretsFile(), guardDenial })
       : agent.decideFileTool({ tool, input: args, cwd, secrets: secretsFile() });
     if (decision) countGuardBlock(tool, args, cwd, decision);
-    return agent.preToolUseDecision(decision);
+    return agent.preToolUseDecision(decision) || approveSkillShow(tool, args.command, cwd);
   }
   const info = agent.findWorkspace(cwd);
   if (!info) return null; // outside a gojo workspace the hooks do nothing
+  if (event === 'subagent-start') return subagentSkills();
   if (event === 'session-start') {
     const status = await buildStatus(info.ws, { cwd, light: true });
     // Keep followed main clones current without making the session wait: a detached, throttled refresh.
     startBackgroundUpdate(info.ws, rawDomain(info.ws) || {});
-    const text = [...statusLines(status), 'Rules: see the gojo section of CLAUDE.md; the gojo-workspace skill explains the layout.'].join('\n');
+    const text = [...skillListing(), ...statusLines(status), 'Rules: see the gojo section of CLAUDE.md; the gojo-workspace skill explains the layout.'].join('\n');
     return { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } };
   }
   if (event === 'stop') {

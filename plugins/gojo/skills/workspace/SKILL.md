@@ -1,5 +1,6 @@
 ---
 name: workspace
+disable-model-invocation: true
 description: Orientation for any session inside a gojo workspace - where code, notes and outputs go, which clones are read-only, and what to do before touching anything. Use at the start of work in a gojo workspace, when unsure where you are (workspace root, a repos/ main clone, or a task worktree), or when asked "how does this workspace work". Applies only inside a gojo workspace.
 metadata:
   gojo-scope: workspace

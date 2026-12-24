@@ -1,5 +1,6 @@
 ---
 name: mcp
+disable-model-invocation: true
 description: Diagnose and fix a missing or failing MCP connector in a gojo workspace - list what is missing, check the handshake, register a needed connector without starting the gateway. The user types credentials; the agent never sees them. Use when a connector is missing, unauthorized or failing. Applies only inside a gojo workspace.
 metadata:
   gojo-scope: workspace

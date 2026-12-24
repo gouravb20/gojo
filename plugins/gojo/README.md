@@ -21,6 +21,7 @@ Hooks included (each runs `sh hooks/gojo-hook.sh <event>`, which runs `gojo hook
 - `PreToolUse`: `Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit|Read`; fails closed
   (`onFailure: block`), so a guard that cannot run denies the tool call
 - `Stop`: no matcher
+- `SubagentStart`: no matcher; gives a subagent the list of skills
 
 The launcher looks for gojo on PATH, then in the usual install locations
 (`/opt/homebrew/bin`, `/usr/local/bin`, `~/.npm-global/bin`, `~/.local/bin`, ...), or at
@@ -34,7 +35,10 @@ PowerShell tool are not guarded.
 
 Full documentation: https://github.com/gouravb20/gojo/blob/main/docs/reference/plugin.md
 
-Skills (each stops outside a gojo workspace, except `setup`):
+Skills. You can type them in any session. Claude sees them only inside a gojo workspace: there
+the `SessionStart` hook lists them, and Claude loads one with `gojo skills show <name>`. This
+needs a gojo CLI of at least the plugin's version, so upgrade the CLI first. Each skill stops
+outside a gojo workspace, except `setup`:
 
 - `/gojo:cross-repo-change`
 - `/gojo:doctor`

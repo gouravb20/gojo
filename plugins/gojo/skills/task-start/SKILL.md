@@ -1,5 +1,6 @@
 ---
 name: task-start
+disable-model-invocation: true
 description: Start work on a task in a gojo workspace - choose the repositories, create one branch and worktree per repository with `gojo start`, and open the task notes. Use for "start work on X", "fix Y in repo Z", "begin a task". Never edits a main clone. Applies only inside a gojo workspace.
 metadata:
   gojo-scope: workspace

@@ -8,9 +8,10 @@ them, and JSON commands it can parse.
 
 ## The gojo plugin for Claude Code
 
-The simplest way to get every gojo skill and the gojo hooks in every session,
-including sessions started inside a task worktree or a main clone, is the
-`gojo@gojo` Claude Code plugin. This repository is its marketplace:
+The simplest way to get the gojo skills and hooks in every workspace on a
+machine, including sessions started inside a task worktree or a main clone, is
+the `gojo@gojo` Claude Code plugin. Outside a gojo workspace Claude does not see
+its skills. This repository is its marketplace:
 
 ```bash
 claude plugin marketplace add gouravb20/gojo
@@ -40,6 +41,7 @@ gojo skills install --scope workspace [name...]   # <workspace>/.claude/skills (
 gojo skills install --scope directory [name...]   # ~/gojo/.claude/skills, for sessions started in ~/gojo
 gojo skills install --scope user [name...]        # Claude config home; no name installs every skill
 gojo skills list                                  # kind and every place each skill is installed
+gojo skills show <name>                           # print one skill; this is how Claude loads a plugin skill
 ```
 
 `gojo new` already copies them into the workspace. Claude Code loads project
@@ -80,9 +82,9 @@ ignored by Git; other settings and hooks are kept). `gojo hooks
 
 | Event | What it does |
 |---|---|
-| `SessionStart` | injects `gojo status` (identity, lock drift, active tasks, MCP health) |
+| `SessionStart` | injects `gojo status` (identity, lock drift, active tasks, MCP health); with the plugin, also the list of skills |
 | `PreToolUse` Edit/Write/MultiEdit/NotebookEdit | blocks paths inside `repos/<group>/<repo>`, with the exact `gojo worktree create` command; also blocks the gateway token file |
-| `PreToolUse` Bash and Monitor | blocks git writes in a main clone (same allowlist as `worktree guard`, follows `cd` and `git -C`) and any route to `~/.gojo.json` or `gojo env --export`; also blocks commands that name the MCP gateway token file and running the internal `mcp token` command. Inside a workspace it also blocks recording trust (`gojo trust`, or `--trust` on any gojo command; `gojo trust --show` and `--revoke` stay allowed), which is the user's decision. `Monitor` gets the same rules as `Bash` |
+| `PreToolUse` Bash and Monitor | blocks git writes in a main clone (same allowlist as `worktree guard`, follows `cd` and `git -C`) and any route to `~/.gojo.json` or `gojo env --export`; also blocks commands that name the MCP gateway token file and running the internal `mcp token` command. Inside a workspace it also blocks recording trust (`gojo trust`, or `--trust` on any gojo command; `gojo trust --show` and `--revoke` stay allowed), which is the user's decision. `Monitor` gets the same rules as `Bash`. The one command it approves by itself is `gojo skills show <bundled skill>`, run through `Bash` inside a workspace with nothing added |
 | `PreToolUse` Read | blocks reading the credentials file and the gateway token file |
 | `Stop` | once per stop, when a task worktree has changes newer than its notes |
 
@@ -90,8 +92,9 @@ The handlers are `gojo hook <event>` when `gojo` on PATH is this same
 installation, and otherwise an absolute `'<node>' '<path>/gojo.mjs' hook <event>`,
 so a missing or different `gojo` on PATH cannot silently switch the protections
 off. Older entries are upgraded in place. `gojo doctor` runs the installed hook
-command and FAILs when it cannot run. Outside a gojo workspace the hooks do
-nothing. The Bash check reads the command line itself: besides git writes it
+command and FAILs when it cannot run. In a session outside a gojo workspace the
+hooks only stop file edits in a workspace's main clone and any reading of the
+gateway token file. The Bash check reads the command line itself: besides git writes it
 denies obvious writes into a main clone (`>`, `>>`, `tee`, `sed -i`, `cp`, `mv`,
 `rm`, `touch`, `mkdir`). It is a guard, not a sandbox: a script that writes
 files on its own is not inspected. If a hook itself errors, the error (event,

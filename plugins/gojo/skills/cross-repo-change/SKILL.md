@@ -1,5 +1,6 @@
 ---
 name: cross-repo-change
+disable-model-invocation: true
 description: Plan and carry out one change that spans several repositories in a gojo workspace (schema plus producer plus consumer, library plus its callers) - one branch and worktree per repository under the same task, a shared plan in the task notes, the merge order between repositories, and linked pull requests. Use when a change touches more than one repo. Applies only inside a gojo workspace.
 metadata:
   gojo-scope: workspace

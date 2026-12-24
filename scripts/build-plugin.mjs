@@ -8,6 +8,12 @@
 // Plugin skills are namespaced by the plugin, so `skills/gojo-task-start`
 // becomes `/gojo:task-start`: the `gojo-` prefix is dropped from each skill's
 // name, and references between skills are rewritten to the plugin form.
+//
+// A plugin is loaded in every session, so its skills carry
+// `disable-model-invocation: true`: people can type /gojo:<name> anywhere, but
+// Claude never sees or picks one by itself. Inside a gojo workspace the
+// SessionStart hook lists them for Claude, and the SubagentStart hook for its
+// subagents (src/hooks/skill-listing.mjs).
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,7 +33,7 @@ const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const reference = new RegExp(`(?<![\\w.-])(/?)(${names.map(escape).join('|')})(?![\\w-])`, 'g');
 
 const rewrite = (text) => text
-  .replace(/^name: gojo-([a-z0-9-]+)\s*$/m, 'name: $1')
+  .replace(/^name: gojo-([a-z0-9-]+)\s*$/m, 'name: $1\ndisable-model-invocation: true')
   .replace(reference, (_, slash, n) => `${slash}gojo:${short(n)}`);
 
 const DESCRIPTION = 'Skills for gojo agent workspaces: orientation, task worktrees, cross-repo changes, finishing tasks, onboarding repositories, MCP connectors, doctor, outputs, publishing, and machine setup.';
@@ -50,6 +56,7 @@ const PLUGIN_HOOKS = {
   SessionStart: [{ matcher: 'startup|resume|clear|compact|fork', hooks: commandHook('session-start', 20) }],
   PreToolUse: [{ matcher: 'Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit|Read', hooks: commandHook('pre-tool-use', 10, { block: true }) }],
   Stop: [{ hooks: commandHook('stop', 10) }],
+  SubagentStart: [{ hooks: commandHook('subagent-start', 10) }],
 };
 
 // Every file the plugin should contain, by path relative to the repository root.
@@ -90,6 +97,7 @@ expected.set(path.join(OUT, 'README.md'), [
   '- `PreToolUse`: `Bash|Monitor|Edit|Write|MultiEdit|NotebookEdit|Read`; fails closed',
   '  (`onFailure: block`), so a guard that cannot run denies the tool call',
   '- `Stop`: no matcher',
+  '- `SubagentStart`: no matcher; gives a subagent the list of skills',
   '',
   'The launcher looks for gojo on PATH, then in the usual install locations',
   '(`/opt/homebrew/bin`, `/usr/local/bin`, `~/.npm-global/bin`, `~/.local/bin`, ...), or at',
@@ -103,7 +111,10 @@ expected.set(path.join(OUT, 'README.md'), [
   '',
   'Full documentation: https://github.com/gouravb20/gojo/blob/main/docs/reference/plugin.md',
   '',
-  'Skills (each stops outside a gojo workspace, except `setup`):',
+  'Skills. You can type them in any session. Claude sees them only inside a gojo workspace: there',
+  'the `SessionStart` hook lists them, and Claude loads one with `gojo skills show <name>`. This',
+  'needs a gojo CLI of at least the plugin\'s version, so upgrade the CLI first. Each skill stops',
+  'outside a gojo workspace, except `setup`:',
   '',
   ...names.map((n) => `- \`/gojo:${short(n)}\``),
   '',

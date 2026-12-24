@@ -1,5 +1,6 @@
 ---
 name: outputs
+disable-model-invocation: true
 description: Where an agent writes reports, pages and documents in a gojo workspace - HTML to artifacts/, Markdown for people to wiki/, agent context to docs/, diagrams in Mermaid. Use whenever you are about to write a report, page, doc, runbook or diagram into a gojo workspace. Applies only inside a gojo workspace.
 metadata:
   gojo-scope: workspace

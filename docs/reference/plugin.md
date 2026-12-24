@@ -9,12 +9,15 @@ gives an agent is in [agents](agents.md); every reference page is listed in the
 ## What it is
 
 `gojo@gojo` is an official Claude Code plugin published from this repository,
-which doubles as its marketplace (`gouravb20/gojo`). It gives Claude Code, in
-every session on the machine:
+which doubles as its marketplace (`gouravb20/gojo`). It gives Claude Code:
 
 - **ten skills** that explain the gojo workflow to the agent, and
 - **the gojo hooks** that enforce the workspace rules (read-only main clones, no
   reading of the credential store, no agent-run trust, and so on).
+
+The plugin is for work inside a gojo workspace. In any other session Claude does
+not see the skills, and the hooks only stop two things: editing a workspace's
+main clone from outside, and reading the MCP gateway's token file.
 
 The plugin is a thin layer: every skill drives the `gojo` CLI and every hook
 runs `gojo hook <event>`. The gojo CLI must therefore be installed separately
@@ -25,8 +28,10 @@ Why a plugin rather than files copied into each workspace: Claude Code loads a
 workspace's `.claude/skills` and `.claude/settings.json` only for sessions
 started at the workspace root. Sessions started inside a main clone
 (`repos/...`) or a task worktree would otherwise see no gojo skills and no
-guard. A user-scope plugin applies to every session, and each skill and hook
-checks for a gojo workspace itself, so it stays inert everywhere else.
+guard. A user-scope plugin loads in every session, and Claude Code has no
+setting that limits a plugin to some folders. So the plugin's hooks look for a
+gojo workspace themselves, and its skills are hidden from Claude until the
+`SessionStart` hook finds one ([below](#skills)).
 
 ## Installing
 
@@ -65,7 +70,7 @@ gojo setup -y --install-plugin # non-interactive setup including the plugin
 
 ```bash
 claude plugin marketplace add gouravb20/gojo
-claude plugin install gojo@gojo            # user scope, every session
+claude plugin install gojo@gojo            # user scope: every workspace on this machine
 claude plugin install gojo@gojo --scope project   # or project|local to limit it
 ```
 
@@ -90,16 +95,30 @@ After uninstalling, `gojo sync` puts the workspace skills and hooks back.
 For sessions started inside a main clone or task worktree, also run
 `gojo skills install --scope user` and `gojo hooks install --scope user`.
 
-Keep the plugin version in step with the gojo CLI. A much older plugin may
-describe commands or flags the CLI no longer has.
+Keep the plugin version in step with the gojo CLI, and upgrade the CLI first.
+The plugin needs a CLI of at least its own version to show its skills to Claude;
+with an older CLI only the `/gojo:<name>` commands you type work. A much older
+plugin may describe commands or flags the CLI no longer has.
 
 ## What it contains
 
 ### Skills
 
-Claude picks a skill from its description, so the slash command is optional.
-Every skill except `setup` runs `gojo status --json` first and stops outside a
-gojo workspace.
+You can type `/gojo:<name>` in any session. Every skill except `setup` runs
+`gojo status --json` first and stops outside a gojo workspace.
+
+Claude picks a skill by itself only inside a gojo workspace:
+
+- Every plugin skill sets `disable-model-invocation: true`, so Claude Code does
+  not offer it to Claude. Outside a workspace the skills take no context and are
+  never used by accident.
+- Inside a workspace the `SessionStart` hook lists the skills (all except
+  `setup`) with what each is for. Claude loads one with `gojo skills show
+  <name>`. The guard hook approves exactly that command, so you are not asked;
+  a longer command that contains it goes through the usual permission question.
+- A subagent gets the same list when it starts. A session that started somewhere
+  else and moved into a workspace later does not; `gojo skills list` and
+  `gojo skills show <name>` work there too.
 
 | Plugin skill | Standalone name | Use it to |
 |---|---|---|
@@ -112,10 +131,11 @@ gojo workspace.
 | `/gojo:doctor` | `gojo-doctor` | Sort `gojo doctor` output into agent fixes and user actions |
 | `/gojo:outputs` | `gojo-outputs` | Decide where reports, pages and documents are written |
 | `/gojo:publish` | `gojo-publish` | Share the workspace as a Git superproject |
-| `/gojo:setup` | `gojo-setup` | Set up a machine and a fresh workspace from the home directory |
+| `/gojo:setup` | `gojo-setup` | Set up a machine and a fresh workspace from the home directory. Only when you type it |
 
 The plugin and standalone skills are the same text. `plugins/gojo/skills` is
-generated from `skills/` in this repository.
+generated from `skills/` in this repository. The standalone copies are not
+hidden: Claude Code offers them wherever they are installed.
 
 ### Hooks
 
@@ -124,9 +144,10 @@ runs `gojo hook <event>`:
 
 | Event | Matcher | Purpose |
 |---|---|---|
-| `SessionStart` | `startup\|resume\|clear\|compact\|fork` | Tells the agent it is in a gojo workspace and what the rules are |
+| `SessionStart` | `startup\|resume\|clear\|compact\|fork` | Lists the skills, and tells the agent it is in a gojo workspace and what the rules are |
 | `PreToolUse` | `Bash\|Monitor\|Edit\|Write\|MultiEdit\|NotebookEdit\|Read` | The guard. Fails closed (`onFailure: block`): a guard that cannot run denies the tool call |
 | `Stop` | none | End-of-turn checks |
+| `SubagentStart` | none | Gives a subagent the list of skills |
 
 The launcher finds gojo and the node it needs on `PATH`, then in the usual
 install directories (`/opt/homebrew/bin`, `/usr/local/bin`,
@@ -209,6 +230,11 @@ what Claude actually loads. Trust `claude plugin list`; reinstall as above.
 
 **Skills appear twice.** A standalone copy is still installed; see
 [The plugin and the standalone copies](#the-plugin-and-the-standalone-copies).
+
+**Claude does not use the gojo skills.** Claude sees them only in a session
+that started inside a gojo workspace; `gojo status` there must work. If it does,
+the CLI is probably older than the plugin: compare `gojo --version` with
+`claude plugin list`, and upgrade the CLI.
 
 **Tools are blocked with a note that gojo cannot be found.** Install the gojo
 CLI, or set `GOJO_BIN` to its full path in Claude Code's settings `env`, then

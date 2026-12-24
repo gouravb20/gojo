@@ -1,5 +1,6 @@
 ---
 name: doctor
+disable-model-invocation: true
 description: Read gojo doctor output in a gojo workspace and sort the fixes into what an agent may do safely and what needs the user (lock updates, credentials, tracked state). Use when gojo doctor fails, warns, or something about the workspace feels off. Applies only inside a gojo workspace.
 metadata:
   gojo-scope: workspace

@@ -1,5 +1,6 @@
 ---
 name: task-finish
+disable-model-invocation: true
 description: Finish a task in a gojo workspace - run tests in each worktree, commit, push, open linked pull requests in merge order, record the links, then clean up safely. Handles both gojo start records and legacy gojo tasks. Use for "done", "open the PR", "wrap this up", "finish the task". Applies only inside a gojo workspace; an organization profile may add an Azure DevOps PR variant.
 metadata:
   gojo-scope: workspace

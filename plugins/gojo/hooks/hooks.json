@@ -35,6 +35,17 @@
           }
         ]
       }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/gojo-hook.sh\" subagent-start",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

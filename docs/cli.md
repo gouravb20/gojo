@@ -547,19 +547,24 @@ Examples:
 
 ### gojo skills
 
-install gojo's Claude Code skills
+list, read and install gojo's Claude Code skills
 
 ```
 Usage:
   gojo skills [list]
+  gojo skills show <name>
   gojo skills install [--scope user|workspace|directory] [name...]
 
-gojo-setup installs into the Claude config home; the gojo-* workspace
-skills install into the current workspace (--scope workspace) or the gojo
-directory ~/gojo (--scope directory), never the config home.
+list shows the skills that ship with gojo and where each is installed.
+show prints one; task-start, gojo-task-start and gojo:task-start all work.
+With the gojo plugin, Claude loads the skills this way inside a workspace.
+install copies them, if you do not use the plugin: gojo-setup into the Claude
+config home, the others into the current workspace (--scope workspace), the
+gojo directory ~/gojo (--scope directory) or the config home (--scope user).
 
 Examples:
   gojo skills list
+  gojo skills show task-start
   gojo skills install
 ```
 
@@ -986,7 +991,7 @@ the handler Claude Code hooks call
 
 ```
 Usage (internal):
-  gojo hook session-start|pre-tool-use|stop
+  gojo hook session-start|pre-tool-use|stop|subagent-start
       event JSON on stdin; called by Claude Code, not by you
 ```
 

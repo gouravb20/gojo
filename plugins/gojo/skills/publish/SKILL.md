@@ -1,5 +1,6 @@
 ---
 name: publish
+disable-model-invocation: true
 description: Share a gojo workspace as a Git superproject - always a dry run first, show the plan, ask before --apply and again before --push. Use for "share this workspace", "publish the workspace", "push the workspace repo". Applies only inside a gojo workspace.
 metadata:
   gojo-scope: workspace

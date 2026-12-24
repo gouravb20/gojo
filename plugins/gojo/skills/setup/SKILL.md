@@ -1,5 +1,6 @@
 ---
 name: setup
+disable-model-invocation: true
 description: Set up a machine and a fresh gojo workspace from the home directory - reuse or install the gojo CLI, create a named workspace (default ~/gojo/gojo), copy or select its environment, sync, run `gojo setup` and verify it. Use for "set up gojo", "new gojo workspace", "onboard this machine with gojo", "/gojo:setup", or when gojo doctor reports a broken setup. Never creates or uses a .claude-home directory.
 ---
 

@@ -117,7 +117,8 @@ A `GOJO_WORKSPACE` exported in the shell remains an explicit override, so
 switching the default cannot override it.
 
 gojo ships the **`gojo-setup`** skill, which walks an agent through this whole
-flow from `$HOME`. `gojo skills install` puts it in the Claude config home
+flow from `$HOME`. With the gojo plugin, type `/gojo:setup` to start it.
+Without the plugin, `gojo skills install` puts it in the Claude config home
 (`~/.claude/skills`); `gojo new` puts it in the workspace (`.claude/skills`).
 `gojo skills list` reports where each bundled skill is installed — the
 workspace `.claude/skills`, the workspace source `.gojo/skills`, and/or the
