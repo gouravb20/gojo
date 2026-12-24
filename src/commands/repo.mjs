@@ -167,6 +167,7 @@ export async function run(opts) {
       return current;
     });
     say(`declared ${pathRel} → ${maskGitUrl(target)} (${ref})`);
+    note(`${ref} is the branch the clone follows, tasks start from and pull requests target; to change it, edit ref in domain.json`);
     note(domain.repositories.submodules === false
       ? 'next: gojo sync --update-lock   (clones it and pins the commit in domain.lock.json; this workspace keeps repositories as inventory-only gitlinks)'
       : 'next: gojo sync --update-lock   (clones it, registers it as a workspace submodule and pins the commit in domain.lock.json)');

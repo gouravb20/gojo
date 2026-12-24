@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { COMMIT_RE } from '../core/git.mjs';
 import { UserError } from '../errors.mjs';
 
 const DEFAULTS = {
@@ -96,15 +97,28 @@ export function taskDirectoryName(branch, policy) {
   return policy.taskDirectory === 'dash' ? branch.replaceAll('/', '-') : branch;
 }
 
-export function selectBaseBranch(repo, group, repoName, policy) {
+/**
+ * The branch new work in a repository starts from: the one domain.json declares
+ * (`declared`, its ref). The policy decides only for a repository without one,
+ * or whose ref is a tag or a commit. A declared branch that origin does not have
+ * is an error: starting somewhere else without saying so would also send the
+ * pull request to the wrong branch.
+ */
+export function selectBaseBranch(repo, group, repoName, policy, declared = '') {
   const relative = `${group}/${repoName}`;
+  const has = (ref) => repo.git(['show-ref', '--verify', '--quiet', ref]).status === 0;
+  if (declared) {
+    if (has(`refs/remotes/origin/${declared}`)) return { base: declared, baseRef: `origin/${declared}`, source: 'domain.json' };
+    if (!COMMIT_RE.test(declared) && !has(`refs/tags/${declared}`)) {
+      fail(`${relative}: domain.json declares branch ${declared}, but origin does not have it; correct the ref in domain.json or pass --base`);
+    }
+  }
   const override = policy.baseBranchOverrides[relative];
   if (override) return { base: override, baseRef: `origin/${override}`, source: 'override' };
   const masterFirst = policy.masterFirstPatterns.some((pattern) => glob(pattern).test(relative) || glob(pattern).test(repoName));
   const priorities = masterFirst ? policy.masterBranchPriority : policy.developmentBranchPriority;
   for (const base of priorities) {
-    const r = repo.git(['show-ref', '--verify', '--quiet', `refs/remotes/origin/${base}`]);
-    if (r.status === 0) return { base, baseRef: `origin/${base}`, source: masterFirst ? 'master-first' : 'development' };
+    if (has(`refs/remotes/origin/${base}`)) return { base, baseRef: `origin/${base}`, source: masterFirst ? 'master-first' : 'development' };
   }
   fail(`${relative}: none of the configured base branches exist on origin (${priorities.join(', ')})`);
 }

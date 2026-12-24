@@ -184,9 +184,11 @@ Usage:
 One command per task: for each repository --repos names, it
 creates a task worktree on one shared branch (named after the work item,
 or --branch), records the task and prints the merge order and a launch line
-that opens the siblings alongside the first worktree. ADO-123 or AB#123 link
-to Azure DevOps, owner/repo#123 or #123 to a GitHub issue, anything else is
-just a name. Everything is checked first; a failure rolls back what this run
+that opens the siblings alongside the first worktree. Each worktree starts
+from the branch domain.json declares for its repository, and its pull request
+targets that branch; --base REF overrides both. ADO-123 or AB#123 link to
+Azure DevOps, owner/repo#123 or #123 to a GitHub issue, anything else is just
+a name. Everything is checked first; a failure rolls back what this run
 created and writes no record, so re-running starts cleanly and only adds what
 is missing. --order restates the merge order of the given repositories.
 --title TEXT (or -m TEXT) names the task; without one, an Azure Boards or
@@ -267,11 +269,13 @@ Internal:
       allow or deny a Git command in a main clone (used by hooks)
 
 Main clones in repos/ stay read-only; all edits happen in task worktrees.
-create branches from the policy base (--base to override, --locked-base for
-the commit the lock pins). remove refuses uncommitted or unpushed work
-without --force and keeps the notes. prune forgets vanished worktrees;
---merged lists, and with --apply removes, clean worktrees whose commits all
-reached their base. list shows each worktree's agent name (<repo>/<task>).
+create starts from the branch domain.json declares for the repository (ref);
+the worktree policy decides only when it declares none. --base overrides both,
+and --locked-base falls back to the commit the lock pins. remove refuses
+uncommitted or unpushed work without --force and keeps the notes. prune
+forgets vanished worktrees; --merged lists, and with --apply removes, clean
+worktrees whose commits all reached their base. list shows each worktree's
+agent name (<repo>/<task>).
 
 Examples:
   gojo worktree create shop api 123-add-coupon
@@ -291,11 +295,13 @@ Usage:
   gojo repo branch [group/repo ...|--all] [--apply] [--untrack] [--json]
 
 add declares a repository in domain.json without cloning it; the path
-comes from the URL and the branch is develop, else master, else main. remove
-drops the declaration and leaves the clone on disk (--force skips the
-dirty-clone check). update fetches and fast-forwards each main clone's
-declared branch only; anything it cannot move is reported and exits 1.
-After add, remove or update, run gojo sync --update-lock.
+comes from the URL and the branch is develop, else master, else main. The
+clone follows that branch, tasks start from it and pull requests target it;
+to change it, edit ref in domain.json. remove drops the declaration and
+leaves the clone on disk (--force skips the dirty-clone check). update
+fetches and fast-forwards each main clone's declared branch only; anything it
+cannot move is reported and exits 1. After add, remove or update, run
+gojo sync --update-lock.
 
 branch gives a main clone a local gojo branch: the declared branch's files
 plus team docs in gojo-docs/ (Markdown and Mermaid). Without --apply it only

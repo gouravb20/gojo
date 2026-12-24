@@ -20,7 +20,7 @@ never followed. `GOJO_FOLLOW=0` turns following off for a machine or a CI job.
 
 | Trigger | What happens |
 |---|---|
-| `gojo start` | The worktrees are created from a fresh fetch; the followed main clones then catch up to the same tip (no second fetch). |
+| `gojo start` | The worktrees are created from a fresh fetch of each declared branch; the followed main clones then catch up to the same tip (no second fetch). |
 | `gojo sync` | Fetches every followed clone (in parallel, `GOJO_CLONE_JOBS`, default 24) and fast-forwards. `--frozen` and `--update-lock` leave the clones alone. |
 | `gojo repo update [path]` | The same, on demand. `--quiet` prints nothing and exits 0. A whole run records its result for `gojo status`. |
 | a Claude session starts | A detached `gojo repo update --quiet` starts when the last attempt is older than 30 minutes (`GOJO_AUTO_UPDATE_MINUTES`; `0` turns it off). The session never waits for it. One run at a time per workspace (a lock in the gojo state directory). |

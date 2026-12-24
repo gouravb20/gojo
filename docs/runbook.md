@@ -328,16 +328,17 @@ gojo worktree context-path <group> <repo> <task-branch>
 gojo worktree list
 ```
 
-Creation fetches `origin --prune`, selects the policy base, refuses existing
-branches and destinations, and records ownership in the main clone's Git
-metadata. Active task notes live under `.gojo/context/active/` and are ignored.
+Creation fetches `origin --prune`, starts from the branch `domain.json`
+declares for the repository, refuses existing branches and destinations, and
+records ownership in the main clone's Git metadata. Active task notes live
+under `.gojo/context/active/` and are ignored.
 
-Base precedence: `--base REF` always wins; otherwise the policy's fresh remote
-base is used; `--locked-base` is an opt-in fallback to the repository's
-`domain.lock.json` commit when no policy remote base is usable (for example a
-local-only clone with no origin). The locked commit must be a full
-40-character SHA present in the main clone. A lock entry alone never selects
-the base without `--locked-base`.
+Base precedence: `--base REF` always wins, then the declared branch (`ref`).
+The policy decides only for a repository without a declared branch.
+`--locked-base` is an opt-in fallback to the repository's `domain.lock.json`
+commit when no remote branch is usable (for example a local-only clone with no
+origin). The locked commit must be a full 40-character SHA present in the main
+clone. A lock entry alone never selects the base without `--locked-base`.
 
 To audit a proposed main-clone Git command without executing it:
 

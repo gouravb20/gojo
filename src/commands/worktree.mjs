@@ -5,7 +5,7 @@ import { herdrClient, herdrOpenTask, herdrPreflight, herdrRepoDeclarations, isMa
 import { loadDomain } from '../domain/load.mjs';
 import { loadWorktreePolicy, taskDirectoryName } from '../worktrees/policy.mjs';
 import { activeProfileDir } from '../domain/profiles.mjs';
-import { createTaskWorktree, ensureActiveContextPath, pruneWorktrees, removeTaskWorktree, topLevelRepos, worktreeDestination, worktreeParts, worktreeSource } from '../worktrees/paths.mjs';
+import { baseChoiceNote, createTaskWorktree, ensureActiveContextPath, pruneWorktrees, removeTaskWorktree, topLevelRepos, worktreeDestination, worktreeParts, worktreeSource } from '../worktrees/paths.mjs';
 import { fail, note, say, warn } from '../cli/output.mjs';
 import { groupedWorktrees, guardDenial, identityShellLines, worktreeIdentity } from '../worktrees/identity.mjs';
 import { ensureActiveContext } from '../worktrees/lifecycle.mjs';
@@ -51,7 +51,10 @@ export async function run(opts) {
     const result = createTaskWorktree(ws, domain, policy, topLevel, group, repo, task, { base: opts.base, lockedBase: opts.lockedBase });
     say(`created worktree ${result.destination}`);
     note(`branch:  ${result.branch}`);
-    note(`base:    ${result.baseRef} (${result.commit})`);
+    note(`base:    ${result.baseRef} (${result.baseCommit})`);
+    if (result.commit !== result.baseCommit) note(`starts:  ${opts.base} (${result.commit})`);
+    const choice = baseChoiceNote(`${group}/${repo}`, result);
+    if (choice) note(choice);
     note(`owner:   ${result.marker}`);
     note(`context: ${result.context}`);
     if (herdr) {

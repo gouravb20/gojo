@@ -62,15 +62,25 @@ way). These repositories are exempt from the policy's repository-group list,
 `whoami` reports `<folder>/<task>` (for example `artifacts/login-page`), and
 `worktree list` groups their tasks beside the declared repositories.
 
-Base selection, in precedence order:
+Where a worktree starts, in precedence order:
 
-1. `--base REF` — explicit base; always wins.
-2. the policy's remote base (development/master priorities or a per-repo
-   override), resolved from fresh remote-tracking refs;
-3. `--locked-base` — opt-in fallback to the repository's `domain.lock.json`
-   commit when no policy remote base is available (no origin, or no usable
-   remote branch). The locked commit must be a full 40-character SHA that
-   exists in the main clone.
+1. `--base REF`: always wins.
+2. The branch `domain.json` declares for the repository (its `ref`), freshly
+   fetched. If origin does not have that branch, creation stops and says so;
+   gojo never starts from another branch instead.
+3. The worktree policy below, only for a repository that declares no `ref` or
+   whose `ref` is a tag or a commit: a per-repository override, then the
+   development or master priorities.
+4. `--locked-base`: opt-in fallback to the repository's `domain.lock.json`
+   commit when none of these is available (no origin, or no usable remote
+   branch). The locked commit must be a full 40-character SHA that exists in
+   the main clone.
+
+`gojo finish` opens the pull request against the same branch, so a repository
+has one branch to maintain: to change it, edit its `ref` in `domain.json`.
+`--base` changes both for one worktree. The exception is `--base
+origin/<task>`, which resumes a branch that is already on origin: the worktree
+starts at that branch, and the pull request still targets the declared one.
 
 Without `--locked-base`, a lock entry alone is never used as the base. A
 local-only repository with no origin needs `--base` or `--locked-base`.
@@ -93,6 +103,10 @@ environment) controls the organization policy:
   "context_root": ".gojo/context/active"
 }
 ```
+
+The branch priorities, `master_first_patterns` and `base_branch_overrides`
+decide only for a repository whose branch `domain.json` does not declare.
+`gojo doctor` warns about an override that `domain.json` overrules.
 
 With a policy file, `agent/team/123-task` maps by default to
 `.worktrees/<group>/<repo>/agent-team-123-task/`; without one, gojo preserves

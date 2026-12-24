@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { resolveContextRoot, taskDirectoryName } from './policy.mjs';
 import { fail, softly } from '../cli/output.mjs';
 import { isWithin, realpathLoose, safeDomainPath } from '../core/paths.mjs';
-import { SHARED_FOLDERS } from '../domain/load.mjs';
+import { normalizeRepo, SHARED_FOLDERS, slashTrim } from '../domain/load.mjs';
 import { readDomainLock } from '../domain/store.mjs';
 import { lockIdentityProblems } from '../domain/lock.mjs';
 import { ensureDomainIgnores } from '../domain/workspace-git.mjs';
@@ -65,6 +65,20 @@ export function worktreeSource(ws, domain, group, repo) {
   return safeDomainPath(ws, `${domain.repositories.root}/${group}/${repo}`, 'worktree source');
 }
 
+/** The branch (or tag or commit) domain.json declares for a repository, the wiki or artifacts; '' when it names none. */
+export function declaredRef(domain, group, repo) {
+  const rel = `${slashTrim(domain.repositories?.root || 'repos')}/${group}/${repo}`;
+  const item = (domain.repositories?.items || []).map(normalizeRepo).find((entry) => slashTrim(entry.path) === rel);
+  if (item) return item.ref || '';
+  const section = ['wiki', ...SHARED_FOLDERS].includes(group) ? domain[group] : null;
+  return section?.repo && path.basename(slashTrim(section.path)) === repo ? section.ref || '' : '';
+}
+
+/** One line when domain.json and the worktree policy disagree on where work starts, else ''. */
+export const baseChoiceNote = (ref, result) => (result.policyBase
+  ? `${ref} starts from ${result.base}, the branch domain.json declares; the worktree policy alone would pick ${result.policyBase}`
+  : '');
+
 /** Create one task worktree (`gojo worktree create`, `gojo task start --worktrees` and `gojo start`). */
 export function createTaskWorktree(ws, domain, policy, topLevel, group, repo, task, { base = '', lockedBase = false, taskId = '' } = {}) {
   const source = worktreeSource(ws, domain, group, repo);
@@ -83,6 +97,7 @@ export function createTaskWorktree(ws, domain, policy, topLevel, group, repo, ta
   return createLifecycleWorktree({
     ws, source, sourceGitDir, group, repoName: repo, branch: task, destination: dest,
     baseOverride: base || '', lockedCommit: lockedCommit || '', useLockedBase: Boolean(lockedBase), policy,
+    declaredRef: declaredRef(domain, group, repo),
     topLevel: topLevel.has(`${group}/${repo}`), taskId });
 }
 

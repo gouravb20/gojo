@@ -1,5 +1,25 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- Task worktrees start from the branch `domain.json` declares for the
+  repository (`ref`), and `gojo finish` opens the pull request against it.
+  Before, the worktree policy chose, so a repository could follow one branch
+  while its tasks started from another. The policy's branch settings now decide
+  only for a repository that declares no branch. If origin does not have the
+  declared branch, `gojo start` and `gojo worktree create` stop instead of
+  using another one. To start from a different branch, change the repository's
+  `ref`; `gojo doctor` warns about a `base_branch_overrides` entry that no
+  longer decides.
+- `gojo start` and `gojo worktree create` print the branch each worktree starts
+  from, and say so when the policy alone would have picked another.
+
+### Fixed
+- `--base origin/<branch>`, used to resume a branch that is already on origin,
+  recorded that branch as its own pull request target. The target is now the
+  declared branch; the worktree still starts at the resumed one.
+
 ## [0.40.0] - 2026-12-24
 
 ### Added

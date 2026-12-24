@@ -64,7 +64,26 @@ export function markerPath(sourceGitDir, destination) {
   return path.join(sourceGitDir, 'gojo-worktrees', `${digest}.json`);
 }
 
-export function createLifecycleWorktree({ ws, source, sourceGitDir, group, repoName, branch, destination, baseOverride, lockedCommit, policy, useLockedBase = false, topLevel = false, taskId = '', now = new Date() }) {
+/**
+ * What the work on `branch` merges into, for a worktree that starts at `start`:
+ * { base, baseRef, commit }. Normally that is `from`, the base it was cut from.
+ * But `--base origin/<branch>` resumes a branch that is already on the server:
+ * it is where the worktree starts, never its target, because a pull request
+ * cannot target its own branch and pushed work would look merged. Then the
+ * target is the branch new work starts from, and the base commit is where the
+ * two parted.
+ */
+export function mergeTarget(source, { group, repoName, branch, from, start, policy, declaredRef = '' }) {
+  const recorded = { base: from.base, baseRef: from.baseRef, commit: start };
+  if (![`origin/${branch}`, `refs/remotes/origin/${branch}`].includes(from.baseRef)) return recorded;
+  let target;
+  try { target = selectBaseBranch({ git: (args) => run(source, args) }, group, repoName, policy, declaredRef); }
+  catch { return recorded; }
+  const parted = run(source, ['merge-base', start, target.baseRef]);
+  return parted.status === 0 && target.base !== branch ? { base: target.base, baseRef: target.baseRef, commit: parted.stdout.trim() } : recorded;
+}
+
+export function createLifecycleWorktree({ ws, source, sourceGitDir, group, repoName, branch, destination, baseOverride, lockedCommit, policy, declaredRef = '', useLockedBase = false, topLevel = false, taskId = '', now = new Date() }) {
   // The wiki and artifacts repositories sit outside the organization's repository groups.
   if (!topLevel && policy.repositoryGroups.length && !policy.repositoryGroups.includes(group)) {
     fail(`${group}/${repoName}: group is not allowed by worktree policy (${policy.repositoryGroups.join(', ')})`);
@@ -86,12 +105,18 @@ export function createLifecycleWorktree({ ws, source, sourceGitDir, group, repoN
   if (hasOrigin) output(source, ['fetch', 'origin', '--prune'], 'fetch origin --prune failed');
   else if (!baseOverride && !lockAllowed) fail(`${source}: no origin remote; pass --base explicitly or enable the locked base`);
 
+  const select = (declared) => selectBaseBranch({ git: (args) => run(source, args) }, group, repoName, policy, declared);
   let selected = null;
+  let policyBase = null; // what the policy alone would have picked, when domain.json decides otherwise
   if (baseOverride) selected = { base: baseOverride, baseRef: baseOverride, source: 'explicit' };
   else {
     if (hasOrigin) {
-      try { selected = selectBaseBranch({ git: (args) => run(source, args) }, group, repoName, policy); }
+      try { selected = select(declaredRef); }
       catch (error) { if (!lockAllowed) throw error; }
+    }
+    if (selected?.source === 'domain.json') {
+      try { policyBase = select('').base; } catch { /* the policy names no branch origin has */ }
+      if (policyBase === selected.base) policyBase = null;
     }
     if (!selected && lockAllowed) selected = { base: 'domain.lock.json', baseRef: lockedCommit, source: 'lock' };
   }
@@ -101,6 +126,7 @@ export function createLifecycleWorktree({ ws, source, sourceGitDir, group, repoN
     output(source, ['cat-file', '-e', `${lockedCommit}^{commit}`], `locked base ${lockedCommit} is not a commit`);
   }
   const commit = output(source, ['rev-parse', '--verify', `${selected.baseRef}^{commit}`], `base ${selected.baseRef} is not a commit`);
+  const target = mergeTarget(source, { group, repoName, branch, from: selected, start: commit, policy, declaredRef });
 
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   output(source, ['worktree', 'add', '-b', branch, destination, commit], 'git worktree add failed');
@@ -110,11 +136,11 @@ export function createLifecycleWorktree({ ws, source, sourceGitDir, group, repoN
   // never the worktree folder or branch name. The remote is credential-free.
   const remote = hasOrigin ? output(source, ['config', '--local', '--get', 'remote.origin.url'], 'origin URL').replace(/\/\/[^/@]*@/, '//') : null;
   fs.writeFileSync(marker, `${JSON.stringify({
-    path: path.resolve(destination), branch, base: selected.base, base_ref: selected.baseRef, base_commit: commit,
+    path: path.resolve(destination), branch, base: target.base, base_ref: target.baseRef, base_commit: target.commit,
     group, repo: repoName, task: taskDir, agent: `${repoName}/${taskDir}`, remote,
     created_by: 'gojo', created_at: now.toISOString(),
     ...(taskId ? { task_id: taskId } : {}),
   }, null, 2)}\n`);
   const context = ensureActiveContext(ws, policy.contextRoot, group, repoName, taskDir);
-  return { destination, branch, base: selected.base, baseRef: selected.baseRef, commit, marker, context };
+  return { destination, branch, base: target.base, baseRef: target.baseRef, baseCommit: target.commit, commit, policyBase, marker, context };
 }

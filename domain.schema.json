@@ -317,7 +317,8 @@
           "type": "string"
         },
         "ref": {
-          "type": "string"
+          "type": "string",
+          "description": "Branch, tag or commit of this repository. A branch is the only one to maintain: the main clone follows it, task worktrees start from it and gojo finish opens pull requests against it."
         },
         "submodules": {
           "type": "boolean",

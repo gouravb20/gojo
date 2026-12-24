@@ -7,7 +7,8 @@ import { wikiNonMarkdownFiles } from '../services/adoption.mjs';
 import { declaredRepositories, loadDomain, SHARED_FOLDERS, slashTrim } from '../domain/load.mjs';
 import { agentsMdState } from '../agent-files.mjs';
 import { HOOK_ERROR_WINDOW_DAYS, hookErrorLog, hooksHealth, recentHookErrors } from '../hooks/infra.mjs';
-import { mainCloneDirs } from '../worktrees/paths.mjs';
+import { declaredRef, mainCloneDirs } from '../worktrees/paths.mjs';
+import { loadWorktreePolicy } from '../worktrees/policy.mjs';
 import { workspaceDir } from '../core/workspace.mjs';
 import { note, say } from '../cli/output.mjs';
 import { resumeCommand, tryReadIncompleteSetup } from '../new-setup.mjs';
@@ -38,6 +39,24 @@ import { engineSupports, gatewayAuth, gatewayProfile, gatewayToken, gatewayToken
 import { CLAUDE_CODE_URLS_ENV, claudeCodeUrlStyleProblem, clientPlan } from '../mcp/client-state.mjs';
 import { claudeDesktopConfigFile, cursorUserConfigFile, gatewayOwnedForms, readCodexServers } from '../mcp/client-servers.mjs';
 import { gatewayRoutePath, PROFILE_SEGMENT_RE } from '../mcp/gateway.mjs';
+
+/**
+ * base_branch_overrides entries that no longer decide anything, because
+ * domain.json declares another branch for that repository.
+ */
+function ineffectiveBaseOverrides(ws, domain) {
+  let policy;
+  try { policy = loadWorktreePolicy(ws, activeProfileDir(ws)); } catch (error) { return [`worktree policy: ${error.message}`]; }
+  return mainCloneDirs(ws, domain).flatMap(({ group, repo, source }) => {
+    const base = policy.baseBranchOverrides[`${group}/${repo}`];
+    const declared = declaredRef(domain, group, repo);
+    // A ref that is a tag or a commit leaves the choice to the policy, so its override does decide.
+    return base && declared && declared !== base && gitText(source, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${declared}`])
+      ? [`worktree policy: base_branch_overrides names ${base} for ${group}/${repo}, but domain.json declares ${declared} and decides; remove the override, or change ref in domain.json`]
+      : [];
+  });
+}
+
 /**
  * Gateway client auth: the effective setting (never a secret), an opt-out
  * warning, a running gateway on the other setting, and Claude Code entries that
@@ -348,6 +367,7 @@ export function run(opts = {}) {
     const rel = slashTrim(item.path);
     if (gojoBase(path.join(ws, rel)) && recordsLocalCommit(ws, rel)) report(false, `${rel}: the workspace records a local gojo commit teammates cannot fetch; run gojo sync --commit before you push`);
   }
+  for (const text of ineffectiveBaseOverrides(ws, domain)) warnRow(text);
   report(Boolean(lock), 'domain.lock.json exists');
   if (lock) {
     const identityProblems = lockIdentityProblems(ws, domain, lock);

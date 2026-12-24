@@ -13,7 +13,8 @@ import { blockPush, DOCS_DIR, GOJO_BRANCH, GOJO_REF, gojoCheckout } from '../goj
 import { gitRefProblem, gitText } from '../core/git.mjs';
 import { loadWorktreePolicy, taskDirectoryName } from '../worktrees/policy.mjs';
 import { activeProfileDir } from '../domain/profiles.mjs';
-import { createTaskWorktree, removeTaskWorktree, topLevelRepos, worktreeDestination, worktreeSource } from '../worktrees/paths.mjs';
+import { mergeTarget } from '../worktrees/lifecycle.mjs';
+import { baseChoiceNote, createTaskWorktree, declaredRef, removeTaskWorktree, topLevelRepos, worktreeDestination, worktreeSource } from '../worktrees/paths.mjs';
 import { findWorktreeMarker } from '../worktrees/identity.mjs';
 import { hooksState } from '../hooks/infra.mjs';
 import { TASK_ID_RE, readTaskRecord, taskSlug, workItemOf, writeTaskRecord } from './record.mjs';
@@ -133,7 +134,11 @@ export function startTask(opts) {
     if (fs.existsSync(dest)) {
       const common = gitText(source, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
       const marker = common ? findWorktreeMarker(common, dest)?.marker : null;
-      adopted = marker ? { base: marker.base, baseRef: marker.base_ref, baseCommit: marker.base_commit } : null;
+      if (marker) {
+        const target = mergeTarget(source, { group, repoName: repo, branch, from: { base: marker.base, baseRef: marker.base_ref },
+          start: marker.base_commit, policy, declaredRef: declaredRef(domain, group, repo) });
+        adopted = { base: target.base, baseRef: target.baseRef, baseCommit: target.commit };
+      }
     }
     plan.push({ ref, group, repo, source, dest, adopt: fs.existsSync(dest), adopted });
   }
@@ -195,7 +200,7 @@ export function startTask(opts) {
         path: path.relative(ws, step.dest),
         base: made?.base ?? step.adopted?.base ?? previous?.base ?? null,
         baseRef: made?.baseRef ?? step.adopted?.baseRef ?? previous?.baseRef ?? null,
-        baseCommit: made?.commit ?? step.adopted?.baseCommit ?? previous?.baseCommit ?? null,
+        baseCommit: made?.baseCommit ?? step.adopted?.baseCommit ?? previous?.baseCommit ?? null,
       };
     }),
     created: existing?.created || now,
@@ -205,7 +210,12 @@ export function startTask(opts) {
 
   if (opts.json) { process.stdout.write(`${JSON.stringify(record, null, 2)}\n`); return record; }
   say(`task ${id} - branch ${branch}`);
-  for (const step of plan) note(`${step.ref}: ${step.dest}${step.adopt ? ' (existing worktree adopted)' : ''}${step.cleaned ? ' (already finished and cleaned up; not recreated)' : ''}`);
+  for (const step of plan) {
+    const made = created.find((c) => c.ref === step.ref)?.result;
+    note(`${step.ref}: ${step.dest}${made && !docs ? ` (from ${made.baseRef})` : ''}${step.adopt ? ' (existing worktree adopted)' : ''}${step.cleaned ? ' (already finished and cleaned up; not recreated)' : ''}`);
+    const choice = made ? baseChoiceNote(step.ref, made) : '';
+    if (choice) note(choice);
+  }
   if (plan.length > 1) note(`merge order: ${plan.map((step) => step.ref).join(' -> ')}`);
   if (docs) note(`docs task: edit ${DOCS_DIR}/ only (Markdown and Mermaid); gojo finish ${id} --apply puts it on the local ${GOJO_BRANCH} branch`);
   if (record.workItem?.url) note(`work item: ${record.workItem.url}`);

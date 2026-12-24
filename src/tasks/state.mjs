@@ -11,7 +11,7 @@ import { workspaceIdentity } from '../identity.mjs';
 import { usernameOverride } from '../core/settings.mjs';
 import { loadWorktreePolicy, taskDirectoryName } from '../worktrees/policy.mjs';
 import { activeProfileDir } from '../domain/profiles.mjs';
-import { createTaskWorktree, removeTaskWorktree, topLevelRepos, worktreeDestination, worktreeSource } from '../worktrees/paths.mjs';
+import { baseChoiceNote, createTaskWorktree, removeTaskWorktree, topLevelRepos, worktreeDestination, worktreeSource } from '../worktrees/paths.mjs';
 import { gitText, maskTextUrls } from '../core/git.mjs';
 import { UserError } from '../errors.mjs';
 import { fail, note, softly, warn } from '../cli/output.mjs';
@@ -69,6 +69,8 @@ export function startTaskWorktrees(ctx, T, task, opts) {
     if (fs.existsSync(dest)) { note(`${ref}: worktree already exists (${path.relative(ctx.ws, dest)})`); continue; }
     const result = createTaskWorktree(ctx.ws, ctx.domain, policy, topLevel, group, repo, branch, { base: opts.base, lockedBase: opts.lockedBase });
     note(`${ref}: ${result.destination} (branch ${branch}, base ${result.baseRef})`);
+    const choice = baseChoiceNote(ref, result);
+    if (choice) note(choice);
     lines.push(`- ${ref}: ${path.relative(ctx.ws, result.destination)} (branch ${branch}, base ${result.baseRef})`);
   }
   let body = String(task.body || '').replace(/\s+$/, '');

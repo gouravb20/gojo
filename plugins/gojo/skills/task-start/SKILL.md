@@ -19,11 +19,11 @@ fails, and ask the user to upgrade if `start` is unknown (needs gojo 0.26.0+).
    descriptions) and the repo map in `docs/`. Name only the repositories the
    change really touches; more than one means also read `gojo:cross-repo-change`.
 3. **Start it.** `gojo start <work-item> --repos <group>/<repo>,...` creates one
-   worktree per repository on one branch, cut from the policy base, and writes
-   the task record. The order of `--repos` is the merge order; `--order`
-   restates it, `--branch` names the branch instead of the work-item slug, and
-   `--json` prints the record. Short repository names are accepted when
-   unambiguous. A work item gojo can link (`ADO-1234`, `AB#1234`,
+   worktree per repository on one branch, cut from the branch `domain.json`
+   declares for it, and writes the task record. The order of `--repos` is the
+   merge order; `--order` restates it, `--branch` names the branch instead of
+   the work-item slug, and `--json` prints the record. Short repository names
+   are accepted when unambiguous. A work item gojo can link (`ADO-1234`, `AB#1234`,
    `owner/repo#1234`, `#1234`) gets its URL in the record.
 4. **Go there.** The command prints each worktree path and a ready launch line
    (`cd <first> && claude --add-dir <sibling> ...`). Work inside those paths

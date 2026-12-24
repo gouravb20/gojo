@@ -48,6 +48,10 @@ that follows origin (`repositories.follow`, default `origin` with a `teamName`;
 per-repository `"pinned": true`) it fast-forwards them and nothing else; see
 [follow.md](follow.md).
 
+A repository's `ref` is the one branch setting to maintain. The main clone
+follows it, task worktrees start from it, and `gojo finish` opens pull requests
+against it; see [worktrees.md](worktrees.md).
+
 ## `domain.json` versus `gojo.json`
 
 | File | Scope | Question it answers |
