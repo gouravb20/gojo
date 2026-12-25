@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-25
+
 ### Added
 - `gojo skills show <name>` prints one of the skills that ship with gojo.
 - The Claude Code guard asks before a destructive shell command runs in a
