@@ -599,7 +599,7 @@ use switches the workspace to another one. With --source it uses a profile
 kept in a Git repository: --path names its folder when the repository holds
 several, --ref the branch or tag. The lock pins the commit; gojo sync
 --update-lock moves it to the newest one.`,
-    examples: ['gojo profile list', 'gojo profile create team --from base --in-domain', 'gojo profile use acme --source git@example.com:team/gojo-profiles.git --path acme --ref main'],
+    examples: ['gojo profile list', 'gojo profile create team --from base --in-domain', 'gojo profile use acme --source <git-url> --path acme --ref main'],
   },
   {
     name: 'init-profile', group: 'Workspace and machine', audience: 'maintainer', topLevel: false,

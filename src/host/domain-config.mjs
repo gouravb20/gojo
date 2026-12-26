@@ -60,7 +60,8 @@ export function selectGitProfile(ws, name, { source, folder, ref }) {
   if (['auto', 'bundled', 'home', 'workspace'].includes(source)) fail('--source must be a Git repository address');
   const rel = gitProfilePath({ name, path: folder });
   const declaration = { name, source, ...(rel ? { path: rel } : {}), ...(ref ? { ref } : {}) };
-  const resolved = gitProfile(ws, declaration);
+  // The lock may still pin another repository under the same name, ref and folder.
+  const resolved = gitProfile(ws, declaration, { ignoreLock: true });
   const problems = profilePackageProblems(resolved.dir);
   if (problems.length) fail(`profile ${name} is invalid: ${problems.join('; ')}`);
   updateDomain(ws, (domain) => ({ ...domain, profile: declaration }));

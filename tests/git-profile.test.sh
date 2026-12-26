@@ -105,6 +105,13 @@ G mcps --workspace "$W1" >"$R/mcps1.out" 2>&1; grep -q acme-route "$R/mcps1.out"
 [[ -z $(find "$GOJO_CONFIG_HOME/cache/profiles" -name readme.md -o -name linked.md) ]] || fail 'files outside the folder were cached'
 ok 'gojo profile use selects one folder; the lock records it and only that folder is cached'
 
+# A lock for one repository must not vouch for another one.
+O=$R/other-repo; git -c init.defaultBranch=main init -q "$O"; printf 'x\n' > "$O/readme.md"
+git -C "$O" add -A && git -C "$O" commit -qm other
+cp "$W1/domain.json" "$R/before.json"
+refuse 'other repository without the folder' 'no gojo.json in the folder acme' --source "file://$O" --path acme --ref main
+ok 'an existing lock does not hide a wrong repository'
+
 # Same repository, same commit, other folder: must not get the first one's cache.
 edit "$W2/domain.json" "d.profile={name:'beta',source:'$URL',path:'beta',ref:'main'}"
 check_rc 0 'lock second folder' sync_ws "$W2" --update-lock >"$R/lock2.out" 2>&1

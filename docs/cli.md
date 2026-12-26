@@ -738,7 +738,7 @@ several, --ref the branch or tag. The lock pins the commit; gojo sync
 Examples:
   gojo profile list
   gojo profile create team --from base --in-domain
-  gojo profile use acme --source git@example.com:team/gojo-profiles.git --path acme --ref main
+  gojo profile use acme --source <git-url> --path acme --ref main
 ```
 
 ### gojo init-profile

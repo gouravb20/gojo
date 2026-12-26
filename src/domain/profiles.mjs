@@ -142,14 +142,15 @@ function gitProfileFolder(stage, name, folder) {
     (found.length ? `; set "path" in domain.json profile to one of its folders: ${found.join(', ')}` : ''));
 }
 
-export function gitProfile(ws, declaration) {
+/** Resolve a Git profile: at the locked commit, or with `ignoreLock` at the newest commit of its ref. */
+export function gitProfile(ws, declaration, { ignoreLock = refreshProfileSources } = {}) {
   const name = declaration.name;
   const folder = gitProfilePath(declaration);
   const repository = assertGitSource(declaration.source, `profile ${name}`);
   const ref = declaration.ref || 'HEAD';
   const refProblem = gitRefProblem(ref);
   if (refProblem) fail(`profile ${name}: ref ${refProblem}`);
-  const pinned = refreshProfileSources ? null : lockedProfileCommit(ws, declaration);
+  const pinned = ignoreLock ? null : lockedProfileCommit(ws, declaration);
   const locked = pinned === null ? null : assertCommit(pinned, 'domain.lock.json profile.commit');
   const info = (commit) => ({ kind: 'git', commit, ref, ...(folder ? { path: folder } : {}) });
   const sourceKey = `${repository}#${ref}`;
