@@ -4,9 +4,9 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import readline from 'node:readline/promises';
-import { activeProfileName, deepMerge, profileDeclaration, resolveProfile } from '../domain/profiles.mjs';
+import { activeProfileName, cachedGitProfile, deepMerge, gitProfilePath, isGitProfile, profileDeclaration, resolveProfile } from '../domain/profiles.mjs';
 import { domainLockFile, rawDomain, readDomainLocal, readDomainLock } from '../domain/store.mjs';
-import { gojoConfigHome, readGojoSettings, updateGojoSettings } from '../core/settings.mjs';
+import { readGojoSettings, updateGojoSettings } from '../core/settings.mjs';
 import { fail, invocation, softly, warn } from '../cli/output.mjs';
 import { catalogAliases, catalogSources } from '../mcp/catalog.mjs';
 import { pluginConfig } from '../domain/plugin-config.mjs';
@@ -20,23 +20,21 @@ import { assertStillTrusted, assertTrusted, canPrompt, collectTrustSurface, migr
 import { workspaceEntries } from '../workspaces.mjs';
 export function trustProfile(ws, { migration = false } = {}) {
   const declaration = profileDeclaration(ws) || { name: activeProfileName(ws), source: 'auto' };
-  const gitBacked = !['auto', 'bundled', 'home', 'workspace'].includes(declaration.source);
+  const gitBacked = isGitProfile(declaration);
   if (migration && gitBacked) {
     // Upgrade migration is inspection-only: use an already locked/cached Git
     // profile, never fetch whatever the shared ref points at now.
-    const locked = readDomainLock(ws, false)?.profile;
-    const commit = locked?.name === declaration.name && locked.source === 'git' && locked.ref === (declaration.ref || 'HEAD')
-      ? locked.commit : null;
-    const dir = commit ? path.join(gojoConfigHome(), 'cache', 'profiles', commit) : '';
-    if (!dir || !fs.existsSync(path.join(dir, 'gojo.json'))) {
-      fail(`Git profile ${declaration.name} is not resolved in the local cache`);
-    }
-    return { name: declaration.name, kind: 'git', dir, ref: declaration.ref || 'HEAD', commit, url: declaration.source };
+    const cached = cachedGitProfile(ws, declaration) || fail(`Git profile ${declaration.name} is not resolved in the local cache`);
+    return {
+      name: declaration.name, kind: 'git', dir: cached.dir, ref: declaration.ref || 'HEAD', commit: cached.commit,
+      path: gitProfilePath(declaration) || undefined, url: declaration.source,
+    };
   }
   const resolved = resolveProfile(ws);
   return {
     name: declaration.name, kind: resolved.info.kind, dir: resolved.dir,
     ref: resolved.info.ref || undefined, commit: resolved.info.commit || undefined,
+    path: resolved.info.path || undefined,
     url: gitBacked ? declaration.source : undefined,
   };
 }

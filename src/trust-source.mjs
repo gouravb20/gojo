@@ -225,7 +225,7 @@ function provenance(entry, { workspace, profile, lock }) {
     }
     if (kind === 'git') {
       const locked = lock?.profile;
-      if (locked?.source === 'git' && profile.commit && locked.commit === profile.commit) { roots.add('domain.lock.json'); return null; }
+      if (locked?.source === 'git' && profile.commit && locked.commit === profile.commit && (locked.path || '') === (profile.path || '')) { roots.add('domain.lock.json'); return null; }
       return refuse('the Git profile is not pinned by domain.lock.json');
     }
     return refuse(`the ${kind || 'unknown'} profile lives on this machine only`);

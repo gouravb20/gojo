@@ -19,7 +19,10 @@ export const WRITABLE_PROFILE_KINDS = ['workspace', 'home'];
 export function assertWritableProfile(name, profile) {
   if (!profile) fail(`environment '${name}' was not found (gojo profile list)`);
   if (!WRITABLE_PROFILE_KINDS.includes(profile.info?.kind)) {
-    fail(`environment '${name}' is ${profile.info?.kind === 'git' ? 'pinned from Git' : 'bundled with gojo'} and read-only here; ` +
+    if (profile.info?.kind === 'git') {
+      fail(`environment '${name}' comes from Git and is read-only here; change it in its own repository, then run gojo sync --update-lock`);
+    }
+    fail(`environment '${name}' is bundled with gojo and read-only here; ` +
       `copy it into the workspace first: gojo profile create <name> --from ${name} --in-domain`);
   }
 }

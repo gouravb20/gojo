@@ -80,6 +80,11 @@
             "null"
           ]
         },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Folder of a Git profile inside its repository; left out when the profile is at the top level."
+        },
         "commit": {
           "type": [
             "string",

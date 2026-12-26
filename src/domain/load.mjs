@@ -6,7 +6,7 @@ import { DOMAIN_FILE, DOMAIN_LOCAL_FILE, DOMAIN_LOCK_FILE, DOMAIN_LOCK_SCHEMA_FI
 import { isWithin, safeDomainPath } from '../core/paths.mjs';
 import { fail, warn } from '../cli/output.mjs';
 import { assertGitSource, gitRefProblem } from '../core/git.mjs';
-import { activeProfileDir, deepMerge, profileDeclaration } from './profiles.mjs';
+import { activeProfileDir, deepMerge, gitProfilePath, profileDeclaration } from './profiles.mjs';
 import { workspaceDir } from '../core/workspace.mjs';
 import { domainSchemaProblems } from './schema.mjs';
 import { bundleSourceProblems } from '../mcpb-sources.mjs';
@@ -96,6 +96,7 @@ export function validateDomainSemantics(ws, raw, local, domain) {
   if (declaration && !['auto', 'bundled', 'home', 'workspace'].includes(declaration.source)) {
     assertGitSource(declaration.source, `profile ${declaration.name}`);
     if (declaration.ref !== undefined) { const p = gitRefProblem(declaration.ref); if (p) fail(`profile ${declaration.name}: ref ${p}`); }
+    gitProfilePath(declaration);
   }
   for (const src of raw.mcp?.bundleSources || []) {
     if (src && typeof src.repository === 'string') assertGitSource(src.repository, 'mcp.bundleSources');

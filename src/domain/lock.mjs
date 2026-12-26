@@ -40,6 +40,7 @@ export function lockIdentityProblems(ws, domain, lock) {
   const profileHash = lockTreeHash(activeProfileDir(ws));
   if (lock.profile?.name !== activeProfileName(ws) || lock.profile?.source !== activeProfileInfo(ws).kind ||
     lock.profile?.commit !== activeProfileInfo(ws).commit || lock.profile?.ref !== (activeProfileInfo(ws).ref || null) ||
+    (lock.profile?.path || '') !== (activeProfileInfo(ws).path || '') ||
     lock.profile?.assetsSha256 !== profileHash) {
     const onlyFiles = lock.profile?.name === activeProfileName(ws) && lock.profile?.commit === activeProfileInfo(ws).commit;
     problems.push(`profile assets changed${onlyFiles ? ` in ${activeProfileDir(ws)} (untracked, non-ignored files there count too)` : ''} (run gojo sync --update-lock)`);
@@ -198,6 +199,8 @@ export function buildDomainLock(ws, domain, previous, resolutions, { allowPendin
       name: activeProfileName(ws),
       source: activeProfileInfo(ws).kind,
       ref: activeProfileInfo(ws).ref || null,
+      // Only for a Git profile kept in a folder, so every other lock stays as it was.
+      ...(activeProfileInfo(ws).path ? { path: activeProfileInfo(ws).path } : {}),
       commit: activeProfileInfo(ws).commit,
       assetsSha256: lockTreeHash(activeProfileDir(ws)),
     },

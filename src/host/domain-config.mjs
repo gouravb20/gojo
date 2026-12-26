@@ -1,12 +1,13 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { workspaceDir } from '../core/workspace.mjs';
-import { namedProfile, workspaceProfilesRoot } from '../domain/profiles.mjs';
+import { gitProfile, gitProfilePath, namedProfile, profilePackageProblems, workspaceProfilesRoot } from '../domain/profiles.mjs';
 import { HERE } from '../core/env.mjs';
 import { gojoConfigHome } from '../core/settings.mjs';
 import { domainFile } from '../domain/store.mjs';
 import { readJsonStrict, withFileLock, writeJson } from '../core/files.mjs';
 import { fail } from '../cli/output.mjs';
+import { simpleName } from '../core/paths.mjs';
 export function profileRows(ws = workspaceDir()) {
   const rows = [];
   for (const [kind, root] of [['workspace', workspaceProfilesRoot(ws)], ['bundled', path.join(HERE, 'profiles')], ['home', path.join(gojoConfigHome(), 'profiles')]]) {
@@ -47,4 +48,21 @@ export function selectDomainProfile(ws, name) {
     return domain;
   });
   return !same;
+}
+
+/**
+ * Point the workspace at a profile kept in a Git repository, in `folder` when
+ * the repository holds several. The profile is fetched and checked first, so a
+ * wrong address or folder never reaches domain.json.
+ */
+export function selectGitProfile(ws, name, { source, folder, ref }) {
+  if (!simpleName(name)) fail(`profile name ${JSON.stringify(name)} must be a simple name`);
+  if (['auto', 'bundled', 'home', 'workspace'].includes(source)) fail('--source must be a Git repository address');
+  const rel = gitProfilePath({ name, path: folder });
+  const declaration = { name, source, ...(rel ? { path: rel } : {}), ...(ref ? { ref } : {}) };
+  const resolved = gitProfile(ws, declaration);
+  const problems = profilePackageProblems(resolved.dir);
+  if (problems.length) fail(`profile ${name} is invalid: ${problems.join('; ')}`);
+  updateDomain(ws, (domain) => ({ ...domain, profile: declaration }));
+  return resolved.info;
 }

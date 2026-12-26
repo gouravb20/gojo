@@ -52,15 +52,51 @@ A Git-backed profile is declared with a repository source and ref:
 }
 ```
 
+One repository can hold several profiles, one folder each. `path` names the
+folder; without it the profile is the repository's top level:
+
+```text
+gojo-profiles/
+  acme/      gojo.json  mcp-catalog.json  plugins.json
+  staging/   gojo.json  mcp-catalog.json
+```
+
+```json
+{
+  "profile": {
+    "name": "acme",
+    "source": "git@example.com:team/gojo-profiles.git",
+    "path": "acme",
+    "ref": "main"
+  }
+}
+```
+
+`gojo profile use` writes that declaration for you. It fetches and checks the
+profile first, and leaves `domain.json` alone when something is wrong:
+
+```bash
+gojo profile use acme --source git@example.com:team/gojo-profiles.git --path acme --ref main
+gojo sync --update-lock
+```
+
+Only that folder is copied, so a file outside it is not available to the
+profile, and a link that leaves the folder is skipped with a warning.
+
 Git profiles are checked out at the locked commit and cached immutably under
-`~/.gojo/cache/profiles/<commit>/`, so advancing an upstream branch cannot
-silently change a domain that already has a lock.
+`~/.gojo/cache/profiles/` (one directory per commit and folder), so advancing
+an upstream branch cannot silently change a domain that already has a lock. To
+take the newest version of the profile, run `gojo sync --update-lock` and commit
+the lock. Changes to the profile itself are made in its own repository.
+
+Every member needs a gojo version that supports `path` for a Git source: older
+ones look for `gojo.json` at the top level and stop.
 
 ```bash
 gojo profile list
 gojo profile create <name> [--from base] [--path DIR|--in-domain]
 gojo profile validate [path-or-name]
-gojo profile use <name>
+gojo profile use <name> [--source GIT-URL [--path FOLDER] [--ref REF]]
 gojo settings [show]
 gojo settings set defaultProfile <name>
 ```

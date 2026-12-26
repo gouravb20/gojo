@@ -726,15 +726,19 @@ Usage:
   gojo profile list
   gojo profile create <name> [--from NAME] [--in-domain] [--path DIR]
   gojo profile validate <name>
-  gojo profile use <name>
+  gojo profile use <name> [--source GIT-URL [--path FOLDER] [--ref REF]]
 
 Environments come from the workspace (.gojo/profiles/<name>, several per
 workspace), the ones bundled with gojo, your home (~/.gojo/profiles) or Git.
-use switches the workspace to another one.
+use switches the workspace to another one. With --source it uses a profile
+kept in a Git repository: --path names its folder when the repository holds
+several, --ref the branch or tag. The lock pins the commit; gojo sync
+--update-lock moves it to the newest one.
 
 Examples:
   gojo profile list
   gojo profile create team --from base --in-domain
+  gojo profile use acme --source git@example.com:team/gojo-profiles.git --path acme --ref main
 ```
 
 ### gojo init-profile

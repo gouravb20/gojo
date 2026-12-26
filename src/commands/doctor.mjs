@@ -14,7 +14,7 @@ import { note, say } from '../cli/output.mjs';
 import { resumeCommand, tryReadIncompleteSetup } from '../new-setup.mjs';
 import { claudeHomeShimProblems } from '../host/guards.mjs';
 import { claudeConfigDir, claudeSkillsDir } from '../plugins/stage.mjs';
-import { activeProfileDir, activeProfileInfo, activeProfileName, profileDeclaration } from '../domain/profiles.mjs';
+import { activeProfileDir, activeProfileInfo, activeProfileName, cachedGitProfile, isGitProfile, profileDeclaration } from '../domain/profiles.mjs';
 import { domainIgnoreRules } from '../domain/layout.mjs';
 import { IGNORED_SUBMODULES_TEXT, ignoredRepositorySubmodules, recordsLocalCommit, sharedUntrackedText, trackedIgnoredPaths, undeclaredRepositoryGitlinks } from '../domain/workspace-git.mjs';
 import { spawnSync } from 'node:child_process';
@@ -31,7 +31,6 @@ import { declaredRemoteUrls, sshAccessRows } from '../ssh/access.mjs';
 import { sshHostsOf } from '../ssh.mjs';
 import { actionableWarningCount, offlineRequested, offlineSkipText, recordWarning } from '../diagnostics.mjs';
 import { hasUserContent } from '../local-stores.mjs';
-import { gojoConfigHome } from '../core/settings.mjs';
 import { bundleCacheRoot, bundleSourceSynced, declaredBundleSources, maskRepository } from '../mcpb-sources.mjs';
 import { cfg, gatewayBase, stateDir } from '../core/env.mjs';
 import { AZ_EXTENSION, AZ_EXTENSION_COMMAND, needsAzExtension } from '../host/az-extension.mjs';
@@ -279,12 +278,8 @@ export function doctorDocument(ws, rows, { strict = false } = {}) {
  */
 function offlineProfileProblem(ws) {
   const declaration = profileDeclaration(ws);
-  if (!declaration || ['auto', 'bundled', 'home', 'workspace'].includes(declaration.source)) return null;
+  if (!isGitProfile(declaration) || cachedGitProfile(ws, declaration)) return null;
   const ref = declaration.ref || 'HEAD';
-  const lock = readDomainLock(ws, false);
-  const locked = lock?.profile?.name === declaration.name && lock.profile.source === 'git' && lock.profile.ref === ref
-    && /^[0-9a-f]{40}$/.test(String(lock.profile.commit || '')) ? lock.profile.commit : null;
-  if (locked && fs.existsSync(path.join(gojoConfigHome(), 'cache', 'profiles', locked, 'gojo.json'))) return null;
   return {
     skip: `Git profile ${declaration.name}@${ref}`,
     fail: `profile ${declaration.name} is not available locally; run gojo setup online`,

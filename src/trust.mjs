@@ -348,6 +348,7 @@ export function collectTrustSurface(context = {}) {
       kind: 'profile-source', id: String(profile.name || path.basename(profileDir)), source: 'profile',
       profileKind: kind, url: profile.url || undefined, ref: profile.ref || undefined,
       commit: profile.commit ? String(profile.commit).toLowerCase() : undefined,
+      path: profile.path || undefined,
       contentSha256: treeHash(profileDir, { exclude }),
     });
     collectChecks(manifest, add);
@@ -687,7 +688,7 @@ const short = (hex) => (hex ? String(hex).slice(0, 12) : '');
 function entryDetail(e) {
   switch (e.kind) {
     case 'profile-source':
-      return `${e.profileKind}${e.url ? ` ${e.url}` : ''}${e.ref ? ` ref ${e.ref}` : ''}${e.commit ? ` commit ${short(e.commit)}` : ''}`;
+      return `${e.profileKind}${e.url ? ` ${e.url}` : ''}${e.path ? ` folder ${e.path}` : ''}${e.ref ? ` ref ${e.ref}` : ''}${e.commit ? ` commit ${short(e.commit)}` : ''}`;
     case 'profile-check': return `${e.argv.map(shellWord).join(' ')}`;
     case 'tool': {
       const cmd = (argv) => argv.map(shellWord).join(' ');

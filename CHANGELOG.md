@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Added
+- One Git repository can hold several profiles, one folder each. `path` in
+  `domain.json` `profile` now names the folder for a Git source; before, it was
+  ignored and the profile had to be at the repository's top level. The lock
+  records the folder. Older gojo versions can't load such a profile, so upgrade
+  the team first.
+- `gojo profile use <name> --source GIT-URL [--path FOLDER] [--ref REF]` points a
+  workspace at a profile kept in a Git repository. It checks the profile before
+  it changes `domain.json`.
+
+### Changed
+- A Git source without `gojo.json` at its top level now names the folders that
+  have one.
+- `gojo mcp move` into a Git profile says to change the profile in its own
+  repository. Before, it suggested a copy command that doesn't work for a Git
+  profile.
+
 ## [0.41.0] - 2026-12-25
 
 ### Added

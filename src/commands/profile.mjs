@@ -1,11 +1,12 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { workspaceDir } from '../core/workspace.mjs';
-import { profileRows, selectDomainProfile, updateDomain } from '../host/domain-config.mjs';
+import { profileRows, selectDomainProfile, selectGitProfile, updateDomain } from '../host/domain-config.mjs';
 import { fail, note, say } from '../cli/output.mjs';
 import { domainFile, rawDomain } from '../domain/store.mjs';
 import { activeProfileDir, activeProfileInfo, activeProfileName, copyProfileContents, homeProfileDir, namedProfile, profilePackageProblems, workspaceProfileDir } from '../domain/profiles.mjs';
 import { readJsonStrict, writeJson } from '../core/files.mjs';
+import { maskTextUrls } from '../core/git.mjs';
 export function run(opts) {
   const sub = opts.positionals[0] || 'list';
   const ws = workspaceDir();
@@ -32,7 +33,13 @@ export function run(opts) {
   }
   if (sub === 'use') {
     const name = opts.positionals[1];
-    if (!name) fail('usage: gojo profile use <name>');
+    if (!name) fail('usage: gojo profile use <name> [--source GIT-URL [--path FOLDER] [--ref REF]]');
+    if (opts.source !== undefined) {
+      const info = selectGitProfile(ws, name, { source: opts.source, folder: opts.path, ref: opts.ref });
+      note(`selected ${name} from ${maskTextUrls(opts.source)}${info.path ? `, folder ${info.path}` : ''} (${info.ref} @ ${info.commit.slice(0, 12)}) in ${domainFile(ws)}; run gojo sync --update-lock`);
+      return;
+    }
+    if (opts.path !== undefined || opts.ref !== undefined) fail('--path and --ref need --source GIT-URL with gojo profile use');
     selectDomainProfile(ws, name);
     note(`selected ${name} in ${domainFile(ws)}; run gojo sync --update-lock`);
     return;

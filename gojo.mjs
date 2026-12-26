@@ -171,6 +171,7 @@ async function main(argv) {
     else if (a === '--mcp') opts.mcp = value('--mcp');
     else if (a === '--path') opts.path = value('--path');
     else if (a === '--in-domain') opts.inDomain = true;
+    else if (a === '--source') opts.source = value('--source');
     else if (a === '--env-from') opts.envFrom = value('--env-from', { noDash: true });
     else if (a === '--team') opts.team = value('--team', { noDash: true });
     else if (a === '--mode') opts.mode = value('--mode', { noDash: true });
@@ -235,6 +236,7 @@ async function main(argv) {
   if (opts.status && !(cmd === 'mcp' && opts.positionals[0] === 'clients')) fail('--status is only valid with gojo mcp clients');
   if (opts.maintainer && cmd !== 'help') fail('--maintainer is only valid with gojo help');
   if (opts.draft && !(cmd === 'finish' && opts.apply)) fail('--draft is only valid with gojo finish --apply');
+  if (opts.source !== undefined && !(cmd === 'profile' && opts.positionals[0] === 'use')) fail('--source is only valid with gojo profile use');
   if (opts.commit && cmd !== 'sync') fail('--commit is only valid with gojo sync');
   if (opts.resume && cmd !== 'new') fail('--resume is only valid with gojo new');
   if (opts.home && cmd !== 'clone') fail('--home is only valid with gojo clone');

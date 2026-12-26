@@ -7,7 +7,8 @@ timestamp or machine-local source paths. It records:
 
 - declared repository commits;
 - context, skill, hook, and shared MCP-source hashes;
-- the selected profile's name, source kind, ref, commit, and asset hash;
+- the selected profile's name, source kind, ref, commit, folder (a Git profile
+  kept in a folder), and asset hash;
 - profile content hashes, and the gojo engine version (`lockFormat: 2`);
 - APM versions and Git-profile-plugin commits;
 - the shared runtime declaration.

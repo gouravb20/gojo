@@ -9,9 +9,9 @@ import { workspaceDir } from '../core/workspace.mjs';
 import { cfg, HERE, stateDir } from '../core/env.mjs';
 import { gojoConfigHome, readGojoSettings } from '../core/settings.mjs';
 import { fail, warn } from '../cli/output.mjs';
-import { isWithin, safeDomainPath, simpleName } from '../core/paths.mjs';
+import { containedRelative, isWithin, safeDomainPath, simpleName } from '../core/paths.mjs';
 import { toolsProblems } from '../core/tools.mjs';
-import { assertCommit, assertGitSource, gitRefProblem, maskTextUrls, repositoryHead } from '../core/git.mjs';
+import { assertCommit, assertGitSource, COMMIT_RE, gitRefProblem, maskTextUrls, repositoryHead } from '../core/git.mjs';
 import { spawnSync } from 'node:child_process';
 import { readJson } from '../core/files.mjs';
 import { bundleSourceProblems } from '../mcpb-sources.mjs';
@@ -89,24 +89,76 @@ export function namedProfile(ws, name) {
   return null;
 }
 
+/** A declaration that names a Git repository, not one of the local sources. */
+export const isGitProfile = (declaration) =>
+  Boolean(declaration) && !['auto', 'bundled', 'home', 'workspace'].includes(declaration.source);
+
+/**
+ * The folder of a Git profile inside its repository, '' for the top level.
+ * One repository can hold several profiles, one per folder.
+ */
+export function gitProfilePath(declaration) {
+  const value = declaration?.path;
+  if (value === undefined || value === '') return '';
+  const rel = typeof value === 'string' ? path.posix.normalize(value.replace(/\/+$/, '')) : value;
+  if (!containedRelative(value.replace?.(/\/+$/, '')) || !containedRelative(rel) || rel.split('/').some((part) => part.toLowerCase() === '.git')) {
+    fail(`profile ${declaration.name}: path ${JSON.stringify(value)} must be a folder inside the repository`);
+  }
+  return rel === '.' ? '' : rel;
+}
+
+/**
+ * Where one version of a Git profile is cached. The folder is part of the
+ * key: two profiles from the same commit are different content.
+ */
+export function gitProfileCacheDir(commit, folder = '') {
+  const suffix = folder ? `-${crypto.createHash('sha256').update(folder).digest('hex').slice(0, 12)}` : '';
+  return path.join(gojoConfigHome(), 'cache', 'profiles', `${commit}${suffix}`);
+}
+
+/** The commit domain.lock.json pins for this Git profile declaration, or null when the lock is about another one. */
+export function lockedProfileCommit(ws, declaration) {
+  const locked = readDomainLock(ws, false)?.profile;
+  return locked?.name === declaration.name && locked.source === 'git' && locked.ref === (declaration.ref || 'HEAD') &&
+    (locked.path || '') === gitProfilePath(declaration) ? locked.commit : null;
+}
+
+/** The locked version of a Git profile when it is already on this machine ({ dir, commit }), else null. Never uses the network. */
+export function cachedGitProfile(ws, declaration) {
+  const commit = lockedProfileCommit(ws, declaration);
+  if (!COMMIT_RE.test(String(commit || ''))) return null;
+  const dir = gitProfileCacheDir(commit, gitProfilePath(declaration));
+  return fs.existsSync(path.join(dir, 'gojo.json')) ? { dir, commit } : null;
+}
+
+/** The folder to copy from a checkout of the profile's repository. */
+function gitProfileFolder(stage, name, folder) {
+  const dir = path.join(stage, folder);
+  const inside = fs.existsSync(dir) && isWithin(fs.realpathSync(stage), fs.realpathSync(dir));
+  if (inside && fs.existsSync(path.join(dir, 'gojo.json'))) return dir;
+  if (folder) return fail(`Git profile ${name} has no gojo.json in the folder ${folder} of its repository`);
+  const found = fs.readdirSync(stage).filter((entry) => fs.existsSync(path.join(stage, entry, 'gojo.json'))).sort();
+  return fail(`Git profile ${name} has no gojo.json at its repository root` +
+    (found.length ? `; set "path" in domain.json profile to one of its folders: ${found.join(', ')}` : ''));
+}
+
 export function gitProfile(ws, declaration) {
   const name = declaration.name;
+  const folder = gitProfilePath(declaration);
   const repository = assertGitSource(declaration.source, `profile ${name}`);
   const ref = declaration.ref || 'HEAD';
   const refProblem = gitRefProblem(ref);
   if (refProblem) fail(`profile ${name}: ref ${refProblem}`);
-  const lock = readDomainLock(ws, false);
-  const locked = !refreshProfileSources && lock?.profile?.name === name &&
-    lock.profile.source === 'git' && lock.profile.ref === ref ? assertCommit(lock.profile.commit, 'domain.lock.json profile.commit') : null;
+  const pinned = refreshProfileSources ? null : lockedProfileCommit(ws, declaration);
+  const locked = pinned === null ? null : assertCommit(pinned, 'domain.lock.json profile.commit');
+  const info = (commit) => ({ kind: 'git', commit, ref, ...(folder ? { path: folder } : {}) });
   const sourceKey = `${repository}#${ref}`;
   const slug = `${name}-${crypto.createHash('sha256').update(sourceKey).digest('hex').slice(0, 12)}`;
   const stage = path.join(stateDir(), 'profile-sources', slug);
 
   if (locked) {
-    const cache = path.join(gojoConfigHome(), 'cache', 'profiles', locked);
-    if (fs.existsSync(path.join(cache, 'gojo.json'))) {
-      return { dir: cache, info: { kind: 'git', commit: locked, ref } };
-    }
+    const cache = gitProfileCacheDir(locked, folder);
+    if (fs.existsSync(path.join(cache, 'gojo.json'))) return { dir: cache, info: info(locked) };
     if (!fs.existsSync(path.join(stage, '.git'))) {
       fs.rmSync(stage, { recursive: true, force: true });
       fs.mkdirSync(path.dirname(stage), { recursive: true });
@@ -134,13 +186,13 @@ export function gitProfile(ws, declaration) {
   }
 
   const commit = assertCommit(repositoryHead(stage), `profile ${name} HEAD`);
-  if (!fs.existsSync(path.join(stage, 'gojo.json'))) fail(`Git profile ${name} has no gojo.json at its repository root`);
-  const cache = path.join(gojoConfigHome(), 'cache', 'profiles', commit);
+  const from = gitProfileFolder(stage, name, folder);
+  const cache = gitProfileCacheDir(commit, folder);
   if (!fs.existsSync(path.join(cache, 'gojo.json'))) {
     fs.rmSync(cache, { recursive: true, force: true });
-    copyProfileContents(stage, cache);
+    copyProfileContents(from, cache);
   }
-  return { dir: cache, info: { kind: 'git', commit, ref } };
+  return { dir: cache, info: info(commit) };
 }
 
 export function resolveProfile(ws = workspaceDir()) {

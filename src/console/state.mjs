@@ -11,14 +11,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CREDENTIAL_NAME_RE, credentialNameStatus, routeEnvRows } from '../core/credential-names.mjs';
-import { gojoConfigHome, readGojoSettings } from '../core/settings.mjs';
+import { readGojoSettings } from '../core/settings.mjs';
 import { gitText } from '../core/git.mjs';
 import { tryReadIncompleteSetup } from '../new-setup.mjs';
 import { listTaskRecords } from '../tasks/record.mjs';
 import { invocation } from '../cli/output.mjs';
 import { looksLikeWorkspace, workspaceEntries } from '../workspaces.mjs';
 import { profileRows } from '../host/domain-config.mjs';
-import { activeProfileName, bundledProfileDir, homeProfileDir, namedProfile, profileDeclaration } from '../domain/profiles.mjs';
+import { activeProfileName, bundledProfileDir, cachedGitProfile, homeProfileDir, isGitProfile, namedProfile, profileDeclaration } from '../domain/profiles.mjs';
 import { rawDomain, readDomainLock } from '../domain/store.mjs';
 import { safeDomainPath } from '../core/paths.mjs';
 import { readJson } from '../core/files.mjs';
@@ -150,7 +150,7 @@ function usedProfile(ws) {
   if (declaration.source === 'workspace') return { name, kind: 'workspace', dir: safeDomainPath(ws, declaration.path || '.gojo/profile', 'profile.path') };
   // A Git profile's directory is its locked commit's content cache when that is
   // on this machine (the directory a gateway serving it was started with), else null.
-  return { name, kind: 'git', dir: lockedGitCacheDir(ws, declaration) };
+  return { name, kind: 'git', dir: cachedGitProfile(ws, declaration)?.dir || null };
 }
 
 const profileKey = (row) => `${row.kind}\0${row.dir || row.name}`;
@@ -236,22 +236,7 @@ function repositoryRef(item, root) {
  */
 export function profileAvailableOffline(ws) {
   const declaration = profileDeclaration(ws);
-  if (!declaration || ['auto', 'bundled', 'home', 'workspace'].includes(declaration.source)) return true;
-  return lockedGitCacheDir(ws, declaration) !== null;
-}
-
-/**
- * The content cache of a Git profile's locked commit (where gitProfile resolves
- * it without the network), or null when the lock does not pin this declaration
- * or the cache is not on this machine. File system only, never the network.
- */
-function lockedGitCacheDir(ws, declaration) {
-  const ref = declaration.ref || 'HEAD';
-  const lock = readDomainLock(ws, false);
-  const locked = lock?.profile?.name === declaration.name && lock.profile.source === 'git' && lock.profile.ref === ref
-    && /^[0-9a-f]{40}$/.test(String(lock.profile.commit || '')) ? lock.profile.commit : null;
-  const dir = locked ? path.join(gojoConfigHome(), 'cache', 'profiles', locked) : null;
-  return dir && fs.existsSync(path.join(dir, 'gojo.json')) ? dir : null;
+  return !isGitProfile(declaration) || cachedGitProfile(ws, declaration) !== null;
 }
 
 /**
