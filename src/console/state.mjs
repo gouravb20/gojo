@@ -27,6 +27,7 @@ import { manifestMcps } from '../mcp/selection.mjs';
 import { catalog } from '../mcp/catalog.mjs';
 import { mcpManifestFile } from '../mcp/manifest.mjs';
 import { CLIENT_IDS, clientPlan, clientRegistrations } from '../mcp/client-state.mjs';
+import { artifactsServeDir } from '../mcp/artifacts.mjs';
 import { artifactsPreference } from '../mcp/features.mjs';
 
 export const SCHEMA = 1;
@@ -157,12 +158,8 @@ const profileKey = (row) => `${row.kind}\0${row.dir || row.name}`;
 
 /** The artifacts folder a workspace would serve, relative to it, or null. */
 function artifactsFolder(ws) {
-  try {
-    const rel = rawDomain(ws)?.artifacts?.path || 'artifacts';
-    const dir = safeDomainPath(ws, rel, 'artifacts.path');
-    const info = fs.lstatSync(dir);
-    return info.isDirectory() && !info.isSymbolicLink() ? rel : null;
-  } catch { return null; }
+  const dir = artifactsServeDir(ws);
+  return dir ? path.relative(path.resolve(ws), dir).split(path.sep).join('/') : null;
 }
 
 /** The machine's artifacts preference (features.json): 'enabled', 'disabled', or null when never chosen. */
@@ -173,8 +170,9 @@ function artifactsPref() {
 
 /**
  * Bridge op `overview`: the registry, every environment on this machine and
- * which workspaces use it, and the artifacts preference. The engine adds the
- * live `gateway` object and artifacts mounted/url.
+ * which workspaces use it, each workspace's artifacts folder and the artifacts
+ * preference. The engine adds the live `gateway` object, artifacts mounted/url
+ * and each workspace's artifacts_url.
  */
 export async function overviewDocument() {
   const { settings, entries } = registry();
@@ -190,7 +188,7 @@ export async function overviewDocument() {
     const row = {
       name: entry.name, path: entry.path, team: entry.teamName || null,
       default: Boolean(settings.workspace && samePath(settings.workspace, entry.path)),
-      serving: entry.name === serving, profile: null, valid: false };
+      serving: entry.name === serving, profile: null, valid: false, artifacts: null };
     if (!looksLikeWorkspace(entry.path)) return row;
     try {
       const raw = rawDomain(entry.path) || {};
@@ -198,6 +196,7 @@ export async function overviewDocument() {
       for (const profile of profileRows(entry.path)) addProfile(profile, null);
       const used = usedProfile(entry.path);
       row.profile = used?.name || null;
+      row.artifacts = artifactsFolder(entry.path);
       if (used && used.kind !== 'missing') addProfile(used, entry.name);
       row.valid = true;
     } catch { row.valid = false; }

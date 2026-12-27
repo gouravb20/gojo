@@ -56,8 +56,10 @@ token by itself. To make changes, run `gojo console open` again.
 ### Artifacts sign-in
 
 `gojo artifacts open` signs in the same way, with a code for the artifacts
-(`{"dest": "artifacts"}`), and the "Signed in" page moves on to `/artifacts/`.
-That session gets no write token, so it can read the artifacts and (while the
+(`{"dest": "artifacts"}`), and the "Signed in" page moves on to `/artifacts/`,
+or to `/artifacts/<workspace>/` when the code names a workspace
+(`{"dest": "artifacts", "workspace": "<name>"}`). One session opens every
+workspace's artifacts. That session gets no write token, so it can read the artifacts and (while the
 console is on) the console's pages, but never make a change. Artifacts sign-in needs only client
 auth on and a loopback bind: it also works while the console is turned off or
 its files failed verification. The gateway token never goes into a URL or a
@@ -85,7 +87,7 @@ The page is one application served at `/` and at `/mcp`. Deeper views use
 
 | Page | Address | Shows | Actions |
 |---|---|---|---|
-| Overview | `/#/` | gateway (port, routes, auth, unavailable routes, the profile it serves), artifacts mount, registered workspaces (default and serving), environments (the served one marked "gateway serves it") | links; commands to run |
+| Overview | `/#/` | gateway (port, routes, auth, unavailable routes, the profile it serves), artifacts mount, registered workspaces (default and serving, with a link to each one's artifacts), environments (the served one marked "gateway serves it") | links; commands to run |
 | Workspace | `/#/workspaces/<name>` | setup, lock, repositories (cloned, dirty, drift), active tasks, MCP servers by client (enabled and registered), last doctor result | client switches, **Sync clients**, **Run doctor**, **Refresh** |
 | MCP servers | `/mcp` or `/#/mcp` | every route the gateway serves or cannot serve here: kind, state, tool count, needed variable names, the address with a copy button (`/profile/<profile>/mcp/<name>` while a profile is served, `/mcp/<name>` otherwise) and "Serving profile NAME."; for the serving workspace, each server's [variables](#variables) and whether a restart is needed | client switches and variables for the serving workspace |
 | Environments | `/#/profiles` | environments (bundled, home, workspace, Git), the workspaces that use them, and the one the gateway serves ("gateway serves it"; a Git environment gets the mark only while the workspace's lock pins it and that commit is cached on this machine) | the command to switch |
@@ -443,11 +445,11 @@ gateway's port.
 | `GET/POST/DELETE /mcp/<name>` | Bearer | the MCP route of whatever profile the gateway serves, unchanged from 0.38 (not deprecated) |
 | `GET/POST/DELETE /<name>` | Bearer | deprecated alias with `Deprecation: true` and `Link: <http://127.0.0.1:<port>/profile/<profile>/mcp/<name>>; rel="successor-version"`; none for the names `mcp`, `artifacts`, `manifest.json`, `profile` |
 | `GET /manifest.json`, `GET /.well-known/gojo-mcp-manifest.json` | Bearer | the MCP manifest |
-| `GET /artifacts/...` | Bearer, or a browser session (console or artifacts sign-in) | the artifacts folder, while it is mounted; every answer is sandboxed (see [Response headers](#response-headers)) |
+| `GET /artifacts/...` | Bearer, or a browser session (console or artifacts sign-in) | every workspace's artifacts, while they are mounted: `/artifacts/` lists the workspaces and `/artifacts/<workspace>/...` is one workspace's folder; every answer is sandboxed (see [Response headers](#response-headers)) |
 | `POST /__shutdown` | Bearer only, also with client auth off | stops the gateway |
-| `POST /__control/artifacts` | Bearer only, also with client auth off | body `{"enabled": true, "dir": "<absolute path>"}` or `{"enabled": false}`; answers `{"artifacts": "/artifacts"}` or `{"artifacts": null}` |
-| `POST /__control/console-login` | Bearer only, also with client auth off | body `{}` (the console) or `{"dest": "console"}` or `{"dest": "artifacts"}`; answers `{"code": "<one-time code>", "expires_in": 60, "dest", "path": "/_console/login?code=<code>"}` |
-| `GET /_console/login?code=<code>` | the one-time code; refused for a cross-site or same-site request | `200`, the "Signed in" page with the session cookie; it moves on to `/#csrf=<write token>` (console) or `/artifacts/` (artifacts) |
+| `POST /__control/artifacts` | Bearer only, also with client auth off | body `{"enabled": true, "map": "<absolute path>"}` (the workspace list gojo writes), `{"enabled": true, "dir": "<absolute path>"}` (one folder at `/artifacts/`, for older gojo versions) or `{"enabled": false}`; answers `{"artifacts": "/artifacts"}` or `{"artifacts": null}` |
+| `POST /__control/console-login` | Bearer only, also with client auth off | body `{}` (the console) or `{"dest": "console"}` or `{"dest": "artifacts"}`, optionally with `"workspace": "<name>"`; answers `{"code": "<one-time code>", "expires_in": 60, "dest", "path": "/_console/login?code=<code>"}` |
+| `GET /_console/login?code=<code>` | the one-time code; refused for a cross-site or same-site request | `200`, the "Signed in" page with the session cookie; it moves on to `/#csrf=<write token>` (console), or `/artifacts/` or `/artifacts/<workspace>/` (artifacts) |
 | `GET /_console/assets/<file>` | none (static files, no data) | one file of the verified bundle, looked up by exact name in memory |
 | `GET`, `POST /_console/api/v1/...` | browser session; writes also need the write token and headers | the console API (below) |
 
@@ -459,7 +461,9 @@ passes these checks gets a `409` naming the served profile.
 With client auth off (`GOJO_MCP_REQUIRE_TOKEN=0`), the rows marked Bearer need
 no token, except `/__shutdown` and `/__control/*`, which always do.
 `/__control/artifacts` refuses a relative path, a symbolic link, a path that is
-not a directory, a filesystem root and your home directory. While the console
+not a directory, a filesystem root and your home directory; the same rules
+apply to every folder in the workspace list, where a bad one is left out. A
+`map` must be a regular file of at most 1 MiB with the list in it. While the console
 is off, `/` and `/mcp` answer JSON only, under the same client auth as the
 routes (no token when client auth is off), and every `/_console/` path answers
 `403 auth_off` (client auth off, non-loopback bind) or `404 not_found`
@@ -467,8 +471,9 @@ routes (no token when client auth is off), and every `/_console/` path answers
 it needs only client auth on and a loopback bind, so artifacts sign-in keeps
 working. `/__control/console-login` mints a console code only while the
 console is on, and an artifacts code only while client auth is on, the bind is
-loopback and a folder is mounted (`404 not_found`, "no artifacts folder is
-mounted on this gateway"); any other body is `400 bad_request`.
+loopback and artifacts are mounted (`404 not_found`, "no artifacts folder is
+mounted on this gateway"); a workspace name that is not in the list is also
+`404 not_found`; any other body is `400 bad_request`.
 `/_console/login` answers a cross-site or same-site request (`Sec-Fetch-Site`)
 with `403 forbidden_origin` before it looks at the code, so such a request
 never spends a code and never counts as a failed sign-in.
@@ -518,7 +523,7 @@ Base path `/_console/api/v1`. JSON in and out, `Cache-Control: no-store`.
 |---|---|---|
 | `GET /session` | | `{schema, expires_at, gateway: {version, port, auth_required, engine_sha256}, features: {console, artifacts, bridge, console_login_bounce, env_write}}`; `version` is the gojo version that started the gateway, or null; `env_write` is true when this gateway can set variables and the session came from a console sign-in (false for an artifacts or `?token=` session); never the write token |
 | `POST /logout` | `{}` | `{"ok": true}`; the session ends and the cookie is cleared |
-| `GET /overview` | | `{schema, gateway: {running, pid, started_at, port, fingerprint, auth_required, mcp_routes, unavailable, legacy_aliases, profile}, artifacts: {mounted, url, enabled_pref, folder}, workspaces: [{name, path, team, default, serving, profile, valid}], profiles: [{name, kind, dir, used_by, serving}]}`; `gateway.profile` is the served profile or null; while a profile is served, each profile row has `serving`, true only for the one whose name and resolved directory both match it; a Git profile's `dir` is its locked commit's cache on this machine, or null when the workspace's lock does not pin it or the commit is not cached, and a row without `dir` is never `serving` |
+| `GET /overview` | | `{schema, gateway: {running, pid, started_at, port, fingerprint, auth_required, mcp_routes, unavailable, legacy_aliases, profile}, artifacts: {mounted, url, enabled_pref, folder}, workspaces: [{name, path, team, default, serving, profile, valid, artifacts, artifacts_url}], profiles: [{name, kind, dir, used_by, serving}]}`; `gateway.profile` is the served profile or null; while a profile is served, each profile row has `serving`, true only for the one whose name and resolved directory both match it; a Git profile's `dir` is its locked commit's cache on this machine, or null when the workspace's lock does not pin it or the commit is not cached, and a row without `dir` is never `serving`; a workspace's `artifacts` is its folder relative to the workspace, or null, and `artifacts_url` is its page while it is served, else null |
 | `GET /workspaces/<name>` | | `{schema, workspace: {name, path, team, branch, profile}, setup: {complete}, lock: {present, ok, problems}, repositories: [{ref, cloned, dirty, drift}], tasks: {active}, mcp: {servers: [{name, kind, needed, configured, missing, unavailable, enabled, registered, env}], unknown, restart_needed}, doctor}`; `doctor` is the last result the gateway holds for that workspace, or null; `env` is described below the table |
 | `POST /workspaces/<name>/doctor` | `{}` | `{schema, doctor: {ran_at, ok, failures, warnings, skipped, checks: [{level, text}]}}` (offline checks) |
 | `POST /workspaces/<name>/mcp/<server>/clients/<client>` | `{"enabled": true}` or `false` | `{schema, server, client, enabled, registered, changed, notes}`; `registered` is read back from the client's file |

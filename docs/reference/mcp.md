@@ -63,53 +63,70 @@ follows the gateway's client auth: with the default (token required for the
 routes) it is required for the manifest too. With the gateway stopped, use
 `gojo mcp manifest` or the file itself; `gojo mcp status` prints both.
 
-**Artifacts on the same gateway.** When the workspace has an `artifacts/`
-folder (the clone of the `artifacts.repo` submodule, or a local folder), the
-gateway serves it read-only under `http://127.0.0.1:3100/artifacts/` (your
-`GOJO_MCP_PORT`), on the same port and behind the same token as the MCP
-routes. Every teammate who clones the artifacts repository sees the same files
+**Artifacts on the same gateway.** The gateway serves the `artifacts/` folder
+of every registered workspace (the clone of its `artifacts.repo` submodule, or
+a local folder) read-only at
+`http://127.0.0.1:3100/artifacts/<workspace>/` (your `GOJO_MCP_PORT`), on the
+same port and behind the same token as the MCP routes. `<workspace>` is the
+name `gojo workspaces list` shows, and `/artifacts/` lists the workspaces that
+have a folder. Which workspace is the default, or started the gateway, makes no
+difference. Every teammate who clones the artifacts repository sees the same files
 on their own gateway; `gojo sync` (and the background refresh of main clones)
 keeps the clone current, so sharing goes through the repository, not through a
 network listener. The gateway still binds loopback only.
 
 ```bash
-gojo artifacts up       # serve the folder now; remembered on this machine
-gojo artifacts down     # stop serving it; remembered on this machine
-gojo artifacts status   # folder, this machine's choice, live mount, gateway, URL, auth
-gojo artifacts url      # print the address
-gojo artifacts open     # sign a browser in and open it
+gojo artifacts up       # serve every workspace's folder now; remembered on this machine
+gojo artifacts down     # stop serving them; remembered on this machine
+gojo artifacts status   # folder, this machine's choice, live mount, gateway, URL, workspaces, auth
+gojo artifacts url      # print the address of this workspace's artifacts
+gojo artifacts open     # sign a browser in and open them
 ```
+
+- **One page per workspace.** gojo keeps the list of workspaces and folders in
+  `<state>/mcp/artifacts.json` and the gateway reads it again when it changes,
+  so `gojo workspaces add`, `use` and `remove`, `gojo clone` and `gojo new` take
+  effect without a restart. A folder created later appears by itself. A
+  workspace without a folder, or with one that is deleted or a symlink, answers
+  404 and does not affect the others. `artifacts.path` set to the workspace
+  itself (`"."`) is not served. A workspace that is not registered is served
+  while it is the one you ran `gojo mcp up` or `gojo artifacts up` in.
+- **Addresses without a workspace name** (`/artifacts/<path>`, from gojo 0.41.0
+  and older) redirect to the default workspace (`gojo workspaces use`) when it
+  has that path, else they answer 404. A workspace with the same name as the
+  first folder in the path wins. `/artifacts/` itself is now always the list,
+  also when the workspace has an `index.html`.
 
 - **Mounted at runtime.** The mount changes without a restart: the gateway
   takes `POST /__control/artifacts` (Bearer token only). `gojo artifacts up`
-  mounts the folder on a running gateway and keeps its MCP routes. With no
+  mounts the folders on a running gateway and keeps its MCP routes. With no
   gateway running it starts one for artifacts and the [console](console.md)
   alone: no MCP route, no catalog, no credential, no trust prompt. It fails
-  when the workspace has no artifacts folder to serve.
-  `gojo artifacts down` unmounts it; a gateway with MCP routes keeps running,
+  when no workspace has an artifacts folder to serve.
+  `gojo artifacts down` unmounts them; a gateway with MCP routes keeps running,
   and an artifacts-only gateway stops.
 - **This machine's choice.** `up` and `down` write `enabled` or `disabled` to
   `<state>/mcp/features.json`, for every workspace on this machine. Without a
-  choice (the default), a gateway with MCP routes mounts the folder when there
-  is one, and nothing starts a gateway for artifacts alone. With `enabled`,
+  choice (the default), a gateway with MCP routes serves the folders, and nothing starts a gateway for artifacts alone. With `enabled`,
   `gojo mcp up` in a workspace that selects no route keeps an artifacts-only
-  gateway running instead of stopping it. With `disabled`, no gateway mounts
-  the folder.
-- When `gojo mcp up` finds the gateway already running, it mounts, moves or
-  unmounts the folder in place to match this workspace and that choice.
-  `gojo artifacts open` mounts the folder first when the running gateway lacks
-  it, unless this machine chose `disabled`.
+  gateway running instead of stopping it. With `disabled`, no gateway serves
+  them.
+- When `gojo mcp up` finds the gateway already running, it mounts or unmounts
+  the folders in place to match that choice.
+  `gojo artifacts open` mounts them first when the running gateway lacks
+  them, unless this machine chose `disabled`.
 - `gojo artifacts url` prints the address; `gojo artifacts open` opens it in your
   browser, signed in with a one-time code (single use, 60 seconds): it asks
   the gateway for an artifacts sign-in and opens
   `/_console/login?code=<code>`, which sets a browser session and moves on to
-  `/artifacts/`. The gateway token never leaves gojo: it is not in the URL, on
+  `/artifacts/<workspace>/` (to the list when this workspace has no folder).
+  One sign-in covers every workspace. The gateway token never leaves gojo: it is not in the URL, on
   a command line or in a cookie. The session is the console's
   ([sign-in](console.md#artifacts-sign-in)), without a write token: it reads
   `/artifacts/` and the console's pages and never changes anything, and it
   never opens an MCP route, `/manifest.json` or a control endpoint. It works
   while the console is turned off; it needs client auth on and a loopback
-  bind. With client auth off, `gojo artifacts open` opens `/artifacts/`
+  bind. With client auth off, `gojo artifacts open` opens the page
   directly. A gateway started by an older gojo gets "the running gateway
   predates safe sign-in; gojo mcp restart updates it". A script sends
   `Authorization: Bearer <token>` instead.
@@ -143,7 +160,9 @@ gojo artifacts open     # sign a browser in and open it
 - A signed-in [console](console.md) session also opens `/artifacts/`, so the
   console can link to the files.
 - `gojo mcp status` shows the mount. A gateway started by a gojo older than
-  0.37.0 cannot change its mount at runtime: `gojo mcp restart`.
+  0.37.0 cannot change its mount at runtime, and one started by 0.41.0 or older
+  serves one workspace's folder at `/artifacts/`: `gojo mcp restart` updates
+  either. Until then the commands print and open the address that works.
 
 **Moving a server into the environment.** The gateway belongs to the user and
 the environment, not to one workspace. An MCP server you set up by hand in a

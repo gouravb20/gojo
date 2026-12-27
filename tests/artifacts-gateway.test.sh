@@ -145,16 +145,15 @@ grep -Fq "http://127.0.0.1:$PORT2/artifacts/" "$R/url.log" && ! grep -q "$T" "$R
 GOJO_WORKSPACE="$R/ws" node "$SOURCE/gojo.mjs" artifacts open > "$R/open.log" 2>&1 && fail 'artifacts open succeeded without a gateway'
 grep -Fq 'the MCP gateway is not running' "$R/open.log" && [[ ! -e $R/opened.log ]] && ok 'gojo artifacts open asks for a running gateway' || { cat "$R/open.log"; fail 'artifacts open'; }
 GOJO_WORKSPACE="$R/ws" node --input-type=module -e "
-import { mcpTarget, artifactsServeDir } from '$SOURCE/src/mcp/control.mjs';
+import { mcpTarget } from '$SOURCE/src/mcp/control.mjs';
+import { artifactsMapFile } from '$SOURCE/src/mcp/artifacts.mjs';
+import { setArtifactsPreference } from '$SOURCE/src/mcp/features.mjs';
 const ws = process.env.GOJO_WORKSPACE;
 const args = mcpTarget(ws).serveArgs;
-const i = args.indexOf('--artifacts');
-if (i < 0 || args[i + 1] !== artifactsServeDir(ws)) process.exit(1);
-" && ok 'the gateway launch carries --artifacts <the workspace artifacts folder>' || fail 'launch args'
-rmdir "$R/ws/artifacts"
-GOJO_WORKSPACE="$R/ws" node --input-type=module -e "
-import { mcpTarget } from '$SOURCE/src/mcp/control.mjs';
-process.exit(mcpTarget(process.env.GOJO_WORKSPACE).serveArgs.includes('--artifacts') ? 1 : 0);
-" && ok 'without an artifacts folder the launch passes nothing' || fail 'artifacts passed without a folder'
+const i = args.indexOf('--artifacts-map');
+if (i < 0 || args[i + 1] !== artifactsMapFile() || args.includes('--artifacts')) process.exit(1);
+setArtifactsPreference('disabled');
+if (mcpTarget(ws).serveArgs.includes('--artifacts-map')) process.exit(2);
+" && ok 'the gateway launch carries the workspace map, and nothing when artifacts are off' || fail 'launch args'
 
 echo "PASS: $pass artifacts-gateway tests"

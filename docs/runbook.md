@@ -465,7 +465,8 @@ gojo mcp disable <name> --client cursor    # take a route out of one client on t
 gojo mcp enable <name> --client cursor     # put it back
 ```
 
-The same gateway serves the artifacts folder and a local console:
+The same gateway serves every workspace's artifacts, at
+`/artifacts/<workspace>/`, and a local console:
 
 ```bash
 gojo artifacts up      # serve artifacts now (no restart; starts an artifacts-only gateway if none runs)
@@ -651,7 +652,7 @@ workspace's `.claude/settings.json` is machine-local and not published — copy
 | `gojo console open` fails | Follow the message: start the gateway (`gojo mcp up` or `gojo artifacts up`), turn client auth back on, or `gojo mcp restart` for a gateway older than the console. See [console troubleshooting](reference/console.md#troubleshooting). |
 | The console shows a "Read-only" banner | Only the tab `gojo console open` opened can make changes. Run `gojo console open` again. |
 | `gojo artifacts open` says `the running gateway predates safe sign-in` | `gojo mcp restart`, then `gojo artifacts open`. |
-| `/artifacts/` answers 404 | `gojo artifacts status` shows the folder, this machine's choice and the live mount; `gojo artifacts up` mounts the folder on the running gateway without a restart, or starts a gateway for it. |
+| `/artifacts/` or a workspace's page below it answers 404 | `gojo artifacts status` shows the folder, the workspaces served, this machine's choice and the live mount; `gojo artifacts up` mounts the folders on the running gateway without a restart, or starts a gateway for it. |
 | An HTML artifact shows broken images or no styling | The page loads CSS, JavaScript or images from separate files. Artifacts are sandboxed and those requests carry no sign-in, so they do not load. Make the page self-contained: CSS in `<style>`, scripts in `<script>`, images as `data:` URLs. A PDF artifact opens in the browser's built-in viewer (checked in Chrome and Edge). See [MCP servers](reference/mcp.md). |
 
 Finish recovery with:

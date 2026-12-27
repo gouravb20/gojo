@@ -97,7 +97,9 @@ t 'artifacts up prints the URL and never the token' "$R/up1.log" eval "grep -Fq 
 t 'the preference is recorded as enabled' "$FEATURES" python3 -I -c 'import json,sys; assert json.load(open(sys.argv[1]))["artifacts"]=="enabled"' "$FEATURES"
 t 'it is an artifacts-only gateway: zero MCP routes, artifacts mounted' "" \
   eval "[[ \$(health 'd[\"features\"][\"mcp_routes\"]') == 0 && \$(health 'd[\"servers\"]') == '[]' && \$(health 'd[\"artifacts\"]') == /artifacts ]]"
-t 'the folder is served' "" eval "[[ \$(A '$URL/artifacts/reports/weekly.md') == 200 ]]"
+t 'the folder is served' "" eval "[[ \$(A '$URL/artifacts/ws/reports/weekly.md') == 200 ]]"
+t 'an address without the workspace name moves to the default workspace' "" \
+  eval "[[ \$(curl -s -o /dev/null --max-time 10 -w '%{http_code} %{redirect_url}' -H \"Authorization: Bearer \$(tok)\" '$URL/artifacts/reports/weekly.md') == '302 $URL/artifacts/ws/reports/weekly.md' ]]"
 t 'no MCP route answers on an artifacts-only gateway' "" eval "[[ \$(A -X POST -H 'Content-Type: application/json' -d '$INIT' '$URL/mcp/echo') == 404 ]]"
 PID1=$(gw_pid)
 G artifacts status > "$R/s1.log" 2>&1; rc=$?
@@ -122,17 +124,17 @@ G trust --workspace "$W" > "$R/trust.log" 2>&1 || { cat "$R/trust.log"; exit 1; 
 G mcp up < /dev/null > "$R/mcpup.log" 2>&1; rc=$?
 t 'mcp up after artifacts up starts the full gateway' "$R/mcpup.log" \
   eval "[[ $rc == 0 && \$(health 'd[\"features\"][\"mcp_routes\"]') == 1 ]] && rpc /mcp/echo | grep -q echo-route"
-t 'the full gateway still serves artifacts' "" eval "[[ \$(A '$URL/artifacts/reports/weekly.md') == 200 ]]"
+t 'the full gateway still serves artifacts' "" eval "[[ \$(A '$URL/artifacts/ws/reports/weekly.md') == 200 ]]"
 PID2=$(gw_pid)
 
 # 5. runtime unmount/mount, no restart: 200 -> 404 -> 200
 G artifacts down > "$R/down2.log" 2>&1; rc=$?
 t 'artifacts down unmounts at runtime (404) and keeps the MCP routes up' "$R/down2.log" \
-  eval "[[ $rc == 0 && \$(A '$URL/artifacts/reports/weekly.md') == 404 && \$(gw_pid) == '$PID2' ]] && rpc /mcp/echo | grep -q echo-route"
+  eval "[[ $rc == 0 && \$(A '$URL/artifacts/ws/reports/weekly.md') == 404 && \$(gw_pid) == '$PID2' ]] && rpc /mcp/echo | grep -q echo-route"
 t 'health reports no mount' "" eval "[[ \$(health 'd[\"artifacts\"]') == None ]]"
 G artifacts up > "$R/up3.log" 2>&1; rc=$?
 t 'artifacts up mounts again without a restart (200, same pid)' "$R/up3.log" \
-  eval "[[ $rc == 0 && \$(A '$URL/artifacts/reports/weekly.md') == 200 && \$(gw_pid) == '$PID2' ]]"
+  eval "[[ $rc == 0 && \$(A '$URL/artifacts/ws/reports/weekly.md') == 200 && \$(gw_pid) == '$PID2' ]]"
 t 'no restart note when mounting at runtime' "$R/up3.log" eval "! grep -q 'gojo mcp restart' '$R/up3.log'"
 G mcp status > "$R/mstatus.log" 2>&1
 t 'mcp status shows the console line and no "restart applies it" for artifacts' "$R/mstatus.log" \
@@ -144,7 +146,7 @@ t 'fixture: the mount was removed behind gojo'"'"'s back' "" eval "[[ \$(A '$URL
 rm -f "$R/opened.log"
 G artifacts open > "$R/open.log" 2>&1; rc=$?
 t 'artifacts open re-mounts at runtime and opens the browser once' "$R/open.log" \
-  eval "[[ $rc == 0 && \$(A '$URL/artifacts/reports/weekly.md') == 200 && \$(wc -l < '$R/opened.log') -eq 1 ]]"
+  eval "[[ $rc == 0 && \$(A '$URL/artifacts/ws/reports/weekly.md') == 200 && \$(wc -l < '$R/opened.log') -eq 1 ]]"
 # S3b: the opener gets a one-time sign-in link (dest artifacts), never the gateway token
 OPENED=$(head -1 "$R/opened.log" 2>/dev/null)
 signin_link() {  # $URL/_console/login?code=<16-256 URL-safe characters>, nothing else
@@ -157,10 +159,10 @@ t 'artifacts open prints no token and no sign-in code (only the browser gets it)
   eval "no_token_in '$R/open.log' && ! grep -Fq '${OPENED#*code=}' '$R/open.log' && grep -Fq '$URL/artifacts/' '$R/open.log' && [[ \$(gw_pid) == '$PID2' ]]"
 curl -s -D "$R/aopen.h" -o "$R/aopen.html" --max-time 10 "$OPENED"
 ASID=$(sed -n 's/^[Ss]et-[Cc]ookie: gojo_console=\([^;]*\).*/\1/p' "$R/aopen.h" | tr -d '\r' | head -1)
-t 'the code signs the browser in and moves it on to /artifacts/ (no CSRF token: read only)' "$R/aopen.h" \
-  eval "grep -q '^HTTP/1.1 200' '$R/aopen.h' && [[ -n '$ASID' ]] && grep -Fq '<meta http-equiv=\"refresh\" content=\"0;url=/artifacts/\">' '$R/aopen.html' && ! grep -q 'csrf' '$R/aopen.html'"
+t 'the code signs the browser in and moves it on to the page of this workspace (no CSRF token: read only)' "$R/aopen.h" \
+  eval "grep -q '^HTTP/1.1 200' '$R/aopen.h' && [[ -n '$ASID' ]] && grep -Fq '<meta http-equiv=\"refresh\" content=\"0;url=/artifacts/ws/\">' '$R/aopen.html' && ! grep -q 'csrf' '$R/aopen.html'"
 t 'that session reads the artifacts; the code is single use' "" \
-  eval "[[ \$(code -H 'Cookie: gojo_console=$ASID' '$URL/artifacts/reports/weekly.md') == 200 && \$(code '$OPENED') != 200 ]]"
+  eval "[[ \$(code -H 'Cookie: gojo_console=$ASID' '$URL/artifacts/ws/reports/weekly.md') == 200 && \$(code '$OPENED') != 200 ]]"
 
 # 7. the control endpoint's own rules
 CTL() { curl -s -o "$R/ctl.out" -w '%{http_code}' --max-time 10 -X POST -H 'Content-Type: application/json' "$@" "$URL/__control/artifacts"; }
@@ -172,7 +174,7 @@ for dir in 'relative/dir' "$R/link-dir" '/' "$HOME" "$R/does-not-exist" "$R/a-fi
   t "/__control/artifacts refuses dir '$dir'" "$R/ctl.out" eval "[[ \$(CTL -H \"Authorization: Bearer \$(tok)\" -d '{\"enabled\":true,\"dir\":\"$dir\"}') == 400 ]]"
 done
 t '/__control/artifacts refuses a non-boolean enabled' "$R/ctl.out" eval "[[ \$(CTL -H \"Authorization: Bearer \$(tok)\" -d '{\"enabled\":\"yes\",\"dir\":\"$R/real-dir\"}') == 400 ]]"
-t 'after the refusals the mount is unchanged' "" eval "[[ \$(A '$URL/artifacts/reports/weekly.md') == 200 ]]"
+t 'after the refusals the mount is unchanged' "" eval "[[ \$(A '$URL/artifacts/ws/reports/weekly.md') == 200 ]]"
 t 'a valid dir is mounted: {"artifacts":"/artifacts"}' "$R/ctl.out" \
   eval "[[ \$(CTL -H \"Authorization: Bearer \$(tok)\" -d '{\"enabled\":true,\"dir\":\"$R/real-dir\"}') == 200 ]] && grep -q '\"artifacts\": *\"/artifacts\"' '$R/ctl.out'"
 t 'enabled:false answers {"artifacts":null}' "$R/ctl.out" \
@@ -192,7 +194,7 @@ t 'mcp down leaves the artifacts preference alone' "" cmp -s "$FEATURES" "$R/fea
 domain '[]'
 G mcp up < /dev/null > "$R/mcpup-zero.log" 2>&1; rc=$?
 t 'mcp up with no MCP selected but artifacts enabled runs an artifacts-only gateway' "$R/mcpup-zero.log" \
-  eval "[[ $rc == 0 ]] && port_open && [[ \$(health 'd[\"features\"][\"mcp_routes\"]') == 0 && \$(A '$URL/artifacts/reports/weekly.md') == 200 ]]"
+  eval "[[ $rc == 0 ]] && port_open && [[ \$(health 'd[\"features\"][\"mcp_routes\"]') == 0 && \$(A '$URL/artifacts/ws/reports/weekly.md') == 200 ]]"
 G mcp down > /dev/null 2>&1
 G artifacts down > /dev/null 2>&1
 G mcp up < /dev/null > "$R/mcpup-zero-off.log" 2>&1; rc=$?

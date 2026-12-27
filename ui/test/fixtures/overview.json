@@ -28,7 +28,9 @@
       "default": true,
       "serving": true,
       "profile": "base",
-      "valid": true
+      "valid": true,
+      "artifacts": "artifacts",
+      "artifacts_url": "/artifacts/gojo/"
     },
     {
       "name": "shop",
@@ -37,7 +39,9 @@
       "default": false,
       "serving": false,
       "profile": "team",
-      "valid": true
+      "valid": true,
+      "artifacts": "docs/out",
+      "artifacts_url": "/artifacts/shop/"
     },
     {
       "name": "old-sandbox",
@@ -46,7 +50,9 @@
       "default": false,
       "serving": false,
       "profile": null,
-      "valid": false
+      "valid": false,
+      "artifacts": null,
+      "artifacts_url": null
     }
   ],
   "profiles": [

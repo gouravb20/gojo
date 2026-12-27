@@ -4,6 +4,7 @@ import { fail, note } from '../cli/output.mjs';
 import { gojoSettingsFile, updateGojoSettings } from '../core/settings.mjs';
 import { rawDomain } from './store.mjs';
 import { registerWorkspace } from '../workspaces.mjs';
+import { refreshArtifactsMap } from '../mcp/artifacts.mjs';
 import { posixPath } from '../core/env.mjs';
 export function setDefaultProfile(name) {
   if (!namedProfile(workspaceDir(), name)) fail(`unknown bundled/home profile '${name}'`);
@@ -13,9 +14,11 @@ export function setDefaultProfile(name) {
 export function rememberWorkspace(dir, { name, teamName, activate = true } = {}) {
   try {
     const domain = rawDomain(dir);
-    return updateGojoSettings((current) => registerWorkspace(current, {
+    const settings = updateGojoSettings((current) => registerWorkspace(current, {
       name, directory: posixPath(dir), teamName: teamName || domain?.teamName,
     }, { activate }));
+    refreshArtifactsMap();
+    return settings;
   } catch (e) { fail(e.message); }
 }
 

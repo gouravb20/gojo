@@ -4,6 +4,7 @@ import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, w
 import { fail, note, say } from '../cli/output.mjs';
 import { currentDirectory, resolveWorkspace, sourceLabel, warnWorkspaceOverride, workspaceDir, workspaceLabel } from '../core/workspace.mjs';
 import { rawDomain } from '../domain/store.mjs';
+import { refreshArtifactsMap } from '../mcp/artifacts.mjs';
 export function run(opts) {
   const sub = opts.positionals[0] || 'list';
   const settings = readGojoSettings();
@@ -34,6 +35,7 @@ export function run(opts) {
       if (!entry) fail(`unknown workspace '${selector}'; run gojo workspaces list`);
       if (!rawDomain(entry.path)) fail(`${entry.path} has no domain.json; register another path or restore the workspace`);
       updateGojoSettings((current) => activateWorkspace(current, selector));
+      refreshArtifactsMap();
       say(`active workspace: ${entry.name}`);
       note(`team: ${rawDomain(entry.path)?.teamName || '(not set)'}`);
       note(`path: ${entry.path}`);
@@ -53,6 +55,7 @@ export function run(opts) {
       const domain = rawDomain(resolved);
       if (!domain) fail(`${resolved} has no domain.json; only existing workspaces can be registered`);
       updateGojoSettings((current) => registerWorkspace(current, { name, directory: resolved, teamName: domain.teamName }, { activate: false }));
+      refreshArtifactsMap(); // a running gateway serves its artifacts from now on
       note(`registered ${name}: ${resolved} (files unchanged)`);
       note(`switch with: gojo workspaces use ${name}`);
       return;
@@ -62,6 +65,7 @@ export function run(opts) {
       if (!selector) fail('usage: gojo workspaces remove <name|path>');
       const entry = findWorkspace(settings, selector);
       updateGojoSettings((current) => removeWorkspace(current, selector));
+      refreshArtifactsMap();
       note(`forgot ${entry.name}: ${entry.path} (files were not deleted)`);
       return;
     }

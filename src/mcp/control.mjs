@@ -11,7 +11,6 @@ import { readJson, tryChmod, writeFileAtomic, writeJson } from '../core/files.mj
 import { fail, note, say, sleep, warn } from '../cli/output.mjs';
 import { activeProfileDir, activeProfileName } from '../domain/profiles.mjs';
 import { DOMAIN_LOCAL_FILE, rawDomain, readDomainLocal } from '../domain/store.mjs';
-import { safeDomainPath } from '../core/paths.mjs';
 import { cfg, gatewayBase, HERE, hasCmd, posixPath, secretsFile, shellQuote, stateDir, VERSION, winNative } from '../core/env.mjs';
 import { GATEWAY_ENV_ALLOW, routeCredentialNames } from '../core/credential-names.mjs';
 import { engineSource, GATEWAY_SCRIPT, gatewayHome, gatewayLogDir, gatewayManifestUrl, gatewayPidFile, gatewayRoutePath, gatewayRunDir, mcpPort, PROFILE_SEGMENT_RE } from './gateway.mjs';
@@ -22,6 +21,7 @@ import { bundleCacheRoot, bundleSearchPath } from '../mcpb-sources.mjs';
 import { assertWorkspaceStillTrusted, gateWorkspaceTrust } from '../services/trust-gate.mjs';
 import { ensureIgnoreRules } from '../domain/layout.mjs';
 import { askYes } from '../cli/prompt.mjs';
+import { artifactsMapFile, artifactsServeDir, artifactsWorkspaceName, servableArtifacts, writeArtifactsMap } from './artifacts.mjs';
 import { artifactsPreference } from './features.mjs';
 import { CLIENT_IDS, claudeCodeUrlStyle, clientPlan } from './client-state.mjs';
 /**
@@ -607,47 +607,40 @@ export function workingNode24(candidates = MAC_NODE24_CANDIDATES, { run = spawnS
   return { file: null, broken };
 }
 
-/** Where a running gateway serves the workspace's artifacts (the engine mounts them at /artifacts). */
+/** Where a running gateway serves artifacts: this page lists the workspaces, each has its own folder below it. */
 export const ARTIFACTS_URL_PATH = '/artifacts/';
-export const gatewayArtifactsUrl = () => `${gatewayBase()}${ARTIFACTS_URL_PATH}`;
+export const gatewayArtifactsUrl = (name = null) => `${gatewayBase()}${ARTIFACTS_URL_PATH}${name ? `${name}/` : ''}`;
+
+/** Whether a running gateway can serve every workspace's artifacts (an older one mounts a single folder). */
+export const servesArtifactsMap = (info) => info?.features?.artifacts_map === true;
+
+/** The address of this workspace's artifacts: its own page, or the shared one (no folder here, or an older gateway). */
+export function workspaceArtifactsUrl(ws, info = null) {
+  return gatewayArtifactsUrl(info && !servesArtifactsMap(info) ? null : artifactsWorkspaceName(ws));
+}
+
+/** Whether a full gateway should serve artifacts: yes, unless this machine turned them off. */
+export const wantedArtifacts = () => artifactsPreference() !== 'disabled';
 
 /**
- * The artifacts folder the gateway serves read-only, or null: the workspace
- * declares (or defaults) an artifacts folder, it exists, and it is a real
- * directory rather than a symlink.
+ * Whether artifacts alone keep a gateway running (no MCP route selected): only
+ * after `gojo artifacts up` chose it explicitly, and while some workspace has a
+ * folder. A fresh workspace always has an (empty) artifacts folder, so the
+ * default must not start a gateway on every sync.
  */
-export function artifactsServeDir(ws = workspaceDir()) {
-  try {
-    const domain = rawDomain(ws);
-    if (!domain) return null;
-    const dir = safeDomainPath(ws, domain.artifacts?.path || 'artifacts', 'artifacts.path');
-    const info = fs.lstatSync(dir);
-    return info.isDirectory() && !info.isSymbolicLink() ? dir : null;
-  } catch { return null; }
-}
+export const artifactsOnlyWanted = (ws = workspaceDir()) => artifactsPreference() === 'enabled' && servableArtifacts(ws).length > 0;
 
-/** The folder a full gateway should mount: the servable folder, unless this machine turned artifacts off. */
-export function wantedArtifactsDir(ws = workspaceDir()) {
-  return artifactsPreference() === 'disabled' ? null : artifactsServeDir(ws);
-}
-
-/**
- * The folder that keeps a gateway running for artifacts alone (no MCP route
- * selected): only after `gojo artifacts up` chose it explicitly. A fresh
- * workspace always has an (empty) artifacts folder, so the default must not
- * start a gateway on every sync.
- */
-export function artifactsOnlyDir(ws = workspaceDir()) {
-  return artifactsPreference() === 'enabled' ? artifactsServeDir(ws) : null;
-}
-
-/** One line on the artifacts mount: folder, this machine's choice, live state. */
+/** One line on this workspace's artifacts: folder, this machine's choice, live state. */
 export function artifactsStatusText(ws, { running, info }) {
   const dir = artifactsServeDir(ws);
-  if (!dir) return 'no artifacts folder to serve (gojo artifacts set <git-url>, then gojo sync)';
+  if (artifactsPreference() === 'disabled') return `off on this machine (gojo artifacts up serves every workspace's folder at ${gatewayArtifactsUrl()})`;
+  if (!dir) {
+    const others = servableArtifacts(ws).length;
+    return `no artifacts folder in this workspace (gojo artifacts set <git-url>, then gojo sync)${others ? `; ${others} other workspace${others === 1 ? ' has' : 's have'} one: ${gatewayArtifactsUrl()}` : ''}`;
+  }
   const rel = `${path.relative(ws, dir) || '.'}/`;
-  const url = gatewayArtifactsUrl();
-  if (artifactsPreference() === 'disabled') return `off on this machine (gojo artifacts up serves ${rel} at ${url})`;
+  const url = workspaceArtifactsUrl(ws, running ? info : null);
+  if (running && info?.artifacts && !servesArtifactsMap(info)) return `one workspace's folder is served at ${url}; gojo mcp restart serves every workspace's`;
   if (running && info?.artifacts) return `served at ${url} (read-only, ${rel}; gojo artifacts open signs a browser in)`;
   if (running && info) return `not mounted on the running gateway (gojo artifacts up mounts ${rel} without a restart)`;
   return `served at ${url} while the gateway runs (read-only, ${rel}; gojo artifacts up or gojo mcp up starts it)`;
@@ -793,10 +786,11 @@ export function mcpTarget(ws = workspaceDir()) {
   // The gateway serves the combined manifest gojo writes (already redacted) at
   // /manifest.json; it only reads the file, never builds it.
   const manifestArgs = engineSupports('--manifest') ? ['--manifest', mcpManifestFile()] : [];
-  // The same gateway also serves the workspace's artifacts folder read-only at
-  // /artifacts (unless this machine turned artifacts off) and the console at /.
-  const artifactsDir = engineSupports('--artifacts') ? wantedArtifactsDir(ws) : null;
-  const artifactsArgs = artifactsDir ? ['--artifacts', artifactsDir] : [];
+  // The same gateway also serves every workspace's artifacts folder read-only at
+  // /artifacts/<workspace>/ (unless this machine turned artifacts off) and the
+  // console at /. The engine gets the file that lists them, not the folders:
+  // which workspace started the gateway makes no difference.
+  const artifactsArgs = engineSupports('--artifacts-map') && wantedArtifacts() ? ['--artifacts-map', artifactsMapFile()] : [];
   const serveArgs = [...baseArgs, ...routeArgs, ...(noEnvFile ? ['--no-env-file'] : []), ...manifestArgs, ...artifactsArgs, ...consoleLaunchArgs()];
   // Control and describe calls are short-lived; they see the same scrubbed
   // environment, and a describe sees only the credentials of the routes it
@@ -972,11 +966,20 @@ export async function gwControl(urlPath, payload, seconds = 10) {
 export const runtimeArtifactsControl = () => engineSupports('--no-mcp-routes');
 
 /**
- * Mount `dir` at /artifacts on the running gateway (null unmounts) without a
- * restart. Returns { ok, mounted, restartNeeded, message }.
+ * Mount every workspace's artifacts on the running gateway (on: false
+ * unmounts) without a restart. `info` is its health document: a gateway from
+ * before the workspace map gets this workspace's folder alone, as it did then.
+ * Returns { ok, mounted, restartNeeded, message }.
  */
-export async function gwSetArtifacts(dir) {
-  const r = await gwControl('/__control/artifacts', dir ? { enabled: true, dir: path.resolve(dir) } : { enabled: false });
+export async function gwSetArtifacts(on, { ws = workspaceDir(), info = null } = {}) {
+  let body = { enabled: false };
+  if (on && servesArtifactsMap(info)) body = { enabled: true, map: writeArtifactsMap(ws) };
+  else if (on) {
+    const dir = artifactsServeDir(ws);
+    if (!dir) return { ok: false, mounted: false, restartNeeded: true, message: "the running gateway serves one workspace's folder and this workspace has none; gojo mcp restart serves every workspace's" };
+    body = { enabled: true, dir: path.resolve(dir) };
+  }
+  const r = await gwControl('/__control/artifacts', body);
   if (r.status === 200) return { ok: true, mounted: Boolean(r.json?.artifacts), restartNeeded: false, message: '' };
   if (r.restartNeeded) return { ok: false, mounted: false, restartNeeded: true, message: 'the running gateway predates runtime artifacts control; gojo mcp restart applies it' };
   const why = r.json?.error?.message || r.error || `HTTP ${r.status}`;
@@ -985,16 +988,15 @@ export async function gwSetArtifacts(dir) {
 }
 
 /**
- * Make a running gateway's /artifacts mount match what this workspace wants
- * (the folder, unless this machine turned artifacts off). Always sent when a
- * folder is wanted: the health document says only whether something is
- * mounted, not which workspace's folder. Warns at most once, never fails.
+ * Make a running gateway's /artifacts match this machine's choice: every
+ * workspace's folder, or nothing when artifacts are off. A workspace without a
+ * folder never takes the others down. Warns at most once, never fails.
  */
 export async function reconcileArtifacts(ws, live) {
   if (!live || !runtimeArtifactsControl()) return null;
-  const wanted = wantedArtifactsDir(ws);
+  const wanted = wantedArtifacts();
   if (!wanted && !live.artifacts) return null;
-  const r = await gwSetArtifacts(wanted);
+  const r = await gwSetArtifacts(wanted, { ws, info: live });
   if (!r.ok) warn(`artifacts: ${r.message}`);
   return r;
 }
@@ -1202,8 +1204,7 @@ export async function mcpUp({ force = false, verify = false, ws = workspaceDir()
     note('this workspace selects no MCP servers (domain.json mcp.servers); gojo add-mcp <name> adds one');
     // Artifacts chosen with `gojo artifacts up` keep a gateway for them (and
     // the console) alone: no routes, no credentials, no trust prompt.
-    const dir = artifactsOnlyDir(ws);
-    if (dir && runtimeArtifactsControl()) { await artifactsGatewayUp(ws, dir); return; }
+    if (artifactsOnlyWanted(ws) && runtimeArtifactsControl()) { await artifactsGatewayUp(ws); return; }
     if (gwRunning(t)) await mcpDown({ explain: false, killUnmanaged: false });
     return;
   }
@@ -1232,6 +1233,7 @@ export async function mcpUp({ force = false, verify = false, ws = workspaceDir()
   if (!was || force) {
     // Fresh before the first request: the gateway serves this file as is.
     writeMcpManifest(ws, t);
+    writeArtifactsMap(ws);
     if (was) await gwShutdown(t, 10);
     for (let i = 0; i < 20 && gwRunning(t); i++) sleep(500);
     launchGateway(t);
@@ -1241,8 +1243,8 @@ export async function mcpUp({ force = false, verify = false, ws = workspaceDir()
 
   const live = await gwInfo(t);
   if (!sameGateway(live, t)) fail(`gateway is up but serves a different catalog (gateway ${shortFingerprint(live?.fingerprint)}, profile ${t.fingerprint.slice(0, 12)})`);
-  // A gateway that was already up keeps running: mount, move or unmount the
-  // artifacts folder in place instead of restarting it.
+  // A gateway that was already up keeps running: mount or unmount the
+  // artifacts folders in place instead of restarting it.
   if (was && !force) await reconcileArtifacts(ws, live);
   if (!(await syncClients(ws, { nestedTrust: true }))) process.exitCode = 1;
   const routes = live.servers || [];
@@ -1271,31 +1273,31 @@ function launchGateway(t) {
 /**
  * The gateway for artifacts (and the console) alone: no catalog, no MCP
  * route, no credential, no package or profile resolution, no dotenv file.
- * It needs neither a trust decision nor an environment: it only serves a
- * folder of the workspace read-only.
+ * It needs neither a trust decision nor an environment: it only serves the
+ * workspaces' artifacts folders read-only.
  */
-export function artifactsOnlyTarget(ws, dir) {
+export function artifactsOnlyTarget() {
   const auth = effectiveGatewayAuth();
   const control = gatewayControl();
   const env = withGatewayAuthEnv(scrubbedGatewayEnv());
   env.PYTHONDONTWRITEBYTECODE = '1';
   const manifestArgs = engineSupports('--manifest') ? ['--manifest', mcpManifestFile()] : [];
   const serveArgs = [...control.controlArgs, '--no-mcp-routes', '--no-env-file', ...manifestArgs,
-    '--artifacts', path.resolve(dir), ...consoleLaunchArgs()];
+    '--artifacts-map', artifactsMapFile(), ...consoleLaunchArgs()];
   return { ...control, auth, env, names: [], serveArgs };
 }
 
 /**
- * Serve `dir` at /artifacts. An artifacts-only gateway of this engine build
+ * Serve every workspace's artifacts folder. An artifacts-only gateway of this engine build
  * and auth setting gets it mounted in place; with keepFullGateway, so does a
  * gateway serving MCP routes (`gojo artifacts up` never drops routes).
  * Otherwise whatever runs is stopped and an artifacts-only gateway starts (the
  * `gojo mcp up` path for a workspace that selects no route).
  * Returns { started, mounted, restartNeeded, message }.
  */
-export async function artifactsGatewayUp(ws, dir, { keepFullGateway = false } = {}) {
+export async function artifactsGatewayUp(ws, { keepFullGateway = false } = {}) {
   if (!runtimeArtifactsControl()) fail('this gojo engine cannot serve artifacts without MCP routes; select one (gojo mcp use <name>) and run gojo mcp up');
-  const t = artifactsOnlyTarget(ws, dir);
+  const t = artifactsOnlyTarget();
   if (t.auth.forced) warn(`${REQUIRE_TOKEN_ENV}=0 is ignored: a non-loopback gateway always requires the Bearer token`);
   const was = gwRunning(t);
   const info = was ? await gwInfo(t) : null;
@@ -1307,11 +1309,12 @@ export async function artifactsGatewayUp(ws, dir, { keepFullGateway = false } = 
   const artifactsOnly = Boolean(was && info && artifactsOnlyGateway(info));
   const current = artifactsOnly && Boolean(info.auth_required) === t.auth.required && info.engine_sha256 === t.engineSha256;
   if (current || (was && !artifactsOnly && keepFullGateway)) {
-    const r = await gwSetArtifacts(dir);
-    return { started: false, mounted: r.ok && r.mounted, restartNeeded: r.restartNeeded, message: r.message };
+    const r = await gwSetArtifacts(true, { ws, info });
+    return { started: false, mounted: r.ok && r.mounted, restartNeeded: r.restartNeeded, message: r.message, info };
   }
   // Fresh before the first request: the console reads the workspace name from it.
   writeMcpManifest(ws, () => mcpTarget(ws));
+  writeArtifactsMap(ws);
   if (was) {
     note(artifactsOnly ? 'restarting the artifacts gateway with this gojo build and settings' : 'restarting the gateway for artifacts only (this workspace selects no MCP route)');
     await gwShutdown(t, 10);
@@ -1321,7 +1324,7 @@ export async function artifactsGatewayUp(ws, dir, { keepFullGateway = false } = 
   launchGateway(t);
   removeGatewayCredentialFiles(); // no credentials were passed to this one
   const live = await gwInfo(t);
-  return { started: true, mounted: Boolean(live?.artifacts), restartNeeded: false, message: '' };
+  return { started: true, mounted: Boolean(live?.artifacts), restartNeeded: false, message: '', info: live };
 }
 
 export async function mcpCheck(t, names) {
@@ -1411,7 +1414,7 @@ export async function artifactsGatewayDown() {
     return { running: true, stopped, ok: stopped, message: stopped ? '' : 'the artifacts-only gateway did not stop; gojo mcp down stops it' };
   }
   if (info && !info.artifacts) return { running: true, stopped: false, ok: true, message: '' };
-  const r = await gwSetArtifacts(null);
+  const r = await gwSetArtifacts(false);
   return { running: true, stopped: false, ok: r.ok, message: r.message, restartNeeded: r.restartNeeded };
 }
 

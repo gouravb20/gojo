@@ -11,13 +11,27 @@
 - `gojo profile use <name> --source GIT-URL [--path FOLDER] [--ref REF]` points a
   workspace at a profile kept in a Git repository. It checks the profile before
   it changes `domain.json`.
+- The gateway serves the artifacts of every registered workspace, each at
+  `/artifacts/<workspace>/`, whichever workspace is active. `/artifacts/` lists
+  them, and the console's overview links to each. Registering, switching and
+  forgetting a workspace needs no restart. After upgrading, `gojo mcp restart`
+  turns this on for a gateway that is already running.
 
 ### Changed
+- `/artifacts/` is now the list of workspaces, not one workspace's folder. An
+  address without a workspace name redirects to the default workspace when it
+  has that path. `gojo artifacts url` and `open` use the page of the workspace
+  you are in.
+- `artifacts.path` set to the workspace itself (`"."`) is no longer served.
 - A Git source without `gojo.json` at its top level now names the folders that
   have one.
 - `gojo mcp move` into a Git profile says to change the profile in its own
   repository. Before, it suggested a copy command that doesn't work for a Git
   profile.
+
+### Fixed
+- `gojo mcp up` in a workspace without an artifacts folder no longer stops a
+  running gateway from serving another workspace's artifacts.
 
 ## [0.41.0] - 2026-12-25
 

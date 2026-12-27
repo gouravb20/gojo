@@ -23,6 +23,7 @@ import { ensureDomainSchemas } from '../domain/schema-files.mjs';
 import { syncAgentFiles } from '../agent-files.mjs';
 import { offerGojoPlugin } from '../plugins/gojo-install.mjs';
 import { mcpUp } from '../mcp/control.mjs';
+import { refreshArtifactsMap } from '../mcp/artifacts.mjs';
 import { installForPlatform, mergeTools } from '../core/tools.mjs';
 export function syncDomainApmPackages(domain, ws = workspaceDir()) {
   const packages = (domain.skills || []).filter((item) => item.source === 'apm');
@@ -133,6 +134,7 @@ export async function syncDomain(opts = {}) {
   if (!opts.noPlugins && !deferPlugins) syncDomainApmPackages(domain, ws);
   const resolutions = !preparedPlugins ? {} : deferPlugins ? preparedPlugins.resolutions : syncPlugins({ ws, prepared: preparedPlugins });
   if (domain.mcp.enabled && !opts.noMcp) await mcpUp({ ws, nestedTrust: true });
+  else refreshArtifactsMap(); // artifacts.path may have changed in the pulled domain.json
 
   if (updateLock) {
     // The critical section re-reads both inputs and recomputes the lock under

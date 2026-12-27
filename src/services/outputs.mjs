@@ -90,7 +90,8 @@ export async function cmdWikiOrArtifacts(kind, opts) {
   fail(`unknown ${kind} subcommand: ${sub} (show|set|unset${kind === 'artifacts' ? '|url|open|up|down|status' : ''})`);
 }
 
-const NO_FOLDER = 'this workspace has no artifacts folder to serve (gojo artifacts set <git-url>, then gojo sync)';
+const NO_FOLDER = 'no workspace on this machine has an artifacts folder to serve (gojo artifacts set <git-url>, then gojo sync)';
+const RESTART_FOR_ALL = "the running gateway serves one workspace's folder; gojo mcp restart serves every workspace's";
 
 /** The shared browser opener (gojo artifacts open, gojo console open); resolves true when the opener ran. */
 export async function openInBrowser(url) {
@@ -98,25 +99,33 @@ export async function openInBrowser(url) {
 }
 
 /**
- * gojo artifacts up: serve the folder at /artifacts and remember that choice
- * on this machine. A running gateway mounts it in place (no restart, its MCP
- * routes keep serving); otherwise a gateway starts for artifacts and the
- * console alone, with no MCP route, credential or trust prompt.
+ * gojo artifacts up: serve every workspace's folder at /artifacts/<workspace>/
+ * and remember that choice on this machine. A running gateway mounts them in
+ * place (no restart, its MCP routes keep serving); otherwise a gateway starts
+ * for artifacts and the console alone, with no MCP route, credential or trust
+ * prompt.
  */
 async function artifactsUp(ws) {
-  const { artifactsGatewayUp, artifactsServeDir, gatewayArtifactsUrl, gatewayConsoleUrl } = await import('../mcp/control.mjs');
+  const { artifactsGatewayUp, gatewayArtifactsUrl, gatewayConsoleUrl, servesArtifactsMap } = await import('../mcp/control.mjs');
+  const { servableArtifacts } = await import('../mcp/artifacts.mjs');
   const { setArtifactsPreference } = await import('../mcp/features.mjs');
-  const dir = artifactsServeDir(ws);
-  if (!dir) fail(NO_FOLDER);
+  const rows = servableArtifacts(ws);
+  if (!rows.length) fail(NO_FOLDER);
   setArtifactsPreference('enabled');
-  const r = await artifactsGatewayUp(ws, dir, { keepFullGateway: true });
+  const r = await artifactsGatewayUp(ws, { keepFullGateway: true });
   if (!r.mounted) {
     warn(r.message || 'the gateway did not report the artifacts mount (gojo mcp logs)');
     note('artifacts stay turned on for this machine; the next gojo mcp up or gojo artifacts up applies it');
     process.exitCode = 1;
     return;
   }
-  say(`artifacts: serving ${path.relative(ws, dir) || '.'}/ at ${gatewayArtifactsUrl()}`);
+  if (servesArtifactsMap(r.info)) {
+    say(`artifacts: serving ${rows.length} workspace${rows.length === 1 ? '' : 's'} at ${gatewayArtifactsUrl()}`);
+    for (const row of rows) note(`${row.name}: ${gatewayArtifactsUrl(row.name)}`);
+  } else {
+    say(`artifacts: serving this workspace's folder at ${gatewayArtifactsUrl()}`);
+    warn(RESTART_FOR_ALL);
+  }
   note(r.started ? 'started a gateway for artifacts and the console only (no MCP routes; gojo mcp up adds them)' : 'mounted on the running gateway (no restart)');
   note(`gojo artifacts open signs a browser in; the console is at ${gatewayConsoleUrl()} (gojo console open)`);
 }
@@ -145,7 +154,8 @@ async function artifactsDown(ws) {
 
 /** gojo artifacts status: folder, this machine's choice, live mount, gateway, URL, auth. Read-only; exits 0. */
 async function artifactsStatus(ws) {
-  const { artifactsOnlyGateway, artifactsServeDir, artifactsStatusText, gatewayArtifactsUrl, gatewayAuth, gatewayControl, gwInfo, gwRunning, REQUIRE_TOKEN_ENV } = await import('../mcp/control.mjs');
+  const { artifactsOnlyGateway, artifactsStatusText, gatewayArtifactsUrl, gatewayAuth, gatewayControl, gwInfo, gwRunning, REQUIRE_TOKEN_ENV, workspaceArtifactsUrl } = await import('../mcp/control.mjs');
+  const { artifactsServeDir, servableArtifacts } = await import('../mcp/artifacts.mjs');
   const { artifactsPreference, featuresFile } = await import('../mcp/features.mjs');
   const dir = artifactsServeDir(ws);
   const t = gatewayControl();
@@ -160,49 +170,61 @@ async function artifactsStatus(ws) {
   note(`gateway:    ${!running ? 'stopped' : !info ? 'running (did not answer with this client-auth setting; gojo mcp restart)'
     : artifactsOnlyGateway(info) ? 'running for artifacts and the console only' : `running with ${routes} MCP route${routes === 1 ? '' : 's'}`}`);
   note(`mounted:    ${running && info ? (info.artifacts ? 'yes' : 'no') : 'no'}`);
-  note(`url:        ${gatewayArtifactsUrl()}`);
+  note(`url:        ${workspaceArtifactsUrl(ws, info)}`);
+  const names = servableArtifacts(ws).map((row) => row.name);
+  note(`workspaces: ${names.length ? `${names.join(', ')} (all listed at ${gatewayArtifactsUrl()})` : 'none has an artifacts folder'}`);
   note(`auth:       ${auth.error ? auth.error : auth.required ? 'Bearer token or a signed-in browser (gojo artifacts open)' : `OFF (${REQUIRE_TOKEN_ENV}=0)`}`);
 }
 
 /**
- * gojo artifacts url|open: the gateway serves the artifacts folder read-only at
- * /artifacts, so a teammate's browser reaches what is in the shared artifacts
+ * gojo artifacts url|open: the gateway serves this workspace's artifacts folder
+ * read-only at /artifacts/<workspace>/ (a workspace without one gets the page
+ * that lists the others), so a teammate's browser reaches what is in the shared artifacts
  * repository (their own clone, kept current by gojo sync). `url` prints the
  * address. `open` asks the gateway for a one-time sign-in code (single use,
  * 60 seconds) and opens /_console/login?code=... with it; the gateway sets a
- * session cookie and moves the browser on to /artifacts/. The gateway token
+ * session cookie and moves the browser on to that page. The gateway token
  * never goes on a command line, into a URL or onto the screen. When the gateway
  * runs without the mount, `open` mounts it first (no restart).
  */
 async function artifactsAccess(ws, sub) {
-  const { artifactsServeDir, gatewayArtifactsUrl, gatewayControl, gwControl, gwInfo, gwRunning, gwSetArtifacts, openInBrowser } = await import('../mcp/control.mjs');
+  const { gatewayControl, gwControl, gwInfo, gwRunning, gwSetArtifacts, openInBrowser, servesArtifactsMap, workspaceArtifactsUrl } = await import('../mcp/control.mjs');
+  const { artifactsServeDir, artifactsWorkspaceName, servableArtifacts, writeArtifactsMap } = await import('../mcp/artifacts.mjs');
   const { artifactsPreference } = await import('../mcp/features.mjs');
   const { gatewayBase } = await import('../core/env.mjs');
-  const dir = artifactsServeDir(ws);
-  if (!dir) fail(NO_FOLDER);
-  const url = gatewayArtifactsUrl();
+  if (!servableArtifacts(ws).length) fail(NO_FOLDER);
+  const target = gatewayControl();
   if (sub === 'url') {
-    say(url);
+    // An older gateway still running has no page per workspace: print the address that works.
+    const live = gwRunning(target) ? await gwInfo(target, 5) : null;
+    say(workspaceArtifactsUrl(ws, live));
+    if (live && !servesArtifactsMap(live)) note(RESTART_FOR_ALL);
     note('needs the gateway Bearer token: gojo artifacts open signs a browser in; curl callers send Authorization: Bearer <token>');
     return;
   }
-  const target = gatewayControl();
   if (!gwRunning(target)) fail('the MCP gateway is not running (gojo mcp up starts it; gojo artifacts up starts one for artifacts alone)');
   let info = await gwInfo(target);
   if (!info) fail('the running gateway did not answer with this client-auth setting; gojo mcp restart applies it');
   const signIn = info.auth_required !== false;
   // An older gateway can only take the raw token in the URL; that never goes on an opener's command line.
   if (signIn && !info.features?.console_login_bounce) fail('the running gateway predates safe sign-in; gojo mcp restart updates it');
-  if (!info.artifacts) {
+  const perWorkspace = servesArtifactsMap(info);
+  // This workspace may be new since the gateway started: the engine reads the list again.
+  if (perWorkspace) writeArtifactsMap(ws);
+  if (!info.artifacts || (perWorkspace && !Array.isArray(info.artifacts_workspaces))) {
     if (artifactsPreference() === 'disabled') fail('artifacts are turned off on this machine (gojo artifacts up turns them on)');
-    const r = await gwSetArtifacts(dir);
+    const r = await gwSetArtifacts(true, { ws, info });
     if (!r.ok) fail(`the running gateway does not serve artifacts: ${r.message}`);
-    note(`mounted ${path.relative(ws, dir) || '.'}/ on the running gateway (no restart)`);
+    note('mounted the artifacts on the running gateway (no restart)');
     info = await gwInfo(target) || info;
   }
+  const url = workspaceArtifactsUrl(ws, info);
+  const name = perWorkspace ? artifactsWorkspaceName(ws) : null;
+  if (!perWorkspace) note(RESTART_FOR_ALL);
+  else if (!artifactsServeDir(ws)) note('this workspace has no artifacts folder; opening the page that lists the others');
   let opened = url; // client auth off: /artifacts needs no sign-in
   if (signIn) {
-    const r = await gwControl('/__control/console-login', { dest: 'artifacts' });
+    const r = await gwControl('/__control/console-login', { dest: 'artifacts', ...(name ? { workspace: name } : {}) });
     const reason = typeof r.json?.error?.message === 'string' ? r.json.error.message.slice(0, 300) : '';
     if (r.noToken) fail('the gateway token is not readable; gojo mcp restart creates one');
     if (r.status === 403) fail(`the gateway cannot sign a browser in${reason ? ` (${reason})` : ''}; curl callers send Authorization: Bearer <token>`);

@@ -13,7 +13,9 @@ One loopback HTTP server exposes every configured MCP server over the MCP
 The same port also serves (all optional):
     GET  /                 health JSON (Bearer), or the console page (session)
     GET  /mcp              catalog JSON (Bearer or console session), or the console page
-    GET  /artifacts/...    read-only artifacts folder (--artifacts, or runtime control)
+    GET  /artifacts/...    read-only artifacts: every workspace's folder at
+                           /artifacts/<workspace>/ (--artifacts-map), or one folder
+                           (--artifacts); both can change through runtime control
     POST /__shutdown, /__control/artifacts, /__control/console-login   (Bearer only)
     /_console/login, /_console/assets/<file>, /_console/api/v1/...    the local console
 
@@ -116,6 +118,7 @@ import uuid
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import NamedTuple
 
 HOST = os.environ.get("GOJO_MCP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("GOJO_MCP_PORT", "3100"))
@@ -159,8 +162,12 @@ MANIFEST_MAX_BYTES = 4 * 1024 * 1024
 # Read-only file server for the workspace's artifacts repository (--artifacts DIR),
 # on the same port and under the same token as the MCP routes.
 ARTIFACTS_MOUNT = "/artifacts"
-# Mutable at runtime (POST /__control/artifacts); every request reads it once.
+# What /artifacts serves: one folder (ARTIFACTS_DIR, --artifacts), or the folder of
+# each workspace in a file gojo writes (ARTIFACTS_MAP, --artifacts-map). At most one
+# is set. Mutable at runtime (POST /__control/artifacts); see artifacts_mount().
 ARTIFACTS_DIR = ""
+ARTIFACTS_MAP = ""
+ARTIFACTS_MAP_MAX_BYTES = 1024 * 1024
 ARTIFACTS_LOCK = threading.Lock()
 ARTIFACTS_COOKIE = "gojo_artifacts"
 ARTIFACTS_MAX_BYTES = int(os.environ.get("GOJO_ARTIFACTS_MAX_BYTES", str(100 * 1024 * 1024)))
@@ -1822,7 +1829,7 @@ def _same(a: str, b: str) -> bool:
 # console: one-time login codes and server-side sessions (memory only)
 # --------------------------------------------------------------------------- #
 CONSOLE_LOCK = threading.Lock()
-CONSOLE_CODES: dict[str, tuple[float, str]] = {}   # sha256(code) -> (expiry, dest)
+CONSOLE_CODES: dict[str, tuple[float, str, str]] = {}   # sha256(code) -> (expiry, dest, workspace)
 CONSOLE_SESSIONS: dict[str, dict] = {}      # sha256(session id) -> session
 CONSOLE_LOGIN_FAILURES: list[float] = []
 CONSOLE_LOGIN_BLOCKED_UNTIL = 0.0
@@ -1839,19 +1846,21 @@ CONSOLE_RESPONSE_MAX = 1024 * 1024
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9_-]{32,128}")
 
 
-def mint_login_code(dest: str = "console") -> str:
-    """A single-use 128-bit code for one destination, valid CODE_TTL seconds; at most CODE_MAX live."""
+def mint_login_code(dest: str = "console", workspace: str = "") -> str:
+    """A single-use 128-bit code for one destination, valid CODE_TTL seconds; at most CODE_MAX live.
+
+    `workspace` names the artifacts page an artifacts sign-in moves on to."""
     if dest not in LOGIN_DESTS:
         raise ValueError(f"dest must be one of {', '.join(LOGIN_DESTS)}")
     code = secrets.token_urlsafe(16)
     now = time.time()
     with CONSOLE_LOCK:
-        for key, (expiry, _dest) in list(CONSOLE_CODES.items()):
-            if expiry <= now:
+        for key, entry in list(CONSOLE_CODES.items()):
+            if entry[0] <= now:
                 del CONSOLE_CODES[key]
         while len(CONSOLE_CODES) >= CODE_MAX:
             del CONSOLE_CODES[min(CONSOLE_CODES, key=lambda k: CONSOLE_CODES[k][0])]
-        CONSOLE_CODES[_digest(code)] = (now + CODE_TTL, dest)
+        CONSOLE_CODES[_digest(code)] = (now + CODE_TTL, dest, workspace)
     return code
 
 
@@ -1871,7 +1880,7 @@ def _new_session(now: float, writable: bool) -> tuple[str, dict]:
 
 
 def redeem_login_code(code: str) -> tuple[dict | None, str]:
-    """({"sid", "csrf", "dest"}, "") for a valid code, else (None, "unauthorized" | "rate_limited").
+    """({"sid", "csrf", "dest", "workspace"}, "") for a valid code, else (None, "unauthorized" | "rate_limited").
 
     A valid code always signs in. Only failures are limited: after
     LOGIN_FAILURE_LIMIT failures in a minute, further FAILED attempts answer
@@ -1898,9 +1907,9 @@ def redeem_login_code(code: str) -> tuple[dict | None, str]:
                 return None, "rate_limited"
             CONSOLE_LOGIN_FAILURES[:] = recent
             return None, "unauthorized"
-        dest = match[1][1]
+        _expiry, dest, workspace = match[1]
         sid, session = _new_session(now, writable=dest == "console")
-        return {"sid": sid, "csrf": session["csrf"], "dest": dest}, ""
+        return {"sid": sid, "csrf": session["csrf"], "dest": dest, "workspace": workspace}, ""
 
 
 def token_session() -> str:
@@ -2158,7 +2167,7 @@ def _env_rows(value) -> list:
 
 
 _WORKSPACE_ROW = _shape({"name": _str, "path": _str, "team": _str, "default": _bool, "serving": _bool,
-                         "profile": _str, "valid": _bool})
+                         "profile": _str, "valid": _bool, "artifacts": _str})
 _PROFILE_ROW = _shape({"name": _str, "kind": _str, "dir": _str, "used_by": _strs})
 _WORKSPACE_DOC = {
     "workspace": _shape({"name": _str, "path": _str, "team": _str, "branch": _str, "profile": _str}),
@@ -2874,6 +2883,7 @@ def _manifest_workspace(doc: dict | None) -> str | None:
 
 def health_document() -> dict:
     enabled = console_state()[0]
+    mount = artifacts_mount()
     return {
         "status": "ok",
         "engine": "gojo-mcp",
@@ -2887,7 +2897,9 @@ def health_document() -> dict:
         "unknown": sorted(UNKNOWN_ROUTES),
         "unavailable": UNAVAILABLE,
         "auth_required": REQUIRE_TOKEN,
-        "artifacts": ARTIFACTS_MOUNT if ARTIFACTS_DIR else None,
+        "artifacts": ARTIFACTS_MOUNT if mount else None,
+        # The workspaces served at /artifacts/<name>/ now; null when one folder (or none) is mounted.
+        "artifacts_workspaces": mount.served() if mount and mount.workspaces is not None else None,
         "bundles": {n: {k: b[k] for k in ("name", "version", "type", "sha256")} for n, b in BUNDLES.items()},
         "profile": SERVED_PROFILE or None,
         "endpoint": route_url("<mcp-name>"),
@@ -2896,8 +2908,8 @@ def health_document() -> dict:
         "legacy_endpoint": f"{_gateway_base()}/<mcp-name>",
         "legacy_aliases": True,
         "console": "/" if enabled else None,
-        "features": {"console": enabled, "artifacts": bool(ARTIFACTS_DIR), "mcp_routes": len(CATALOG),
-                     "console_login_bounce": True},
+        "features": {"console": enabled, "artifacts": bool(mount), "mcp_routes": len(CATALOG),
+                     "console_login_bounce": True, "artifacts_map": True},
         "api": {"console": CONSOLE_API_VERSION},
     }
 
@@ -2968,20 +2980,25 @@ def session_document(session: dict) -> dict:
     return {"schema": 1, "expires_at": _iso(session["expires"]),
             "gateway": {"version": BRIDGE.get("version") if BRIDGE else None, "port": PORT,
                         "auth_required": REQUIRE_TOKEN, "engine_sha256": ENGINE_SHA256},
-            "features": {"console": True, "artifacts": bool(ARTIFACTS_DIR), "bridge": BRIDGE is not None,
+            "features": {"console": True, "artifacts": _artifacts_enabled(), "bridge": BRIDGE is not None,
                          "console_login_bounce": True,
                          # set/clear MCP server variables: needs the bridge and a session that can write
                          "env_write": BRIDGE is not None and bool(session.get("csrf"))}}
 
 
 def overview_document(doc: dict) -> dict:
-    mounted = bool(ARTIFACTS_DIR)
+    mount = artifacts_mount()
+    mounted = bool(mount)
+    pages = set(mount.served()) if mount and mount.workspaces is not None else set()
     art = doc.get("artifacts") if isinstance(doc.get("artifacts"), dict) else {}
     workspaces = _list_of(_WORKSPACE_ROW)(doc.get("workspaces"))
     serving = _manifest_workspace(read_manifest_doc())
     if serving:
         for row in workspaces:
             row["serving"] = row.get("name") == serving
+    for row in workspaces:
+        name = row.get("name")
+        row["artifacts_url"] = f"{ARTIFACTS_MOUNT}/{name}/" if name in pages else None
     profiles = _list_of(_PROFILE_ROW)(doc.get("profiles"))
     if SERVED_PROFILE:
         # Name AND resolved directory: same-name profiles from different sources
@@ -3012,34 +3029,133 @@ def workspace_document(ws: str, doc: dict, nonce: str = "", digests=None) -> dic
     return out
 
 
-def set_artifacts_dir(enabled, directory) -> str | None:
+def artifact_dir_problem(directory) -> str | None:
+    """Why this directory may not be served under /artifacts, or None."""
+    if not isinstance(directory, str) or not directory or "\0" in directory or not os.path.isabs(directory):
+        return "must be an absolute path"
+    path = os.path.normpath(directory)
+    if os.path.dirname(path) == path:
+        return "refusing to serve a filesystem root"
+    home = os.path.normpath(os.path.expanduser("~"))
+    if path == home or os.path.realpath(path) == os.path.realpath(home):
+        return "refusing to serve the home directory"
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return f"not a directory: {path}"
+    if stat.S_ISLNK(info.st_mode):
+        return f"is a symbolic link: {path}"
+    if not stat.S_ISDIR(info.st_mode):
+        return f"not a directory: {path}"
+    return None
+
+
+class ArtifactsMount(NamedTuple):
+    """What /artifacts serves, fixed for one request even if the mount changes meanwhile."""
+    root: str                          # the one folder, when workspaces is None
+    workspaces: dict[str, str] | None  # workspace name -> its artifacts folder
+    default: str                       # the workspace an address without a name belongs to
+
+    def served(self) -> list[str]:
+        """The workspaces whose folder exists and may be served, checked now."""
+        return sorted((n for n, d in (self.workspaces or {}).items() if artifact_dir_problem(d) is None),
+                      key=lambda n: (n.lower(), n))
+
+
+# One path segment, never a dotfile: the names gojo's workspace registry allows.
+_ARTIFACTS_WORKSPACE_RE = re.compile(r"(?!\.)[A-Za-z0-9._-]{1,255}")
+_ARTIFACTS_MAP_CACHE: tuple = ("", None, ({}, ""))   # (file, version, (workspaces, default))
+
+
+def parse_artifacts_map(text: str) -> tuple[dict[str, str], str]:
+    """({workspace: folder}, default workspace) from the file gojo writes; ValueError when it is not one.
+
+    A bad row is left out, so one workspace can never take the others down. Whether
+    a folder exists is checked per request: one created later is served without a restart."""
+    doc = json.loads(text)
+    if not isinstance(doc, dict) or not isinstance(doc.get("workspaces"), list):
+        raise ValueError('expected {"workspaces": [{"name": ..., "dir": ...}]}')
+    found: dict[str, str] = {}
+    for row in doc["workspaces"]:
+        name, directory = (row.get("name"), row.get("dir")) if isinstance(row, dict) else (None, None)
+        if (isinstance(name, str) and _ARTIFACTS_WORKSPACE_RE.fullmatch(name) and name not in found
+                and isinstance(directory, str) and "\0" not in directory and os.path.isabs(directory)):
+            found[name] = os.path.normpath(directory)
+        else:
+            log.warning("artifacts map: a row without a valid name and absolute folder was left out")
+    default = doc.get("default")
+    return found, default if isinstance(default, str) and default in found else ""
+
+
+def read_artifacts_map(file: str) -> tuple[dict[str, str], str]:
+    """The map in `file`, read again only when the file changes. A file that cannot
+    be read or parsed keeps the last good content of the same file."""
+    global _ARTIFACTS_MAP_CACHE
+    cached_file, cached_version, cached = _ARTIFACTS_MAP_CACHE
+    if cached_file != file:
+        cached_version, cached = None, ({}, "")
+    version: object = "unreadable"
+    try:
+        fd = os.open(file, os.O_RDONLY | NO_FOLLOW | NONBLOCK)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            version = (info.st_mtime_ns, info.st_size, info.st_ino)
+            if version == cached_version:
+                return cached
+            if not stat.S_ISREG(info.st_mode) or info.st_size > ARTIFACTS_MAP_MAX_BYTES:
+                raise ValueError("not a regular file of at most 1 MiB")
+            cached = parse_artifacts_map(handle.read(ARTIFACTS_MAP_MAX_BYTES + 1).decode("utf-8"))
+    except (OSError, ValueError, RecursionError) as exc:
+        if version != cached_version:
+            log.warning("artifacts map not read, keeping the last one: %s", exc)
+    _ARTIFACTS_MAP_CACHE = (file, version, cached)
+    return cached
+
+
+def artifacts_mount() -> ArtifactsMount | None:
+    """What /artifacts serves right now, or None. Call once per request."""
+    with ARTIFACTS_LOCK:
+        directory, file = ARTIFACTS_DIR, ARTIFACTS_MAP
+        if file:
+            workspaces, default = read_artifacts_map(file)
+            return ArtifactsMount("", workspaces, default)
+    return ArtifactsMount(directory, None, "") if directory else None
+
+
+def set_artifacts(enabled, directory=None, map_file=None) -> str | None:
     """Runtime mount/unmount for POST /__control/artifacts; returns the new mount or None. ValueError when refused."""
-    global ARTIFACTS_DIR
+    global ARTIFACTS_DIR, ARTIFACTS_MAP
     if not isinstance(enabled, bool):
         raise ValueError('"enabled" must be true or false')
     if not enabled:
         with ARTIFACTS_LOCK:
-            ARTIFACTS_DIR = ""
+            ARTIFACTS_DIR = ARTIFACTS_MAP = ""
         log.info("artifacts mount disabled via control endpoint")
         return None
-    if not isinstance(directory, str) or not directory or "\0" in directory or not os.path.isabs(directory):
-        raise ValueError('"dir" must be an absolute path')
+    if map_file is not None:
+        if directory is not None:
+            raise ValueError('give "dir" or "map", not both')
+        if not isinstance(map_file, str) or not map_file or "\0" in map_file or not os.path.isabs(map_file):
+            raise ValueError('"map" must be an absolute path')
+        path = os.path.normpath(map_file)
+        try:
+            info = os.lstat(path)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > ARTIFACTS_MAP_MAX_BYTES:
+                raise ValueError("not a regular file of at most 1 MiB")
+            with open(path, encoding="utf-8") as handle:
+                parse_artifacts_map(handle.read())
+        except (OSError, ValueError, RecursionError) as exc:
+            raise ValueError(f'"map" is not a usable workspace map: {exc}') from None
+        with ARTIFACTS_LOCK:
+            ARTIFACTS_DIR, ARTIFACTS_MAP = "", path
+        log.info("artifacts of every workspace mounted via control endpoint: %s", path)
+        return ARTIFACTS_MOUNT
+    problem = artifact_dir_problem(directory)
+    if problem:
+        raise ValueError(f'"dir" {problem}' if problem.startswith("must") else problem)
     path = os.path.normpath(directory)
-    if os.path.dirname(path) == path:
-        raise ValueError("refusing to serve a filesystem root")
-    home = os.path.normpath(os.path.expanduser("~"))
-    if path == home or os.path.realpath(path) == os.path.realpath(home):
-        raise ValueError("refusing to serve the home directory")
-    try:
-        info = os.lstat(path)
-    except OSError:
-        raise ValueError(f"not a directory: {path}") from None
-    if stat.S_ISLNK(info.st_mode):
-        raise ValueError(f"is a symbolic link: {path}")
-    if not stat.S_ISDIR(info.st_mode):
-        raise ValueError(f"not a directory: {path}")
     with ARTIFACTS_LOCK:
-        ARTIFACTS_DIR = path
+        ARTIFACTS_DIR, ARTIFACTS_MAP = path, ""
     log.info("artifacts mount enabled via control endpoint: %s", path)
     return ARTIFACTS_MOUNT
 
@@ -3054,12 +3170,11 @@ class _BodyError(Exception):
 
 
 def _artifacts_enabled() -> bool:
-    return bool(ARTIFACTS_DIR)
+    return bool(ARTIFACTS_DIR or ARTIFACTS_MAP)
 
 
-def _is_artifacts_path(path: str, root: str | None = None) -> bool:
-    root = ARTIFACTS_DIR if root is None else root
-    return bool(root) and (path == ARTIFACTS_MOUNT or path.startswith(ARTIFACTS_MOUNT + "/"))
+def _is_artifacts_path(path: str) -> bool:
+    return path == ARTIFACTS_MOUNT or path.startswith(ARTIFACTS_MOUNT + "/")
 
 
 def _artifact_parts(raw_path: str) -> list[str] | None:
@@ -3078,21 +3193,21 @@ def _artifact_parts(raw_path: str) -> list[str] | None:
     return parts
 
 
-def _artifact_open(parts: list[str], root: str | None = None):
+def _artifact_open(parts: list[str], root: str, follow_root: bool = True):
     """Open the file or directory without following symlinks; (fd, stat) or None.
 
     Each component is opened relative to its parent directory with O_NOFOLLOW, so
     a symlink anywhere on the path (even one that points inside the tree) is not
     followed. Where dir_fd is unsupported, a realpath containment check stands in.
-    `root` is the mount the request started with (the mount can change at runtime).
+    `root` is the folder the request started with (the mount can change at runtime);
+    follow_root=False also refuses a root that is itself a symlink.
     """
-    root = ARTIFACTS_DIR if root is None else root
-    if not root:
+    if not root or (not follow_root and os.path.islink(root)):
         return None
     if os.open in os.supports_dir_fd and NO_FOLLOW:
         dir_flag = getattr(os, "O_DIRECTORY", 0)
         try:
-            fd = os.open(root, os.O_RDONLY | dir_flag)
+            fd = os.open(root, os.O_RDONLY | dir_flag | (0 if follow_root else NO_FOLLOW))
         except OSError:
             return None
         try:
@@ -3131,8 +3246,23 @@ def _artifact_open(parts: list[str], root: str | None = None):
     return fd, info
 
 
-def _artifact_listing(fd: int, parts: list[str], root: str | None = None) -> bytes:
-    root = ARTIFACTS_DIR if root is None else root
+def _artifact_page(title: str, up: str, items: str) -> bytes:
+    page = (f'<!doctype html><meta charset="utf-8"><title>{title}</title>'
+            '<style>body{font:15px/1.5 system-ui,sans-serif;margin:2rem auto;max-width:48rem;padding:0 1rem}'
+            'li{margin:.15rem 0}small{color:#666}</style>'
+            f'<h1>{title}</h1>{up}<ul>{items}</ul>')
+    return page.encode("utf-8")
+
+
+def _artifact_index(mount: ArtifactsMount) -> bytes:
+    """/artifacts/ itself: one link per workspace that has an artifacts folder."""
+    items = "".join(f'<li><a href="{name}/">{name}/</a></li>' for name in mount.served())   # names are [A-Za-z0-9._-]
+    return _artifact_page("artifacts/", "<p>One folder per gojo workspace on this machine.</p>",
+                          items or "<li><em>no workspace has an artifacts folder yet</em></li>")
+
+
+def _artifact_listing(fd: int, parts: list[str], root: str, prefix: tuple = ()) -> bytes:
+    """A folder's page; `prefix` is the part of the address above `root` (the workspace name)."""
     rows = []
     try:
         names = os.listdir(fd) if os.listdir in os.supports_fd else os.listdir(os.path.join(root, *parts))
@@ -3151,19 +3281,15 @@ def _artifact_listing(fd: int, parts: list[str], root: str | None = None) -> byt
         elif stat.S_ISREG(info.st_mode):
             rows.append((1, name, f"{info.st_size:,} bytes"))
     rows.sort(key=lambda r: (r[0], r[1].lower()))
-    shown = "/".join(parts)
+    shown = "/".join([*prefix, *parts])
     title = html.escape(f"artifacts/{shown}".rstrip("/") + "/")
     items = "".join(
         f'<li><a href="{html.escape(urllib.parse.quote(name))}">{html.escape(name)}</a>'
         f'{" <small>" + html.escape(size) + "</small>" if size else ""}</li>'
         for _kind, name, size in rows
     ) or "<li><em>empty</em></li>"
-    up = '<p><a href="../">../</a></p>' if parts else ""
-    page = (f'<!doctype html><meta charset="utf-8"><title>{title}</title>'
-            '<style>body{font:15px/1.5 system-ui,sans-serif;margin:2rem auto;max-width:48rem;padding:0 1rem}'
-            'li{margin:.15rem 0}small{color:#666}</style>'
-            f'<h1>{title}</h1>{up}<ul>{items}</ul>')
-    return page.encode("utf-8")
+    up = '<p><a href="../">../</a></p>' if shown else ""
+    return _artifact_page(title, up, items)
 
 
 def _artifact_content_type(name: str) -> str:
@@ -3546,9 +3672,18 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _serve_artifact(self, root: str | None = None) -> None:
-        """GET <mount>/...: a read-only file or directory listing from the artifacts repository."""
-        root = ARTIFACTS_DIR if root is None else root
+    def _artifact_redirect(self, location: str) -> None:
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _serve_artifact(self, mount: ArtifactsMount) -> None:
+        """GET <mount>/...: a read-only file or directory listing from an artifacts folder.
+
+        With one folder mounted, the path below /artifacts/ is a path in it. With a
+        workspace map the first segment names the workspace; a path that names none is
+        an address from before workspaces had their own, and moves to the default one."""
         raw = self.path.split("?", 1)[0]
         try:
             parts = _artifact_parts(raw)
@@ -3557,7 +3692,25 @@ class Handler(BaseHTTPRequestHandler):
         if parts is None:
             self._send_status(404, "Not Found")
             return
-        opened = _artifact_open(parts, root)
+        root, prefix, follow_root = mount.root, (), True
+        if mount.workspaces is not None:
+            if not parts:
+                if not raw.endswith("/"):
+                    self._artifact_redirect(ARTIFACTS_MOUNT + "/")
+                    return
+                body = _artifact_index(mount)
+                self._artifact_headers(200, "text/html; charset=utf-8", len(body))
+                self.wfile.write(body)
+                return
+            if parts[0] not in mount.workspaces:
+                self._serve_old_artifact_address(mount, parts, raw.endswith("/"))
+                return
+            root, prefix, follow_root = mount.workspaces[parts[0]], (parts[0],), False
+            parts = parts[1:]
+            if artifact_dir_problem(root):
+                self._send_status(404, "Not Found")
+                return
+        opened = _artifact_open(parts, root, follow_root)
         if opened is None:
             self._send_status(404, "Not Found")
             return
@@ -3565,19 +3718,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if stat.S_ISDIR(info.st_mode):
                 if not raw.endswith("/"):
-                    self.send_response(302)
-                    self.send_header("Location", raw + "/")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
+                    self._artifact_redirect(raw + "/")
                     return
-                index = _artifact_open(parts + ["index.html"], root)
+                index = _artifact_open(parts + ["index.html"], root, follow_root)
                 if index is not None and stat.S_ISREG(index[1].st_mode):
                     os.close(fd)
                     fd, info, parts = index[0], index[1], parts + ["index.html"]
                 else:
                     if index is not None:
                         os.close(index[0])
-                    body = _artifact_listing(fd, parts, root)
+                    body = _artifact_listing(fd, parts, root, prefix)
                     self._artifact_headers(200, "text/html; charset=utf-8", len(body))
                     self.wfile.write(body)
                     return
@@ -3601,6 +3751,18 @@ class Handler(BaseHTTPRequestHandler):
                 os.close(fd)
             except OSError:
                 pass
+
+    def _serve_old_artifact_address(self, mount: ArtifactsMount, parts: list[str], slash: bool) -> None:
+        """/artifacts/<path> without a workspace name: to the default workspace when it has that path."""
+        root = (mount.workspaces or {}).get(mount.default, "")
+        opened = None if not root or artifact_dir_problem(root) else _artifact_open(parts, root, False)
+        if opened is None:
+            self._send_status(404, "Not Found")
+            return
+        os.close(opened[0])
+        rest = "/".join(urllib.parse.quote(part, safe="") for part in parts)
+        slash = slash or stat.S_ISDIR(opened[1].st_mode)
+        self._artifact_redirect(f"{ARTIFACTS_MOUNT}/{mount.default}/{rest}{'/' if slash else ''}")
 
     def _artifact_headers(self, code: int, ctype: str, length: int) -> None:
         # The sandbox CSP goes on EVERY artifact, whatever its type: XML, XSLT, RSS
@@ -3773,7 +3935,10 @@ class Handler(BaseHTTPRequestHandler):
             self._console_send(401, CONSOLE_LOGIN_INVALID_PAGE, "text/html; charset=utf-8")
             return
         log.info("browser session started (%s)", grant["dest"])
-        target = ARTIFACTS_MOUNT + "/" if grant["dest"] == "artifacts" else "/#csrf=" + grant["csrf"]
+        if grant["dest"] == "artifacts":
+            target = f"{ARTIFACTS_MOUNT}/{grant['workspace']}/" if grant["workspace"] else ARTIFACTS_MOUNT + "/"
+        else:
+            target = "/#csrf=" + grant["csrf"]
         self._console_send(200, login_bounce_page(target), "text/html; charset=utf-8",
                            extra=self._session_cookies(grant["sid"]))
 
@@ -3914,7 +4079,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == CONTROL_ARTIFACTS_PATH:
             try:
-                mount = set_artifacts_dir(body.get("enabled"), body.get("dir"))
+                mount = set_artifacts(body.get("enabled"), body.get("dir"), body.get("map"))
             except ValueError as exc:
                 self._send_json({"error": {"code": "bad_request", "message": str(exc)}}, 400)
                 return
@@ -3922,17 +4087,24 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == CONTROL_CONSOLE_LOGIN_PATH:
             dest = body.get("dest", "console")
-            if set(body) - {"dest"} or dest not in LOGIN_DESTS:
+            workspace = body.get("workspace", "")
+            if (set(body) - {"dest", "workspace"} or dest not in LOGIN_DESTS or not isinstance(workspace, str)
+                    or ("workspace" in body and dest != "artifacts")):
                 self._send_json({"error": {"code": "bad_request", "message":
-                                           'the body is {} or {"dest": "console"|"artifacts"}'}}, 400)
+                                           'the body is {}, {"dest": "console"|"artifacts"} or '
+                                           '{"dest": "artifacts", "workspace": "<name>"}'}}, 400)
                 return
             enabled, code, reason = console_state() if dest == "console" else sessions_state()
-            if enabled and dest == "artifacts" and not ARTIFACTS_DIR:
-                enabled, code, reason = False, "not_found", "no artifacts folder is mounted on this gateway"
+            if enabled and dest == "artifacts":
+                live = artifacts_mount()
+                if live is None:
+                    enabled, code, reason = False, "not_found", "no artifacts folder is mounted on this gateway"
+                elif workspace and workspace not in (live.workspaces or {}):   # only a known name, never a path
+                    enabled, code, reason = False, "not_found", "this gateway serves no artifacts for that workspace"
             if not enabled:
                 self._send_json({"error": {"code": code, "message": reason}}, 403 if code == "auth_off" else 404)
                 return
-            login = mint_login_code(dest)
+            login = mint_login_code(dest, workspace)
             self._send_json({"code": login, "expires_in": CODE_TTL, "dest": dest,
                              "path": f"{CONSOLE_LOGIN_PATH}?code={login}"})
             return
@@ -3940,10 +4112,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path_only = self.path.split("?", 1)[0]
-        root = ARTIFACTS_DIR   # one mount per request, even if it changes meanwhile
-        if _is_artifacts_path(path_only, root):
+        # one mount per request, even if it changes meanwhile
+        mount = artifacts_mount() if _is_artifacts_path(path_only) else None
+        if mount is not None:
             if self._request_allowed(artifacts=True):
-                self._serve_artifact(root)
+                self._serve_artifact(mount)
             return
         trimmed = path_only.rstrip("/")
         if trimmed == "":
@@ -4504,6 +4677,7 @@ def launch_detached(args) -> None:
     for flag, value in (("--package-dir", args.package_dir), ("--bundle-cache", BUNDLE_CACHE),
                         ("--env-file", args.env_file), ("--token-file", TOKEN_FILE),
                         ("--manifest", MANIFEST_FILE), ("--artifacts", ARTIFACTS_DIR),
+                        ("--artifacts-map", ARTIFACTS_MAP),
                         ("--console-dir", getattr(args, "console_dir", "")),
                         ("--console-bridge-file", os.path.abspath(args.console_bridge_file)
                          if getattr(args, "console_bridge_file", "") else "")):
@@ -5291,7 +5465,7 @@ def _check_routes(names: list[str]) -> int:
 
 
 def main() -> int:
-    global PORT, HOST, TOKEN_FILE, REQUIRE_TOKEN, MANIFEST_FILE, ARTIFACTS_DIR, CONSOLE_OFF, BRIDGE_PROBLEM
+    global PORT, HOST, TOKEN_FILE, REQUIRE_TOKEN, MANIFEST_FILE, ARTIFACTS_DIR, ARTIFACTS_MAP, CONSOLE_OFF, BRIDGE_PROBLEM
     global SERVED_PROFILE, SERVED_PROFILE_DIR
     ap = argparse.ArgumentParser(description="gojo MCP gateway engine")
     ap.add_argument("--serve", action="store_true")
@@ -5333,6 +5507,9 @@ def main() -> int:
                     help="combined MCP manifest gojo writes; served as is at /manifest.json")
     ap.add_argument("--artifacts", default=os.environ.get("GOJO_MCP_ARTIFACTS", ""), metavar="DIR",
                     help="also serve this directory read-only under /artifacts (same port, same token)")
+    ap.add_argument("--artifacts-map", default="", metavar="FILE",
+                    help="serve the artifacts folder of every workspace in this JSON file under "
+                         "/artifacts/<workspace>/; the file is read again when it changes")
     ap.add_argument("--no-mcp-routes", action="store_true",
                     help="serve no MCP route (catalogs are ignored): an artifacts- or console-only gateway")
     ap.add_argument("--console-dir", default="", metavar="DIR",
@@ -5382,6 +5559,9 @@ def main() -> int:
         ARTIFACTS_DIR = os.path.abspath(args.artifacts)
         if not os.path.isdir(ARTIFACTS_DIR):
             fail(f"--artifacts {args.artifacts} is not a directory")
+    if args.artifacts_map:
+        # The folder from --artifacts (or its environment variable) gives way: one form at a time.
+        ARTIFACTS_DIR, ARTIFACTS_MAP = "", os.path.abspath(args.artifacts_map)
     _enforce_host_policy()
 
     if args.codex_config is not None:

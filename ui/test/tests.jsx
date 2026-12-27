@@ -95,7 +95,7 @@ test('fixture overview.json matches GET /overview', () => {
   keys(overview, ['schema', 'gateway', 'artifacts', 'workspaces', 'profiles'], 'overview');
   keys(overview.gateway, ['running', 'pid', 'started_at', 'port', 'fingerprint', 'auth_required', 'mcp_routes', 'unavailable', 'legacy_aliases', 'profile'], 'overview.gateway');
   keys(overview.artifacts, ['mounted', 'url', 'enabled_pref', 'folder'], 'overview.artifacts');
-  for (const w of overview.workspaces) keys(w, ['name', 'path', 'team', 'default', 'serving', 'profile', 'valid'], `workspace ${w.name}`);
+  for (const w of overview.workspaces) keys(w, ['name', 'path', 'team', 'default', 'serving', 'profile', 'valid', 'artifacts', 'artifacts_url'], `workspace ${w.name}`);
   // 0.39: profiles[].serving is present only while a profile is served (gateway.profile is a string)
   for (const p of overview.profiles) keys(p, ['name', 'kind', 'dir', 'used_by', 'serving'], `profile ${p.name}`);
   assert.equal(overview.workspaces.filter((w) => w.default).length, 1);
@@ -407,6 +407,14 @@ test('overview page renders gateway, artifacts, workspaces and environments', ()
     assert.ok(out.includes(text), `overview shows ${text}`);
   }
   assert.ok(out.includes('href="/artifacts/"'));
+  // each workspace's own page, whichever one the gateway serves; none without a folder
+  assert.ok(out.includes('href="/artifacts/gojo/"') && out.includes('href="/artifacts/shop/"'));
+  assert.ok(!out.includes('old-sandbox/"'));
+  assert.ok(out.includes('gojo, shop'), 'the card names the workspaces with a folder');
+  const unmounted = html(<OverviewView overview={{ ...overview, workspaces: overview.workspaces.map((w) => ({ ...w, artifacts_url: null })) }} session={session} />);
+  assert.ok(!unmounted.includes('/artifacts/shop/') && unmounted.includes('<code>docs/out</code>'));
+  const evil = html(<OverviewView overview={{ ...overview, workspaces: [{ ...overview.workspaces[0], artifacts_url: 'javascript:alert(1)' }] }} session={session} />);
+  assert.ok(!evil.includes('javascript:'));
   assert.ok(out.includes('href="#/workspaces/old-sandbox"'));
   for (const gone of ['Legacy URLs', 'deprecated']) assert.ok(!out.includes(gone), `overview no longer shows ${gone}`);
   assert.ok(out.includes('rel="noopener noreferrer"'));
@@ -538,7 +546,7 @@ test('views tolerate unknown and missing values from the bridge', () => {
   ov.workspaces = [];
   ov.profiles = [];
   const o = html(<OverviewView overview={ov} session={session} />);
-  assert.ok(o.includes('No workspaces are registered') && o.includes('default') && o.includes('none set'));
+  assert.ok(o.includes('No workspaces are registered') && o.includes('default') && o.includes('none has an artifacts folder'));
 });
 
 test('a Git profile not on this machine: the problem sits next to Refresh, not in the lock alert', () => {

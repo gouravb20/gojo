@@ -52,8 +52,9 @@ export const profileKey = (p, i) => `${p.kind}|${p.dir || ''}|${p.name}|${i}`;
 // /artifacts/, so a link never carries a token.
 export const sameOriginPath = (url) => (typeof url === 'string' && /^\/(?![/\\])[^?#]*$/.test(url) ? url : null);
 
-function ArtifactsCard({ artifacts }) {
+function ArtifactsCard({ artifacts, workspaces }) {
   const url = sameOriginPath(artifacts.url);
+  const withFolder = workspaces.filter((ws) => ws.artifacts);
   return (
     <Section title="Artifacts" id="artifacts">
       <dl className="kv">
@@ -61,14 +62,21 @@ function ArtifactsCard({ artifacts }) {
         <dd><YesNo value={artifacts.mounted} /></dd>
         <dt>Preference</dt>
         <dd>{artifacts.enabled_pref || <span className="muted">default</span>}</dd>
-        <dt>Folder</dt>
-        <dd>{artifacts.folder ? <code>{artifacts.folder}</code> : <span className="muted">none set</span>}</dd>
+        <dt>Workspaces</dt>
+        <dd>{withFolder.length ? withFolder.map((ws) => ws.name).join(', ') : <span className="muted">none has an artifacts folder</span>}</dd>
       </dl>
       {artifacts.mounted && url
         ? <p><a className="btn" href={url} target="_blank" rel="noopener noreferrer">Open artifacts</a></p>
-        : <Terminal lines={[ARTIFACTS_UP]} note="Serve the artifacts folder" />}
+        : <Terminal lines={[ARTIFACTS_UP]} note="Serve every workspace's artifacts folder" />}
     </Section>
   );
+}
+
+/** A workspace's artifacts: a link while they are served, else the folder, else none. */
+function ArtifactsCell({ ws }) {
+  const url = sameOriginPath(ws.artifacts_url);
+  if (url) return <a href={url} target="_blank" rel="noopener noreferrer" aria-label={`Open the artifacts of ${ws.name}`}>Open</a>;
+  return ws.artifacts ? <code>{ws.artifacts}</code> : <span className="muted">none</span>;
 }
 
 function WorkspacesTable({ workspaces }) {
@@ -77,7 +85,7 @@ function WorkspacesTable({ workspaces }) {
     <div className="table-wrap">
       <table>
         <thead>
-          <tr><th scope="col">Name</th><th scope="col">Path</th><th scope="col">Team</th><th scope="col">Environment</th><th scope="col">State</th></tr>
+          <tr><th scope="col">Name</th><th scope="col">Path</th><th scope="col">Team</th><th scope="col">Environment</th><th scope="col">Artifacts</th><th scope="col">State</th></tr>
         </thead>
         <tbody>
           {workspaces.map((ws) => (
@@ -86,6 +94,7 @@ function WorkspacesTable({ workspaces }) {
               <td><code>{ws.path}</code></td>
               <td>{ws.team || <span className="muted">none</span>}</td>
               <td>{ws.profile || <span className="muted">none</span>}</td>
+              <td><ArtifactsCell ws={ws} /></td>
               <td>
                 <span className="badges">
                   {ws.default ? <Badge tone="info">default</Badge> : null}
@@ -122,7 +131,7 @@ export function OverviewView({ overview, session }) {
       <h1>Overview</h1>
       <div className="grid-2">
         <GatewayCard gateway={overview.gateway} session={session} />
-        <ArtifactsCard artifacts={overview.artifacts} />
+        <ArtifactsCard artifacts={overview.artifacts} workspaces={overview.workspaces || []} />
       </div>
       <Section title="Workspaces" id="workspaces">
         <WorkspacesTable workspaces={overview.workspaces || []} />

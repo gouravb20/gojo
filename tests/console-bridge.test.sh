@@ -134,7 +134,7 @@ t 'a stored credential value inside a printed path is redacted' "$R/overview.jso
 t 'overview lists environments and which workspaces use them' "$R/overview.json" \
   js "$R/overview.json" "const f=j.profiles.find(p=>p.name==='fixprof'), b=j.profiles.find(p=>p.name==='base'); f&&f.kind==='home'&&f.dir==='$HP'&&JSON.stringify(f.used_by)==='[\"wsone\"]' && b&&b.kind==='bundled'&&b.used_by.includes('wstwo')"
 t 'overview objects carry only allowlisted fields' "$R/overview.json" \
-  js "$R/overview.json" "j.workspaces.every(w=>Object.keys(w).every(k=>['name','path','team','default','serving','profile','valid'].includes(k))) && j.profiles.every(p=>Object.keys(p).every(k=>['name','kind','dir','used_by'].includes(k)))"
+  js "$R/overview.json" "j.workspaces.every(w=>Object.keys(w).every(k=>['name','path','team','default','serving','profile','valid','artifacts'].includes(k))) && j.profiles.every(p=>Object.keys(p).every(k=>['name','kind','dir','used_by'].includes(k)))"
 api "$R/ov-extra.json" overview --api 1 <<< '{"x":1}'
 t 'an unexpected request field is refused (exit 2, bad_request)' "$R/ov-extra.json" eval "[[ $rc == 2 ]] && js '$R/ov-extra.json' 'j.error.code===\"bad_request\"'"
 
