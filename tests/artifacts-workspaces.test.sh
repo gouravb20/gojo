@@ -127,6 +127,16 @@ t 'a newly registered workspace is served by the same process' "$R/late.log" eva
 G workspaces remove late > "$R/late.log" 2>&1
 t 'a forgotten workspace is not served any more' "$R/late.log" eval "[[ \$(A '$URL/artifacts/late/late.md') == 404 && \$(A '$URL/artifacts/shop/reports/weekly.md') == 200 ]]"
 
+# ... also when gojo new or gojo clone registers it, without starting or syncing MCP
+G new fresh --path "$R/w/fresh" --no-mcp --no-plugins < /dev/null > "$R/new.log" 2>&1; rc=$?
+mkdir -p "$R/w/fresh/artifacts"; printf 'fresh\n' > "$R/w/fresh/artifacts/fresh.md"
+t 'gojo new: the workspace is served by the same process' "$R/new.log" eval "[[ $rc == 0 && \$(A '$URL/artifacts/fresh/fresh.md') == 200 && \$(gw_pid) == '$PID1' ]]"
+mkws origin; mkdir -p "$R/w/origin/pages"; printf 'cloned\n' > "$R/w/origin/pages/c.md"; printf '{"schemaVersion":1,"profile":"base","repositories":{"submodules":false},"mcp":{"enabled":false,"servers":[]},"artifacts":{"path":"pages"}}\n' > "$R/w/origin/domain.json"
+git -C "$R/w/origin" add domain.json pages; git -C "$R/w/origin" -c user.name=t -c user.email=t@example.invalid commit -qm init
+G clone "$R/w/origin" "$R/w/cloned" --no-setup < /dev/null > "$R/clone.log" 2>&1; rc=$?
+t 'gojo clone: the workspace is served by the same process' "$R/clone.log" eval "[[ $rc == 0 && \$(A '$URL/artifacts/cloned/c.md') == 200 && \$(gw_pid) == '$PID1' ]]"
+G workspaces use shop > /dev/null 2>&1
+
 # 5. a bad folder affects only its own workspace
 mv "$R/w/docs/out/pages" "$R/w/docs/out/real"; ln -s "$R/w/docs/out/real" "$R/w/docs/out/pages"
 t 'a symlinked folder is refused, the others stay' "" eval "[[ \$(A '$URL/artifacts/docs/') == 404 && \$(A '$URL/artifacts/shop/') == 200 ]] && ! body '$URL/artifacts/' | grep -q docs"

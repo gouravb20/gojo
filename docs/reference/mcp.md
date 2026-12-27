@@ -70,7 +70,9 @@ a local folder) read-only at
 same port and behind the same token as the MCP routes. `<workspace>` is the
 name `gojo workspaces list` shows, and `/artifacts/` lists the workspaces that
 have a folder. Which workspace is the default, or started the gateway, makes no
-difference. Every teammate who clones the artifacts repository sees the same files
+difference. One exception: until you run `gojo artifacts up` once on this
+machine, `gojo mcp up` or `gojo sync` in a workspace that selects no MCP server
+stops the gateway, and the artifacts with it. Every teammate who clones the artifacts repository sees the same files
 on their own gateway; `gojo sync` (and the background refresh of main clones)
 keeps the clone current, so sharing goes through the repository, not through a
 network listener. The gateway still binds loopback only.

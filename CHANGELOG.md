@@ -30,8 +30,10 @@
   profile.
 
 ### Fixed
-- `gojo mcp up` in a workspace without an artifacts folder no longer stops a
-  running gateway from serving another workspace's artifacts.
+- `gojo mcp up` in a workspace without an artifacts folder no longer unmounts
+  another workspace's artifacts from a running gateway. In a workspace that
+  selects no MCP server it still stops the gateway, unless `gojo artifacts up`
+  was run once on this machine.
 
 ## [0.41.0] - 2026-12-25
 

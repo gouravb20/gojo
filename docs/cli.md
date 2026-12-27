@@ -493,19 +493,20 @@ Usage:
 
 Without a repository, artifacts stay local to this machine and may be lost.
 The MCP gateway serves the artifacts folder of every registered workspace,
-read-only, at /artifacts/<workspace>/ on its own port; /artifacts/ lists them.
-Which workspace is active makes no difference. gojo artifacts url prints the
-address for the workspace you are in. Every teammate who clones the
-artifacts repository sees the same files on their own gateway; gojo sync keeps
-the clone current. gojo artifacts open signs a browser in with a one-time
-code (single use, 60 seconds; the gateway token never leaves gojo) and mounts
-the folders first when the running gateway lacks them. up serves them now:
-they are mounted on a running gateway without a restart, or a gateway starts
-for artifacts and the console alone (no MCP routes, no credentials). down
-unmounts them (a gateway with MCP routes keeps running; an artifacts-only one
-stops). Both are remembered on this machine; status shows the folder, that
-choice and the live mount. Dotfiles, symlinks and anything outside the
-folder are never served.
+read-only, at /artifacts/<workspace>/ on its own port; /artifacts/ lists
+them. Which workspace is active makes no difference (run gojo artifacts up
+once, so that gojo mcp up in a workspace without MCP servers keeps the
+gateway). gojo artifacts url prints the address for the workspace you are
+in. Every teammate who clones the artifacts repository sees the same files
+on their own gateway; gojo sync keeps the clone current. gojo artifacts open
+signs a browser in with a one-time code (single use, 60 seconds; the gateway
+token never leaves gojo) and mounts the folders first when the running
+gateway lacks them. up serves them now: they are mounted on a running
+gateway without a restart, or a gateway starts for artifacts and the console
+alone (no MCP routes, no credentials). down unmounts them (a gateway with
+MCP routes keeps running; an artifacts-only one stops). Both are remembered
+on this machine; status shows the folder, that choice and the live mount.
+Dotfiles, symlinks and anything outside the folder are never served.
 
 Examples:
   gojo artifacts up

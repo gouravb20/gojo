@@ -140,6 +140,18 @@ G mcp status > "$R/mstatus.log" 2>&1
 t 'mcp status shows the console line and no "restart applies it" for artifacts' "$R/mstatus.log" \
   eval "grep -qi 'console' '$R/mstatus.log' && ! grep -q 'restart applies it' '$R/mstatus.log' && no_token_in '$R/mstatus.log'"
 
+# 5b. no choice on this machine, and this workspace has routes but no folder: mcp up
+# leaves the running gateway serving the other workspace's artifacts
+cp "$FEATURES" "$R/features.5b"; rm -f "$FEATURES"
+mkdir -p "$R/other/artifacts"; printf '{"schemaVersion":1}\n' > "$R/other/domain.json"; printf 'o\n' > "$R/other/artifacts/o.md"
+G workspaces add other "$R/other" > "$R/other.log" 2>&1
+mv "$W/artifacts" "$R/artifacts.aside"
+G mcp up < /dev/null >> "$R/other.log" 2>&1; rc=$?
+t 'mcp up in a workspace without a folder keeps another workspace served (same pid)' "$R/other.log" \
+  eval "[[ $rc == 0 && \$(A '$URL/artifacts/other/o.md') == 200 && \$(A '$URL/artifacts/ws/') == 404 && \$(gw_pid) == '$PID2' ]]"
+mv "$R/artifacts.aside" "$W/artifacts"; cp "$R/features.5b" "$FEATURES"
+G workspaces remove other > /dev/null 2>&1
+
 # 6. artifacts open mounts on demand when the running gateway lacks the mount
 curl -s -o /dev/null --max-time 10 -X POST -H "Authorization: Bearer $(tok)" -H 'Content-Type: application/json' -d '{"enabled":false}' "$URL/__control/artifacts"
 t 'fixture: the mount was removed behind gojo'"'"'s back' "" eval "[[ \$(A '$URL/artifacts/') == 404 ]]"
