@@ -3,10 +3,11 @@
 # clone), the organization settings of a profile, and local state from before 0.42.0.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
-R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-owner.XXXXXX") || exit 1
-[[ -d $R ]] || exit 1
-R=$(cd "$R" && pwd -P) || exit 1
-trap 'rm -rf "$R"' EXIT
+R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-owner.XXXXXX") || { echo "mktemp failed" >&2; exit 1; }
+R=$(cd "$R" && pwd -P) || { echo "cannot resolve the temp directory" >&2; exit 1; }
+temp_ok() { [[ -n ${R:-} && -d $R && ! -L $R && ${R##*/} == gojo-owner.?????? && $R != / ]]; }
+temp_ok || { echo "refusing temp dir '${R:-}'" >&2; exit 1; }
+trap 'temp_ok && rm -rf "$R"' EXIT
 export HOME="$R/home" ROOT="$PWD" R; mkdir -p "$HOME"
 unset GOJO_WORKSPACE GOJO_PROFILE GOJO_WORKSPACE_HOME
 node --input-type=module - <<'JS'
