@@ -62,7 +62,7 @@ except inside a gojo workspace.
 | `gojo-repo-onboard` | add a repository, lock it, update the repository map |
 | `gojo-mcp` | find and fix missing connectors; the user types credentials |
 | `gojo-doctor` | sort `doctor` output into "safe for the agent" and "needs the user" |
-| `gojo-outputs` | HTML -> `artifacts/`, human Markdown -> `wiki/`, agent context -> `docs/` |
+| `gojo-outputs` | HTML -> `artifacts/`, human Markdown -> `wiki/`, reviewed docs -> `context/`, docs about a repository -> a docs session |
 | `gojo-publish` | dry run, then ask before `--apply`, then ask before `--push` |
 | `gojo-heal` | turn a lesson into a proposal to fix the workspace's own guidance; apply it only after the user approves |
 

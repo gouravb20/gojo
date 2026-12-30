@@ -13,8 +13,8 @@ The core multi-repo workflow. Works only inside a gojo workspace; start with
 
 ## Plan first
 
-1. List the repositories (`gojo repo list --json`, `docs/` repo map) and say
-   why each is touched. Find the dependency direction: what must exist before
+1. List the repositories (`gojo repo list --json`, and `context/repos.md` or, in
+   an older workspace, the map in `docs/`) and say why each is touched. Find the dependency direction: what must exist before
    what can use it (contract/schema -> producer -> consumer is typical).
 2. Start every repository at once, in merge order:
    ```

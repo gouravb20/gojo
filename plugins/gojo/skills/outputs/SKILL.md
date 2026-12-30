@@ -23,6 +23,19 @@ Works only inside a gojo workspace (`gojo status --json` succeeds).
 The real folder names come from `domain.json` (`wiki.path`, `artifacts.path`,
 `context.source`); the managed block in `CLAUDE.md` states them.
 
+## Docs about a repository
+
+`repos/` is read-only. A skill or a request that says "write `docs/ARCHITECTURE.md`"
+about a repository there means the shared docs of that repository
+(needs gojo 0.42.0+):
+
+1. `gojo status` names an open docs session. If there is none for the repository,
+   start one: `gojo docs <group/repo> --no-open` prints the folder to write in.
+2. Write the file there, without a leading `docs/`: `docs/ARCHITECTURE.md` becomes
+   `<folder>/ARCHITECTURE.md`. If gojo refuses a write, use the path in its answer.
+3. Do not commit or push. `gojo docs finish <group/repo>` shows what would be sent;
+   `--apply`, after the user confirms, opens one pull request.
+
 ## Rules
 
 - `context/` holds documentation only: Markdown, Mermaid, SVG and PNG, up to 1 MiB

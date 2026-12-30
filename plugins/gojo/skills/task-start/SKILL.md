@@ -17,8 +17,9 @@ fails, and ask the user to upgrade if `start` is unknown (needs gojo 0.26.0+).
 1. **Orient.** `gojo status --json`: `tasks.active` lists task records already
    in flight; reuse one instead of starting a second branch for the same work.
 2. **Find the repositories.** `gojo repo list --json` (paths, branches,
-   descriptions) and the repo map in `docs/`. Name only the repositories the
-   change really touches; more than one means also read `gojo:cross-repo-change`.
+   descriptions) and the shared docs about them: `context/repos.md` and
+   `context/repos/<group>/<repo>/` (`docs/` in an older workspace). Name only the
+   repositories the change really touches; more than one means also read `gojo:cross-repo-change`.
 3. **Start it.** `gojo start <work-item> --repos <group>/<repo>,...` creates one
    worktree per repository on one branch, cut from the branch `domain.json`
    declares for it, and writes the task record. The order of `--repos` is the

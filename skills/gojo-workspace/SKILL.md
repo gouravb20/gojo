@@ -52,6 +52,8 @@ skill does not apply here. If the command is unknown, the CLI is older than
 - Never edit `domain.lock.json` by hand. Never read `~/.gojo.json`, print
   credentials or run `gojo env --export`.
 - Do not start or stop the MCP gateway unless asked.
+- The team's own skills are listed at session start, in every directory of the
+  workspace. Load one with `gojo skills show <name>` when its description fits.
 - Ask before `gojo sync --update-lock`, `gojo repo update`, `gojo publish --apply`
   or anything that pushes.
 
