@@ -1,16 +1,26 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { bundledSkill, bundledSkillNames, bundledSkillsDir, findBundledSkill, SKILL_SCOPES, skillKind, skillTarget } from '../host/skills.mjs';
-import { fail, note, say } from '../cli/output.mjs';
+import { findWorkspace } from '../agent.mjs';
+import { fail, invocation, note, say } from '../cli/output.mjs';
+import { plainLine } from '../context-layers.mjs';
+import { teamSkill, teamSkills } from '../team-skills.mjs';
 import { VERSION } from '../core/env.mjs';
 import { workspaceHome } from '../core/home.mjs';
 import { claudeSkillsDir } from '../plugins/stage.mjs';
-import { workspaceDir } from '../core/workspace.mjs';
+import { currentDirectory, workspaceDir } from '../core/workspace.mjs';
 import { domainFile } from '../domain/store.mjs';
 import { assertNoClaudeHomeShim } from '../host/guards.mjs';
 import { assertNoSymlinkBelow, simpleName } from '../core/paths.mjs';
 import { replaceTree } from '../domain/repositories.mjs';
 import { detectGojoPlugin, GOJO_PLUGIN_ID } from '../plugins/claude-code.mjs';
+
+/** The workspace whose team skills apply: --workspace, else where the command runs, as the guard sees it, else the default. */
+function teamWorkspace() {
+  if (invocation.workspaceOverride) return invocation.workspaceOverride;
+  return findWorkspace(currentDirectory() || '.')?.ws || workspaceDir();
+}
+
 export function run(opts) {
   const sub = opts.positionals[0] || 'list';
   const names = bundledSkillNames();
@@ -31,6 +41,10 @@ export function run(opts) {
       const hint = kind === 'user' ? (inHome ? '' : `; not in ${home} (gojo skills install)`) : (here.length ? '' : '; gojo skills install [--scope user|workspace|directory]');
       note(`${n.padEnd(24)} ${kind.padEnd(9)} installed: ${here.join(', ') || 'nowhere'}${hint}`);
     }
+    let team = [];
+    try { team = teamSkills(teamWorkspace()); } catch { /* no workspace is fine */ }
+    if (team.length) say(`the team's own skills in this workspace (${team.length})`);
+    for (const skill of team) note(`${skill.name.padEnd(24)} ${plainLine(skill.description, 100)}`);
     note('read one: gojo skills show <name>');
     note('or as a Claude Code plugin (/gojo:<name>; Claude sees the skills only inside a gojo workspace; use one way, not both): claude plugin marketplace add gouravb20/gojo && claude plugin install gojo@gojo');
     return;
@@ -39,7 +53,12 @@ export function run(opts) {
     const asked = opts.positionals[1];
     if (!asked) fail('usage: gojo skills show <name> (gojo skills list)');
     const name = findBundledSkill(asked);
-    if (!name) fail(`unknown bundled skill '${asked}' (gojo skills list)`);
+    if (!name) {
+      const team = teamSkill(teamWorkspace(), asked);
+      if (!team) fail(`unknown bundled skill '${asked}' (gojo skills list)`);
+      process.stdout.write(`Base directory for this skill: ${team.dir}\n\n${team.body}\n`);
+      return;
+    }
     process.stdout.write(`${bundledSkill(name).body}\n`);
     return;
   }

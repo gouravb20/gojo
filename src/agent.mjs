@@ -7,6 +7,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { docsWorktreeOf, writeDenial } from './guard-places.mjs';
+import { real, within } from './real-path.mjs';
 import { ownerAt } from './workspace-owner.mjs';
 import { DESTRUCTIVE_DEFAULT, DESTRUCTIVE_MODES, destructiveReason } from './destructive.mjs';
 
@@ -239,24 +241,6 @@ export function hooksInstalled(settings, { commandPrefix } = {}) {
 
 // ── workspace and path classification ───────────────────────────────────────
 
-// Real path of the deepest existing ancestor plus the not-yet-created rest, so a file
-// about to be written compares correctly against already-resolved roots (/var -> /private/var).
-const real = (p) => {
-  let rest = '';
-  let cur = path.resolve(p);
-  for (;;) {
-    try { return path.join(fs.realpathSync.native(cur), rest); } catch { /* go up */ }
-    const parent = path.dirname(cur);
-    if (parent === cur) return path.resolve(p);
-    rest = path.join(path.basename(cur), rest);
-    cur = parent;
-  }
-};
-const within = (child, parent) => {
-  const rel = path.relative(parent, child);
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-};
-
 /**
  * The workspace `start` belongs to, with its repositories root: the nearest
  * directory at or above it that holds a domain.json. Two places belong to
@@ -326,9 +310,22 @@ export function decideFileTool({ tool, input, cwd, secrets }) {
   if (!info) return null;
   if (secrets && real(abs) === real(secrets)) return deny('gojo credentials file: do not read or edit it. Credentials are entered by the user through gojo add-mcp / gojo mcp import.');
   if (tool === 'Read') return null;
-  const clone = mainCloneOf(info, abs);
-  if (clone) return deny(`${clone.group}/${clone.repo} is a read-only main clone. ${createHint(clone)}`);
-  return null;
+  const reason = writeDenial(info, mainCloneOf(info, abs), { target: real(abs), bytes: sizeAfter(tool, input, abs) });
+  return reason ? deny(reason) : null;
+}
+
+/** The size of the file after a file tool ran, or null when the input does not say. */
+function sizeAfter(tool, input, file) {
+  const size = (text) => Buffer.byteLength(String(text ?? ''));
+  if (tool === 'Write') return size(input.content);
+  const edits = tool === 'Edit' ? [input] : tool === 'MultiEdit' && Array.isArray(input.edits) ? input.edits : null;
+  if (!edits) return null;
+  let before = '';
+  try { before = fs.readFileSync(file, 'utf8'); } catch { /* a new file */ }
+  return edits.reduce((sum, e) => {
+    const times = e?.replace_all && e.old_string ? before.split(String(e.old_string)).length - 1 : 1;
+    return sum + times * (size(e?.new_string) - size(e?.old_string));
+  }, size(before));
 }
 
 const SEPARATORS = /&&|\|\||;|\||\n/;
@@ -492,51 +489,72 @@ function operands(args, withValue = []) {
 }
 
 /**
- * The paths a simple command obviously writes: [{ target, removes }], where
- * `removes` marks rm/mv operands (removing a directory that holds main clones
- * is a write into them). Empty when the command is not one it knows.
+ * The paths a simple command obviously writes: [{ target, removes, kind, sources }],
+ * where `removes` marks rm/mv operands (removing a directory that holds main clones
+ * is a write into them) and kind is 'write', 'mkdir' or 'remove'. `sources` are the
+ * operands cp and mv put at the target. Empty when the command is not one it knows.
  */
 export function writeTargets(words, redirects) {
-  const targets = redirects.filter((r) => OUTPUT_REDIRECT.test(r.op)).map((r) => r.target);
-  const removed = [];
+  const found = [];
+  const add = (names, more = {}) => found.push(...names.map((target) => ({ target, removes: false, kind: 'write', ...more })));
+  add(redirects.filter((r) => OUTPUT_REDIRECT.test(r.op)).map((r) => r.target));
   let args = [...words];
   while (args.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(args[0]) || WRAPPERS.has(args[0]))) {
     const head = args.shift();
     if (head === 'env' || head === 'sudo' || head === 'doas') while (args.length && args[0].startsWith('-')) args.shift();
   }
-  const result = () => [...targets.map((target) => ({ target, removes: false })), ...removed.map((target) => ({ target, removes: true }))]
-    .filter(({ target }) => target && target !== '-' && !/^\d+$/.test(target) && !target.includes('$'));
+  const result = () => found.filter(({ target }) => target && target !== '-' && !/^\d+$/.test(target) && !target.includes('$'));
   if (!args.length) return result();
   const name = path.basename(args[0]);
   const rest = args.slice(1);
-  if (name === 'tee') targets.push(...operands(rest).plain);
-  else if (name === 'rm' || name === 'mv') {
-    const { plain, values } = operands(rest, ['-t', '--target-directory', '-S', '--suffix']);
-    removed.push(...plain);
-    targets.push(...(values['-t'] || []), ...(values['--target-directory'] || []));
-  } else if (name === 'touch' || name === 'mkdir') {
-    targets.push(...operands(rest, ['-m', '--mode', '-r', '-d', '-t']).plain);
-  } else if (name === 'cp') {
+  if (name === 'tee') add(operands(rest).plain);
+  else if (name === 'rm') add(operands(rest).plain, { removes: true, kind: 'remove' });
+  else if (name === 'mv' || name === 'cp') {
     const { plain, values } = operands(rest, ['-t', '--target-directory', '-S', '--suffix']);
     const dirs = [...(values['-t'] || []), ...(values['--target-directory'] || [])];
-    if (dirs.length) targets.push(...dirs); else if (plain.length > 1) targets.push(plain[plain.length - 1]);
+    const moves = name === 'mv';
+    const sources = dirs.length || plain.length < 2 ? plain : plain.slice(0, -1);
+    if (moves) add(sources, { removes: true, kind: 'remove' });
+    if (dirs.length) add(dirs, { sources }); else if (plain.length > 1) add([plain[plain.length - 1]], { removes: moves, sources });
+  } else if (name === 'touch' || name === 'mkdir') {
+    add(operands(rest, ['-m', '--mode', '-r', '-d', '-t']).plain, name === 'mkdir' ? { kind: 'mkdir' } : {});
   } else if (name === 'sed' || name === 'gsed') {
     const inPlace = rest.some((a) => /^--in-place(=|$)/.test(a) || /^-[A-Za-z]*i/.test(a));
     if (inPlace) {
       const { plain, values } = operands(rest, ['-e', '--expression', '-f', '--file', '-l', '--line-length']);
       const files = plain.filter((a) => a !== '');
       const scripted = values['-e'] || values['--expression'] || values['-f'] || values['--file'];
-      targets.push(...(scripted ? files : files.slice(1)));
+      add(scripted ? files : files.slice(1));
     }
   } else if (name === 'perl') {
     const inPlace = rest.some((a) => /^-[A-Za-z]*i/.test(a));
     if (inPlace) {
       const { plain, values } = operands(rest, ['-e', '-E', '-M', '-m', '-I']);
       const files = plain.filter((a) => a !== '');
-      targets.push(...(values['-e'] || values['-E'] ? files : files.slice(1)));
+      add(values['-e'] || values['-E'] ? files : files.slice(1));
     }
   }
   return result();
+}
+
+/**
+ * The files one write target of a shell command stands for, as writeDenial takes
+ * them: [{ target, kind, bytes, from }]. `cp a.md docs/` writes docs/a.md.
+ */
+function writtenPlaces(dir, { target, kind, sources }) {
+  const abs = path.resolve(dir, expandHome(target));
+  if (!sources) return [{ target: real(abs), kind }];
+  const stat = (file) => { try { return fs.statSync(file); } catch { return null; } };
+  const into = target.endsWith('/') || sources.length > 1 || Boolean(stat(abs)?.isDirectory());
+  const places = sources.filter((source) => !source.includes('$')).map((source) => {
+    const from = path.resolve(dir, expandHome(source));
+    const found = stat(from);
+    // Of a glob only a plain extension says what is written (*.js, not src/*).
+    if (/[*?[]/.test(path.basename(source)) && !/\.\w+$/.test(source)) return { target: real(abs), kind: 'mkdir' };
+    const to = real(into ? path.join(abs, path.basename(from)) : abs);
+    return found?.isDirectory() ? { target: to, kind: 'tree', from } : { target: to, kind: 'write', bytes: found?.size ?? null };
+  });
+  return places.length ? places : [{ target: real(abs), kind: into ? 'mkdir' : kind }];
 }
 
 /** True when removing `abs` would remove the repositories root or part of it. */
@@ -547,10 +565,10 @@ function removesMainClones(info, abs) {
 }
 
 /**
- * PreToolUse for Bash: block git writes in a main clone (through `guardDenial`,
- * the same allowlist as `gojo worktree guard`), obvious file writes into a main
- * clone (redirections, tee, sed -i, perl -i, mv, rm, cp, touch, mkdir), and any
- * route to the credentials. A heuristic, not a shell sandbox: constructs the
+ * PreToolUse for Bash: block git writes in a main clone or a docs session's
+ * worktree (through `guardDenial`, the same allowlist as `gojo worktree guard`),
+ * obvious file writes the place does not take (redirections, tee, sed -i, perl -i,
+ * mv, rm, cp, touch, mkdir; see guard-places.mjs), and any route to the credentials. A heuristic, not a shell sandbox: constructs the
  * lexer does not model are allowed.
  */
 export function decideBash({ command, cwd, secrets, guardDenial }) {
@@ -574,10 +592,14 @@ export function decideBash({ command, cwd, secrets, guardDenial }) {
     while (tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens.shift();
     if (tokens[0] === 'cd' && tokens[1]) { dir = path.resolve(dir, expandHome(tokens[1])); }
     if (lexed) {
-      for (const { target, removes } of writeTargets(words, redirects)) {
+      for (const written of writeTargets(words, redirects)) {
+        const { target, removes } = written;
         const abs = path.resolve(dir, expandHome(target));
         const clone = mainCloneOf(info, abs);
-        if (clone) return deny(`${clone.group}/${clone.repo} is a read-only main clone: this command writes ${target} there. ${createHint(clone)}`);
+        for (const place of writtenPlaces(dir, written)) {
+          const reason = writeDenial(info, clone, { ...place, did: `this command writes ${target}` });
+          if (reason) return deny(reason);
+        }
         if (removes && removesMainClones(info, abs)) return deny(`${target} holds read-only main clones under ${info.root}/; gojo does not let an agent remove or move them`);
       }
     }
@@ -585,10 +607,14 @@ export function decideBash({ command, cwd, secrets, guardDenial }) {
     tokens = tokens.slice(1);
     let where = dir;
     while (tokens[0] === '-C' && tokens[1]) { where = path.resolve(where, tokens[1]); tokens = tokens.slice(2); }
-    const clone = mainCloneOf(info, where);
-    if (!clone || !tokens.length) continue;
+    if (!tokens.length) continue;
     const denied = guardDenial(tokens);
-    if (denied) return deny(`${clone.group}/${clone.repo} is a read-only main clone: git ${tokens.join(' ')} is not allowed (${denied}). ${createHint(clone)}`);
+    if (!denied) continue;
+    const docs = docsWorktreeOf(real(where));
+    if (docs) return deny(`${docs.root} is the worktree of docs session ${docs.name}: git ${tokens.join(' ')} is not allowed there (${denied}). gojo docs finish ${docs.name} shows what would be sent; with --apply, after the user confirms, it commits, pushes and opens the pull request.`);
+    const clone = mainCloneOf(info, where);
+    if (!clone) continue;
+    return deny(`${clone.group}/${clone.repo} is a read-only main clone: git ${tokens.join(' ')} is not allowed (${denied}). ${createHint(clone)}`);
   }
   const mode = DESTRUCTIVE_MODES.includes(info.raw?.guards?.destructive) ? info.raw.guards.destructive : DESTRUCTIVE_DEFAULT;
   const destructive = mode === 'off' ? null : destructiveReason(text, lexShell);

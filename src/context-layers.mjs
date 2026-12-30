@@ -77,9 +77,10 @@ function fileSection(title, dir, keep = () => true) {
 /**
  * What session start says about the context: the path of every layer, then, by
  * place, the start of workspace.md, the files that exist and the repositories.
- * [{ title, lines, total, more }], the most useful first. Never throws.
+ * [{ title, lines, total, more }], the most useful first. In an open docs session
+ * (`docs`) the files are those of its docs folders. Never throws.
  */
-export function contextSections(ws, domain, here) {
+export function contextSections(ws, domain, here, docs = []) {
   try {
     const layers = contextLayers(ws, domain, here);
     const width = Math.max(...layers.map((l) => l.layer.length));
@@ -89,8 +90,10 @@ export function contextSections(ws, domain, here) {
     }];
     const source = layers.find((l) => l.layer === 'workspace').path;
     const repositories = layers.filter((l) => l.layer === 'repository');
-    for (const repo of repositories) sections.push(fileSection(`Docs about ${repo.ref} (in ${repo.path}${path.sep}):`, repo.path));
-    if (!repositories.length) {
+    const drafts = docs.flatMap((s) => s.repos);
+    for (const repo of drafts) sections.push(fileSection(`Already in the docs folder of ${repo.ref} (update these, do not add copies):`, repo.docs));
+    for (const repo of repositories.filter((r) => !drafts.some((d) => d.ref === r.ref))) sections.push(fileSection(`Docs about ${repo.ref} (in ${repo.path}${path.sep}):`, repo.path));
+    if (!repositories.length && !drafts.length) {
       const start = startOf(path.join(source, 'workspace.md'));
       if (start.length) sections.push({ title: `From ${path.join(source, 'workspace.md')}:`, lines: start.map((l) => `  ${l}`), more: 'read the file for the rest' });
       sections.push(fileSection(`Files in ${source}${path.sep}:`, source, (rel) => !rel.startsWith('repos/')));
