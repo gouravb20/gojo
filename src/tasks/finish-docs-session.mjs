@@ -6,17 +6,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { shellQuote } from '../new-setup.mjs';
 import { contextProblems } from '../context-check.mjs';
+import { isWithin, realpathLoose } from '../core/paths.mjs';
 import { gitText, maskDeepUrls, maskTextUrls } from '../core/git.mjs';
 import { contextSource } from '../docs-rules.mjs';
 import { WORKSPACE_REF } from '../docs-sessions.mjs';
 import { loadDomain } from '../domain/load.mjs';
 import { refreshArtifactsMap } from '../mcp/artifacts.mjs';
-import { removeTaskWorktree } from '../worktrees/paths.mjs';
+import { removeTaskWorktree, worktreeSource } from '../worktrees/paths.mjs';
 import { fail, note, say, softly, warn } from '../cli/output.mjs';
+import { removeScratchWorktree } from '../worktrees/scratch.mjs';
 import { homeOf, isOpenSession, sessionDomain, sessionRefs, sessionWorktree, starterReadme } from './docs-session.mjs';
 import { applyFinishPlan } from './finish-apply.mjs';
-import { cleanupFinishedTask } from './finish-cleanup.mjs';
+import { cleanupFinishedTask, providerAttestation, whyKept } from './finish-cleanup.mjs';
 import { baseBranch, buildFinishPlan } from './finish-plan.mjs';
+import { applyHarvest, planHarvest, toCopy, unsentDocs } from './harvest.mjs';
 import { readTaskRecord, withTaskApplyLock, writeTaskRecord } from './record.mjs';
 
 const git = (cwd, args) => spawnSync('git', ['--no-optional-locks', '--literal-pathspecs', '-C', cwd, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
@@ -73,6 +76,7 @@ function sessionChanges(domain, record, worktree) {
   return { source, files, pending: onlyStarters ? [] : status.map((s) => s.path), starters: onlyStarters ? untouched : [], problems, groups: [...groups, others], ignored };
 }
 
+const NO_HARVEST = { files: [], problems: [], warnings: [] };
 const NO_CHANGES = { source: null, files: [], pending: [], starters: [], problems: [], groups: [], ignored: [] };
 
 /** The session's plan: the shared finish plan with the state of its files. */
@@ -82,9 +86,13 @@ function build(opts, ws, id) {
   const domain = loadDomain(ws);
   const live = fs.existsSync(path.join(worktree, '.git')) && isOpenSession(record);
   const changes = live ? sessionChanges(domain, record, worktree) : NO_CHANGES;
-  const plan = buildFinishPlan({ ...opts, workspacePath: ws, positionals: [id] }, { docs: { pending: changes.pending.length, summary: changes.groups } });
+  const harvest = live ? planHarvest(ws, record, opts.exclude) : NO_HARVEST;
+  // What --apply is going to copy counts as work to send. Cleanup sends nothing: there, unsent files only keep the scratch worktree.
+  const copies = opts.cleanup ? 0 : toCopy(harvest).length;
+  const plan = buildFinishPlan({ ...opts, workspacePath: ws, positionals: [id] }, { docs: { pending: changes.pending.length + copies, summary: changes.groups } });
   const [row] = plan.repositories;
-  row.problems.push(...changes.problems);
+  row.problems.push(...changes.problems, ...(opts.cleanup ? [] : harvest.problems));
+  row.warnings.push(...harvest.warnings);
   if (row.actions.some((action) => action.type === 'manual-pr')) {
     row.problems.push(`gojo opens pull requests on GitHub and Azure DevOps only; commit and push ${record.branch} in ${worktree} yourself, then open the pull request against ${baseBranch(row.baseRef)}`);
   }
@@ -93,13 +101,18 @@ function build(opts, ws, id) {
   plan.warnings = [...row.warnings];
   plan.ok = !plan.problems.length;
   if (!plan.ok && row.status !== 'cleaned') row.status = 'blocked';
-  plan.docs = { repositories: changes.groups.filter((g) => g.ref || g.files.length), nothingToSend: live && nothingToSend(row) };
-  return { record, worktree, domain, changes, plan, row };
+  plan.docs = {
+    repositories: changes.groups.filter((g) => g.ref || g.files.length),
+    harvest: harvest.files.map(({ ref, source, target, state }) => ({ ref, source, target, state })),
+    nothingToSend: live && nothingToSend(row),
+  };
+  return { record, worktree, domain, changes, harvest, plan, row };
 }
 
 /** No commit, no changed file and no pull request: the session holds nothing but what gojo put there. */
 const nothingToSend = (row) => row.trusted && !row.toCommit && row.aheadBase === 0 && !row.unpushed && !row.pr && !row.problems.length;
 
+const HARVEST_TEXT = { copy: 'copy', excluded: 'left out', blocked: 'BLOCKED' };
 const FILE_TEXT = { A: 'new', M: 'changed', D: 'removed', T: 'changed' };
 
 function printPlan({ record, changes, plan, row }) {
@@ -109,6 +122,11 @@ function printPlan({ record, changes, plan, row }) {
   for (const group of plan.docs.repositories) {
     note(`${group.ref || 'other context files'}: ${group.files.length ? `${group.files.length} changed file(s) in ${group.folder}/` : 'no changes'}`);
     for (const file of group.files) note(`  ${FILE_TEXT[file.status] || file.status}  ${shown(file.path)}`);
+  }
+  for (const { ref } of record.docsRepos.filter((r) => r.scratchBase)) {
+    const found = plan.docs.harvest.filter((file) => file.ref === ref && file.state !== 'sent');
+    note(`${ref}, scratch worktree: ${found.length ? 'docs written there' : 'no other docs'}`);
+    for (const file of found) note(`  ${HARVEST_TEXT[file.state]}  ${shown(file.source)}${file.state === 'copy' ? ` -> ${shown(file.target)}` : ''}`);
   }
   note(`workspace repository: ${row.provider.kind === 'other' ? 'a Git host gojo cannot open pull requests on' : `${row.provider.kind} (${row.provider.repository})`}, pull request into ${baseBranch(row.baseRef)}`);
   if (row.pr) note(`pull request: ${row.pr.url || row.pr.id} (${row.pr.state})`);
@@ -131,25 +149,35 @@ function commit({ record, worktree, changes }) {
 }
 
 function apply(opts, ws, id) {
-  const state = build(opts, ws, id);
+  let state = build(opts, ws, id);
+  const refuse = (plan, done = 'nothing was committed or sent') => fail(`${done}:\n  - ${plan.problems.map(maskTextUrls).join('\n  - ')}`);
+  const copied = toCopy(state.harvest).length;
+  if (state.row.status !== 'cleaned' && state.plan.ok) {
+    if (applyHarvest(ws, state.record, state.harvest)) writeTaskRecord(ws, state.record);
+    if (copied) {
+      state = build(opts, ws, id); // the copied files are judged like every other file
+      if (!state.plan.ok) refuse(state.plan, `${copied} file(s) were copied from the scratch worktree into the docs folder, but nothing was committed or sent`);
+    }
+  }
   const { record, plan, row, changes } = state;
   if (row.status === 'cleaned') fail(`docs session ${id} is already finished`);
-  if (!plan.ok) fail(`nothing was committed or sent:\n  - ${plan.problems.map(maskTextUrls).join('\n  - ')}`);
+  if (!plan.ok) refuse(plan);
   if (plan.docs.nothingToSend) return { record, plan, sent: false };
   const committed = changes.pending.length;
   if (committed) commit(state);
   const next = committed ? build(opts, ws, id) : state;
   if (next.changes.pending.length) fail(`more files changed while the docs were being sent (${next.changes.pending.slice(0, 5).map(shown).join(', ')}); the others are committed, nothing was pushed; run this again`);
-  return { record, plan: next.plan, sent: true, committed, applied: applyFinishPlan(next.plan, next.record, ws) };
+  return { record, plan: next.plan, sent: true, committed, copied, applied: applyFinishPlan(next.plan, next.record, ws) };
 }
 
-function reportApplied(opts, { record, plan, sent, committed = 0, applied = null }) {
+function reportApplied(opts, { record, plan, sent, committed = 0, copied = 0, applied = null }) {
   if (opts.json) {
-    process.stdout.write(`${JSON.stringify(maskDeepUrls({ ...(applied || { schema: 1, applied: false, pushed: [], pullRequests: [], warnings: plan.warnings }), docs: plan.docs, committed: sent ? committed : 0 }), null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify(maskDeepUrls({ ...(applied || { schema: 1, applied: false, pushed: [], pullRequests: [], warnings: plan.warnings }), docs: plan.docs, committed, copied }), null, 2)}\n`);
     return;
   }
   if (!sent) { say(`docs session ${record.id} - nothing to send: no docs were written yet`); return; }
   say(`docs session ${record.id} - applied`);
+  if (copied) note(`copied ${copied} file(s) from the scratch worktree`);
   if (committed) note(`committed ${committed} file(s)`);
   if (applied.pushed.length) note(`pushed branch ${record.branch} of the workspace repository`);
   for (const pr of applied.pullRequests) note(`opened ${pr.provider} pull request ${pr.id}${pr.draft ? ' (draft)' : ''}: ${pr.url}`);
@@ -170,16 +198,62 @@ function dropEmpty(ws, { record, worktree, changes, row }) {
   return { schema: 1, cleanup: true, removed: [WORKSPACE_REF], alreadyRemoved: [], kept: [], branchesDeleted: [WORKSPACE_REF], taskStatus: 'merged', notesKept: true };
 }
 
+/**
+ * Remove the scratch worktrees of a session that is done. They go before the
+ * docs worktree: when one must stay, the session stays open with it. Returns
+ * what was removed and what was kept, with the reason.
+ */
+function removeScratch(ws, { record, domain, harvest }) {
+  const done = { removed: [], kept: [] };
+  for (const repo of record.docsRepos.filter((r) => r.scratchBase)) {
+    const unsent = unsentDocs(harvest, repo.ref);
+    if (unsent.length) {
+      done.kept.push({ repo: repo.ref, reason: `its scratch worktree has docs that were not sent: ${unsent.slice(0, 5).map((f) => shown(f.source)).join(', ')}${unsent.length > 5 ? ` and ${unsent.length - 5} more` : ''}; send them with --apply, or drop them with --cleanup --exclude GLOB` });
+      continue;
+    }
+    const [group, name] = repo.ref.split('/');
+    try { softly(() => removeScratchWorktree(ws, domain, repo.ref, { dest: path.resolve(ws, repo.code), name: record.slug })); }
+    catch (e) { done.kept.push({ repo: repo.ref, reason: maskTextUrls(e.message) }); continue; }
+    // From here on the session reads the main clone again, should its own worktree have to stay.
+    repo.code = path.relative(ws, worktreeSource(ws, domain, group, name)).split(path.sep).join('/');
+    for (const key of ['scratchBase', 'scratchRef', 'harvested', 'skipped']) delete repo[key];
+    Object.assign(record, { scratch: record.docsRepos.some((r) => r.scratchBase), updated: new Date().toISOString() });
+    writeTaskRecord(ws, record);
+    done.removed.push(repo.ref);
+  }
+  return done;
+}
+
 function cleanup(opts, ws, id) {
   const state = build(opts, ws, id);
-  if (state.plan.docs.nothingToSend) return { record: state.record, result: dropEmpty(ws, state) };
-  return { record: state.record, result: cleanupFinishedTask(state.plan, state.record, ws, state.domain) };
+  const { record, plan, row, harvest } = state;
+  const empty = plan.docs.nothingToSend;
+  if (harvest.problems.some((problem) => problem.startsWith('--exclude'))) fail(harvest.problems.find((problem) => problem.startsWith('--exclude')));
+  let scratch = { removed: [], kept: [] };
+  if (empty || (row.status === 'merged' && !whyKept(row, Boolean(providerAttestation(row))))) {
+    leaveBefore(ws, state);
+    scratch = removeScratch(ws, state);
+  }
+  if (scratch.kept.length) {
+    return { record, result: { schema: 1, cleanup: true, removed: [], alreadyRemoved: [], kept: [...scratch.kept, { repo: WORKSPACE_REF, reason: 'a scratch worktree of this session is still there' }], branchesDeleted: [], scratchRemoved: scratch.removed, taskStatus: record.status, notesKept: true } };
+  }
+  const result = empty ? dropEmpty(ws, state) : cleanupFinishedTask(plan, record, ws, state.domain);
+  return { record, result: { ...result, scratchRemoved: scratch.removed } };
+}
+
+/** Standing in one of the worktrees is refused before the first of them is removed. */
+function leaveBefore(ws, { record, worktree }) {
+  const here = realpathLoose(process.cwd());
+  for (const dir of [worktree, ...record.docsRepos.filter((r) => r.scratchBase).map((r) => path.resolve(ws, r.code))]) {
+    if (isWithin(realpathLoose(dir), here)) fail(`the current directory is inside this worktree, which this removes; leave it first: ${dir}`);
+  }
 }
 
 function reportCleanup(opts, { record, result }) {
   if (opts.json) process.stdout.write(`${JSON.stringify(maskDeepUrls(result), null, 2)}\n`);
   else {
     say(`docs session ${record.id} - cleanup`);
+    for (const ref of result.scratchRemoved) note(`removed the scratch worktree of ${ref}`);
     for (const ref of result.removed) note(`removed its worktree${result.branchesDeleted.includes(ref) ? ' and its local branch' : ''}`);
     if (result.alreadyRemoved.length) note('already cleaned up');
     for (const item of result.kept) note(`kept ${item.repo === WORKSPACE_REF ? 'its worktree' : item.repo}: ${maskTextUrls(item.reason)}`);

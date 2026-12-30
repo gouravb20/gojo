@@ -20,6 +20,7 @@ import { refreshArtifactsMap } from '../mcp/artifacts.mjs';
 import { shellQuote } from '../new-setup.mjs';
 import { loadWorktreePolicy } from '../worktrees/policy.mjs';
 import { docsWorktreePath, removeTaskWorktree, worktreeSource } from '../worktrees/paths.mjs';
+import { createScratchWorktree, removeScratchWorktree, restoreScratchWorktree, scratchTaken } from '../worktrees/scratch.mjs';
 import { adoptDocsWorktree, createDocsWorktree, docsNameTaken, fetchTeamBranch, restoreDocsWorktree } from '../worktrees/workspace-repository.mjs';
 import { listTaskRecords, readTaskRecord, taskSlug, workItemOf, writeTaskRecord } from './record.mjs';
 import { resolveRef } from './refs.mjs';
@@ -57,11 +58,11 @@ export function sessionName(refs) {
   return `${base.slice(0, MAX_NAME - more.length).replace(/[-.]+$/, '')}${more}`;
 }
 
-function freeName(ws, domain, refs) {
+function freeName(ws, domain, refs, taken) {
   const base = sessionName(refs);
   for (let n = 1; n < 1000; n++) {
     const name = n === 1 ? base : `${base}-${n}`;
-    if (!existingTaskRecordFile(ws, name) && !docsNameTaken(ws, domain, name)) return name;
+    if (!existingTaskRecordFile(ws, name) && !taken(name)) return name;
   }
   return fail(`no free session name like ${base}; pass --name`);
 }
@@ -100,35 +101,56 @@ function ensureDocsFolder(worktree, docs, ref) {
   fs.writeFileSync(path.join(dir, 'README.md'), starterReadme(ref));
 }
 
-function create(ws, domain, { id: wanted, refs, branch: wantedBranch, title }) {
+/** Give one repository of the session a scratch worktree, or put its deleted one back. The caller writes the record. */
+function openScratch(ws, domain, policy, record, repo) {
+  const where = { name: record.slug, taskId: record.id };
+  if (repo.scratchBase) {
+    const dest = path.resolve(ws, repo.code);
+    if (fs.existsSync(dest)) return false;
+    if (restoreScratchWorktree(ws, domain, repo.ref, { ...where, dest, base: repo.scratchBase, baseRef: repo.scratchRef || '' })) return false;
+  }
+  const made = createScratchWorktree(ws, domain, policy, repo.ref, where);
+  Object.assign(repo, { code: relativeTo(ws, made.dest), scratchBase: made.commit, scratchRef: made.baseRef });
+  return true;
+}
+
+function create(ws, domain, { id: wanted, refs, branch: wantedBranch, title, scratch }) {
   if (!refs.length) fail('which repositories are the docs about? name them as group/repo (gojo repo list shows what is declared)');
   for (const ref of refs) codeFolder(ws, domain, ref);
   const policy = loadWorktreePolicy(ws, activeProfileDir(ws));
   const team = fetchTeamBranch(ws, domain);
-  const id = wanted || freeName(ws, domain, refs);
+  const nameTaken = (name, branch = name) => docsNameTaken(ws, domain, name, branch)
+    || (scratch && refs.map((ref) => scratchTaken(ws, domain, policy, ref, name)).find(Boolean)) || null;
+  const id = wanted || freeName(ws, domain, refs, nameTaken);
   const slug = taskSlug(id);
   const branch = wantedBranch || slug;
   const problem = gitRefProblem(branch) || (branch === GOJO_BRANCH || branch.startsWith(`${GOJO_BRANCH}/`) ? "is reserved for gojo's local docs branch" : null);
   if (problem) fail(`branch '${branch}' ${problem}`);
-  const taken = wanted && docsNameTaken(ws, domain, slug, branch);
+  const taken = wanted && nameTaken(slug, branch);
   if (taken) fail(`${taken}; use another name`);
 
   const made = createDocsWorktree(ws, domain, policy, { name: slug, branch, team, taskId: id });
+  let record = null;
   try {
     const own = sessionDomain(domain, made.destination);
     const now = new Date().toISOString();
     const workItem = workItemOf(domain, id);
-    const record = {
+    record = {
       schema: 1, kind: DOCS_KIND, id, slug, branch,
       title: title || lookupWorkItemTitle(workItem) || `Docs for ${refs.join(', ')}`.slice(0, 200), workItem,
-      status: 'active', scratch: false,
+      status: 'active', scratch,
       repos: [{ ref: WORKSPACE_REF, path: path.relative(ws, made.destination), base: made.base, baseRef: made.baseRef, baseCommit: made.baseCommit }],
       docsRepos: refs.map((ref) => ({ ref, docs: repositoryDocs(own, ref), code: relativeTo(ws, codeFolder(ws, domain, ref)) })),
       mergeOrder: [WORKSPACE_REF], created: now, updated: now,
     };
+    if (scratch) for (const repo of record.docsRepos) openScratch(ws, domain, policy, record, repo);
     writeTaskRecord(ws, record);
     return record;
   } catch (e) {
+    for (const repo of record?.docsRepos.filter((r) => r.scratchBase) || []) {
+      try { softly(() => removeScratchWorktree(ws, domain, repo.ref, { dest: path.resolve(ws, repo.code), name: slug })); }
+      catch (rollback) { warn(`could not roll back ${repo.code}: ${rollback.message}`); }
+    }
     try { removeTaskWorktree(ws, made.destination, { providerMerged: { head: made.commit, branch } }); }
     catch (rollback) { warn(`could not roll back ${made.destination}: ${rollback.message}`); }
     throw e;
@@ -159,19 +181,30 @@ function resume(ws, domain, record) {
   return record;
 }
 
+function resumeScratch(ws, domain, record) {
+  const policy = loadWorktreePolicy(ws, activeProfileDir(ws));
+  for (const repo of record.docsRepos) {
+    if (!openScratch(ws, domain, policy, record, repo)) continue;
+    // Written after each one: a failure at the next repository must not forget this one.
+    Object.assign(record, { scratch: true, updated: new Date().toISOString() });
+    writeTaskRecord(ws, record);
+  }
+}
+
 /**
  * Start or resume a docs session. Without `id` the open session for the same
  * repositories is resumed and a new one is named after them. One lock covers
  * the lookup, the name and the record, so two runs cannot start the same one.
+ * `scratch` also gives an open session that has none its scratch worktrees.
  */
 export function openDocsSession(ws, { id = null, refs: names = [], branch = null, title = '', scratch = false }) {
-  if (scratch) fail('--scratch is not available yet; leave it out');
   const domain = loadDomain(ws);
   const refs = [...new Set(names.map((name) => resolveRef(domain, name)))];
   const result = withFileLock(path.join(taskRecordsDir(ws), 'docs-start'), () => softly(() => {
     const known = id ? readTaskRecord(ws, id) : openSessionFor(ws, refs);
     if (id && known) checkExisting(known, { id, refs, branch });
-    const record = known ? resume(ws, domain, known) : create(ws, domain, { id, refs, branch, title: cleanTitle(title) });
+    const record = known ? resume(ws, domain, known) : create(ws, domain, { id, refs, branch, title: cleanTitle(title), scratch });
+    if (known && (scratch || record.scratch)) resumeScratch(ws, domain, record);
     const worktree = sessionWorktree(ws, record);
     for (const { ref, docs } of record.docsRepos) ensureDocsFolder(worktree, docs, ref);
     return { record, resumed: Boolean(known) };
@@ -204,7 +237,7 @@ export function sessionLaunch(ws, record) {
 export function printSession(ws, { record, resumed }, { launch = sessionLaunch(ws, record) } = {}) {
   const worktree = sessionWorktree(ws, record);
   say(`docs session ${record.id} - ${resumed ? 'resumed' : 'started'}${record.branch === record.id ? '' : `, branch ${record.branch}`}`);
-  for (const r of record.docsRepos) note(`${r.ref}: write in ${path.join(worktree, r.docs)}; the code in ${path.resolve(ws, r.code)} is read-only`);
+  for (const r of record.docsRepos) note(`${r.ref}: write in ${path.join(worktree, r.docs)}; ${r.scratchBase ? `build and run in ${path.resolve(ws, r.code)}, a throwaway copy that is never pushed` : `the code in ${path.resolve(ws, r.code)} is read-only`}`);
   if (record.workItem?.url) note(`work item: ${record.workItem.url}`);
   note(`open Claude with:\n  ${launch.line}`);
   for (const one of launch.single) note(`only ${one.ref}:\n  ${one.line}`);
