@@ -337,5 +337,16 @@ git clone -q --bare "$R/src-sub" "$R/remote/sub.git"
 run 'a workspace with submodules' sub.log G clone "$(url sub)" --trust "${FAST[@]}"
 [[ $(git -C "$H/acme/sub/repos/shop/api" rev-parse --show-toplevel) == "$H/acme/sub/repos/shop/api" ]] && ! grep -rFq '.incoming' "$H/acme/sub/.git" && ok 'submodules are initialised after the move and know only the final path' || { cat "$R/sub.log"; fail 'submodules'; }
 
+# ── 18. what needs a registered workspace ───────────────────────────────────
+node --input-type=module - "$SOURCE" <<'JS' && ok 'gojo docs list, view and a finish plan only read; starting or applying a docs session does not' || fail 'docs classification'
+import assert from 'node:assert/strict';
+const { isMutatingCommand } = await import(`${process.argv[2]}/src/host/announce.mjs`);
+const docs = (positionals, flags = {}) => isMutatingCommand('docs', { positionals, ...flags });
+for (const sub of ['list', 'view', 'finish']) assert.equal(docs([sub]), false, sub);
+assert.equal(docs(['finish', 'shop/api'], { apply: true }), true);
+assert.equal(docs(['finish', 'shop/api'], { cleanup: true }), true);
+assert.equal(docs(['shop/api']), true);
+JS
+
 cd "$R"
 printf 'PASS: %s layout tests\n' "$pass"

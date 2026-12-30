@@ -12,7 +12,7 @@ export const READ_ONLY_SUBCOMMANDS = {
   repos: ['list'],
   wiki: ['show'],
   artifacts: ['show', 'status', 'url', 'open', 'path'], // open may mount the folder on the running gateway, a runtime change only
-  docs: ['list', 'view'],
+  docs: ['list', 'view'], // 'finish' is handled below
   task: ['list', 'show', 'tree', 'status'],
   tasks: ['list', 'show', 'tree', 'status'],
   hooks: ['status'],
@@ -32,6 +32,7 @@ export function isMutatingCommand(cmd, opts) {
   if (!readOnly) return true; // sync, setup, add-mcp, publish, branch, herdr, ...
   const sub = opts.positionals[0] || DEFAULT_SUBCOMMAND[cmd];
   if ((cmd === 'task' || cmd === 'tasks') && sub === 'repo') return !['show', undefined].includes(opts.positionals[1]);
+  if (cmd === 'docs' && sub === 'finish') return Boolean(opts.apply || opts.cleanup); // without them it only plans
   if (cmd === 'mcp' && sub === 'bundle') return !['list', undefined].includes(opts.positionals[1]);
   if (cmd === 'mcp' && sub === 'clients') return !(opts.status || opts.json); // --status/--json only read
   return !readOnly.includes(sub);
