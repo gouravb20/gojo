@@ -63,18 +63,18 @@ git clone -q --bare "$R/team-a" "$R/remote/team-a.git"
 git clone -q --bare "$R/team-b" "$R/remote/team-b.git"
 A="file://$R/remote/team-a.git"; Bu="file://$R/remote/team-b.git"
 
-# 1. default destination: <gojo home>/<repo-name>, whatever directory the command runs in
+# 1. default destination: <gojo home>/<organization>/<repo-name>, whatever directory the command runs in
 cd "$R/cwd"
 G clone "$A" --trust > "$R/c1.log" 2>&1 < /dev/null || { cat "$R/c1.log"; fail 'clone into the gojo home'; }
-[[ -f "$R/gojohome/team-a/domain.json" && -d "$R/gojohome/team-a/.git" && ! -e "$R/cwd/team-a" ]] && ok 'clones into <gojo home>/<repo-name>, not into the current directory' || { cat "$R/c1.log"; fail 'no clone in the gojo home'; }
-[[ $(registered team-a) == "$R/gojohome/team-a" ]] && ok 'the clone is registered under its folder name' || { cat "$R/c1.log"; fail "registry: $(registered team-a)"; }
-[[ $(default_ws) == "$R/gojohome/team-a" ]] && ok 'the first workspace becomes the default' || fail "default: $(default_ws)"
-grep -Fq "environment: team (workspace) at $R/gojohome/team-a/.gojo/profile" "$R/c1.log" && ok 'the report names the environment detected at the clone path' || { cat "$R/c1.log"; fail 'no environment line'; }
+[[ -f "$R/gojohome/team/team-a/domain.json" && -d "$R/gojohome/team/team-a/.git" && ! -e "$R/cwd/team-a" ]] && ok 'clones into <gojo home>/<organization>/<repo-name>, not into the current directory' || { cat "$R/c1.log"; fail 'no clone in the gojo home'; }
+[[ $(registered team-a) == "$R/gojohome/team/team-a" ]] && ok 'the clone is registered under its folder name' || { cat "$R/c1.log"; fail "registry: $(registered team-a)"; }
+[[ $(default_ws) == "$R/gojohome/team/team-a" ]] && ok 'the first workspace becomes the default' || fail "default: $(default_ws)"
+grep -Fq "environment: team (workspace) at $R/gojohome/team/team-a/.gojo/profile" "$R/c1.log" && ok 'the report names the environment detected at the clone path' || { cat "$R/c1.log"; fail 'no environment line'; }
 
 # 2. a second argument clones exactly there (absolute or relative to cwd), and profiles are detected from that path
 G clone "$Bu" mine --trust > "$R/c2.log" 2>&1 < /dev/null || { cat "$R/c2.log"; fail 'clone into a relative dir'; }
-[[ -f "$R/cwd/mine/domain.json" && $(registered mine) == "$R/cwd/mine" && ! -e "$R/gojohome/mine" ]] && ok 'a relative directory is used as given and names the registry entry' || fail 'relative dir'
-[[ $(default_ws) == "$R/gojohome/team-a" ]] && grep -Fq 'default stays' "$R/c2.log" && ok 'a later clone keeps the default unless --default is given' || { cat "$R/c2.log"; fail 'default stolen'; }
+[[ -f "$R/cwd/mine/domain.json" && $(registered mine) == "$R/cwd/mine" && ! -e "$R/gojohome/team/mine" ]] && ok 'a relative directory is used as given and names the registry entry' || fail 'relative dir'
+[[ $(default_ws) == "$R/gojohome/team/team-a" ]] && grep -Fq 'default stays' "$R/c2.log" && ok 'a later clone keeps the default unless --default is given' || { cat "$R/c2.log"; fail 'default stolen'; }
 mkdir -p "$R/elsewhere"
 git clone -q --bare "$R/team-a" "$R/remote/abs.git"
 G clone "file://$R/remote/abs.git" "$R/elsewhere/abs-ws" --trust > "$R/c2b.log" 2>&1 < /dev/null || { cat "$R/c2b.log"; fail 'clone into an absolute dir'; }
@@ -92,13 +92,13 @@ expect_fail 'a folder name already registered for another path is refused up fro
 git clone -q --bare "$R/team-a" "$R/remote/solo.git"
 cd "$R/cwd"
 G clone "file://$R/remote/solo.git" --home --default --trust > "$R/c4.log" 2>&1 < /dev/null || { cat "$R/c4.log"; fail 'clone --home'; }
-[[ -f "$R/gojohome/solo/domain.json" && $(default_ws) == "$R/gojohome/solo" ]] && grep -Fq -- '--home is deprecated since 0.17.0' "$R/c4.log" && ok '--home still works, warns once and --default switches the default' || { cat "$R/c4.log"; fail '--home'; }
+[[ -f "$R/gojohome/team/solo/domain.json" && $(default_ws) == "$R/gojohome/team/solo" ]] && grep -Fq -- '--home is deprecated since 0.17.0' "$R/c4.log" && ok '--home still works, warns once and --default switches the default' || { cat "$R/c4.log"; fail '--home'; }
 
 # 5. the gojo home is a setting
 git clone -q --bare "$R/team-a" "$R/remote/home2.git"
 G settings set defaultGojoHome "$R/home2" > "$R/s1.log" 2>&1 || { cat "$R/s1.log"; fail 'settings set defaultGojoHome'; }
 env -u GOJO_WORKSPACE_HOME node "$B/gojo.mjs" clone "file://$R/remote/home2.git" --trust > "$R/c5.log" 2>&1 < /dev/null || { cat "$R/c5.log"; fail 'clone with defaultGojoHome'; }
-[[ -f "$R/home2/home2/domain.json" ]] && ok 'defaultGojoHome decides where gojo clone puts the workspace' || { cat "$R/c5.log"; fail 'defaultGojoHome ignored'; }
+[[ -f "$R/home2/team/home2/domain.json" ]] && ok 'defaultGojoHome decides where gojo clone puts the workspace' || { cat "$R/c5.log"; fail 'defaultGojoHome ignored'; }
 [[ $(GOJO_WORKSPACE_HOME= node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(s.defaultGojoHome||"")' "$GOJO_CONFIG_HOME/settings.json") == "$R/home2" ]] && ok 'the setting is stored as an absolute path in settings.json' || fail 'stored value'
 G settings set defaultGojoHome '~/gh-tilde' > "$R/s2.log" 2>&1 && grep -Fq "defaultGojoHome=$HOME/gh-tilde" "$R/s2.log" && ok '~ is expanded when the setting is set' || { cat "$R/s2.log"; fail 'tilde'; }
 G settings show 2>&1 | grep -Fq "defaultGojoHome: $HOME/gh-tilde" && ok 'settings show lists it' || fail 'settings show'
@@ -109,15 +109,15 @@ mkdir -p "$R/badcfg" && cp "$R/badcfg.json" "$R/badcfg/settings.json"
 expect_fail 'a relative defaultGojoHome in settings.json is rejected' 'defaultGojoHome must be an absolute path' env GOJO_CONFIG_HOME="$R/badcfg" node "$B/gojo.mjs" settings show
 
 # 6a. refusals
-expect_fail 'refuses a non-empty destination' 'already exists and is not empty' G clone "$A" "$R/gojohome/team-a" --trust
-expect_fail 'refuses to nest a workspace inside another one' 'would be inside the workspace' G clone "$Bu" "$R/gojohome/team-a/inner" --trust
+expect_fail 'refuses a non-empty destination' 'already exists and is not empty' G clone "$A" "$R/gojohome/team/team-a" --trust
+expect_fail 'refuses to nest a workspace inside another one' 'would be inside the workspace' G clone "$Bu" "$R/gojohome/team/team-a/inner" --trust
 expect_fail '--home belongs to clone only' '--home is only valid with gojo clone' G sync --home
 expect_fail 'a missing URL is a usage error' 'usage: gojo clone' G clone
-[[ ! -e "$R/gojohome/team-a/inner" ]] && ok 'a refused clone leaves nothing behind' || fail 'leftover dir'
-cd "$R/gojohome/team-a"
+[[ ! -e "$R/gojohome/team/team-a/inner" ]] && ok 'a refused clone leaves nothing behind' || fail 'leftover dir'
+cd "$R/gojohome/team/team-a"
 git clone -q --bare "$R/team-b" "$R/remote/from-inside.git"
 G clone "file://$R/remote/from-inside.git" --trust > "$R/c6.log" 2>&1 < /dev/null || { cat "$R/c6.log"; fail 'clone run from inside a workspace'; }
-[[ -f "$R/gojohome/from-inside/domain.json" ]] && ok 'run from inside a workspace, the default destination is still the gojo home' || { cat "$R/c6.log"; fail 'from inside'; }
+[[ -f "$R/gojohome/team/from-inside/domain.json" ]] && ok 'run from inside a workspace, the default destination is still the gojo home' || { cat "$R/c6.log"; fail 'from inside'; }
 cd "$R"
 
 # 7. untrusted clone fails closed without a terminal and without --trust (shared content)
@@ -134,14 +134,14 @@ git -C "$R/team-scout" push -q origin scout
 git clone -q --bare "$R/team-scout" "$R/remote/scout.git"
 cd "$R/cwd"
 G clone "file://$R/remote/scout.git" --team scout --trust > "$R/c8.log" 2>&1 < /dev/null || { cat "$R/c8.log"; fail 'clone --team'; }
-[[ -f "$R/gojohome/scout/domain.json" && $(registered scout) == "$R/gojohome/scout" ]] && ok '--team names the directory and the registry entry' || { cat "$R/c8.log"; fail 'team dir'; }
-node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.exit(d.teamName==="scout"?0:1)' "$R/gojohome/scout/domain.json" && ok 'the team is recorded in domain.json' || fail 'teamName not recorded'
-git -C "$R/gojohome/scout" branch -r > "$R/c8.branches"
+[[ -f "$R/gojohome/team/scout/domain.json" && $(registered scout) == "$R/gojohome/team/scout" ]] && ok '--team names the directory and the registry entry' || { cat "$R/c8.log"; fail 'team dir'; }
+node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.exit(d.teamName==="scout"?0:1)' "$R/gojohome/team/scout/domain.json" && ok 'the team is recorded in domain.json' || fail 'teamName not recorded'
+git -C "$R/gojohome/team/scout" branch -r > "$R/c8.branches"
 grep -q 'origin/scout' "$R/c8.branches" && ! grep -q 'origin/main' "$R/c8.branches" && ok 'only the team branch is fetched' || { cat "$R/c8.branches"; fail 'branch scope'; }
 
 # 9. an explicit directory still wins; the team still picks the branch
 G clone "file://$R/remote/scout.git" "$R/cwd/elsewhere" --team scout --trust > "$R/c9.log" 2>&1 < /dev/null || { cat "$R/c9.log"; fail 'clone --team into a dir'; }
-[[ -f "$R/cwd/elsewhere/domain.json" && ! -e "$R/gojohome/elsewhere" ]] && ok 'an explicit directory overrides the team name' || { cat "$R/c9.log"; fail 'explicit dir'; }
+[[ -f "$R/cwd/elsewhere/domain.json" && ! -e "$R/gojohome/team/elsewhere" ]] && ok 'an explicit directory overrides the team name' || { cat "$R/c9.log"; fail 'explicit dir'; }
 
 # 10. a team that contradicts the workspace is refused
 git clone -q "$R/remote/team-a.git" "$R/team-alpha"
@@ -159,8 +159,8 @@ if command -v expect >/dev/null 2>&1; then
   git clone -q --bare "$R/team-scout" "$R/remote/tty.git"
   cd "$R/cwd"
   expect -c "set timeout 30; log_file -noappend $R/c11.log; spawn node $B/gojo.mjs clone file://$R/remote/tty.git --trust; expect -timeout 30 \"Team name\" {send \"ttyteam\\r\"} timeout {exit 9}; expect -timeout 90 eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/c11.log"; fail 'clone under a terminal'; }
-  [[ -f "$R/gojohome/ttyteam/domain.json" && ! -e "$R/gojohome/tty" ]] && ok 'clone asks the team first under a terminal and names the directory after it' || { cat "$R/c11.log"; fail 'clone team prompt'; }
-  git -C "$R/gojohome/ttyteam" branch -r | grep -q 'origin/ttyteam' && ok 'and fetches that branch' || fail 'tty branch'
+  [[ -f "$R/gojohome/team/ttyteam/domain.json" && ! -e "$R/gojohome/team/tty" ]] && ok 'clone asks the team first under a terminal and names the directory after it' || { cat "$R/c11.log"; fail 'clone team prompt'; }
+  git -C "$R/gojohome/team/ttyteam" branch -r | grep -q 'origin/ttyteam' && ok 'and fetches that branch' || fail 'tty branch'
   cd "$R"
 else
   ok 'clone team prompt (expect not installed)'
@@ -177,7 +177,7 @@ if command -v expect >/dev/null 2>&1; then
   expect -c "set timeout 30; log_file -noappend $R/c12.log; spawn node $B/gojo.mjs clone file://$R/remote/mcpws.git --team mcpteam --trust; expect -timeout 30 \"Enable on this machine\" {send \"all\\r\"} timeout {exit 9}; expect -timeout 30 \"needs-key CLONE_TEST_SECRET (input hidden\" {send \"clone-secret-value\\r\"} timeout {exit 8}; expect -timeout 90 eof; catch wait result; exit [lindex \$result 3]" > /dev/null 2>&1 || { cat "$R/c12.log"; fail 'clone did not ask the connector credential'; }
   node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.exit(d.CLONE_TEST_SECRET==="clone-secret-value"?0:1)' "$GOJO_SECRETS_FILE" \
     && ok 'clone asks a selected connector for its required variable and stores it in the local credential store' || { cat "$R/c12.log"; fail 'secret not stored'; }
-  ! grep -Fq 'clone-secret-value' "$R/c12.log" && ! grep -Fq 'clone-secret-value' "$R/gojohome/mcpteam/domain.json" && ok 'the value is neither echoed nor written into the workspace' || fail 'secret leaked'
+  ! grep -Fq 'clone-secret-value' "$R/c12.log" && ! grep -Fq 'clone-secret-value' "$R/gojohome/team/mcpteam/domain.json" && ok 'the value is neither echoed nor written into the workspace' || fail 'secret leaked'
   [[ $(grep -c 'Credentials for the selected connectors' "$R/c12.log") == 1 ]] && grep -Fq 'ready: cd' "$R/c12.log" && ok 'the setup step after the clone does not ask for the credentials a second time' || { cat "$R/c12.log"; fail 'credentials asked twice'; }
   ! pgrep -f "$R/state/gateway/engine.py" > /dev/null && ok 'asking for credentials starts no gateway' || { pkill -f "$R/state/gateway/engine.py"; fail 'a gateway was left running'; }
   cd "$R"
@@ -198,17 +198,17 @@ ln -s "$(command -v node)" "$R/noapm/node"; ln -s "$(command -v git)" "$R/noapm/
 cd "$R/cwd"
 # The default path continues into setup: APM is missing, so setup cannot install the plugins; the clone says so, exits 1 and prints no ready line.
 PATH="$R/noapm:/usr/bin:/bin" G clone "file://$R/remote/plugws.git" --team plugteam --user alice --trust > "$R/c13.log" 2>&1 < /dev/null && { cat "$R/c13.log"; fail 'clone without APM exited 0 although setup could not install the plugins'; }
-grep -Fq 'APM is not installed yet, so the mandatory plugins and APM skills wait; install APM' "$R/c13.log" && [[ -f "$R/gojohome/plugteam/domain.json" ]] \
+grep -Fq 'APM is not installed yet, so the mandatory plugins and APM skills wait; install APM' "$R/c13.log" && [[ -f "$R/gojohome/team/plugteam/domain.json" ]] \
   && ok 'without APM the first sync defers the mandatory plugins and the clone itself completes' || { cat "$R/c13.log"; fail 'plugins not deferred'; }
 grep -Fq 'mandatory plugins not synced: apm CLI not found' "$R/c13.log" && grep -Fq 'setup reported problems; fix them, then run: cd' "$R/c13.log" && ! grep -Fq 'ready:' "$R/c13.log" \
   && ok 'its setup step reports the missing APM, exits 1 and prints no ready line' || { cat "$R/c13.log"; fail 'setup problem report'; }
 # --no-setup keeps the earlier behaviour: nothing but the clone, and a pointer at gojo setup.
 PATH="$R/noapm:/usr/bin:/bin" G clone "file://$R/remote/plugws.git" "$R/elsewhere/plugws-nosetup" --team plugteam --trust --no-setup > "$R/c13n.log" 2>&1 < /dev/null || { cat "$R/c13n.log"; fail 'clone --no-setup without APM'; }
 grep -Fq "next: cd $R/elsewhere/plugws-nosetup && gojo setup --install-tools && gojo doctor" "$R/c13n.log" && ok 'with --no-setup and a declared tool missing the clone points at gojo setup --install-tools' || { cat "$R/c13n.log"; fail 'next-step hint'; }
-grep -Fq "ready: cd $R/gojohome/team-a && gojo start <work-item> --repos <group/repo,...>" "$R/c1.log" && ok 'a clone that finishes setup ends with the ready line' || { cat "$R/c1.log"; fail 'ready line'; }
-[[ $(git -C "$R/gojohome/plugteam" branch --show-current) == alice/* ]] && ok '--user names the user branch the clone selects' || { git -C "$R/gojohome/plugteam" branch -a; fail 'user branch ignored --user'; }
+grep -Fq "ready: cd $R/gojohome/team/team-a && gojo start <work-item> --repos <group/repo,...>" "$R/c1.log" && ok 'a clone that finishes setup ends with the ready line' || { cat "$R/c1.log"; fail 'ready line'; }
+[[ $(git -C "$R/gojohome/team/plugteam" branch --show-current) == alice/* ]] && ok '--user names the user branch the clone selects' || { git -C "$R/gojohome/team/plugteam" branch -a; fail 'user branch ignored --user'; }
 node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.exit(s.username==="alice"?0:1)' "$GOJO_CONFIG_HOME/settings.json" && ok 'and is remembered for later commands' || fail '--user not remembered'
-PATH="$R/noapm:/usr/bin:/bin" G sync --workspace "$R/gojohome/plugteam" > "$R/c13b.log" 2>&1 < /dev/null && { cat "$R/c13b.log"; fail 'plain sync without APM succeeded'; }
+PATH="$R/noapm:/usr/bin:/bin" G sync --workspace "$R/gojohome/team/plugteam" > "$R/c13b.log" 2>&1 < /dev/null && { cat "$R/c13b.log"; fail 'plain sync without APM succeeded'; }
 grep -Fq 'apm CLI not found' "$R/c13b.log" && ok 'a later gojo sync still requires APM for the plugins' || { cat "$R/c13b.log"; fail 'sync without APM'; }
 # Once APM exists, gojo setup (here with --no-mcp) installs both the plugin and the workspace's APM skill.
 cat > "$R/noapm/apm" <<'SH'
@@ -218,7 +218,7 @@ exit 0
 SH
 chmod +x "$R/noapm/apm"
 export APM_CALLS="$R/apm-calls"; : > "$APM_CALLS"
-PATH="$R/noapm:/usr/bin:/bin" G setup -y --no-mcp --workspace "$R/gojohome/plugteam" > "$R/c13c.log" 2>&1 < /dev/null || { cat "$R/c13c.log"; fail 'setup --no-mcp after a deferred clone'; }
+PATH="$R/noapm:/usr/bin:/bin" G setup -y --no-mcp --workspace "$R/gojohome/team/plugteam" > "$R/c13c.log" 2>&1 < /dev/null || { cat "$R/c13c.log"; fail 'setup --no-mcp after a deferred clone'; }
 grep -q '^install acme/team-skill#1.0.0 -g -t claude$' "$APM_CALLS" && grep -q '^install acme/domain-skill#2.0.0 -g -t claude$' "$APM_CALLS" \
   && ok 'setup --no-mcp then installs the plugin and the workspace APM skill' || { cat "$APM_CALLS" "$R/c13c.log"; fail 'deferred installs'; }
 cd "$R"

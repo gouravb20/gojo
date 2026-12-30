@@ -11,7 +11,8 @@ export const READ_ONLY_SUBCOMMANDS = {
   repo: ['list'],
   repos: ['list'],
   wiki: ['show'],
-  artifacts: ['show', 'status', 'url', 'open'], // open may mount the folder on the running gateway, a runtime change only
+  artifacts: ['show', 'status', 'url', 'open', 'path'], // open may mount the folder on the running gateway, a runtime change only
+  docs: ['list', 'view'],
   task: ['list', 'show', 'tree', 'status'],
   tasks: ['list', 'show', 'tree', 'status'],
   hooks: ['status'],
@@ -20,9 +21,9 @@ export const READ_ONLY_SUBCOMMANDS = {
   plugins: ['status', 'list', 'show'],
 };
 
-export const ALWAYS_READ_ONLY = new Set(['doctor', 'mcps', 'status', 'finish']);
+export const ALWAYS_READ_ONLY = new Set(['doctor', 'mcps', 'status', 'finish', 'context']);
 
-export const DEFAULT_SUBCOMMAND = { worktree: 'list', repo: 'list', repos: 'list', wiki: 'show', artifacts: 'show', task: 'list', tasks: 'list', mcp: 'status', profile: 'list', plugins: 'status', hooks: 'status' };
+export const DEFAULT_SUBCOMMAND = { worktree: 'list', repo: 'list', repos: 'list', docs: 'list', wiki: 'show', artifacts: 'show', task: 'list', tasks: 'list', mcp: 'status', profile: 'list', plugins: 'status', hooks: 'status' };
 
 export function isMutatingCommand(cmd, opts) {
   if (cmd === 'trust') return !opts.show;

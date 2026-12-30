@@ -69,7 +69,7 @@ grep -Fq 'This workspace will:' "$R/summary.log" && grep -Fq 'offer to install 1
   && ok 'a TTY clone shows a short summary of tools and checks' || { cat "$R/summary.log"; fail 'summary text'; }
 ! grep -Fq 'would make gojo run or install' "$R/summary.log" && ok 'the summary is not the full list' || fail 'full list shown'
 [ "$(store_by)" = prompt ] && ok 'Enter accepts: the record says trustedBy prompt' || { cat "$R/summary.log"; fail "trustedBy $(store_by)"; }
-grep -Fq 'trust mode: source' "$R/summary.log" && G trust --show --workspace "$R/gojohome/shop" 2>&1 | grep -Fq 'trust mode: source' \
+grep -Fq 'trust mode: source' "$R/summary.log" && G trust --show --workspace "$R/gojohome/team/shop" 2>&1 | grep -Fq 'trust mode: source' \
   && ok 'an accepted clone follows its team branch (source mode)' || { cat "$R/summary.log"; fail 'source mode after clone'; }
 
 # 2. an explicit no stops before anything runs
@@ -96,7 +96,7 @@ ok '-y alone never answers the consent'
 reset
 GOJO_TRUST=1 G clone "$URL" --team shop "${NOFX[@]}" </dev/null >"$R/n3.log" 2>&1 || { cat "$R/n3.log"; fail 'GOJO_TRUST=1 clone'; }
 [ "$(store_by)" = flag ] && ok 'GOJO_TRUST=1 clones without a terminal and records trustedBy flag' || fail 'GOJO_TRUST record'
-G trust --show --workspace "$R/gojohome/shop" 2>&1 | grep -Fq 'trust mode: source' && ok 'a scripted clone also follows the team branch' || fail 'scripted source mode'
+G trust --show --workspace "$R/gojohome/team/shop" 2>&1 | grep -Fq 'trust mode: source' && ok 'a scripted clone also follows the team branch' || fail 'scripted source mode'
 reset
 GOJO_TRUST=0 G clone "$URL" --team shop "${NOFX[@]}" </dev/null >"$R/n4.log" 2>&1 && fail 'GOJO_TRUST=0 trusted'
 ok 'only GOJO_TRUST=1 counts'

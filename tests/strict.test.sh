@@ -67,7 +67,7 @@ ok 'diagnostics count only actionable rows and parse strict/offline values exact
 # A zero-configuration quickstart is genuinely clean, including both empty stores.
 check_rc 0 'plain quickstart' G new plain --team acme --user alice --no-plugins --no-mcp --yes >"$R/plain-new.out" 2>"$R/plain-new.err"
 check_rc 0 'strict quickstart' G new clean --team acme --user alice --no-plugins --no-mcp --yes --strict >"$R/clean-new.out" 2>"$R/clean-new.err"
-CLEAN=$GOJO_WORKSPACE_HOME/clean
+CLEAN=$GOJO_WORKSPACE_HOME/base/clean
 [[ -f $CLEAN/domain.lock.json && ! -e $CLEAN/.gojo/incomplete-setup.json ]] || fail 'clean quickstart did not complete'
 ! grep -q 'not tracked by Git\|^strict:' "$R/clean-new.out" "$R/clean-new.err" || { cat "$R/clean-new.err"; fail 'empty stores made strict quickstart noisy'; }
 check_rc 0 'clean strict doctor' G doctor --workspace "$CLEAN" --strict >"$R/clean-doctor.out" 2>"$R/clean-doctor.err"
@@ -79,13 +79,13 @@ printf '%s\n' '{"schemaVersion":1,"name":"bundle-env","version":"1","features":{
 check_rc 0 'plain soft bundle new' G new soft-plain --env-from "$R/bundle-env" --no-plugins --team acme --user alice --yes >"$R/soft-plain.out" 2>"$R/soft-plain.err"
 check_rc 1 'strict soft bundle new' G new soft-strict --env-from "$R/bundle-env" --no-plugins --team acme --user alice --yes --strict >"$R/soft-strict.out" 2>"$R/soft-strict.err"
 for name in soft-plain soft-strict; do
-  W=$GOJO_WORKSPACE_HOME/$name
+  W=$GOJO_WORKSPACE_HOME/bundle-env/$name
   [[ -f $W/domain.lock.json && -d $W/.git && ! -e $W/.gojo/incomplete-setup.json ]] || fail "$name is not a completed usable workspace"
   grep -q 'the workspace is usable, retry with gojo mcp bundle sync' "$R/$name.err" || fail "$name lost bundle recovery text"
   grep -q "workspace $name ready" "$R/$name.out" || fail "$name did not print ready"
 done
-cmp "$GOJO_WORKSPACE_HOME/soft-plain/domain.json" "$GOJO_WORKSPACE_HOME/soft-strict/domain.json" || fail 'strict changed domain semantics'
-cmp "$GOJO_WORKSPACE_HOME/soft-plain/domain.lock.json" "$GOJO_WORKSPACE_HOME/soft-strict/domain.lock.json" || fail 'strict changed lock semantics'
+cmp "$GOJO_WORKSPACE_HOME/bundle-env/soft-plain/domain.json" "$GOJO_WORKSPACE_HOME/bundle-env/soft-strict/domain.json" || fail 'strict changed domain semantics'
+cmp "$GOJO_WORKSPACE_HOME/bundle-env/soft-plain/domain.lock.json" "$GOJO_WORKSPACE_HOME/bundle-env/soft-strict/domain.lock.json" || fail 'strict changed lock semantics'
 grep -q '^strict: 1 actionable warning; exiting 1$' "$R/soft-strict.err" || { cat "$R/soft-strict.err"; fail 'strict summary missing from stderr'; }
 [[ $(grep -c '^strict: [0-9]' "$R/soft-strict.err") == 1 ]] || fail 'strict finalizer ran more than once'
 grep -q '^strict:   - \[warning\] .*the workspace is usable, retry with gojo mcp bundle sync' "$R/soft-strict.err" || fail 'strict summary did not list the counted warning code and first line'
@@ -98,7 +98,7 @@ printf '%s\n' '{"schemaVersion":1,"name":"check-env","version":"1","features":{}
 printf '#!/bin/sh\nexit 7\n' > "$R/bin/failing-check"; chmod +x "$R/bin/failing-check"
 export PATH="$R/bin:$PATH"
 check_rc 0 'checks workspace creation' G new checks --env-from "$R/check-env" --no-plugins --no-mcp --team acme --user alice --yes >"$R/checks-new.out" 2>"$R/checks-new.err"
-CHECKS=$GOJO_WORKSPACE_HOME/checks
+CHECKS=$GOJO_WORKSPACE_HOME/check-env/checks
 check_rc 0 'plain setup checks' G setup --workspace "$CHECKS" -y --no-plugins --no-mcp >"$R/checks-plain.out" 2>"$R/checks-plain.err"
 check_rc 1 'strict setup checks' G setup --workspace "$CHECKS" -y --no-plugins --no-mcp --strict >"$R/checks-strict.out" 2>"$R/checks-strict.err"
 grep -q 'absent: gojo-test-absent-binary not found - install absent' "$R/checks-strict.err" || fail 'missing check guidance absent'

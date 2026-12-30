@@ -1,10 +1,14 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { fail, invocation, note, say } from '../cli/output.mjs';
-import { cfg, DEFAULT_WORKSPACE_NAME, HERE, posixPath, secretsFile, VERSION } from '../core/env.mjs';
+import { DEFAULT_WORKSPACE_NAME, HERE, posixPath, secretsFile, VERSION } from '../core/env.mjs';
 import { ensureDomainSchemas } from '../domain/schema-files.mjs';
-import { workspaceHome } from '../core/home.mjs';
-import { armPendingRecovery, assertCopyTreeMissing, assertDomainMatchesIncompleteSetup, clearPendingRecovery, copyTreeMissing, physicalChildPath, readIncompleteSetup, removeIncompleteSetup, resolveResumeCreationOptions, resumeCommand, tryReadIncompleteSetup, writeIncompleteSetup } from '../new-setup.mjs';
+import { reservedPlaceProblem, workspaceHome } from '../core/home.mjs';
+import { contextSource } from '../docs-rules.mjs';
+import { scaffoldContext } from '../context-files.mjs';
+import { organizationNameProblem } from '../domain/organization.mjs';
+import { assertGojoHomeIsNoWorkspace, assertWorkspaceNameFree, forgetMissing, organizationWorkspace, profileOrganizationFolder } from '../services/init.mjs';
+import { armPendingRecovery, assertCopyTreeMissing, assertDomainMatchesIncompleteSetup, clearPendingRecovery, copyTreeMissing, incompleteSetupFile, physicalChildPath, readIncompleteSetup, removeIncompleteSetup, resolveResumeCreationOptions, resumeCommand, tryReadIncompleteSetup, writeIncompleteSetup } from '../new-setup.mjs';
 import { assertGitSource } from '../core/git.mjs';
 import { branchSegment, currentUsername, normalizeUsername, platformName, workspaceIdentity } from '../identity.mjs';
 import { domainFile, rawDomain } from '../domain/store.mjs';
@@ -20,17 +24,62 @@ import { workspaceEntries } from '../workspaces.mjs';
 import { promptFirstMcpSelection } from '../mcp/control.mjs';
 import { syncDomain } from '../services/sync.mjs';
 import { syncBundleSourcesForSetup } from '../mcp/bundles.mjs';
+
+/**
+ * Where an unfinished `gojo new <name>` can be: directly in the gojo home (made
+ * before 0.42.0) or in any organization folder. The marker records the
+ * environment, not the place, so the place is looked up.
+ */
+function unfinishedPlaces(name) {
+  const home = workspaceHome();
+  let folders = [];
+  try { folders = fs.readdirSync(home).filter((entry) => !entry.startsWith('.')).sort(); } catch { /* no gojo home yet */ }
+  return [path.join(home, name), ...folders.map((folder) => path.join(home, folder, name))].map(posixPath);
+}
+
+/** The workspace `gojo new <name> --resume` means when no --path says so. */
+function resumableWorkspace(name) {
+  const places = unfinishedPlaces(name);
+  const marked = places.filter((dir) => fs.existsSync(incompleteSetupFile(dir)));
+  if (marked.length > 1) fail(`several unfinished workspaces are named '${name}'; choose one:\n  ${marked.map((dir) => resumeCommand(name, dir)).join('\n  ')}`);
+  return marked[0] || places.find((dir) => fs.existsSync(dir)) || places[0];
+}
+
+/** The environment for a new workspace: its name, and the folder it is copied from (--env-from). */
+function chosenEnvironment(opts, creation = null) {
+  const source = creation?.envFrom || (opts.envFrom ? physicalChildPath(opts.envFrom) : null);
+  const profile = creation?.profile || opts.profile || (source ? path.basename(source) : '') ||
+    envProfile() || readGojoSettings().defaultProfile || DEFAULT_PROFILE;
+  if (!/^[A-Za-z0-9._-]+$/.test(profile) || profile === '.' || profile === '..') fail('environment name must be one simple path segment');
+  return { source, profile, sourceAvailable: Boolean(source && fs.existsSync(path.join(source, 'gojo.json'))) };
+}
+
+const HINT = 'choose another name: gojo new <name>';
+const ELSEWHERE = 'gojo new <name> --path DIR';
+
+/** <gojo home>/<organization>/<name>: the environment is known here, and with it the organization. */
+function newWorkspacePlace(name, { source, profile, sourceAvailable }) {
+  const problem = organizationNameProblem(name);
+  if (problem) fail(`the workspace name '${name}' ${problem}; ${HINT}`);
+  if (source && !sourceAvailable) fail(`${source} is not an environment (no gojo.json); nothing was changed`);
+  const dir = source || namedProfile(null, profile)?.dir
+    || fail(`environment '${profile}' is not available (use --env-from DIR or gojo profile list); nothing was changed`);
+  assertGojoHomeIsNoWorkspace(ELSEWHERE);
+  return organizationWorkspace(profileOrganizationFolder(dir), name, { hint: HINT, elsewhere: ELSEWHERE });
+}
+
 export async function run(opts) {
   const resuming = Boolean(opts.resume);
   if (resuming && opts.workspacePath) fail('--workspace cannot be combined with --resume; use --path to select the incomplete workspace');
 
   let name = opts.positionals[0] || DEFAULT_WORKSPACE_NAME;
-  let ws = posixPath(opts.path ? path.resolve(opts.path) : path.join(workspaceHome(), name));
+  let ws = opts.path ? posixPath(path.resolve(opts.path)) : '';
   let marker = null;
   let creation;
   let existingDomain = null;
 
   if (resuming) {
+    ws ||= resumableWorkspace(name);
     // A resume never prompts: every creation choice comes from the marker.
     marker = readIncompleteSetup(ws);
     if (opts.positionals[0] && opts.positionals[0] !== marker.name) {
@@ -50,10 +99,7 @@ export async function run(opts) {
     if (opts.team) opts.team = branchSegment(opts.team, 'team name');
     // Without a name of your own the team names the workspace directory too,
     // so creating a workspace for a team and cloning it land in the same place.
-    if (!opts.positionals[0]) {
-      name = opts.team || DEFAULT_WORKSPACE_NAME;
-      ws = posixPath(opts.path ? path.resolve(opts.path) : path.join(workspaceHome(), name));
-    }
+    if (!opts.positionals[0]) name = opts.team || DEFAULT_WORKSPACE_NAME;
     if (opts.user) opts.user = normalizeUsername(opts.user);
     if (!opts.user && !opts.yes && process.stdin.isTTY) {
       opts.user = await askText(`Username (user branch <user>/${platformName()})`, settingsUsername() || currentUsername());
@@ -66,19 +112,22 @@ export async function run(opts) {
     }
     for (const [label, url] of [['wiki', opts.wiki], ['artifacts', opts.artifacts]]) if (url) assertGitSource(url, label);
     if (!/^[A-Za-z0-9._-]+$/.test(name) || name.startsWith('.')) fail('workspace name must be one simple path segment, e.g. gojo');
+    for (const dir of ws ? [ws] : unfinishedPlaces(name)) {
+      const incomplete = tryReadIncompleteSetup(dir);
+      if (incomplete) fail(`valid incomplete-setup marker found; run ${resumeCommand(incomplete.name, dir)}`);
+    }
+    if (ws) {
+      const reserved = reservedPlaceProblem(ws);
+      if (reserved) fail(`${ws} ${reserved}; use another directory`);
+      assertWorkspaceNameFree(name, ws, { hint: HINT });
+    } else ws = newWorkspacePlace(name, chosenEnvironment(opts));
     if (fs.existsSync(ws) && fs.readdirSync(ws).filter((n) => n !== '.DS_Store').length) {
-      const incomplete = tryReadIncompleteSetup(ws);
-      if (incomplete) fail(`valid incomplete-setup marker found; run ${resumeCommand(incomplete.name, ws)}`);
       fail(`${ws} already exists and is not empty; choose another name or remove it first`);
     }
   }
 
-  const source = creation?.envFrom || (opts.envFrom ? physicalChildPath(opts.envFrom) : null);
-  const profile = creation?.profile || opts.profile || (source ? path.basename(source) : '') ||
-    envProfile() || readGojoSettings().defaultProfile || DEFAULT_PROFILE;
-  if (!/^[A-Za-z0-9._-]+$/.test(profile) || profile === '.' || profile === '..') fail('environment name must be one simple path segment');
+  const { source, profile, sourceAvailable } = chosenEnvironment(opts, creation);
   const workspaceEnvironment = path.join(ws, '.gojo', 'profiles', profile, 'gojo.json');
-  const sourceAvailable = Boolean(source && fs.existsSync(path.join(source, 'gojo.json')));
   if (source && !sourceAvailable && (!resuming || !fs.existsSync(workspaceEnvironment))) {
     fail(`${source} is not an environment (no gojo.json); nothing was changed`);
   }
@@ -118,6 +167,7 @@ export async function run(opts) {
     armPendingRecovery(recovery);
   } else {
     say(`creating workspace ${name} at ${ws}`);
+    forgetMissing(ws, name);
     fs.mkdirSync(ws, { recursive: true });
     writeIncompleteSetup(ws, {
       schemaVersion: 1,
@@ -146,6 +196,8 @@ export async function run(opts) {
     writeJson(domainFile(ws), scaffold, false);
     note(`created ${domainFile(ws)} with profile ${profile}`);
   }
+  // A resumed setup that an older gojo started keeps docs/ as it made it.
+  if (contextSource(rawDomain(ws)) !== 'docs') scaffoldContext(ws, rawDomain(ws));
   ensureDomainSchemas(ws);
 
   // Git and branch selection precede every fallible reconciliation step. Resume

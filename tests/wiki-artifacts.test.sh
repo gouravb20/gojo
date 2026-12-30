@@ -323,13 +323,13 @@ G wiki set "$WIKI" --ref main --workspace "$W2" > /dev/null 2>&1
 # 12. gojo new --wiki/--artifacts
 cd "$HOME"
 G new flagged --team t --user u --wiki "$WIKI" --artifacts "$ART" --profile base --no-plugins --no-mcp --yes > "$R/n1.log" 2>&1 || { tail -8 "$R/n1.log"; fail 'gojo new with flags failed'; }
-N=$HOME/gojo/flagged
+N=$HOME/gojo/base/flagged
 [[ $(jget "$N/domain.json" wiki.repo) == "$WIKI" && $(jget "$N/domain.json" artifacts.repo) == "$ART" ]] && [[ -f $N/wiki/README.md && -f $N/artifacts/README.md ]] && ok 'gojo new --wiki/--artifacts configures and clones both' || { tail -8 "$R/n1.log"; fail 'new with flags'; }
 G new plain --team t --user u --profile base --no-plugins --no-mcp --yes > "$R/n2.log" 2>&1 || fail 'gojo new plain failed'
 if G doctor --help 2>&1 | grep -q -- '--offline'; then
-! grep -q 'artifacts are not tracked by Git\|repo tasks are not tracked by Git' "$R/n2.log" && [[ -d $HOME/gojo/plain/wiki && -d $HOME/gojo/plain/artifacts ]] && ok 'gojo new without URLs creates valid empty local folders without warnings' || { tail -8 "$R/n2.log"; fail 'new plain'; }
+! grep -q 'artifacts are not tracked by Git\|repo tasks are not tracked by Git' "$R/n2.log" && [[ -d $HOME/gojo/base/plain/wiki && -d $HOME/gojo/base/plain/artifacts ]] && ok 'gojo new without URLs creates valid empty local folders without warnings' || { tail -8 "$R/n2.log"; fail 'new plain'; }
 else
-[[ -d $HOME/gojo/plain/wiki && -d $HOME/gojo/plain/artifacts ]] && ok 'gojo new without URLs creates valid empty local folders (wording pending window C1)' || fail 'new plain'
+[[ -d $HOME/gojo/base/plain/wiki && -d $HOME/gojo/base/plain/artifacts ]] && ok 'gojo new without URLs creates valid empty local folders (wording pending window C1)' || fail 'new plain'
 fi
 G new bad --team t --user u --artifacts "ext::sh -c evil" --profile base --no-plugins --no-mcp --yes > "$R/n3.log" 2>&1 && fail 'unsafe --artifacts accepted' || ok 'gojo new rejects an unsafe --artifacts URL'
 

@@ -304,12 +304,12 @@ rm -rf "$HOME/.ssh" "$HOME/gojo"; : > "$CALLS"
 GH=deny G clone "$SSHURL" --profile base -y --trust > "$R/cl1.log" 2>&1 < /dev/null && fail '16 clone passed with a rejected key' || true
 [[ ! -e "$HOME/.ssh/id_ed25519_github" ]] && grep -q 'GitHub (github.com): no SSH key is set up' "$R/cl1.log" && grep -q 'ssh-keygen -t ed25519' "$R/cl1.log" \
   && ok '16 a non-interactive clone with -y creates no key and stops at the access check' || { cat "$R/cl1.log"; fail '16 clone non-tty'; }
-[[ ! -e "$HOME/gojo/ws" ]] && ok '16 nothing was fetched' || fail '16 fetched'
+[[ -z $(find "$HOME/gojo" -mindepth 1 2>/dev/null) ]] && ok '16 nothing was fetched' || fail '16 fetched'
 [[ ! -e "$GOJO_CONFIG_HOME/settings.json" ]] || ! grep -q '"name": "ws"' "$GOJO_CONFIG_HOME/settings.json" && ok '16 and no workspace was registered' || fail '16 registered'
 
 rm -rf "$HOME/.ssh"
 G clone "$SSHURL" --profile base --create-ssh-key -y --trust > "$R/cl1b.log" 2>&1 < /dev/null && fail '16b clone --create-ssh-key passed without a terminal' || true
-[[ ! -e "$HOME/.ssh/id_ed25519_github" && ! -e "$HOME/gojo/ws" ]] && grep -Fq -- '--create-ssh-key needs a terminal' "$R/cl1b.log" \
+[[ ! -e "$HOME/.ssh/id_ed25519_github" && -z $(find "$HOME/gojo" -mindepth 1 2>/dev/null) ]] && grep -Fq -- '--create-ssh-key needs a terminal' "$R/cl1b.log" \
   && ok '16b a non-interactive clone --create-ssh-key refuses before anything is fetched' || { cat "$R/cl1b.log"; fail '16b clone flag non-tty'; }
 
 if command -v expect >/dev/null 2>&1; then
@@ -318,7 +318,7 @@ if command -v expect >/dev/null 2>&1; then
   GH=deny TEST_Q2="$ED_PIN_QUESTION" TEST_A2=y ssh_tty cl2.log 1 "$ED_QUESTION" y clone "$SSHURL" --profile base -y --trust \
     || { cat "$R/cl2.log"; fail 'terminal case cl2.log'; }
   [[ -f "$HOME/.ssh/id_ed25519_github" ]] && grep -q 'created ed25519 SSH key for GitHub' "$R/cl2.log" && grep -q 'FAKEPUBLIC' "$R/cl2.log" \
-    && grep -q 'SSH access is not set up' "$R/cl2.log" && [[ ! -e "$HOME/gojo/ws" ]] \
+    && grep -q 'SSH access is not set up' "$R/cl2.log" && [[ -z $(find "$HOME/gojo" -mindepth 1 2>/dev/null) ]] \
     && ok '17 clone: a terminal yes creates the key and prints it; the clone then stops at the access check' || { cat "$R/cl2.log"; fail '17 clone yes'; }
 else
   echo 'skip - the clone key prompt needs expect(1)'
