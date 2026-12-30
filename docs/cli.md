@@ -682,16 +682,21 @@ show the context layers that apply here, or check them
 Usage:
   gojo context [--json]
   gojo context check [--json]
+  gojo context update
 
 Lists each layer of context for the current directory and where it is: the
 organization's, the workspace's, the docs about this repository, the notes of
 this task, artifacts and the wiki. check validates the shared context folder:
 file types and sizes, folders for repositories domain.json does not declare,
-and links between the files. It exits 1 when something is wrong.
+and links between the files. It exits 1 when something is wrong. update
+writes repos.md, the list of repositories, from domain.json; gojo repo add and
+remove do it too. A workspace that still uses docs/ gets the file only after
+its first gojo context update.
 
 Examples:
   gojo context
   gojo context check
+  gojo context update
 ```
 
 ### gojo autoupdate

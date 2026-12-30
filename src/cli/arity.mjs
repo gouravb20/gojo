@@ -24,6 +24,8 @@ export function positionalProblem(cmd, positionals, { rest = positionals, strict
   while (rule && typeof rule === 'object') {
     const sub = positionals[used];
     if (sub === undefined) return null;
+    // '*': the command also takes this many plain arguments (gojo docs shop/api).
+    if (!Object.hasOwn(rule, sub) && Object.hasOwn(rule, '*')) { rule = rule['*']; break; }
     if (!Object.hasOwn(rule, sub)) {
       return strictSubcommands ? { kind: 'unknown-subcommand', label, strays: [sub] } : null;
     }

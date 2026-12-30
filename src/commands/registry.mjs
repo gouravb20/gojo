@@ -238,7 +238,7 @@ clones are never touched. Legacy gojo task IDs are not supported.`,
   {
     name: 'docs', group: 'Daily work',
     load: () => import('./docs.mjs'),
-    arity: { list: 0, finish: 1, view: 1 },
+    arity: { '*': 1, list: 0, finish: 1, view: 1 },
     summary: 'write shared docs about a repository, sent as one PR',
     usage: [
       'docs <group/repo>[,...] [--name NAME] [--scratch] [--no-open]',
@@ -270,15 +270,18 @@ view opens the docs in the gateway console, with the drafts of open sessions.`,
   {
     name: 'context', group: 'Workspace and machine', topLevel: false,
     load: () => import('./context.mjs'),
-    arity: { check: 0 },
+    arity: { check: 0, update: 0 },
     summary: 'show the context layers that apply here, or check them',
-    usage: ['context [--json]', 'context check [--json]'],
+    usage: ['context [--json]', 'context check [--json]', 'context update'],
     details: `Lists each layer of context for the current directory and where it is: the
 organization's, the workspace's, the docs about this repository, the notes of
 this task, artifacts and the wiki. check validates the shared context folder:
 file types and sizes, folders for repositories domain.json does not declare,
-and links between the files. It exits 1 when something is wrong.`,
-    examples: ['gojo context', 'gojo context check'],
+and links between the files. It exits 1 when something is wrong. update
+writes repos.md, the list of repositories, from domain.json; gojo repo add and
+remove do it too. A workspace that still uses docs/ gets the file only after
+its first gojo context update.`,
+    examples: ['gojo context', 'gojo context check', 'gojo context update'],
   },
   {
     name: 'worktree', group: 'Daily work',
