@@ -16,6 +16,8 @@ The same port also serves (all optional):
     GET  /artifacts/...    read-only artifacts: every workspace's folder at
                            /artifacts/<workspace>/ (--artifacts-map), or one folder
                            (--artifacts); both can change through runtime control
+    GET  /profile/<organization>/artifacts/<folder>/...    the same, from the
+                           organization's shared clone (folders in the map only)
     POST /__shutdown, /__control/artifacts, /__control/console-login   (Bearer only)
     /_console/login, /_console/assets/<file>, /_console/api/v1/...    the local console
 
@@ -2909,7 +2911,7 @@ def health_document() -> dict:
         "legacy_aliases": True,
         "console": "/" if enabled else None,
         "features": {"console": enabled, "artifacts": bool(mount), "mcp_routes": len(CATALOG),
-                     "console_login_bounce": True, "artifacts_map": True},
+                     "console_login_bounce": True, "artifacts_map": True, "artifacts_organizations": True},
         "api": {"console": CONSOLE_API_VERSION},
     }
 
@@ -3055,6 +3057,7 @@ class ArtifactsMount(NamedTuple):
     root: str                          # the one folder, when workspaces is None
     workspaces: dict[str, str] | None  # workspace name -> its artifacts folder
     default: str                       # the workspace an address without a name belongs to
+    organizations: dict[str, tuple[str, tuple[str, ...]]] = {}   # organization -> (its clone, folders it may serve)
 
     def served(self) -> list[str]:
         """The workspaces whose folder exists and may be served, checked now."""
@@ -3064,11 +3067,41 @@ class ArtifactsMount(NamedTuple):
 
 # One path segment, never a dotfile: the names gojo's workspace registry allows.
 _ARTIFACTS_WORKSPACE_RE = re.compile(r"(?!\.)[A-Za-z0-9._-]{1,255}")
-_ARTIFACTS_MAP_CACHE: tuple = ("", None, ({}, ""))   # (file, version, (workspaces, default))
+# /profile/<organization>/artifacts...: an organization is not a profile this gateway serves,
+# so the name is looked up in the map and never compared with SERVED_PROFILE.
+_ORGANIZATION_PATH_RE = re.compile(r"/profile/([A-Za-z0-9][A-Za-z0-9._-]{0,99})/artifacts(?=/|$)")
 
 
-def parse_artifacts_map(text: str) -> tuple[dict[str, str], str]:
-    """({workspace: folder}, default workspace) from the file gojo writes; ValueError when it is not one.
+class ArtifactsMap(NamedTuple):
+    """What the file gojo writes says; every key a gojo before it did not write is empty."""
+    workspaces: dict[str, str] = {}
+    default: str = ""
+    organizations: dict[str, tuple[str, tuple[str, ...]]] = {}
+
+
+_ARTIFACTS_MAP_CACHE: tuple = ("", None, ArtifactsMap())   # (file, version, content)
+
+
+def _map_folder(value) -> str:
+    """An absolute folder from the map, normalized, or "" when it is not one."""
+    return os.path.normpath(value) if isinstance(value, str) and "\0" not in value and os.path.isabs(value) else ""
+
+
+def _map_organizations(rows) -> dict[str, tuple[str, tuple[str, ...]]]:
+    found = {}
+    for row in rows if isinstance(rows, list) else []:
+        name, root = (row.get("name"), _map_folder(row.get("root"))) if isinstance(row, dict) else (None, "")
+        if (isinstance(name, str) and root and name not in found
+                and _ORGANIZATION_PATH_RE.fullmatch(f"/profile/{name}/artifacts")):
+            folders = row.get("folders") if isinstance(row.get("folders"), list) else []
+            found[name] = (root, tuple(f for f in folders if isinstance(f, str) and _ARTIFACTS_WORKSPACE_RE.fullmatch(f)))
+        else:
+            log.warning("artifacts map: an organization without a valid name and absolute folder was left out")
+    return found
+
+
+def parse_artifacts_map(text: str) -> ArtifactsMap:
+    """The file gojo writes ({workspace: folder}, default workspace, organizations); ValueError when it is not one.
 
     A bad row is left out, so one workspace can never take the others down. Whether
     a folder exists is checked per request: one created later is served without a restart."""
@@ -3077,23 +3110,23 @@ def parse_artifacts_map(text: str) -> tuple[dict[str, str], str]:
         raise ValueError('expected {"workspaces": [{"name": ..., "dir": ...}]}')
     found: dict[str, str] = {}
     for row in doc["workspaces"]:
-        name, directory = (row.get("name"), row.get("dir")) if isinstance(row, dict) else (None, None)
-        if (isinstance(name, str) and _ARTIFACTS_WORKSPACE_RE.fullmatch(name) and name not in found
-                and isinstance(directory, str) and "\0" not in directory and os.path.isabs(directory)):
-            found[name] = os.path.normpath(directory)
+        name, directory = (row.get("name"), _map_folder(row.get("dir"))) if isinstance(row, dict) else (None, "")
+        if isinstance(name, str) and _ARTIFACTS_WORKSPACE_RE.fullmatch(name) and name not in found and directory:
+            found[name] = directory
         else:
             log.warning("artifacts map: a row without a valid name and absolute folder was left out")
     default = doc.get("default")
-    return found, default if isinstance(default, str) and default in found else ""
+    return ArtifactsMap(found, default if isinstance(default, str) and default in found else "",
+                        _map_organizations(doc.get("organizations")))
 
 
-def read_artifacts_map(file: str) -> tuple[dict[str, str], str]:
+def read_artifacts_map(file: str) -> ArtifactsMap:
     """The map in `file`, read again only when the file changes. A file that cannot
     be read or parsed keeps the last good content of the same file."""
     global _ARTIFACTS_MAP_CACHE
     cached_file, cached_version, cached = _ARTIFACTS_MAP_CACHE
     if cached_file != file:
-        cached_version, cached = None, ({}, "")
+        cached_version, cached = None, ArtifactsMap()
     version: object = "unreadable"
     try:
         fd = os.open(file, os.O_RDONLY | NO_FOLLOW | NONBLOCK)
@@ -3117,8 +3150,8 @@ def artifacts_mount() -> ArtifactsMount | None:
     with ARTIFACTS_LOCK:
         directory, file = ARTIFACTS_DIR, ARTIFACTS_MAP
         if file:
-            workspaces, default = read_artifacts_map(file)
-            return ArtifactsMount("", workspaces, default)
+            content = read_artifacts_map(file)
+            return ArtifactsMount("", content.workspaces, content.default, content.organizations)
     return ArtifactsMount(directory, None, "") if directory else None
 
 
@@ -3177,13 +3210,13 @@ def _is_artifacts_path(path: str) -> bool:
     return path == ARTIFACTS_MOUNT or path.startswith(ARTIFACTS_MOUNT + "/")
 
 
-def _artifact_parts(raw_path: str) -> list[str] | None:
+def _artifact_parts(raw_path: str, mount: str = ARTIFACTS_MOUNT) -> list[str] | None:
     """The path below the mount as safe components, or None when it is not servable.
 
     Decoded once; a component may not be empty, "." or "..", start with "." (so
     .git and friends are never served), or contain a separator or NUL.
     """
-    rel = urllib.parse.unquote(raw_path[len(ARTIFACTS_MOUNT):], errors="strict")
+    rel = urllib.parse.unquote(raw_path[len(mount):], errors="strict")
     if "\x00" in rel or "\\" in rel:
         return None
     parts = [p for p in rel.split("/") if p != ""]
@@ -3261,7 +3294,15 @@ def _artifact_index(mount: ArtifactsMount) -> bytes:
                           items or "<li><em>no workspace has an artifacts folder yet</em></li>")
 
 
-def _artifact_listing(fd: int, parts: list[str], root: str, prefix: tuple = ()) -> bytes:
+def _organization_index(name: str, root: str, folders: tuple[str, ...]) -> bytes:
+    """/profile/<organization>/artifacts/: one link per folder of the clone that is on this machine."""
+    here = [f for f in folders if artifact_dir_problem(os.path.join(root, f)) is None]
+    items = "".join(f'<li><a href="{f}/">{f}/</a></li>' for f in sorted(here, key=lambda f: (f.lower(), f)))
+    return _artifact_page(f"{name}/artifacts/", "<p>The folders of this organization's artifacts on this machine.</p>",
+                          items or "<li><em>no folder is on this machine yet</em></li>")
+
+
+def _artifact_listing(fd: int, parts: list[str], root: str, prefix: tuple = (), mount: str = "artifacts") -> bytes:
     """A folder's page; `prefix` is the part of the address above `root` (the workspace name)."""
     rows = []
     try:
@@ -3282,7 +3323,7 @@ def _artifact_listing(fd: int, parts: list[str], root: str, prefix: tuple = ()) 
             rows.append((1, name, f"{info.st_size:,} bytes"))
     rows.sort(key=lambda r: (r[0], r[1].lower()))
     shown = "/".join([*prefix, *parts])
-    title = html.escape(f"artifacts/{shown}".rstrip("/") + "/")
+    title = html.escape(f"{mount}/{shown}".rstrip("/") + "/")
     items = "".join(
         f'<li><a href="{html.escape(urllib.parse.quote(name))}">{html.escape(name)}</a>'
         f'{" <small>" + html.escape(size) + "</small>" if size else ""}</li>'
@@ -3345,6 +3386,8 @@ def profile_route_shape(path: str) -> str:
         profile = parts[2] if SERVED_PROFILE and parts[2] == SERVED_PROFILE else "<?>"
         name = parts[4] if _known_route(parts[4]) else "<?>"
         return f"{PROFILE_PREFIX}{profile}{MOUNT_PREFIX}/{name}"
+    if _ORGANIZATION_PATH_RE.match(path):
+        return f"{PROFILE_PREFIX}<?>{ARTIFACTS_MOUNT}/<?>"
     return f"{PROFILE_PREFIX}<?>"
 
 
@@ -3434,8 +3477,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Deprecation", "true")
             self.send_header("Link", f'<{route_url(alias)}>; rel="successor-version"')
         path_only = (getattr(self, "path", "") or "").split("?", 1)[0]
-        if path_only == ARTIFACTS_MOUNT or path_only.startswith(ARTIFACTS_MOUNT + "/"):
-            # Every /artifacts response (files, listings, redirects, sign-in, errors).
+        if _is_artifacts_path(path_only) or _ORGANIZATION_PATH_RE.match(path_only):
+            # Every artifacts response (files, listings, redirects, sign-in, errors).
             sent = getattr(self, "_sent_headers", set())
             for key, value in ARTIFACTS_HEADERS:
                 if key.lower() not in sent:
@@ -3542,7 +3585,7 @@ class Handler(BaseHTTPRequestHandler):
             if artifacts and expected and not _token_matches(self.headers.get("Authorization"), expected):
                 if sessions_state()[0] and self._session_fetch_ok() and self._console_session() is not None:
                     return True   # a browser session (gojo artifacts open / console) may browse artifacts
-                if self._artifacts_login(expected):
+                if _is_artifacts_path(self.path.split("?", 1)[0]) and self._artifacts_login(expected):
                     return False
                 self._send_status(401, "Bearer token required (gojo artifacts open signs a browser in)")
                 return False
@@ -3710,6 +3753,36 @@ class Handler(BaseHTTPRequestHandler):
             if artifact_dir_problem(root):
                 self._send_status(404, "Not Found")
                 return
+        self._serve_artifact_path(raw, parts, root, prefix, follow_root)
+
+    def _serve_organization_artifact(self, mount: ArtifactsMount, name: str) -> None:
+        """GET /profile/<organization>/artifacts/...: the list of folders, or a path in one of them.
+
+        Only folders in the map (this machine's sparse set); an unknown organization
+        and an unknown folder get the same 404."""
+        raw = self.path.split("?", 1)[0]
+        base = f"{PROFILE_PREFIX}{name}{ARTIFACTS_MOUNT}"
+        root, folders = mount.organizations.get(name, ("", ()))
+        try:
+            parts = _artifact_parts(raw, base)
+        except UnicodeDecodeError:
+            parts = None
+        if parts is None or not root or artifact_dir_problem(root) or (parts and parts[0] not in folders):
+            self._send_status(404, "Not Found")
+            return
+        if parts:
+            self._serve_artifact_path(raw, parts, root, (), False, title=f"{name}/artifacts")
+            return
+        if not raw.endswith("/"):
+            self._artifact_redirect(base + "/")
+            return
+        body = _organization_index(name, root, folders)
+        self._artifact_headers(200, "text/html; charset=utf-8", len(body))
+        self.wfile.write(body)
+
+    def _serve_artifact_path(self, raw: str, parts: list[str], root: str, prefix: tuple, follow_root: bool,
+                             title: str = "artifacts") -> None:
+        """The file, index.html or listing at `parts` below `root`, never through a symlink."""
         opened = _artifact_open(parts, root, follow_root)
         if opened is None:
             self._send_status(404, "Not Found")
@@ -3727,7 +3800,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     if index is not None:
                         os.close(index[0])
-                    body = _artifact_listing(fd, parts, root, prefix)
+                    body = _artifact_listing(fd, parts, root, prefix, title)
                     self._artifact_headers(200, "text/html; charset=utf-8", len(body))
                     self.wfile.write(body)
                     return
@@ -4117,6 +4190,12 @@ class Handler(BaseHTTPRequestHandler):
         if mount is not None:
             if self._request_allowed(artifacts=True):
                 self._serve_artifact(mount)
+            return
+        shared = _ORGANIZATION_PATH_RE.match(path_only)
+        mount = artifacts_mount() if shared else None
+        if shared and mount is not None and mount.workspaces is not None:
+            if self._request_allowed(artifacts=True):
+                self._serve_organization_artifact(mount, shared.group(1))
             return
         trimmed = path_only.rstrip("/")
         if trimmed == "":
