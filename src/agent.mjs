@@ -17,6 +17,18 @@ const END_RE = /^<!-- gojo:end -->\s*$/m;
 
 const cell = (value) => String(value ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim() || '-';
 
+/**
+ * What goes where. A workspace still on `docs` keeps the line it had before
+ * 0.42.0: members on different versions would otherwise rewrite CLAUDE.md in turns.
+ */
+function folderRules({ docs, wiki, artifacts, root }) {
+  if (docs === 'docs') return [`- Outputs: HTML -> \`${artifacts}/\`, Markdown for people -> \`${wiki}/\`, agent context -> \`${docs}/\`. Diagrams are Mermaid.`];
+  return [
+    `- Four folders: \`${root}/\` is code; \`${docs}/\` is reviewed documentation (Markdown, Mermaid, SVG and PNG, never code); \`${wiki}/\` is Markdown for people; \`${artifacts}/\` is HTML and other output. Diagrams are Mermaid.`,
+    `- Docs about one repository are in \`${docs}/repos/<group>/<repo>/\`; write them with \`gojo docs <group/repo>\`. \`${docs}/repos.md\` is generated from \`domain.json\` (\`gojo context update\`). \`gojo context\` shows what applies where you are.`,
+  ];
+}
+
 /** The managed section, built only from domain.json (never from machine state). */
 export function renderManagedBlock({ repositories = [], docs = 'docs', wiki = 'wiki', artifacts = 'artifacts', root = 'repos' } = {}) {
   const lines = [
@@ -29,7 +41,7 @@ export function renderManagedBlock({ repositories = [], docs = 'docs', wiki = 'w
     '- Never edit `domain.lock.json` by hand; run `gojo sync --update-lock` only when the user asks.',
     '- Never read `~/.gojo.json`, print credentials, or run `gojo env --export`.',
     "- Don't start or stop the MCP gateway (`gojo mcp up|down|restart`) unless asked.",
-    `- Outputs: HTML -> \`${artifacts}/\`, Markdown for people -> \`${wiki}/\`, agent context -> \`${docs}/\`. Diagrams are Mermaid.`,
+    ...folderRules({ docs, wiki, artifacts, root }),
     '- Skills: start with `gojo-workspace`; see `gojo skills list` for the rest.',
     '',
     '## Repositories',

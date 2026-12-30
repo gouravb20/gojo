@@ -4,6 +4,7 @@ import path from 'node:path';
 import { secretsFile } from '../core/env.mjs';
 import { buildStatus, statusLines } from '../services/status.mjs';
 import { loadDomain } from '../domain/load.mjs';
+import { contextSections, fitSession } from '../context-layers.mjs';
 import { rawDomain } from '../domain/store.mjs';
 import { startBackgroundUpdate } from '../repo-follow.mjs';
 import { findWorktreeMarker, guardDenial, worktreeIdentity } from '../worktrees/identity.mjs';
@@ -87,7 +88,8 @@ export async function agentHook(event, input) {
     const status = await buildStatus(info.ws, { cwd, light: true });
     // Keep followed main clones current without making the session wait: a detached, throttled refresh.
     startBackgroundUpdate(info.ws, rawDomain(info.ws) || {});
-    const text = [...skillListing(), ...statusLines(status), 'Rules: see the gojo section of CLAUDE.md; the gojo-workspace skill explains the layout.'].join('\n');
+    const head = [...skillListing(), ...statusLines(status), 'Rules: see the gojo section of CLAUDE.md; the gojo-workspace skill explains the layout.'];
+    const text = fitSession(head, contextSections(info.ws, loadDomain(info.ws), status.here));
     return { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } };
   }
   if (event === 'stop') {

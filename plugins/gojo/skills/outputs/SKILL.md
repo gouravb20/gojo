@@ -1,7 +1,7 @@
 ---
 name: outputs
 disable-model-invocation: true
-description: Where an agent writes reports, pages and documents in a gojo workspace - HTML to artifacts/, Markdown for people to wiki/, agent context to docs/, diagrams in Mermaid. Use whenever you are about to write a report, page, doc, runbook or diagram into a gojo workspace. Applies only inside a gojo workspace.
+description: Where an agent writes reports, pages and documents in a gojo workspace - HTML to artifacts/, Markdown for people to wiki/, reviewed docs and agent context to context/, diagrams in Mermaid. Use whenever you are about to write a report, page, doc, runbook or diagram into a gojo workspace. Applies only inside a gojo workspace.
 metadata:
   gojo-scope: workspace
   min-gojo: "0.11.0"
@@ -15,7 +15,8 @@ Works only inside a gojo workspace (`gojo status --json` succeeds).
 |---|---|
 | HTML, a rendered page, a generated report, anything not Markdown | `artifacts/` |
 | Markdown written for people: guides, runbooks, meeting notes | `wiki/` (Markdown only) |
-| Context for agents: architecture invariants, repo/service map, procedures, decisions | `docs/` |
+| Reviewed docs for agents and people: architecture, decisions, procedures, glossary | `context/` (a workspace from before 0.42.0 may still use `docs/`) |
+| Docs about one repository | `context/repos/<group>/<repo>/`, in a docs session: `gojo docs <group/repo>` |
 | Notes about the task you are on | the task (`gojo task note <id> ...`) and the worktree notes dir |
 | Code | a task worktree, never `repos/...` |
 
@@ -24,6 +25,9 @@ The real folder names come from `domain.json` (`wiki.path`, `artifacts.path`,
 
 ## Rules
 
+- `context/` holds documentation only: Markdown, Mermaid, SVG and PNG, up to 1 MiB
+  per file. Code goes to its repository, data and HTML to `artifacts/`. Its
+  `repos.md` is generated (`gojo context update`). `gojo context` prints the paths.
 - `wiki/` is Markdown-only. HTML there makes `gojo doctor` warn. Move it to `artifacts/`.
 - HTML in `artifacts/` must be self-contained: CSS in `<style>`, scripts in
   `<script>`, images as `data:` URLs. The gateway serves it sandboxed, so CSS,
