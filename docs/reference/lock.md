@@ -6,7 +6,8 @@ The first complete sync writes deterministic `domain.lock.json`, with no
 timestamp or machine-local source paths. It records:
 
 - declared repository commits;
-- context, skill, hook, and shared MCP-source hashes;
+- hashes of the shared context folder and of each declared local skill, hook, and
+  Claude folder;
 - the selected profile's name, source kind, ref, commit, folder (a Git profile
   kept in a folder), and asset hash;
 - profile content hashes, and the gojo engine version (`lockFormat: 2`);
@@ -29,7 +30,11 @@ Rules:
   deliberately first, then lock their clean HEADs. Dirty repositories fail.
 - Shared manifest, asset, or profile changes require `--update-lock`. A
   different gojo engine version only warns; it does not invalidate the lock.
-  `sync --frozen` remains strict on every recorded content hash.
+  `sync --frozen` remains strict on every recorded content hash except the one
+  below.
+- The hash of the shared context folder is recorded, not compared: it is
+  documentation that changes with every docs pull request, so a change there never
+  makes the lock stale.
 - APM declarations need an immutable `#version`.
 - An initial `--no-plugins` sync on an environment with mandatory Git plugins
   writes the lock with those plugin entries marked pending, so the workspace

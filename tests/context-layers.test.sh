@@ -189,6 +189,38 @@ const mine = start(old); within(mine);
 assert.ok(mine.includes(`${old}/docs/`) && mine.includes('  map.md') && !mine.includes(`${old}/context`));
 ok('a workspace on docs/ is told about docs/');
 
+// ── the lock and the context folder ─────────────────────────────────────────
+const { lockIdentityProblems } = await load('src/domain/lock.mjs');
+const { loadDomain } = await load('src/domain/load.mjs');
+const pinned = `${R}/pinned`;
+put(`${pinned}/domain.json`, domain('context', [api], { skills: [{ source: 'local', path: 'team/skills', target: 'skills' }, { source: 'local', path: 'team/hooks', target: 'hooks' }] }));
+put(`${pinned}/team/skills/explore/SKILL.md`, '---\nname: explore\ndescription: x\n---\n'); put(`${pinned}/team/hooks/check.sh`, '#!/bin/sh\n'); put(`${pinned}/context/workspace.md`, '# One\n');
+git(pinned, 'init', '-q', '-b', 'shop'); git(pinned, 'add', 'domain.json', 'team', 'context'); git(pinned, 'commit', '-qm', 'start');
+const lockFile = `${pinned}/domain.lock.json`;
+const relock = () => { const done = G(pinned, ['sync', '--update-lock', '--trust', '--no-plugins']); assert.equal(done.status, 0, done.stderr); return JSON.parse(read(lockFile)); };
+const drift = () => lockIdentityProblems(pinned, loadDomain(pinned), JSON.parse(read(lockFile)));
+const first = relock();
+const pin = (lock) => lock.assets.find((a) => a.target === 'context');
+assert.deepEqual(first.assets.map((a) => [a.path, a.target]), [['context', 'context'], ['team/hooks', 'hooks'], ['team/skills', 'skills']]);
+assert.match(pin(first).sha256, /^[0-9a-f]{64}$/); assert.deepEqual(drift(), []);
+put(`${pinned}/context/workspace.md`, '# Two\n'); put(`${pinned}/context/repos/shop/api/ARCHITECTURE.md`, '# API\n');
+assert.deepEqual(drift(), []);
+r = G(pinned, ['start', 'T-1', '--repos', 'shop/api']); assert.equal(r.status, 0, r.stderr); assert.ok(fs.existsSync(`${pinned}/.worktrees/shop/api/T-1/README.md`));
+r = G(pinned, ['worktree', 'create', 'shop', 'api', 'T-2']); assert.equal(r.status, 0, r.stderr);
+ok('a changed context folder does not make the lock stale: gojo start and gojo worktree create go on');
+for (const [file, folder] of [['team/skills/explore/SKILL.md', 'team/skills'], ['team/hooks/check.sh', 'team/hooks']]) {
+  const before = read(`${pinned}/${file}`); put(`${pinned}/${file}`, `${before}# changed\n`);
+  assert.equal(drift().length, 1); assert.ok(drift()[0].startsWith(`local skill, hook or Claude sources changed: ${folder} (`), drift()[0]);
+  r = G(pinned, ['start', 'T-3', '--repos', 'shop/api']); assert.equal(r.status, 1); assert.match(r.stderr, /stale lock/); assert.ok(!fs.existsSync(`${pinned}/.worktrees/shop/api/T-3`));
+  put(`${pinned}/${file}`, before); assert.deepEqual(drift(), []);
+}
+ok('a changed skill or hook still does');
+const second = relock();
+assert.ok(pin(second) && pin(second).sha256 !== pin(first).sha256, 'the entry is still written');
+put(lockFile, { ...second, assets: second.assets.filter((a) => a.target !== 'context') }); assert.deepEqual(drift(), []);
+put(lockFile, { ...second, assets: second.assets.filter((a) => a.target !== 'skills') }); assert.equal(drift().length, 1);
+ok('a new lock still records the context folder; one without the entry is read too');
+
 // The limits hold for a large workspace, with the plugin's skill list in front.
 const items = Array.from({ length: 80 }, (_, i) => ({ path: `repos/shop/a-service-with-a-long-name-${String(i).padStart(2, '0')}`, repo: `git@git.example.com:shop/${i}.git`, ref: 'develop', description: 'A purpose of the usual length for one repository of a team' }));
 const big = `${R}/big`; put(`${big}/domain.json`, domain('context', items)); git(big, 'init', '-q', '-b', 'shop'); files.scaffoldContext(big, domain('context', items));
