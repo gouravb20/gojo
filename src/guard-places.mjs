@@ -1,5 +1,5 @@
 // Which writes a place in a workspace takes: a docs session's worktree, a main
-// clone, a scratch copy, the shared context folder. The file tools and the shell
+// clone, a scratch copy, the shared context folder, the organization's artifacts. The file tools and the shell
 // check in agent.mjs both ask here. Plain file reads; Git runs only for a file of
 // an unusual type that already exists in the context folder.
 import { spawnSync } from 'node:child_process';
@@ -9,7 +9,7 @@ import { isGeneratedReposFile, LEGACY_CONTEXT, REPOS_FILE, walkContext } from '.
 import { docsSessionsFor, redirectText, scratchAt } from './docs-redirect.mjs';
 import { CONTEXT_EXTENSIONS, CONTEXT_FILE_BYTES, CONTEXT_REPO_BYTES, contextSource, isContextFile, isDocFile } from './docs-rules.mjs';
 import { real, within } from './real-path.mjs';
-import { docsWorktreeAt } from './workspace-owner.mjs';
+import { artifactsCloneAt, artifactsOwner, docsWorktreeAt } from './workspace-owner.mjs';
 
 const MIB = 1024 * 1024;
 const posix = (from, to) => path.relative(from, to).split(path.sep).join('/');
@@ -26,6 +26,30 @@ export function docsWorktreeOf(target) {
 
 function rawDomainAt(root) {
   try { return JSON.parse(fs.readFileSync(path.join(root, 'domain.json'), 'utf8')); } catch { return null; }
+}
+
+/**
+ * Why a session may not write `target` (a real path) in an organization's shared
+ * artifacts clone, or null. Only the folder of the session's own workspace is
+ * open. `ws` is that workspace, or null for a session in none: such a session may
+ * write in the folder of any workspace on this machine, as it may in a workspace.
+ */
+export function artifactsDenial(ws, cwd, target) {
+  const owner = artifactsOwner(target);
+  if (!owner) return null;
+  const mine = (owned) => typeof owned === 'string' && (ws ? real(owned) === real(ws) : !artifactsOwner(cwd));
+  if (mine(owner.ws)) return null;
+  const { folders } = artifactsCloneAt(owner.clone);
+  const own = ws && Object.keys(folders).find((folder) => mine(folders[folder]));
+  const where = own ? `This session may write only in ${path.join(owner.clone, own)}${path.sep}`
+    : ws ? `${ws} has no folder there yet; gojo sync sets it up` : 'Work from the workspace whose files these are';
+  return `${target} is in ${owner.clone}, the artifacts clone the organization's workspaces share. ${where}. gojo artifacts publish sends a workspace's own folder to the team.`;
+}
+
+/** Why a Git write (`denied` says what is wrong with it) may not run in `dir`, or null outside an artifacts clone. */
+export function artifactsGitDenial(dir, tokens, denied) {
+  const owner = artifactsOwner(dir);
+  return owner && `${owner.clone} is the artifacts clone the organization's workspaces share: git ${tokens.join(' ')} is not allowed there (${denied}). After the user confirms, gojo artifacts publish commits and pushes the folder of your workspace alone.`;
 }
 
 /** Whether Git tracks `file` in the checkout at `root`. */

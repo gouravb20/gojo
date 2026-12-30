@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { docsWorktreeOf, writeDenial } from './guard-places.mjs';
+import { artifactsDenial, artifactsGitDenial, docsWorktreeOf, writeDenial } from './guard-places.mjs';
 import { real, within } from './real-path.mjs';
 import { ownerAt } from './workspace-owner.mjs';
 import { DESTRUCTIVE_DEFAULT, DESTRUCTIVE_MODES, destructiveReason } from './destructive.mjs';
@@ -306,7 +306,12 @@ export function decideFileTool({ tool, input, cwd, secrets }) {
   if (!target) return null;
   const abs = path.resolve(cwd || '.', String(target));
   if (real(abs) === real(gatewayTokenPath())) return deny(TOKEN_FILE_DENIAL);
-  const info = findWorkspace(cwd) || findWorkspace(path.dirname(abs));
+  const session = findWorkspace(cwd);
+  const info = session || findWorkspace(path.dirname(abs));
+  if (tool !== 'Read') {
+    const shared = artifactsDenial(session?.ws || null, cwd || '.', real(abs));
+    if (shared) return deny(shared);
+  }
   if (!info) return null;
   if (secrets && real(abs) === real(secrets)) return deny('gojo credentials file: do not read or edit it. Credentials are entered by the user through gojo add-mcp / gojo mcp import.');
   if (tool === 'Read') return null;
@@ -465,6 +470,8 @@ export function lexShell(text) {
 }
 
 const OUTPUT_REDIRECT = /^\d*(>|>>|<>)$|^&>>?$/;
+// Options of git itself, before the subcommand, whose value is the next word.
+const GIT_VALUE_OPTIONS = new Set(['-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env', '--attr-source']);
 const WRAPPERS = new Set(['sudo', 'command', 'builtin', 'nohup', 'time', 'exec', 'env', 'doas']);
 const expandHome = (p) => p.replace(/^~(?=\/|$)/, process.env.HOME || '~');
 
@@ -565,11 +572,12 @@ function removesMainClones(info, abs) {
 }
 
 /**
- * PreToolUse for Bash: block git writes in a main clone or a docs session's
- * worktree (through `guardDenial`, the same allowlist as `gojo worktree guard`),
- * obvious file writes the place does not take (redirections, tee, sed -i, perl -i,
- * mv, rm, cp, touch, mkdir; see guard-places.mjs), and any route to the credentials. A heuristic, not a shell sandbox: constructs the
- * lexer does not model are allowed.
+ * PreToolUse for Bash: block git writes in a main clone, a docs session's
+ * worktree or an organization's artifacts clone (through `guardDenial`, the same
+ * allowlist as `gojo worktree guard`), obvious file writes the place does not take
+ * (redirections, tee, sed -i, perl -i, mv, rm, cp, touch, mkdir; see
+ * guard-places.mjs), and any route to the credentials. A heuristic, not a shell
+ * sandbox: constructs the lexer does not model are allowed.
  */
 export function decideBash({ command, cwd, secrets, guardDenial }) {
   const text = String(command || '');
@@ -577,13 +585,32 @@ export function decideBash({ command, cwd, secrets, guardDenial }) {
   if (text.includes(gatewayTokenPath()) || /\.local\/share\/gojo\/gateway\/token\b/.test(text)) return deny(TOKEN_FILE_DENIAL);
   if (TOKEN_HELPER.test(text)) return deny('gojo mcp token prints the MCP gateway Bearer token for Claude Code itself (headersHelper); do not run it. Use the configured MCP routes instead.');
   const info = findWorkspace(cwd);
-  if (!info) return null;
+  if (!info) return shellWrites(text, { info, cwd, guardDenial });
   if (/\.gojo\.json\b/.test(text) || (secrets && text.includes(secrets))) {
     return deny('gojo credentials file: do not read it. Credentials are entered by the user through gojo add-mcp / gojo mcp import.');
   }
   if (/\bgojo\s+env\b[^;&|\n]*--export\b/.test(text)) return deny('gojo env --export prints credential values; do not run it.');
   if (AUTOUPDATE_ON.test(text)) return deny('gojo autoupdate on installs a scheduled job that keeps running after this session; only the user may turn it on. Tell them to run gojo autoupdate on, or rely on the session-start refresh.');
   if (TRUST_RECORD.test(text) || TRUST_FLAG.test(text) || TRUST_MODE.test(text) || TRUST_ENV.test(text)) return deny(TRUST_DENIAL);
+  const refused = shellWrites(text, { info, cwd, guardDenial });
+  if (refused) return refused;
+  const mode = DESTRUCTIVE_MODES.includes(info.raw?.guards?.destructive) ? info.raw.guards.destructive : DESTRUCTIVE_DEFAULT;
+  const destructive = mode === 'off' ? null : destructiveReason(text, lexShell);
+  if (destructive) {
+    const reason = `destructive command: this contains ${destructive}.`;
+    return mode === 'deny'
+      ? deny(`${reason} This workspace blocks it (guards.destructive in domain.json); do not run it another way, ask the user to run it.`)
+      : { ask: true, reason: `${reason} Confirm only if this is what you want.` };
+  }
+  return null;
+}
+
+/**
+ * The writes of a shell command that the place does not take, segment by segment.
+ * `info` is null for a session in no workspace: only an organization's artifacts
+ * clone is guarded for it.
+ */
+function shellWrites(text, { info, cwd, guardDenial }) {
   const lexed = lexShell(text);
   const segments = lexed || naiveSegments(text).map((words) => ({ words, redirects: [] }));
   let dir = path.resolve(cwd || '.');
@@ -597,32 +624,33 @@ export function decideBash({ command, cwd, secrets, guardDenial }) {
         const abs = path.resolve(dir, expandHome(target));
         const clone = mainCloneOf(info, abs);
         for (const place of writtenPlaces(dir, written)) {
-          const reason = writeDenial(info, clone, { ...place, did: `this command writes ${target}` });
+          const reason = artifactsDenial(info?.ws || null, cwd || '.', place.target)
+            || (info && writeDenial(info, clone, { ...place, did: `this command writes ${target}` }));
           if (reason) return deny(reason);
         }
-        if (removes && removesMainClones(info, abs)) return deny(`${target} holds read-only main clones under ${info.root}/; gojo does not let an agent remove or move them`);
+        if (info && removes && removesMainClones(info, abs)) return deny(`${target} holds read-only main clones under ${info.root}/; gojo does not let an agent remove or move them`);
       }
     }
     if (!tokens.length || tokens[0] === 'cd' || path.basename(tokens[0]) !== 'git') continue;
     tokens = tokens.slice(1);
     let where = dir;
-    while (tokens[0] === '-C' && tokens[1]) { where = path.resolve(where, tokens[1]); tokens = tokens.slice(2); }
+    while (tokens[0] === '-C' && tokens[1]) { where = path.resolve(where, expandHome(tokens[1])); tokens = tokens.slice(2); }
     if (!tokens.length) continue;
+    // A -C after other global options (git -c a=b -C dir commit) still says where Git works.
+    for (let i = 0; tokens[i]?.startsWith('-'); i++) {
+      if (tokens[i] === '-C' && tokens[i + 1]) where = path.resolve(where, expandHome(tokens[++i]));
+      else if (GIT_VALUE_OPTIONS.has(tokens[i])) i++;
+    }
     const denied = guardDenial(tokens);
     if (!denied) continue;
+    const shared = artifactsGitDenial(where, tokens, denied);
+    if (shared) return deny(shared);
+    if (!info) continue;
     const docs = docsWorktreeOf(real(where));
     if (docs) return deny(`${docs.root} is the worktree of docs session ${docs.name}: git ${tokens.join(' ')} is not allowed there (${denied}). gojo docs finish ${docs.name} shows what would be sent; with --apply, after the user confirms, it commits, pushes and opens the pull request.`);
     const clone = mainCloneOf(info, where);
     if (!clone) continue;
     return deny(`${clone.group}/${clone.repo} is a read-only main clone: git ${tokens.join(' ')} is not allowed (${denied}). ${createHint(clone)}`);
-  }
-  const mode = DESTRUCTIVE_MODES.includes(info.raw?.guards?.destructive) ? info.raw.guards.destructive : DESTRUCTIVE_DEFAULT;
-  const destructive = mode === 'off' ? null : destructiveReason(text, lexShell);
-  if (destructive) {
-    const reason = `destructive command: this contains ${destructive}.`;
-    return mode === 'deny'
-      ? deny(`${reason} This workspace blocks it (guards.destructive in domain.json); do not run it another way, ask the user to run it.`)
-      : { ask: true, reason: `${reason} Confirm only if this is what you want.` };
   }
   return null;
 }

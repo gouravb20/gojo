@@ -1,7 +1,8 @@
 #!/bin/bash
 # The guard around shared docs, driven through the real `gojo hook pre-tool-use`:
 # the redirect out of the code of an open docs session, the docs worktree, what
-# the context folder takes, and the team skills a session may load. No network.
+# the context folder takes, the organization's artifacts clone, and the team skills
+# a session may load. No network.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 R=$(mktemp -d "${TMPDIR:-/tmp}/gojo-guard.XXXXXX") || { echo "mktemp failed" >&2; exit 1; }
@@ -172,6 +173,45 @@ put(`${ws}/.gojo/state/tasks/broken.json`, '{'); put(`${ws}/.gojo/state/tasks/od
 d = write(API, `${API}/docs/A.md`); assert.equal(d.decision, 'deny');
 fs.rmSync(`${ws}/.gojo/state/tasks/broken.json`); fs.rmSync(`${ws}/.gojo/state/tasks/odd.json`);
 ok('a damaged record never opens the main clone');
+
+// ── an organization's artifacts clone ───────────────────────────────────────
+const home = `${process.env.HOME}/gojo/acme`; const shared = `${home}/artifacts`; const shop = `${home}/shop`; const platform = `${home}/platform`;
+for (const [name, dir] of [['shop', shop], ['platform', platform]]) {
+  put(`${dir}/domain.json`, { schemaVersion: 1, teamName: name, profile: 'base', mcp: { enabled: false, servers: [] }, repositories: { root: 'repos', submodules: false, items: [] } });
+  put(`${shared}/${name}/index.html`, 'x'); fs.symlinkSync(`../artifacts/${name}`, `${dir}/artifacts`);
+}
+put(`${shared}/.gojo-artifacts.json`, '{}\n'); put(`${shared}/billing/index.html`, 'x');
+git(shared, 'init', '-q', '-b', 'main'); git(shared, 'add', '-A'); git(shared, 'commit', '-qm', 'start');
+free(write(shop, `${shared}/platform/a.html`), 'before gojo sync recorded the folders');
+owner.writeArtifactsOwners(shared, { shop, platform });
+for (const file of [`${shop}/artifacts/new/a.html`, 'artifacts/a.html', `${shared}/shop/deep/er/a.html`]) free(write(shop, file), file);
+for (const command of ['echo x > artifacts/a.html', `mkdir -p ${shared}/shop/x && cp index.html ${shared}/shop/x/`, 'rm artifacts/index.html', 'cd artifacts && touch b.html', 'mv out.html artifacts/']) free(bash(shop, command), command);
+for (const cwd of [`${shared}/shop`, `${shop}/artifacts`]) { free(write(cwd, 'a.html')); free(bash(cwd, 'touch a.html')); }
+ok('a session writes in the artifacts folder of its own workspace, through the link, by its real path and from inside it');
+const mineOnly = [`only in ${shared}/shop/`, 'gojo artifacts publish'];
+fs.symlinkSync('../platform', `${shared}/shop/sideways`);
+for (const cwd of [shop, `${shared}/shop`, `${shop}/artifacts`]) {
+  for (const file of ['platform/index.html', 'platform/new/a.html', 'billing/a.html', 'unclaimed/a.html', '.gojo-artifacts.json', 'README.md', '.git/config', '.git/gojo-workspaces.json', 'shop/sideways/a.html']) denied(write(cwd, `${shared}/${file}`), ...mineOnly);
+  for (const command of [`echo x > ${shared}/platform/a.html`, `mv ${shared}/platform/index.html ${shared}/shop/`, `rm -rf ${shared}/billing`, `cd ${shared} && touch README.md`, `cp a.html ${shared}/`, 'mkdir ~/gojo/acme/artifacts/platform/x', `rm -r ${shared}`]) denied(bash(cwd, command), ...mineOnly);
+}
+denied(hook(shop, 'Edit', { file_path: `${platform}/artifacts/index.html`, old_string: 'x', new_string: 'y' }), ...mineOnly);
+denied(hook(shop, 'NotebookEdit', { notebook_path: `${platform}/artifacts/a.ipynb`, new_source: 'x' }), ...mineOnly);
+free(hook(shop, 'Read', { file_path: `${shared}/platform/index.html` })); free(bash(shop, `cat ${shared}/platform/index.html`)); free(write(platform, 'artifacts/a.html'));
+ok('other folders, the top of the clone, .git and links out of the own folder are refused; reading is fine');
+for (const [cwd, command] of [[`${shared}/shop`, 'git commit -am x'], [`${shop}/artifacts`, 'git add .'], [shop, 'cd artifacts && git push'], [shop, 'git -C artifacts commit -m x'], [shop, 'git -C ~/gojo/acme/artifacts push --force'], [shared, 'git reset --hard'], [shop, 'git -c user.name=t -C artifacts commit -m x'], [shop, `git --no-pager -C ${shared} push`], [shop, 'git -C . -c a=b -C artifacts add .'], [R, `git -C ${shared} checkout -b x`]]) denied(bash(cwd, command), 'artifacts clone', 'gojo artifacts publish');
+free(bash(`${shared}/shop`, 'git status && git log --oneline && git diff')); free(bash(shop, 'git add domain.json')); free(bash(shop, 'git -c user.name=t commit -m artifacts -C HEAD'));
+denied(bash(ws, 'git -c user.name=t -C repos/shop/api commit -m x'), 'read-only main clone'); free(bash(shop, 'gojo artifacts publish'));
+ok('Git writes in the clone are refused, wherever they start; gojo artifacts publish is the way');
+denied(write(shared, `${shared}/shop/a.html`), 'Work from the workspace'); denied(bash(shared, 'touch shop/a.html'), 'Work from the workspace');
+denied(write(R, `${shared}/README.md`), 'gojo artifacts publish'); free(write(R, `${shared}/shop/a.html`)); free(bash(R, `touch ${shared}/shop/a.html`));
+denied(write(ws, `${shared}/shop/a.html`), 'gojo sync'); free(write(ws, `${ws}/artifacts/a.html`));
+ok('a session at the top of the clone or in a workspace without a folder writes nowhere in it; an ordinary artifacts folder is unaffected');
+fs.rmSync(`${R}/git.log`, { force: true });
+write(shop, 'artifacts/a.html', { env: quiet }); write(shop, `${shared}/platform/a.html`, { env: quiet }); bash(shop, 'cd artifacts && git push', quiet); bash(`${shared}/shop`, 'touch a.html', quiet);
+assert.ok(!fs.existsSync(`${R}/git.log`));
+put(`${shared}/.git/gojo-workspaces.json`, { folders: { shop: 7, platform: null } }); denied(write(shop, 'artifacts/a.html'), 'gojo sync');
+put(`${shared}/.git/gojo-workspaces.json`, '{'); free(write(shop, 'artifacts/a.html'));
+ok('these checks start no process; a damaged ownership record names no owner');
 
 // ── what a session is told ──────────────────────────────────────────────────
 const text = (event, cwd, env = {}) => { const r = G(cwd, ['hook', event], { env, input: JSON.stringify({ hook_event_name: 'x', cwd }) }); return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : ''; };
