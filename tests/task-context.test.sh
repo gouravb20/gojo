@@ -123,11 +123,11 @@ H pre-tool-use "{\"tool_name\":\"Edit\",\"cwd\":\"$PRODUCER\",\"tool_input\":{\"
   && ok 'a write into a main clone is still denied from a task session' || fail 'main clone write allowed'
 
 # 6. a damaged record never takes the session down (soft read, still exits 0)
-printf '{not json' > "$WS/.gojo/context/tasks/broken.json"
+printf '{not json' > "$WS/.gojo/state/tasks/broken.json"
 (cd "$PRODUCER" && G status --json --workspace "$WS") > "$R/broken.json" 2> "$R/broken.err"
 [[ $? -eq 0 ]] && node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(j.tasks.active.length===1&&j.tasks.invalid===1?0:1)' "$R/broken.json" \
   && ok 'a corrupt record is skipped and counted: status still works and lists the good record' || { cat "$R/broken.err"; cat "$R/broken.json"; fail 'corrupt record'; }
-rm -f "$WS/.gojo/context/tasks/broken.json"
+rm -f "$WS/.gojo/state/tasks/broken.json"
 
 # 7. the additive status lifecycle: old records (no status) and records in
 # every non-merged state stay listed; the lifecycle itself is derived from the
@@ -146,7 +146,7 @@ mk_lifecycle_record() { # mk_lifecycle_record ID [STATUS] [EXTRA_JSON]
       mergeOrder: ["shop/schema"],
       ...(extra ? JSON.parse(extra) : {}),
     };
-    fs.writeFileSync(`${process.env.WS}/.gojo/context/tasks/${id}.json`, JSON.stringify(record, null, 2));
+    fs.writeFileSync(`${process.env.WS}/.gojo/state/tasks/${id}.json`, JSON.stringify(record, null, 2));
   ' "$@"
 }
 export WS
@@ -189,12 +189,12 @@ JS
 
 # 8. starting again never resets a task's lifecycle status
 node -e "
-const fs = require('fs'); const f = '$WS/.gojo/context/tasks/acme-shop-42.json';
+const fs = require('fs'); const f = '$WS/.gojo/state/tasks/acme-shop-42.json';
 const r = JSON.parse(fs.readFileSync(f, 'utf8')); r.status = 'in-review';
 fs.writeFileSync(f, JSON.stringify(r, null, 2));"
 G start acme/shop#42 --repos schema,producer,consumer -m "Fix login" > "$R/restart.log" 2>&1 \
   || { cat "$R/restart.log"; fail 'restart start'; }
-grep -q '"status": *"in-review"' "$WS/.gojo/context/tasks/acme-shop-42.json" \
+grep -q '"status": *"in-review"' "$WS/.gojo/state/tasks/acme-shop-42.json" \
   && ok 'a second gojo start preserves the task lifecycle status instead of resetting it' \
   || fail 'lifecycle status was reset'
 

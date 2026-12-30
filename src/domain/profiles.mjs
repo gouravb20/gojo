@@ -16,6 +16,7 @@ import { spawnSync } from 'node:child_process';
 import { readJson } from '../core/files.mjs';
 import { bundleSourceProblems } from '../mcpb-sources.mjs';
 import crypto from 'node:crypto';
+import { organizationManifestProblems } from './organization-manifest.mjs';
 
 export function profileDeclaration(ws) {
   const declaration = rawDomain(ws)?.profile;
@@ -261,6 +262,7 @@ export function profilePackageProblems(dir) {
     });
   }
   problems.push(...toolsProblems(manifest.tools));
+  problems.push(...organizationManifestProblems(manifest));
   if (manifest.sync !== undefined) {
     if (!manifest.sync || typeof manifest.sync !== 'object' || Array.isArray(manifest.sync)) problems.push('sync must be an object');
     else for (const [key, value] of Object.entries(manifest.sync)) {

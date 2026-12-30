@@ -57,7 +57,7 @@ json.dump({'version': 1, 'repository_groups': ['shop'], 'task_directory': 'prese
           open(f'{ws}/.gojo/worktree-policy.json', 'w'), indent=2)
 PY
 git -C "$WS" init -qb main
-TASKS="$WS/.gojo/context/tasks"; mkdir -p "$TASKS"; export TASKS
+TASKS="$WS/.gojo/state/tasks"; mkdir -p "$TASKS"; export TASKS
 # One unparseable secret canary in the credentials store: metrics must never print it.
 printf '{"gateway":{"token":"secrets-store-canary-token"}}' > "$GOJO_SECRETS_FILE"
 

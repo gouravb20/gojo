@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveContextRoot, selectBaseBranch, taskDirectoryName } from './policy.mjs';
+import { ACTIVE_NOTES, LEGACY_ACTIVE_NOTES } from '../domain/local-state.mjs';
 import { UserError } from '../errors.mjs';
 
 const fail = (message) => { throw new UserError(message); };
@@ -42,9 +43,23 @@ function activeContextDestination(ws, root, group, repoName, taskDir) {
   return { base, dir };
 }
 
+/** Notes from before 0.42.0 for the same worktree, or null. Checked like the new place: no symlinks. */
+function legacyNotes(ws, root, group, repoName, taskDir) {
+  if (path.normalize(root) !== path.normalize(ACTIVE_NOTES)) return null; // the policy names its own place
+  try {
+    const { dir } = activeContextDestination(ws, LEGACY_ACTIVE_NOTES, group, repoName, taskDir);
+    return fs.existsSync(dir) ? dir : null;
+  } catch { return null; }
+}
+
 export function ensureActiveContext(ws, root, group, repoName, taskDir) {
   const { dir } = activeContextDestination(ws, root, group, repoName, taskDir);
-  fs.mkdirSync(dir, { recursive: true });
+  if (!fs.existsSync(dir)) {
+    const before = legacyNotes(ws, root, group, repoName, taskDir);
+    fs.mkdirSync(dir, { recursive: true });
+    // Carry the notes over once; the old copy stays where it is.
+    if (before) fs.cpSync(before, dir, { recursive: true, filter: (file) => !fs.lstatSync(file).isSymbolicLink() });
+  }
   const canonicalBase = fs.realpathSync(resolveContextRoot(ws, root));
   if (!inside(fs.realpathSync(dir), canonicalBase)) fail('worktree context destination resolves outside its root');
   const brief = path.join(dir, 'README.md');

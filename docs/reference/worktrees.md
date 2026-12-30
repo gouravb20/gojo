@@ -102,7 +102,7 @@ environment) controls the organization policy:
   "master_branch_priority": ["master", "main", "develop"],
   "base_branch_overrides": {"TeamA/wiki": "wiki"},
   "task_directory": "dash",
-  "context_root": ".gojo/context/active"
+  "context_root": ".gojo/state/active"
 }
 ```
 

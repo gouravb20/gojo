@@ -10,14 +10,14 @@ import { gojoCheckout, localHeadProblem } from './gojo-branch.mjs';
 // --resolve-remote opt-in (git ls-remote). All subprocesses use argv arrays.
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
-const DOMAIN_IGNORES = ['/.claude/', '/.worktrees/', '/domain.local.json', '/.gojo/context/active/', '/.gojo/context/tasks/'];
+const DOMAIN_IGNORES = ['/.claude/', '/.worktrees/', '/domain.local.json', '/.gojo/state/', '/.gojo/context/active/', '/.gojo/context/tasks/'];
 const ROOT_FILES = new Set([
   'domain.json', 'domain.lock.json', 'domain.schema.json', 'domain.lock.schema.json',
   '.gitignore', '.gitattributes', '.env.example',
 ]);
 const ROOT_DOC = /^(README|LICENSE|LICENCE|CHANGELOG|CONTRIBUTING|RUNBOOK|NOTICE)(\..+)?$/i;
 const DEFAULT_ASSET_DIRS = ['docs', '.gojo/mcp', '.gojo/context'];
-const LOCAL_STATE_DIR = '.gojo/context/active';
+const LOCAL_STATE_DIRS = ['.gojo/state', '.gojo/context/active', '.gojo/context/tasks'];
 
 const DENIED_SEGMENTS = new Set([
   '.git', '.claude', '.claude-home', '.worktrees', 'node_modules', '__pycache__',
@@ -167,7 +167,7 @@ function safeRelative(ws, value, label) {
 }
 
 function deniedReason(rel) {
-  if (rel === LOCAL_STATE_DIR || rel.startsWith(`${LOCAL_STATE_DIR}/`)) return 'active context is machine-local';
+  if (LOCAL_STATE_DIRS.some((dir) => rel === dir || rel.startsWith(`${dir}/`))) return 'task records and active context are machine-local';
   const segments = rel.split('/');
   for (const segment of segments) {
     if (DENIED_SEGMENTS.has(segment)) return `${segment}/ is never published`;

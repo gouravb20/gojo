@@ -10,6 +10,7 @@ import { readJson } from '../core/files.mjs';
 import { AGENT_NAME_RE, realpathLoose, safeDomainPath } from '../core/paths.mjs';
 import { gitText } from '../core/git.mjs';
 import { spawnSync } from 'node:child_process';
+import { docsWorktreeAt } from '../workspace-owner.mjs';
 import { topLevelRepos } from './paths.mjs';
 import { normalizeRepo, repositoryEntries, slashTrim } from '../domain/load.mjs';
 export const GUARD_SUBCOMMANDS = {
@@ -88,6 +89,9 @@ export function worktreeIdentity(ws, domain, dir = process.cwd()) {
   const common = gitText(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   const branch = gitText(dir, ['branch', '--show-current']) || null;
   if (realpathLoose(top) === realpathLoose(ws)) return { kind: 'workspace', agent: `workspace/${path.basename(ws)}`, path: top, branch };
+  // A docs session's worktree of the workspace repository itself (gojo docs).
+  const docs = docsWorktreeAt(top);
+  if (docs) return realpathLoose(docs.ws) === realpathLoose(ws) ? { kind: 'docs', agent: `docs/${docs.name}`, task: docs.name, path: top, branch, managed: true } : null;
   const linked = Boolean(gitDir && common && realpathLoose(gitDir) !== realpathLoose(common));
   // The first entry of `git worktree list` is the main working tree, wherever its
   // Git data lives (a submodule's Git directory is under the workspace's .git/modules).

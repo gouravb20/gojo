@@ -14,7 +14,7 @@ r_ok || { echo "refusing temp dir '${R:-}'" >&2; exit 1; }
 R="$(dirname "$R")/$(basename "$R")" && r_ok || { echo "refusing temp dir '${R:-}'" >&2; exit 1; } # normalize TMPDIR trailing slash
 trap '{ r_ok && rm -rf "$R"; }' EXIT
 SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-WS=$R/ws; mkdir -p "$WS/.gojo/context/tasks" "$WS/repos/shop/api/.git" "$R/home" "$R/outside"
+WS=$R/ws; mkdir -p "$WS/.gojo/state/tasks" "$WS/repos/shop/api/.git" "$R/home" "$R/outside"
 export HOME="$R/home" GOJO_STATE_DIR="$R/state" GOJO_SECRETS_FILE="$R/secrets.json" CLAUDE_CONFIG_DIR="$R/home/.claude" GOJO_AUTO_UPDATE_MINUTES=0
 unset GOJO_PROFILE GOJO_CONFIG_HOME GOJO_WORKSPACE CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR
 G() { node "$SOURCE/gojo.mjs" "$@"; }
@@ -35,7 +35,7 @@ for n in range(12):
     json.dump({'schema': 1, 'id': task, 'slug': task, 'title': 'A task title of a usual length for a work item', 'branch': task, 'status': 'active',
                'mergeOrder': [name(n), name(n + 1), name(n + 2)], 'created': '2026-01-01T00:00:00.000Z', 'updated': '2026-01-01T00:00:00.000Z',
                'repos': [{'ref': name(n + i), 'path': f'.worktrees/{name(n + i)}/{task}', 'base': 'develop', 'baseRef': 'origin/develop', 'baseCommit': '0' * 40} for i in range(3)]},
-              open(f'{ws}/.gojo/context/tasks/{task}.json', 'w'))
+              open(f'{ws}/.gojo/state/tasks/{task}.json', 'w'))
 PY
 start() { # start PLUGIN_ROOT CWD: the text SessionStart gives Claude, empty when the hook says nothing
   printf '{"hook_event_name":"SessionStart","cwd":"%s"}' "$2" | CLAUDE_PLUGIN_ROOT="$1" G hook session-start 2>"$R/start.err" \

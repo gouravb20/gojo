@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { COMMIT_RE } from '../core/git.mjs';
+import { ACTIVE_NOTES } from '../domain/local-state.mjs';
 import { UserError } from '../errors.mjs';
 
 const DEFAULTS = {
@@ -11,7 +12,7 @@ const DEFAULTS = {
   masterBranchPriority: ['master', 'main', 'develop'],
   baseBranchOverrides: {},
   taskDirectory: 'preserve',
-  contextRoot: '.gojo/context/active',
+  contextRoot: ACTIVE_NOTES,
 };
 const KEYS = {
   repository_groups: 'repositoryGroups',

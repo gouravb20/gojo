@@ -7,6 +7,7 @@ import { isWithin, safeDomainPath } from '../core/paths.mjs';
 import { fail, warn } from '../cli/output.mjs';
 import { assertGitSource, gitRefProblem } from '../core/git.mjs';
 import { activeProfileDir, deepMerge, gitProfilePath, profileDeclaration } from './profiles.mjs';
+import { artifactsPath, organizationNameProblem } from './organization.mjs';
 import { workspaceDir } from '../core/workspace.mjs';
 import { domainSchemaProblems } from './schema.mjs';
 import { bundleSourceProblems } from '../mcpb-sources.mjs';
@@ -30,6 +31,15 @@ export function reservedDestinationProblem(ws, resolved, worktreeRoot) {
 }
 
 export let warnedExperimentalBlock = false;
+
+/** Trimmed, unique reviewer handles; they become arguments of gh and az. */
+function reviewerList(values, label) {
+  const reviewers = values.map((value) => String(value).trim());
+  if (reviewers.some((value) => !value || value.startsWith('-') || /[\0\r\n]/.test(value))) {
+    fail(`${label}: reviewers must be non-empty handles without NUL/newline or a leading dash`);
+  }
+  return [...new Set(reviewers)];
+}
 
 /** Semantic checks schema validation cannot express. */
 export function validateDomainSemantics(ws, raw, local, domain) {
@@ -67,11 +77,7 @@ export function validateDomainSemantics(ws, raw, local, domain) {
       fail(`repository ${repo.path}: testTimeoutSeconds must be a whole number of seconds from 1 to 86400`);
     }
     if (repo.reviewers !== undefined) {
-      const reviewers = repo.reviewers.map((value) => String(value).trim());
-      if (reviewers.some((value) => !value || value.startsWith('-') || /[\0\r\n]/.test(value))) {
-        fail(`repository ${repo.path}: reviewers must be non-empty handles without NUL/newline or a leading dash`);
-      }
-      repo.reviewers = [...new Set(reviewers)];
+      repo.reviewers = reviewerList(repo.reviewers, `repository ${repo.path}`);
     }
   }
   // Artifacts and the tasks repository are submodules of the workspace
@@ -80,7 +86,7 @@ export function validateDomainSemantics(ws, raw, local, domain) {
   const sharedDests = [];
   for (const key of SHARED_FOLDERS) {
     const entry = domain[key];
-    const dest = safeDomainPath(ws, entry.path, `${key}.path`);
+    const dest = key === 'artifacts' ? artifactsPath(ws, domain) : safeDomainPath(ws, entry.path, `${key}.path`);
     const problem = reservedDestinationProblem(ws, dest, worktreeRoot);
     if (problem) fail(`${key}.path ${problem}`);
     for (const other of [...seen, safeDomainPath(ws, domain.context.source, 'context.source'), ...sharedDests]) {
@@ -90,8 +96,16 @@ export function validateDomainSemantics(ws, raw, local, domain) {
     }
     sharedDests.push(dest);
     if (entry.repo !== undefined) assertGitSource(entry.repo, key);
+    if (entry.folder !== undefined) {
+      const p = organizationNameProblem(entry.folder, { reserved: [] });
+      if (p) fail(`artifacts.folder ${p}`);
+    }
+    if (entry.maxFileMiB !== undefined && !(Number.isInteger(entry.maxFileMiB) && entry.maxFileMiB >= 1 && entry.maxFileMiB <= 1024)) {
+      fail('artifacts.maxFileMiB must be a whole number from 1 to 1024');
+    }
     if (entry.ref !== undefined) { const p = gitRefProblem(entry.ref); if (p) fail(`${key}: ref ${p}`); }
   }
+  if (domain.context.reviewers !== undefined) domain.context.reviewers = reviewerList(domain.context.reviewers, 'context');
   const declaration = profileDeclaration(ws);
   if (declaration && !['auto', 'bundled', 'home', 'workspace'].includes(declaration.source)) {
     assertGitSource(declaration.source, `profile ${declaration.name}`);

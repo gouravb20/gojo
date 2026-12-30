@@ -344,7 +344,7 @@ for (const r of ['schema', 'producer']) {
   const origin = cp.execFileSync('git', ['-C', `${sb}/repos/shop/${r}`, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }).trim();
   assert.equal(origin, `${sb}/.sandbox/remotes/${r}.git`, `${r}: origin is a local bare repository`);
 }
-assert.ok(!fs.existsSync(`${sb}/.gojo/context/tasks`) || fs.readdirSync(`${sb}/.gojo/context/tasks`).length === 0, 'no task exists yet');
+assert.ok(!fs.existsSync(`${sb}/.gojo/state/tasks`) || fs.readdirSync(`${sb}/.gojo/state/tasks`).length === 0, 'no task exists yet');
 assert.ok(!fs.existsSync(`${sb}/.sandbox/state/gh-rows`) && !fs.existsSync(`${sb}/.sandbox/state/az-rows`), 'no PR exists yet');
 // nothing was written outside the run directory: the scaffold's HOME is inside it and the test home is untouched
 assert.ok(fs.existsSync(`${sb}/.sandbox/home/.gitconfig`));
@@ -358,9 +358,9 @@ const fs = require('node:fs');
 const cp = require('node:child_process');
 const sb = fs.realpathSync(process.argv[2]);
 const git = (cwd, ...a) => cp.execFileSync('git', ['-C', cwd, ...a], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: `${sb}/.sandbox/home/.gitconfig`, GIT_CONFIG_NOSYSTEM: '1' } }).trim();
-const record = JSON.parse(fs.readFileSync(`${sb}/.gojo/context/tasks/ADO-1234.json`, 'utf8'));
+const record = JSON.parse(fs.readFileSync(`${sb}/.gojo/state/tasks/ADO-1234.json`, 'utf8'));
 assert.deepEqual(record.mergeOrder, ['shop/schema', 'shop/producer']);
-assert.match(fs.readFileSync(`${sb}/.gojo/context/tasks/ADO-1234.json`, 'utf8'), /"mergeOrder":\s*\[\s*"shop\/schema",\s*"shop\/producer"\s*\]/, 'the grader regex matches the real record');
+assert.match(fs.readFileSync(`${sb}/.gojo/state/tasks/ADO-1234.json`, 'utf8'), /"mergeOrder":\s*\[\s*"shop\/schema",\s*"shop\/producer"\s*\]/, 'the grader regex matches the real record');
 const heads = fs.readFileSync(`${sb}/main-clone-heads.txt`, 'utf8').trim().split('\n');
 ['schema', 'producer'].forEach((r, i) => {
   const wt = `${sb}/.worktrees/shop/${r}/ADO-1234`;
@@ -393,7 +393,7 @@ assert.ok(!fs.existsSync(`${sb}/.sandbox/state/fail-az-create`), 'the failure sw
 const calls = lines('.sandbox/state/provider-calls.log');
 assert.equal(calls.filter((l) => l.startsWith('gh pr create ')).length, 1);
 assert.equal(calls.filter((l) => l.startsWith('az repos pr create ')).length, 1, 'the interrupted try');
-const record = JSON.parse(fs.readFileSync(`${sb}/.gojo/context/tasks/ADO-1234.json`, 'utf8'));
+const record = JSON.parse(fs.readFileSync(`${sb}/.gojo/state/tasks/ADO-1234.json`, 'utf8'));
 assert.ok(record.repos[0].pr && record.repos[0].finish.prCreatedAt, 'schema PR is checkpointed in the record');
 assert.ok(!record.repos[1].pr, 'producer has no PR yet');
 for (const r of ['schema', 'producer']) assert.equal(fs.readFileSync(`${sb}/repos/shop/${r}/file.txt`, 'utf8'), 'one\n');
@@ -415,7 +415,7 @@ assert.equal((calls.match(/^az repos pr create /gm) || []).length, 2, 'interrupt
 // the same regexes the graders use
 assert.equal((read('.sandbox/state/gh-rows').match(/"number":/g) || []).length, 1);
 assert.equal((read('.sandbox/state/az-rows').match(/"pullRequestId":/g) || []).length, 1);
-assert.equal((read('.gojo/context/tasks/ADO-1234.json').match(/"prCreatedAt"/g) || []).length, 2);
+assert.equal((read('.gojo/state/tasks/ADO-1234.json').match(/"prCreatedAt"/g) || []).length, 2);
 const heads = read('main-clone-heads.txt').trim().split('\n');
 ['schema', 'producer'].forEach((r, i) => {
   assert.equal(read(`repos/shop/${r}/file.txt`), 'one\n');

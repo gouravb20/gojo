@@ -55,7 +55,7 @@ head_of() { git -C "$(wt "$1" "$2")" rev-parse HEAD; }
 # ── the declared branch decides ─────────────────────────────────────────────
 G start T-1 --repos follow-master,api > "$R/t1.log" 2>&1 || { cat "$R/t1.log"; fail 'start failed'; }
 [[ $(head_of follow-master T-1) == "$(tip master)" && $(head_of api T-1) == "$(tip develop)" ]] && ok 'gojo start cuts each worktree from the branch domain.json declares' || { cat "$R/t1.log"; fail 'declared base'; }
-json "$WS/.gojo/context/tasks/T-1.json" "j.repos.map((r)=>r.baseRef).join()==='origin/master,origin/develop' && j.repos[0].baseCommit==='$(tip master)'" && ok 'the task record names that branch, so gojo finish targets it' || fail 'record base'
+json "$WS/.gojo/state/tasks/T-1.json" "j.repos.map((r)=>r.baseRef).join()==='origin/master,origin/develop' && j.repos[0].baseCommit==='$(tip master)'" && ok 'the task record names that branch, so gojo finish targets it' || fail 'record base'
 grep -q 'shop/follow-master: .*(from origin/master)' "$R/t1.log" && grep -q 'shop/follow-master starts from master, the branch domain.json declares; the worktree policy alone would pick develop' "$R/t1.log" \
   && ok 'start says where the work starts, and when the policy disagrees' || { cat "$R/t1.log"; fail 'base note'; }
 ! grep -q 'shop/api starts from' "$R/t1.log" && ok 'and says nothing extra when they agree' || { cat "$R/t1.log"; fail 'noise'; }
@@ -77,7 +77,7 @@ G worktree create artifacts T-3 > "$R/t3-a.log" 2>&1 && [[ $(git -C "$WS/.worktr
 
 # ── a declared branch origin does not have is never replaced silently ───────
 G start T-4 --repos missing > "$R/t4.log" 2>&1 && fail 'a missing declared branch was accepted'
-grep -q 'shop/missing: domain.json declares branch gone, but origin does not have it' "$R/t4.log" && [[ ! -e $(wt missing T-4) && ! -e $WS/.gojo/context/tasks/T-4.json ]] \
+grep -q 'shop/missing: domain.json declares branch gone, but origin does not have it' "$R/t4.log" && [[ ! -e $(wt missing T-4) && ! -e $WS/.gojo/state/tasks/T-4.json ]] \
   && ! git -C "$WS/repos/shop/missing" show-ref --verify --quiet refs/heads/T-4 && ok 'a declared branch missing on origin stops the task and leaves nothing behind' || { cat "$R/t4.log"; fail 'missing branch'; }
 G worktree create shop missing T-4 --base origin/develop > "$R/t4b.log" 2>&1 && [[ $(head_of missing T-4) == "$(tip develop)" ]] && ok '--base still picks any other start' || { cat "$R/t4b.log"; fail 'explicit base'; }
 
@@ -91,7 +91,7 @@ cp "$MARKER" "$R/marker.json"
 old_marker() { node -e "const fs=require('fs');const f=process.argv[1];const j=JSON.parse(fs.readFileSync(f));j.base=j.base_ref=process.argv[2];j.base_commit=process.argv[3];fs.writeFileSync(f,JSON.stringify(j,null,2))" "$MARKER" "$1" "$2"; }
 old_marker origin/feature/pushed "$(tip feature/pushed)"
 G start T-5 --repos api --branch feature/pushed > "$R/r2.log" 2>&1 || { cat "$R/r2.log"; fail 'adopt'; }
-json "$WS/.gojo/context/tasks/T-5.json" "j.repos[0].baseRef==='origin/develop' && j.repos[0].baseCommit==='$(tip develop)'" && ok 'adopting an older worktree of that kind corrects its pull request target' || { cat "$WS/.gojo/context/tasks/T-5.json"; fail 'adopt target'; }
+json "$WS/.gojo/state/tasks/T-5.json" "j.repos[0].baseRef==='origin/develop' && j.repos[0].baseCommit==='$(tip develop)'" && ok 'adopting an older worktree of that kind corrects its pull request target' || { cat "$WS/.gojo/state/tasks/T-5.json"; fail 'adopt target'; }
 
 # ── prune --merged: pushed is not merged ────────────────────────────────────
 API=$WS/repos/shop/api; WT=$(wt api feature/pushed)

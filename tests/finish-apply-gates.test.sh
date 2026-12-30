@@ -219,7 +219,7 @@ json.dump({'version': 1, 'repository_groups': ['shop'], 'task_directory': 'prese
 PY
   git -C "$W" init -qb main
   GW start "$TASK" --repos "${repos// /,}" > "$R/start-$1.log" 2>&1 || { cat "$R/start-$1.log"; fail "start $1"; }
-  RECORD="$W/.gojo/context/tasks/$TASK.json"
+  RECORD="$W/.gojo/state/tasks/$TASK.json"
   trust_ws
 }
 GW() { GOJO_WORKSPACE="$W" node "$B/gojo.mjs" "$@"; }

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { UserError } from './errors.mjs';
+import { ownerAt } from './workspace-owner.mjs';
 
 const SIMPLE_NAME = /^[A-Za-z0-9._-]+$/;
 const samePath = (a, b) => {
@@ -108,6 +109,15 @@ export function looksLikeWorkspace(dir) {
   } catch { return false; }
 }
 
+/** `here`, or the workspace that owns it when it is a docs worktree or a folder of an artifacts clone; null when nobody does. */
+function owningPlace(here) {
+  for (let dir = here; ; dir = path.dirname(dir)) {
+    const owner = ownerAt(dir, here);
+    if (owner !== undefined) return owner && realOrResolved(owner);
+    if (path.dirname(dir) === dir) return here;
+  }
+}
+
 /**
  * The workspace that contains `cwd`: the registered entry with the longest
  * matching path (compared by realpath), else the nearest ancestor that looks
@@ -115,7 +125,8 @@ export function looksLikeWorkspace(dir) {
  * entry keeps its stored path string so output stays stable.
  */
 export function workspaceContaining(cwd, entries = []) {
-  const here = realOrResolved(cwd);
+  const here = owningPlace(realOrResolved(cwd));
+  if (!here) return null;
   let best = null;
   let bestLength = -1;
   for (const entry of entries) {

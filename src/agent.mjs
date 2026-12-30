@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { ownerAt } from './workspace-owner.mjs';
 import { DESTRUCTIVE_DEFAULT, DESTRUCTIVE_MODES, destructiveReason } from './destructive.mjs';
 
 export const BLOCK_BEGIN = '<!-- gojo:begin (generated; edit domain.json, not this block) -->';
@@ -244,10 +245,18 @@ const within = (child, parent) => {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 };
 
-/** The nearest directory at or above `start` that holds a domain.json, with its repositories root. */
+/**
+ * The workspace `start` belongs to, with its repositories root: the nearest
+ * directory at or above it that holds a domain.json. Two places belong to
+ * another workspace: a docs session's worktree of the workspace repository, and
+ * a folder of an organization's artifacts clone.
+ */
 export function findWorkspace(start) {
   let dir = path.resolve(start || '.');
   for (;;) {
+    const owner = ownerAt(dir, start || '.');
+    if (owner === null) return null;
+    if (owner) dir = owner;
     const file = path.join(dir, 'domain.json');
     if (fs.existsSync(file)) {
       try {

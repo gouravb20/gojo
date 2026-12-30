@@ -43,7 +43,7 @@ shared roll-up.
 
 | Source | Where | What it tells you |
 |---|---|---|
-| Task record | `<workspace>/.gojo/context/tasks/<task>.json`, one per `gojo start` task | `created` and `updated` timestamps (ISO 8601), `status` (`active`, then `merged` once every repository is cleaned up), per repository `cleanedAt`, the provider-observed merge (`mergedPr`, `finish.mergedAt`) that `finish --cleanup` recorded, and the pull request links `finish --apply` recorded |
+| Task record | `<workspace>/.gojo/state/tasks/<task>.json`, one per `gojo start` task | `created` and `updated` timestamps (ISO 8601), `status` (`active`, then `merged` once every repository is cleaned up), per repository `cleanedAt`, the provider-observed merge (`mergedPr`, `finish.mergedAt`) that `finish --cleanup` recorded, and the pull request links `finish --apply` recorded |
 | Status | `gojo status --json`, `tasks.active` | tasks still open on this machine, including ones whose pull requests merged long ago |
 | Finish plan and result | `gojo finish <task> --json`, with `--cleanup --json` for the cleanup result | per repository status and blockers; `removed`, `kept` (with the reason) and `taskStatus` for cleanup |
 | Merged leftovers | `gojo worktree prune --merged` (a dry run: it lists, and removes only with `--apply`) | clean worktrees whose commits all reached the declared branch but that still exist |
@@ -53,7 +53,7 @@ shared roll-up.
 To list a machine's task timestamps in one go:
 
 ```sh
-node -e 'for (const f of process.argv.slice(1)) { const r = JSON.parse(require("fs").readFileSync(f, "utf8")); console.log([r.status, r.created, r.updated, r.repos.map((x) => x.cleanedAt || "-").join(",")].join("\t")); }' .gojo/context/tasks/*.json
+node -e 'for (const f of process.argv.slice(1)) { const r = JSON.parse(require("fs").readFileSync(f, "utf8")); console.log([r.status, r.created, r.updated, r.repos.map((x) => x.cleanedAt || "-").join(",")].join("\t")); }' .gojo/state/tasks/*.json
 ```
 
 Task records are local to one machine and one workspace; there is no shared

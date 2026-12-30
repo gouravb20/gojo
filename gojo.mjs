@@ -114,6 +114,11 @@ async function main(argv) {
     else if (a === '--draft') opts.draft = true;
     else if (a === '--docs') opts.docs = true;
     else if (a === '--untrack') opts.untrack = true;
+    else if (a === '--scratch') opts.scratch = true;
+    else if (a === '--local') opts.local = true;
+    else if (a === '--no-open') opts.noOpen = true;
+    else if (a === '--exclude') (opts.exclude ||= []).push(value('--exclude', { noDash: true }));
+    else if (a === '--remove') opts.remove = true;
     else if (a === '--commit') opts.commit = true;
     else if (a === '--push') opts.push = true;
     else if (a === '--force-origin') opts.forceOrigin = true;
@@ -243,6 +248,11 @@ async function main(argv) {
   if (opts.repos && !['init', 'start'].includes(cmd)) fail('--repos is only valid with gojo init or gojo start');
   if (opts.order && cmd !== 'start') fail('--order is only valid with gojo start');
   if (opts.docs && cmd !== 'start') fail('--docs is only valid with gojo start');
+  if (opts.local && !(cmd === 'start' && opts.docs)) fail('--local is only valid with gojo start --docs');
+  if (opts.scratch && !(cmd === 'docs' || (cmd === 'start' && opts.docs))) fail('--scratch is only valid with gojo docs or gojo start --docs');
+  if (opts.noOpen && cmd !== 'docs') fail('--no-open is only valid with gojo docs');
+  if (opts.exclude && !['docs', 'finish'].includes(cmd)) fail('--exclude is only valid with gojo docs finish or gojo finish');
+  if (opts.remove && !(cmd === 'artifacts' && opts.positionals[0] === 'browse')) fail('--remove is only valid with gojo artifacts browse');
   if (opts.untrack && !(canonical === 'repo' && opts.positionals[0] === 'branch')) fail('--untrack is only valid with gojo repo branch');
   if (opts.title && cmd !== 'start') fail('--title is only valid with gojo start');
   if (opts.noSetup && cmd !== 'clone') fail('--no-setup is only valid with gojo clone');

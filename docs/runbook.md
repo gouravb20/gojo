@@ -331,7 +331,7 @@ gojo worktree list
 Creation fetches `origin --prune`, starts from the branch `domain.json`
 declares for the repository, refuses existing branches and destinations, and
 records ownership in the main clone's Git metadata. Active task notes live
-under `.gojo/context/active/` and are ignored.
+under `.gojo/state/active/` and are ignored.
 
 Base precedence: `--base REF` always wins, then the declared branch (`ref`).
 The policy decides only for a repository without a declared branch.
@@ -571,7 +571,7 @@ run bundle sync and doctor. Never disable hash verification.
 
 - Review `git status` before staging; do not commit generated runtime state.
 - Keep `.claude/`, `.worktrees/`, `domain.local.json`, and
-  `.gojo/context/active/` ignored.
+  `.gojo/state/` ignored.
 - Commit and push workspace domain changes deliberately. Creating or switching
   a workspace does not push it.
 - Ask the repository owner before rewriting published history or changing

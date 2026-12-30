@@ -16,7 +16,8 @@ import { contentCommit } from '../gojo-branch.mjs';
 import { followStatusLine, isFollowed } from '../repo-follow.mjs';
 import { safeDomainPath } from '../core/paths.mjs';
 import { taskContext } from '../tasks/state.mjs';
-import { listTaskRecords, readTaskRecord, taskRecordsDir } from '../tasks/record.mjs';
+import { taskRecordFiles } from '../domain/local-state.mjs';
+import { listTaskRecords, readTaskRecord } from '../tasks/record.mjs';
 import { taskLifecycle } from '../tasks/lifecycle.mjs';
 import { gwRunning, mcpInventory, mcpTarget } from '../mcp/control.mjs';
 import { haveCmd } from '../plugins/stage.mjs';
@@ -97,9 +98,7 @@ export async function buildStatus(ws, { cwd = process.cwd(), light = false } = {
   status.tasks = { active: [], completed: [], completedTotal: 0, legacy: [], invalid: 0, open: 0 };
   let all = [];
   try { all = softly(() => listTaskRecords(ws, { strict: false })); } catch { all = []; }
-  const recordDir = taskRecordsDir(ws);
-  const recordFiles = fs.existsSync(recordDir) ? fs.readdirSync(recordDir).filter((n) => n.endsWith('.json')).length : 0;
-  status.tasks.invalid = Math.max(0, recordFiles - all.length);
+  status.tasks.invalid = Math.max(0, taskRecordFiles(ws).length - all.length);
   // The lifecycle projection is pure and local: no gh or az call happens here.
   const rows = all.map((r) => ({ r, life: taskLifecycle(r) }));
   const records = rows.filter(({ r }) => r.status !== 'merged');
@@ -172,7 +171,7 @@ export function statusLines(s) {
   if (s.tasks.active.length) lines.push(`active tasks: ${s.tasks.active.map((t) => `${t.id}${t.title ? ` "${t.title}"` : ''}${t.repos.length ? ` [${t.repos.join(', ')}]` : ''}${t.lifecycle && t.lifecycle !== 'active' ? ` (${t.lifecycle})` : ''}`).join('; ')}`);
   if (s.tasks.completedTotal) lines.push(`completed tasks: ${s.tasks.completedTotal}${s.tasks.completed.length ? ` (latest ${s.tasks.completed.slice(0, 3).map((t) => t.id).join(', ')})` : ''}`);
   if (s.tasks.legacy?.length) lines.push(`legacy tasks: ${s.tasks.legacy.map((t) => `${t.id} "${t.title}"${t.repos.length ? ` [${t.repos.join(', ')}]` : ''}`).join('; ')}`);
-  if (s.tasks.invalid) lines.push(`task records: ${s.tasks.invalid} unreadable - fix or remove .gojo/context/tasks/*.json`);
+  if (s.tasks.invalid) lines.push(`task records: ${s.tasks.invalid} unreadable - fix or remove them in .gojo/state/tasks (older ones: .gojo/context/tasks)`);
   if (s.heal?.pending) lines.push(`heal: ${s.heal.pending} proposal${s.heal.pending === 1 ? '' : 's'} waiting for the user's decision (gojo-heal skill)`);
   if (s.mcp.enabled) lines.push(`mcp: ${s.mcp.needed.length} needed${s.mcp.missing.length ? `, MISSING ${s.mcp.missing.join(', ')} (gojo mcps missing; the user enters credentials)` : ', none missing'}${s.mcp.gateway === null ? '' : `, gateway ${s.mcp.gateway ? 'up' : 'down'}`}`);
   return lines;

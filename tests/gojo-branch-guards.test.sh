@@ -56,7 +56,7 @@ B() { G repo branch "$@" --workspace "$W"; }
 U() { G repo update "$@" --workspace "$W"; }
 F() { G finish "$@" --workspace "$W"; }
 quiet() { "$@" > "$R/q" 2>&1 || { cat "$R/q"; fail "$*"; }; }
-wt() { node -e 'const p=require("path"),r=JSON.parse(require("fs").readFileSync(process.argv[1]+"/.gojo/context/tasks/"+process.argv[2]+".json"));console.log(p.resolve(process.argv[1],r.repos.find(x=>x.ref===process.argv[3]).path))' "$W" "$1" "$2"; }
+wt() { node -e 'const p=require("path"),r=JSON.parse(require("fs").readFileSync(process.argv[1]+"/.gojo/state/tasks/"+process.argv[2]+".json"));console.log(p.resolve(process.argv[1],r.repos.find(x=>x.ref===process.argv[3]).path))' "$W" "$1" "$2"; }
 link() { git -C "$W" ls-tree HEAD "repos/T/$1" | awk '{print $3}'; }
 lock() { node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1])).repositories["repos/T/"+process.argv[2]].commit)' "$W/domain.lock.json" "$1"; }
 export GOJO_TITLE_LOOKUP=0

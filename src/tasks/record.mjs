@@ -1,11 +1,13 @@
 // One machine-local record per cross-repo task: which repositories it touches,
 // the worktree of each, the merge order and the branch. The work item and the
 // pull requests are the shared truth; the record only lets this machine
-// resume. It lives under .gojo/context/tasks/, which is local state and never
-// enters git (DOMAIN_IGNORES keeps it out of status, commit and superproject).
+// resume. It lives under .gojo/state/tasks/, which is local state and never enters
+// git (DOMAIN_IGNORES keeps it out of status, commit and superproject). Records
+// from before 0.42.0 are read from .gojo/context/tasks/ and move on their next
+// write (src/domain/local-state.mjs).
 import path from 'node:path';
-import fs from 'node:fs';
 import { readJsonStrict, withFileLock, writeJson } from '../core/files.mjs';
+import { existingTaskRecordFile, taskRecordFiles, taskRecordsDir } from '../domain/local-state.mjs';
 import { SHARED_FOLDERS, normalizeRepo, repositoryEntries } from '../domain/load.mjs';
 import { fail } from '../cli/output.mjs';
 
@@ -19,14 +21,13 @@ export function taskSlug(id) {
   return slug;
 }
 
-export const taskRecordsDir = (ws) => path.join(ws, '.gojo', 'context', 'tasks');
-
+/** Where a record is written, and what its locks are named after. */
 export const taskRecordFile = (ws, idOrSlug) => path.join(taskRecordsDir(ws), `${taskSlug(idOrSlug)}.json`);
 
 /** Read the record of one task; null when this machine has none. */
 export function readTaskRecord(ws, idOrSlug) {
-  const file = taskRecordFile(ws, idOrSlug);
-  if (!fs.existsSync(file)) return null;
+  const file = existingTaskRecordFile(ws, taskSlug(idOrSlug));
+  if (!file) return null;
   return validateTaskRecord(readJsonStrict(file, null), file);
 }
 
@@ -65,8 +66,9 @@ export function withTaskApplyLock(ws, idOrSlug, fn) {
 export function updateTaskRecord(ws, idOrSlug, mutator) {
   const file = taskRecordFile(ws, idOrSlug);
   return withFileLock(file, () => {
-    if (!fs.existsSync(file)) fail(`no gojo start task record for ${idOrSlug}`);
-    const current = validateTaskRecord(readJsonStrict(file, null), file);
+    const source = existingTaskRecordFile(ws, taskSlug(idOrSlug));
+    if (!source) fail(`no gojo start task record for ${idOrSlug}`);
+    const current = validateTaskRecord(readJsonStrict(source, null), source);
     const before = comparableRecord(current);
     const next = mutator(current) || current;
     validateTaskRecord(next, file);
@@ -84,11 +86,8 @@ const comparableRecord = (record) => {
 
 /** Every readable task record. `strict: false` skips a damaged file instead of failing the caller. */
 export function listTaskRecords(ws, { strict = true } = {}) {
-  const dir = taskRecordsDir(ws);
   const found = [];
-  for (const name of fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []) {
-    if (!name.endsWith('.json')) continue;
-    const file = path.join(dir, name);
+  for (const file of taskRecordFiles(ws)) {
     try {
       found.push(validateTaskRecord(readJsonStrict(file, null), file));
     } catch (e) {

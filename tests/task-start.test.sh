@@ -56,7 +56,7 @@ json.dump({'version': 1, 'repository_groups': ['shop', 'billing'], 'task_directo
           open(f'{ws}/.gojo/worktree-policy.json', 'w'), indent=2)
 PY
 git -C "$WS" init -qb main
-RECORD="$WS/.gojo/context/tasks/fix-login.json"
+RECORD="$WS/.gojo/state/tasks/fix-login.json"
 
 # 1. one command, three worktrees on one branch
 G start fix-login --repos schema,producer,consumer > "$R/one.log" 2>&1 || { cat "$R/one.log"; fail 'start failed'; }
@@ -93,7 +93,7 @@ MARKERS="$WS/repos/shop/schema/.git/gojo-worktrees"
 
 # 2. --order restates the merge order; a wrong set is refused
 G start order-me --repos consumer,schema --order schema,consumer > "$R/order.log" 2>&1 || { cat "$R/order.log"; fail '2 start --order failed'; }
-node - "$WS/.gojo/context/tasks/order-me.json" <<'JS' && ok '2 --order decides the merge order' || fail '2 order'
+node - "$WS/.gojo/state/tasks/order-me.json" <<'JS' && ok '2 --order decides the merge order' || fail '2 order'
 const assert = require('node:assert/strict');
 assert.deepEqual(JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8')).mergeOrder, ['shop/schema', 'shop/consumer']);
 JS
@@ -121,13 +121,13 @@ grep -q "'nosuch' is not declared in domain.json" "$R/und.log" && ok '5 an undec
 
 # 6. work items: ADO-7 with an Azure DevOps remote, owner/repo#42 with a GitHub remote
 G start ADO-7 --repos pipeline > "$R/ado.log" 2>&1 || { cat "$R/ado.log"; fail '6 ADO start failed'; }
-node - "$WS/.gojo/context/tasks/ADO-7.json" <<'JS' && ok '6 ADO-7 links to the Azure Boards work item of the declared org and project' || fail '6 ado link'
+node - "$WS/.gojo/state/tasks/ADO-7.json" <<'JS' && ok '6 ADO-7 links to the Azure Boards work item of the declared org and project' || fail '6 ado link'
 const assert = require('node:assert/strict');
 const r = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'));
 assert.deepEqual(r.workItem, { provider: 'azure-boards', url: 'https://dev.azure.com/acme/Shop/_workitems/edit/7' });
 JS
 G start acme/producer#42 --repos producer > "$R/gh.log" 2>&1 || { cat "$R/gh.log"; fail '6 issue start failed'; }
-node - "$WS/.gojo/context/tasks/acme-producer-42.json" <<'JS' && ok '6 owner/repo#42 links to the GitHub issue' || fail '6 issue link'
+node - "$WS/.gojo/state/tasks/acme-producer-42.json" <<'JS' && ok '6 owner/repo#42 links to the GitHub issue' || fail '6 issue link'
 const assert = require('node:assert/strict');
 const r = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'));
 assert.deepEqual(r.workItem, { provider: 'github', url: 'https://github.com/acme/producer/issues/42' });
@@ -138,8 +138,8 @@ JS
 export GOJO_TITLE_LOOKUP=0
 G start titled-1 --repos schema -m "Fix the login redirect" > "$R/t1.log" 2>&1 && G start titled-2 --repos schema --title "Add coupons" > "$R/t2.log" 2>&1 \
   || { cat "$R/t1.log" "$R/t2.log"; fail '6b title start'; }
-[[ $(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).title' "$WS/.gojo/context/tasks/titled-1.json") == "Fix the login redirect" ]] \
-  && [[ $(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).title' "$WS/.gojo/context/tasks/titled-2.json") == "Add coupons" ]] \
+[[ $(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).title' "$WS/.gojo/state/tasks/titled-1.json") == "Fix the login redirect" ]] \
+  && [[ $(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).title' "$WS/.gojo/state/tasks/titled-2.json") == "Add coupons" ]] \
   && ok '6b -m and --title record the task title' || fail '6b titles'
 mkdir -p "$R/stubs"
 printf '#!/bin/bash\n[[ ${AZURE_EXTENSION_USE_DYNAMIC_INSTALL:-} == no ]] || exit 3\nprintf "%%s\\n" "$*" >> "%s/az.calls"\nprintf "Pipeline \\033[31mfails\\033[0m on main\\n"\n' "$R" > "$R/stubs/az"
@@ -147,9 +147,9 @@ printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s/gh.calls"\nprintf "Producer dro
 chmod +x "$R/stubs/az" "$R/stubs/gh"
 PATH="$R/stubs:$PATH" GOJO_TITLE_LOOKUP=1 G start ADO-8 --repos pipeline > "$R/t3.log" 2>&1 || { cat "$R/t3.log"; fail '6b lookup start'; }
 PATH="$R/stubs:$PATH" GOJO_TITLE_LOOKUP=1 G start acme/producer#43 --repos producer > "$R/t4.log" 2>&1 || { cat "$R/t4.log"; fail '6b gh lookup start'; }
-[[ $(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).title' "$WS/.gojo/context/tasks/ADO-8.json") == "Pipeline fails on main" ]] \
+[[ $(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).title' "$WS/.gojo/state/tasks/ADO-8.json") == "Pipeline fails on main" ]] \
   && grep -Fq -- 'boards work-item show --id 8 --organization https://dev.azure.com/acme --project Shop' "$R/az.calls" \
-  && [[ $(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).title' "$WS/.gojo/context/tasks/acme-producer-43.json") == "Producer drops events" ]] \
+  && [[ $(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).title' "$WS/.gojo/state/tasks/acme-producer-43.json") == "Producer drops events" ]] \
   && grep -Fq -- 'issue view 43 --repo acme/producer' "$R/gh.calls" \
   && ok '6b the title is read from the Azure Boards or GitHub work item (control codes stripped)' || { cat "$R/t3.log" "$R/t4.log" "$R/az.calls"; fail '6b lookup'; }
 rm -f "$R/az.calls"
@@ -164,7 +164,7 @@ G start boom --repos schema,pipeline > "$R/boom.log" 2>&1 && fail '7 broken star
 grep -q 'task boom: nothing was created' "$R/boom.log" && ok '7 the failure names the task and creates nothing' || { cat "$R/boom.log"; fail '7 rollback report'; }
 [[ ! -e "$WS/.worktrees/shop/schema/boom" && ! -e "$WS/.gojo/context/active/shop/schema/boom" ]] \
   && ! git -C "$WS/repos/shop/schema" show-ref --verify --quiet refs/heads/boom \
-  && ! test -f "$WS/.gojo/context/tasks/boom.json" \
+  && ! test -f "$WS/.gojo/state/tasks/boom.json" \
   && ok '7 the worktree, its notes, the branch and the record are all rolled back' || fail '7 rollback leftovers'
 
 # 8. a branch that exists without a worktree is reported instead of reused
@@ -177,8 +177,8 @@ grep -q 'branch stale-branch already exists without a worktree' "$R/stale.log" &
   && ok '9 foreach --task resolves the record and runs in all three worktrees' || { G foreach --task fix-login -- sh -c 'echo $GOJO_REPO'; fail '9 foreach'; }
 
 # 10. the record directory is local state: git never sees it
-grep -q '/.gojo/context/tasks/' "$WS/.git/info/exclude" && ok '10 the task records directory is in the workspace ignore list' || fail '10 ignore list'
-[[ -z "$(git -C "$WS" status --porcelain | grep 'context/tasks')" ]] && ok '10 git status does not list the task records' || { git -C "$WS" status --porcelain; fail '10 status'; }
+grep -q '^/.gojo/state/$' "$WS/.git/info/exclude" && ok '10 the task records directory is in the workspace ignore list' || fail '10 ignore list'
+[[ -z "$(git -C "$WS" status --porcelain | grep 'state/tasks')" ]] && ok '10 git status does not list the task records' || { git -C "$WS" status --porcelain; fail '10 status'; }
 
 # 11. --json prints the record and keeps notes off stdout
 G start json-task --repos schema --json > "$R/json.out" 2> "$R/json.err"

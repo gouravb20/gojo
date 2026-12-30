@@ -214,7 +214,7 @@ git -C "$WS" init -qb main
 G start ADO-1234 --repos schema,producer > "$R/start.log" 2>&1 || { cat "$R/start.log"; fail 'start'; }
 SCHEMA="$WS/.worktrees/shop/schema/ADO-1234"
 PRODUCER="$WS/.worktrees/shop/producer/ADO-1234"
-RECORD="$WS/.gojo/context/tasks/ADO-1234.json"
+RECORD="$WS/.gojo/state/tasks/ADO-1234.json"
 checksum() { cksum "$RECORD"; }
 
 # 1. a fresh task: no actions, no writes, both providers inspected read-only
@@ -512,7 +512,7 @@ grep '^az ' "$CALLS" | grep -vq 'dyn=no' && { grep '^az ' "$CALLS"; fail 'az wit
 node -e "
 const fs=require('fs');const r=JSON.parse(fs.readFileSync('$RECORD','utf8'));
 r.id='ADO-9999';r.repos=[];r.mergeOrder=[];
-fs.writeFileSync('$WS/.gojo/context/tasks/ADO-9999.json',JSON.stringify(r,null,2));"
+fs.writeFileSync('$WS/.gojo/state/tasks/ADO-9999.json',JSON.stringify(r,null,2));"
 G finish ADO-9999 > "$R/empty.log" 2>&1 && fail 'empty record planned' || true
 grep -q 'lists no repositories' "$R/empty.log" && ok 'a record with no repositories is refused' || { cat "$R/empty.log"; fail 'empty record'; }
 
@@ -543,7 +543,7 @@ assert.match(r.actions.find((a) => a.type === 'push').command, /^git -C '[^']*ex
 JS
 git -C "$EXTWT" push -qu origin ADO-2000 > "$R/p3.log" 2>&1 || { cat "$R/p3.log"; fail 'external push'; }
 node -e "
-const fs=require('fs');const f='$W2/.gojo/context/tasks/ADO-2000.json';const r=JSON.parse(fs.readFileSync(f,'utf8'));
+const fs=require('fs');const f='$W2/.gojo/state/tasks/ADO-2000.json';const r=JSON.parse(fs.readFileSync(f,'utf8'));
 r.repos[0].baseCommit=null;fs.writeFileSync(f,JSON.stringify(r,null,2));"
 GOJO_WORKSPACE=$W2 G finish ADO-2000 --json > "$R/nobase.json" 2>&1 || { cat "$R/nobase.json"; fail 'no-base plan'; }
 node - "$R/nobase.json" <<'JS' && ok 'a record without a base commit still detects pushed work that needs a PR' || fail 'no base'
@@ -792,8 +792,8 @@ PY
 git -C "$W3" init -qb main
 GOJO_WORKSPACE=$W3 G start AB#321 --repos schema,producer,consumer > "$R/r-start.log" 2>&1 || { cat "$R/r-start.log"; fail 'reliability start'; }
 GOJO_WORKSPACE=$W3 G trust > "$R/trust-w3.log" 2>&1 || { cat "$R/trust-w3.log"; fail 'trust reliability workspace'; }
-R3RECORD="$W3/.gojo/context/tasks/AB-321.json"
-[[ -f "$R3RECORD" ]] || R3RECORD="$W3/.gojo/context/tasks/AB#321.json"
+R3RECORD="$W3/.gojo/state/tasks/AB-321.json"
+[[ -f "$R3RECORD" ]] || R3RECORD="$W3/.gojo/state/tasks/AB#321.json"
 R3SCHEMA="$W3/.worktrees/shop/schema/AB-321"
 R3PRODUCER="$W3/.worktrees/shop/producer/AB-321"
 R3CONSUMER="$W3/.worktrees/shop/consumer/AB-321"
@@ -989,19 +989,19 @@ GOJO_WORKSPACE=$W5 G start SINGLE-1 --repos schema > "$R/single-start.log" 2>&1 
 S5WT="$W5/.worktrees/shop/schema/SINGLE-1";for n in $(seq 1 22);do printf '%s\n' "$n" >> "$S5WT/file.txt";commit "$S5WT" "subject $n";done
 mkdir "$S5WT/stats";for n in $(seq 1 210);do printf '%s\n' "$n" > "$S5WT/stats/file-$n.txt";done;git -C "$S5WT" add .;git -C "$S5WT" -c user.name=Test -c user.email=test@example.invalid commit -q --amend --no-edit
 # A NUL reviewer is rejected before tests or mutation; valid handles are trimmed/deduped.
-before=$(cksum "$W5/.gojo/context/tasks/SINGLE-1.json"); rm -f "$R/reliability-tests"
+before=$(cksum "$W5/.gojo/state/tasks/SINGLE-1.json"); rm -f "$R/reliability-tests"
 python3 -I - "$W5/domain.json" <<'PY'
 import json,sys
 p=sys.argv[1];d=json.load(open(p));d['repositories']['items'][0]['reviewers']=['bad\0handle'];json.dump(d,open(p,'w'),indent=2)
 PY
 GOJO_WORKSPACE=$W5 G finish SINGLE-1 --apply > "$R/nul-reviewer.log" 2>&1 && fail 'NUL reviewer accepted' || true
-[[ "$before" == "$(cksum "$W5/.gojo/context/tasks/SINGLE-1.json")" && ! -e "$R/reliability-tests" ]] && ! git --git-dir="$R/shared-schema.git" show-ref --verify --quiet refs/heads/SINGLE-1 && ok 'NUL reviewer rejects before tests, push or record mutation' || { cat "$R/nul-reviewer.log"; fail 'NUL reviewer guard'; }
+[[ "$before" == "$(cksum "$W5/.gojo/state/tasks/SINGLE-1.json")" && ! -e "$R/reliability-tests" ]] && ! git --git-dir="$R/shared-schema.git" show-ref --verify --quiet refs/heads/SINGLE-1 && ok 'NUL reviewer rejects before tests, push or record mutation' || { cat "$R/nul-reviewer.log"; fail 'NUL reviewer guard'; }
 python3 -I - "$W5/domain.json" <<'PY'
 import json,sys
 p=sys.argv[1];d=json.load(open(p));d['repositories']['items'][0]['reviewers']=[' alice ','alice','bob'];json.dump(d,open(p,'w'),indent=2)
 PY
 GOJO_WORKSPACE=$W5 G finish SINGLE-1 --apply --json > "$R/single.json" 2> "$R/single.err" || { cat "$R/single.err"; fail 'single apply'; }
-node - "$W5/.gojo/context/tasks/SINGLE-1.json" "$R/gh-rows" <<'JS' && ok 'the changes section caps commits with an omission notice and truncates a long diff stat' || fail 'single body caps'
+node - "$W5/.gojo/state/tasks/SINGLE-1.json" "$R/gh-rows" <<'JS' && ok 'the changes section caps commits with an omission notice and truncates a long diff stat' || fail 'single body caps'
 const assert=require('node:assert/strict'),fs=require('node:fs'),r=JSON.parse(fs.readFileSync(process.argv[2],'utf8')),rows=fs.readFileSync(process.argv[3],'utf8').trim().split('\n').filter(Boolean).map(JSON.parse),row=rows.find((x)=>x.number===r.repos[0].pr.number);assert.equal((row.body.match(/^- `[0-9a-f]+` subject /gm)||[]).length,20);assert.ok(row.body.includes('2 earlier commit(s) omitted'));assert.ok(row.body.includes('```\n')&&row.body.includes('file.txt'));assert.ok(row.body.includes('… diff stat truncated'));assert.ok(!row.body.includes('` subject 2\n'));assert.ok(row.body.includes('` subject 22'));assert.deepEqual(row.reviewers,['alice','bob']);
 JS
 
@@ -1050,14 +1050,14 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),f=process.argv[
 JS
 # GitHub issue linkage is Related, never an auto-closing cross-repo keyword.
 GOJO_WORKSPACE=$W5 G start acme/schema#987 --repos schema,producer > "$R/issue-start.log" 2>&1 || { cat "$R/issue-start.log"; fail 'issue start'; }
-ISSUE_RECORD="$W5/.gojo/context/tasks/acme-schema-987.json";for repo in schema producer;do wt="$W5/.worktrees/shop/$repo/acme-schema-987";printf 'issue\n' >> "$wt/file.txt";commit "$wt" 'issue work';done
+ISSUE_RECORD="$W5/.gojo/state/tasks/acme-schema-987.json";for repo in schema producer;do wt="$W5/.worktrees/shop/$repo/acme-schema-987";printf 'issue\n' >> "$wt/file.txt";commit "$wt" 'issue work';done
 GOJO_WORKSPACE=$W5 G finish acme/schema#987 --apply --draft --json > "$R/issue.json" 2> "$R/issue.err" || { cat "$R/issue.err"; fail 'issue apply'; }
 node - "$ISSUE_RECORD" "$R/gh-rows" <<'JS' && ok 'GitHub sibling bodies use Related and never Closes or Fixes' || fail 'GitHub issue body'
 const assert=require('node:assert/strict'),fs=require('node:fs'),r=JSON.parse(fs.readFileSync(process.argv[2],'utf8')),rows=fs.readFileSync(process.argv[3],'utf8').trim().split('\n').filter(Boolean).map(JSON.parse),row=rows.find((x)=>x.number===r.repos[0].pr.number);assert.ok(row.body.includes('Related: acme/schema#987'));assert.ok(!/Closes|Fixes/i.test(row.body));
 JS
 # Provider create succeeded but its record checkpoint failed: rerun reuses, never duplicates.
 W6=$R/checkpoint-ws; new_finish_ws "$W6"; GOJO_WORKSPACE=$W6 G start CHECKPOINT-1 --repos schema > "$R/checkpoint-start.log" 2>&1 || { cat "$R/checkpoint-start.log"; fail 'checkpoint start'; }
-C6WT="$W6/.worktrees/shop/schema/CHECKPOINT-1";printf 'checkpoint\n' >> "$C6WT/file.txt";commit "$C6WT" 'checkpoint work';C6DIR="$W6/.gojo/context/tasks";C6RECORD="$C6DIR/CHECKPOINT-1.json"
+C6WT="$W6/.worktrees/shop/schema/CHECKPOINT-1";printf 'checkpoint\n' >> "$C6WT/file.txt";commit "$C6WT" 'checkpoint work';C6DIR="$W6/.gojo/state/tasks";C6RECORD="$C6DIR/CHECKPOINT-1.json"
 # A finish.test checkpoint failure after all tests pass still permits no push.
 before=$(cksum "$C6RECORD"); rm -f "$R/reliability-tests"; cp "$W6/domain.json" "$R/c6-domain.json"
 python3 -I - "$W6/domain.json" "$C6DIR" <<'PY'

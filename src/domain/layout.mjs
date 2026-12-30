@@ -3,6 +3,7 @@ import path from 'node:path';
 import { warn } from '../cli/output.mjs';
 import { safeDomainPath } from '../core/paths.mjs';
 import { workspaceDir } from '../core/workspace.mjs';
+import { organizationArtifacts } from './organization.mjs';
 import { DOMAIN_IGNORES } from './store.mjs';
 import { normalizeRepo, repositoryEntries, SHARED_FOLDERS, slashPath } from './load.mjs';
 export function ensureIgnoreRules(file, rules) {
@@ -36,6 +37,8 @@ export function domainIgnoreRules(domain, ws = workspaceDir()) {
   // Unconfigured artifacts stay machine-local; a configured artifacts
   // submodule must stay visible to Git so its gitlink can be tracked.
   for (const key of SHARED_FOLDERS) if (domain[key] && !domain[key].repo) extra.push(slashPath(domain[key].path));
+  // The link to the organization's artifacts folder is a file to Git: '/artifacts/' does not match it.
+  if (domain.artifacts && organizationArtifacts(ws, domain)) extra.push(slashPath(domain.artifacts.path).replace(/\/$/, ''));
   const worktree = localWorktreePath(ws, domain);
   if (worktree) extra.push(`/${worktree.replace(/^\/+|\/+$/g, '')}/`);
   return [...new Set([...DOMAIN_IGNORES, ...extra])];

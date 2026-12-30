@@ -42,7 +42,7 @@ export const COMMANDS = [
     load: () => import('./clone.mjs'),
     arity: 2,
     summary: 'clone a team workspace and set this machine up for it',
-    usage: ['clone <git-url> [dir] [--team NAME] [--user NAME] [--profile NAME] [--branch NAME] [--create-ssh-key] [--accept-host-keys] [--default] [--review] [--trust] [--no-setup] [--install-tools] [--install-plugin]'],
+    usage: ['clone <git-url> [dir] [--name NAME] [--team NAME] [--user NAME] [--profile NAME] [--branch NAME] [--create-ssh-key] [--accept-host-keys] [--default] [--review] [--trust] [--no-setup] [--install-tools] [--install-plugin]'],
     internal: ['clone --home  deprecated: the gojo home is now the default'],
     details: `Asks for the team name first (--team skips the question): the team is the
 shared branch and, unless you give a directory, the workspace directory, so
@@ -177,7 +177,7 @@ Exits 1 outside a workspace.`,
     load: () => import('./start.mjs'),
     arity: 1,
     summary: 'begin a task across several repositories at once',
-    usage: ['start <work-item> [--repos group/repo,...] [--branch NAME] [--base REF] [--locked-base] [--order LIST] [--docs] [--title TEXT | -m TEXT] [--json]'],
+    usage: ['start <work-item> [--repos group/repo,...] [--branch NAME] [--base REF] [--locked-base] [--order LIST] [--docs [--scratch | --local]] [--title TEXT | -m TEXT] [--json]'],
     details: `One command per task: for each repository --repos names, it
 creates a task worktree on one shared branch (named after the work item,
 or --branch), records the task and prints the merge order and a launch line
@@ -191,8 +191,9 @@ is missing. --order restates the merge order of the given repositories.
 --title TEXT (or -m TEXT) names the task; without one, an Azure Boards or
 GitHub work item's own title is read with az or gh when they are installed and
 signed in (a failure is silent; GOJO_TITLE_LOOKUP=0 turns it off).
---docs starts the worktrees from each clone's local gojo branch, to edit the
-team docs in gojo-docs/ (gojo repo branch).
+--docs starts a docs session with this name instead (see gojo docs).
+--docs --local edits the personal docs in gojo-docs/ on each clone's local
+gojo branch (gojo repo branch).
 Legacy: gojo task start --worktrees does the same one task at a time.`,
     examples: ['gojo start ADO-1234 --repos shop/schema,shop/producer,shop/consumer', 'gojo start 1281-fix-login --repos shop/api --branch fix-login'],
   },
@@ -201,7 +202,7 @@ Legacy: gojo task start --worktrees does the same one task at a time.`,
     load: () => import('./finish.mjs'),
     arity: 1,
     summary: 'preview, push and open linked PRs for a cross-repo task',
-    usage: ['finish <task> [--apply [--draft] | --cleanup] [--json]'],
+    usage: ['finish <task> [--apply [--draft] | --cleanup] [--exclude GLOB] [--json]'],
     details: `Preflight for a task created by gojo start. Without --apply it is
 read-only: it resolves the record and merge order, then reports each
 worktree's branch, uncommitted changes, commits ahead of its base, upstream
@@ -220,8 +221,10 @@ task record after each repository. It never force-pushes, merges, removes a
 worktree or edits a main clone, and it refuses a blocked, dirty or diverged
 plan.
 
-A docs task (gojo start --docs) is different: --apply puts its gojo-docs/
-changes on each clone's local gojo branch as one commit. Nothing is pushed.
+A docs session (gojo docs) is finished the same way, with one pull request
+against the workspace repository. A local docs task (gojo start --docs
+--local) is different: --apply puts its gojo-docs/ changes on each clone's
+local gojo branch as one commit. Nothing is pushed.
 
 --cleanup runs after the PRs are merged. For each repository whose PR is
 merged at the worktree's current commit it removes the clean, fully pushed
@@ -231,6 +234,51 @@ repository is done. Open, unknown, dirty or unmerged
 repositories are kept and reported (exit 1). Notes, remote branches and main
 clones are never touched. Legacy gojo task IDs are not supported.`,
     examples: ['gojo finish ADO-1234', 'gojo finish ADO-1234 --apply', 'gojo finish ADO-1234 --cleanup', 'gojo finish ADO-1234 --json'],
+  },
+  {
+    name: 'docs', group: 'Daily work',
+    load: () => import('./docs.mjs'),
+    arity: { list: 0, finish: 1, view: 1 },
+    summary: 'write shared docs about a repository, sent as one PR',
+    usage: [
+      'docs <group/repo>[,...] [--name NAME] [--scratch] [--no-open]',
+      'docs list [--json]',
+      'docs finish [group/repo|name] [--apply [--draft] | --cleanup] [--exclude GLOB] [--json]',
+      'docs view [group/repo]',
+    ],
+    details: `Docs about a repository live in the workspace repository, in
+<context>/repos/<group>/<repo>/, so the whole team shares them and the product
+repository is never touched. gojo docs shop/api starts a session, or resumes
+the open one, and opens Claude in the repository's read-only code with the
+docs folder attached. A skill that writes docs/ARCHITECTURE.md there is told
+to write the same file in the docs folder instead. Several repositories,
+separated by commas, share one session and one pull request.
+
+--scratch reads the code in a throwaway worktree where writing is allowed;
+finish lists the Markdown and Mermaid files written there and, with --apply,
+copies them into the docs folder first (--exclude GLOB leaves some out). It is
+never pushed. --no-open prints the command that opens Claude; so does a run
+without a terminal.
+
+finish shows what would be sent. --apply checks the files, commits them,
+pushes the session's branch of the workspace repository and opens a pull
+request against the team branch; --cleanup removes the worktrees after the
+merge. Only Markdown, Mermaid, SVG and PNG files are allowed.
+view opens the docs in the gateway console, with the drafts of open sessions.`,
+    examples: ['gojo docs shop/api', 'gojo docs shop/api,shop/web', 'gojo docs finish shop/api --apply'],
+  },
+  {
+    name: 'context', group: 'Workspace and machine', topLevel: false,
+    load: () => import('./context.mjs'),
+    arity: { check: 0 },
+    summary: 'show the context layers that apply here, or check them',
+    usage: ['context [--json]', 'context check [--json]'],
+    details: `Lists each layer of context for the current directory and where it is: the
+organization's, the workspace's, the docs about this repository, the notes of
+this task, artifacts and the wiki. check validates the shared context folder:
+file types and sizes, folders for repositories domain.json does not declare,
+and links between the files. It exits 1 when something is wrong.`,
+    examples: ['gojo context', 'gojo context check'],
   },
   {
     name: 'worktree', group: 'Daily work',
@@ -287,7 +335,7 @@ shows what it would do. The branch stays on this machine: it is never pushed,
 and domain.json and the lock keep the declared branch. gojo sync and repo
 update merge the declared branch into it. --untrack returns the clone to the
 declared branch and keeps the gojo branch and its docs. Edit the docs with
-gojo start --docs. Deleting the clone deletes them.`,
+gojo start --docs --local. Deleting the clone deletes them.`,
     examples: ['gojo repo add git@host:shop/api.git', 'gojo repo update --json'],
   },
   {
@@ -428,10 +476,20 @@ gateway does not listen on loopback.`,
   {
     name: 'artifacts', group: 'MCP servers',
     load: () => import('./wiki.mjs'),
-    arity: { show: 0, set: 1, unset: 0, url: 0, open: 0, up: 0, down: 0, status: 0 },
+    arity: { show: 0, set: 1, unset: 0, url: 0, open: 0, up: 0, down: 0, status: 0, path: 0, publish: 0, browse: 1 },
     summary: 'serve your HTML and Markdown outputs at /artifacts',
-    usage: ['artifacts [show|set <url> [--ref BRANCH]|unset|url|open|up|down|status]'],
-    details: `Without a repository, artifacts stay local to this machine and may be lost.
+    usage: [
+      'artifacts [show|set <url> [--ref BRANCH]|unset|url|open|up|down|status]',
+      'artifacts path',
+      'artifacts publish [-m MESSAGE]',
+      'artifacts browse <folder> [--remove]',
+    ],
+    details: `When the environment declares an artifacts repository for its
+organization, artifacts/ leads to this workspace's folder in one shared clone.
+publish commits that folder alone and pushes it (never by force) after looking
+for secrets and large files; teammates' commits arrive on their own. browse
+also downloads another workspace's folder to read, path prints yours.
+Without a repository, artifacts stay local to this machine and may be lost.
 The MCP gateway serves the artifacts folder of every registered workspace,
 read-only, at /artifacts/<workspace>/ on its own port; /artifacts/ lists
 them. Which workspace is active makes no difference (run gojo artifacts up

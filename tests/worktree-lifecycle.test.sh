@@ -329,7 +329,7 @@ const head = git(destination, ['rev-parse', 'HEAD']).stdout.trim();
 assert.equal(git(source, ['push', '-q', 'origin', '--delete', branch]).status, 0);
 assert.equal(git(source, ['fetch', '-q', '--prune']).status, 0);
 const domain = loadDomain(ws);
-fs.mkdirSync(`${ws}/.gojo/context/tasks`, { recursive: true });
+fs.mkdirSync(`${ws}/.gojo/state/tasks`, { recursive: true });
 const url = 'https://example.invalid/group/squash/pull/42';
 const merged = { id: 42, url, state: 'merged', headRefOid: head, headRefName: branch };
 const row = (overrides = {}) => ({
@@ -374,7 +374,7 @@ assert.ok(removed.branchesDeleted.includes('group/squash'), JSON.stringify(remov
 const malformedRecord = { schema: 1, id: 'T-MALFORMED', branch, status: 'active', repos: [{ ref: 'group/squash', finish: 'foreign' }] };
 const malformed = cleanupFinishedTask({ repositories: [row({ path: '/nonexistent/gojo-malformed', trusted: false })] }, malformedRecord, ws, domain);
 assert.deepEqual(malformed.removed, []);
-const malformedSaved = JSON.parse(fs.readFileSync(`${ws}/.gojo/context/tasks/T-MALFORMED.json`, 'utf8')).repos[0];
+const malformedSaved = JSON.parse(fs.readFileSync(`${ws}/.gojo/state/tasks/T-MALFORMED.json`, 'utf8')).repos[0];
 assert.equal(malformedSaved.finish, 'foreign');
 assert.equal(malformedSaved.mergedPr.head, head);
 assert.equal(malformedSaved.mergedPr.mergedAt, null);

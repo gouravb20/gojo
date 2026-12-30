@@ -122,9 +122,16 @@
     },
     "context": {
       "type": "object",
+      "description": "Reviewed context for agents: Markdown, Mermaid and images, never code. Docs about one repository are in <source>/repos/<group>/<repo>/ (gojo docs).",
       "properties": {
         "source": {
-          "type": "string"
+          "type": "string",
+          "description": "Folder of the shared context. New workspaces use context; without this setting it is docs."
+        },
+        "reviewers": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Optional provider reviewer handles requested on the pull requests gojo docs finish --apply opens."
         }
       },
       "additionalProperties": false
@@ -390,7 +397,7 @@
     },
     "artifacts": {
       "type": "object",
-      "description": "HTML and Markdown artifacts shared through their own repository, mounted as a Git submodule of the workspace. Without repo they stay local to the machine and are not tracked; an empty local folder is valid, and sync and doctor warn only once it contains user content.",
+      "description": "HTML and Markdown artifacts shared through their own repository, mounted as a Git submodule of the workspace. Without repo they go to the organization's artifacts repository when the environment declares one; otherwise they stay local to the machine and are not tracked; an empty local folder is valid, and sync and doctor warn only once it contains user content.",
       "properties": {
         "path": {
           "type": "string"
@@ -400,6 +407,15 @@
         },
         "ref": {
           "type": "string"
+        },
+        "folder": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "description": "This workspace's folder in the organization's artifacts repository (the environment's artifacts.repo). Default: teamName. Not used when repo is set here."
+        },
+        "maxFileMiB": {
+          "type": "integer",
+          "description": "Largest file gojo artifacts publish accepts, in MiB, from 1 to 1024 (default 25)."
         }
       },
       "additionalProperties": false
