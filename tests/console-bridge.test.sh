@@ -316,8 +316,8 @@ const noop = fs.readdirSync(dir).sort().join() === listing.join() && fs.readFile
 const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name)) : [e.name]);
 process.stdout.write(JSON.stringify({ args, target, before, mode, spec: JSON.parse(text), listing, noop, stateFiles: walk(process.env.GOJO_STATE_DIR) }));
 JS
-t 'consoleLaunchArgs: exactly --console-dir <pkg>/mcp/console --console-bridge-file <state>/gateway/console-bridge.json' "$R/launch.err" \
-  js "$R/launch.json" "JSON.stringify(j.args)===JSON.stringify(['--console-dir','$B/mcp/console','--console-bridge-file','$R/lstate/gateway/console-bridge.json']) && j.target==='$R/lstate/gateway/console-bridge.json'"
+t 'consoleLaunchArgs: exactly --console-dir <pkg>/mcp/console --console-bridge-file <state>/gateway/console-bridge.json --docs-map <state>/mcp/artifacts.json' "$R/launch.err" \
+  js "$R/launch.json" "JSON.stringify(j.args)===JSON.stringify(['--console-dir','$B/mcp/console','--console-bridge-file','$R/lstate/gateway/console-bridge.json','--docs-map','$R/lstate/mcp/artifacts.json']) && j.target==='$R/lstate/gateway/console-bridge.json'"
 t '... never --console-bridge-json, the proxy password, a token or an env value in the args' "$R/launch.json" \
   js "$R/launch.json" "const s=JSON.stringify(j.args); !s.includes('--console-bridge-json') && !s.includes('$PROXYPW') && !/token|proxy|HTTPS_PROXY/i.test(s)"
 t 'writeConsoleBridgeFile replaces a 0644 file with a 0600 one' "$R/launch.json" js "$R/launch.json" 'j.before===0o644 && j.mode===0o600'

@@ -10,6 +10,7 @@
   "features": {
     "console": true,
     "artifacts": true,
+    "docs": true,
     "bridge": true,
     "console_login_bounce": true,
     "env_write": true

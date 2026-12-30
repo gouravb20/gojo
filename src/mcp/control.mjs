@@ -732,6 +732,9 @@ export function consoleLaunchArgs() {
   // launchGateway) keeps it out of the engine's argv, which ps shows to everyone.
   // Never --console-bridge-json: an engine without the file flag runs without a bridge.
   if (engineSupports('--console-bridge-file')) args.push('--console-bridge-file', consoleBridgeFile());
+  // Where every workspace's docs are, for the Docs view: the artifacts map file, passed on
+  // its own because the view stays when this machine turns artifacts off.
+  if (engineSupports('--docs-map')) args.push('--docs-map', artifactsMapFile());
   return args;
 }
 

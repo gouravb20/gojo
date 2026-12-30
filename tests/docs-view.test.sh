@@ -147,5 +147,139 @@ printf '{"workspaces":[],"organizations":[7,{"name":"../x","root":"/etc"},{"name
 t 'bad organization rows are left out, good ones stay' "" eval "[[ \$(A '$O/shop/') == 200 && \$(A '$O/.git/') == 404 && \$(A '$URL/profile/etc/artifacts/etc/hosts') == 404 && \$(A '$URL/profile/rel/artifacts/a/') == 404 ]]"
 cp "$R/map.good" "$MAP"
 
+# ── the Docs view: a workspace's context files, wiki and open docs sessions ──
+W="$ORG/shop"; D=$W/context; V="$URL/_console/api/v1/docs"
+mkdir -p "$D"/repos/shop/{api,web} "$D/images" "$D/.hidden" "$W/wiki"
+printf '# Shop\n\n[api](repos/shop/api/README.md)\n' > "$D/workspace.md"
+printf '# API\n' > "$D/repos/shop/api/README.md"; printf '# Flow\n' > "$D/repos/shop/api/flow.md"; printf '# Web\n' > "$D/repos/shop/web/README.md"
+printf 'flowchart LR\n  a --> b\n' > "$D/repos/shop/api/flow.mmd"
+printf '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(1)</script></svg>\n' > "$D/images/bad.svg"
+printf '\211PNG\r\n' > "$D/images/one.png"
+printf 'secret\n' > "$D/notes.txt"; printf '<h1>x</h1>\n' > "$D/page.html"; printf 'h\n' > "$D/.hidden/h.md"; printf 'h\n' > "$D/.env.md"
+printf 'outside\n' > "$W/outside.md"; ln -s ../outside.md "$D/link.md"; ln -s "$R/seed" "$D/linked"; mkdir "$D/folder.md"
+printf 'odd\n' > "$D/a b#c%.md"
+head -c 1048576 /dev/zero | tr '\0' 'a' > "$D/limit.md"; head -c 1048577 /dev/zero | tr '\0' 'a' > "$D/large.md"
+printf '# Home\n' > "$W/wiki/Home.md"
+printf '*\n' > "$W/.gitignore"; git -C "$W" add -f .gitignore context wiki domain.json; git -C "$W" commit -qm docs
+docs_session() { # ID GROUP/REPO: the record gojo docs writes, and the session's worktree
+  git -C "$W" worktree add -q -b "docs/$1" "$W/.worktrees/docs/$1" || return 1
+  mkdir -p "$W/.gojo/state/tasks"
+  printf '{"schemaVersion":1,"id":"%s","kind":"docs","status":"active","branch":"docs/%s","repos":[{"ref":"_workspace/repository","path":".worktrees/docs/%s"}],"docsRepos":[{"ref":"%s","docs":"context/repos/%s","code":"repos/%s"}]}\n' \
+    "$1" "$1" "$1" "$2" "$2" "$2" > "$W/.gojo/state/tasks/$1.json"
+}
+t 'fixture: two docs sessions' "" eval "docs_session api-docs shop/api && docs_session old-docs shop/web"
+N="$W/.worktrees/docs/api-docs/context/repos/shop/api"
+printf '# API, rewritten\n' > "$N/README.md"; printf '# New page\n' > "$N/new.md"; printf 'x\n' > "$N/.secret.md"; ln -s /etc/hosts "$N/hosts.md"
+printf 'not mine\n' > "$W/.worktrees/docs/api-docs/context/workspace.md"
+printf '# Web draft\n' > "$W/.worktrees/docs/old-docs/context/repos/shop/web/README.md"
+G workspaces use shop > /dev/null 2>&1
+
+# signs in the way a browser does: one-time code, then a cookie jar
+login() { # JAR [login body]: prints where the sign-in page moves on to
+  local c b=${2:-}; [[ -n $b ]] || b='{}'
+  c=$(curl -s --max-time 10 -H "Authorization: Bearer $(tok)" -H 'Content-Type: application/json' -d "$b" "$URL/__control/console-login" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("code",""))' 2>/dev/null)
+  [[ -n $c ]] || return 1
+  curl -s --max-time 10 -c "$1" "$URL/_console/login?code=$c" | sed -n 's/.*http-equiv="refresh" content="0;url=\([^"]*\)".*/\1/p'
+}
+J="$R/jar"; LANDED=$(login "$J" '{"dest":"docs","workspace":"shop","repository":"shop/api"}')
+C() { curl -s --max-time 10 -b "$J" "$@"; }
+CC() { code -b "$J" "$@"; }
+t 'a docs sign-in lands on the repository, without a write token in the address' "" eval "[[ '$LANDED' == '/#/docs/shop/repo/shop/api' ]]"
+t 'a docs sign-in cannot write' "" eval "[[ \$(CC -X POST -H 'Content-Type: application/json' -H 'X-Requested-With: gojo-console' -H 'X-Gojo-CSRF: x' -d '{}' '$URL/_console/api/v1/workspaces/shop/doctor') == 403 ]]"
+for body in '{"dest":"docs","workspace":"nope"}' '{"dest":"docs","repository":"shop/api"}' '{"dest":"docs","workspace":"shop","repository":"../x"}' '{"dest":"docs","workspace":"shop","repository":"shop/api#csrf=x"}' '{"dest":"console","workspace":"shop"}'; do
+  t "no sign-in code for $body" "" eval "! login '$R/none' '$body' > /dev/null"
+done
+t 'health and session say that there is a Docs view' "" eval "[[ \$(health 'd[\"features\"][\"docs\"]') == True ]] && C '$URL/_console/api/v1/session' | grep -Fq '\"docs\": true'"
+C "$V" > "$R/docs.json"; C "$V/shop" > "$R/tree.json"
+t 'the list names the workspaces with docs' "$R/docs.json" python3 -I -c 'import json,sys; assert json.load(open(sys.argv[1]))=={"schema":1,"workspaces":[{"name":"shop"}]}' "$R/docs.json"
+t 'the tree: context, wiki and drafts; no dotfile, link, folder, other type or absolute path' "$R/tree.json" python3 -I -c '
+import json,sys
+raw=open(sys.argv[1]).read(); d=json.loads(raw); assert sys.argv[2] not in raw
+p=lambda rows:[f["path"] for f in rows]
+assert p(d["context"]["files"])==["a b#c%.md","images/bad.svg","images/one.png","large.md","limit.md","repos/shop/api/flow.md","repos/shop/api/flow.mmd","repos/shop/api/README.md","repos/shop/web/README.md","workspace.md"], p(d["context"]["files"])
+assert d["context"]["path"]=="context" and d["wiki"]["path"]=="wiki" and p(d["wiki"]["files"])==["Home.md"] and d["truncated"] is False' "$R/tree.json" "$R"
+t 'drafts: only what a session changes about its own repositories' "$R/tree.json" python3 -I -c '
+import json,sys
+d={x["session"]:[(f["path"],f["state"]) for f in x["files"]] for x in json.load(open(sys.argv[1]))["drafts"]}
+assert d=={"api-docs":[("repos/shop/api/new.md","new"),("repos/shop/api/README.md","changed")],"old-docs":[("repos/shop/web/README.md","changed")]}, d' "$R/tree.json"
+t 'a merged document, its draft and a wiki page' "" eval "[[ \$(C '$V/shop/context/repos/shop/api/README.md') == '# API' && \$(C '$V/shop/draft/api-docs/repos/shop/api/README.md') == '# API, rewritten' && \$(C '$V/shop/wiki/Home.md') == '# Home' && \$(C '$V/shop/context/a%20b%23c%25.md') == odd ]]"
+t 'a text of 1 MiB is served, a larger one is refused' "" eval "[[ \$(CC '$V/shop/context/limit.md') == 200 && \$(CC '$V/shop/context/large.md') == 413 ]]"
+for p in context/../outside.md context/%2e%2e/outside.md context/..%2foutside.md context/repos%2f..%2f..%2foutside.md context//etc/hosts context/%2fetc%2fhosts 'context/..%5coutside.md' \
+  context/workspace.md%00 context/%ff.md context/link.md context/linked/shop/reports/weekly.md context/.env.md context/.hidden/h.md context/notes.txt context/page.html context/folder.md context/repos context/ context \
+  wiki/../context/workspace.md draft draft/api-docs draft/api-docs/repos/shop/api/.secret.md draft/api-docs/repos/shop/api/hosts.md draft/api-docs/../old-docs/repos/shop/web/README.md draft/../context/workspace.md draft/nope/repos/shop/api/README.md other/workspace.md; do
+  t "refused: docs/shop/$p" "" eval "[[ \$(CC --path-as-is '$V/shop/$p') == 40[04] ]]"
+done
+t 'an unknown workspace, and one whose docs folders do not exist yet' "" eval "[[ \$(CC '$V/nope') == 404 && \$(C '$V/platform') == *'\"files\": []'* && \$(CC '$V/nope/context/workspace.md') == 404 && \$(CC --path-as-is '$V/../shop/context/workspace.md') == 404 ]]"
+t 'without a sign-in nothing is served' "" eval "[[ \$(code '$V') == 401 && \$(code '$V/shop') == 401 && \$(code '$V/shop/context/workspace.md') == 401 && \$(code '$V/nope') == 401 && \$(code '$V/shop/context/images/bad.svg') == 401 ]]"
+t 'another origin and another host are refused' "" eval "[[ \$(CC -H 'Origin: http://evil.example' '$V/shop/context/workspace.md') == 403 && \$(CC -H 'Host: evil.example' '$V/shop') == 403 && \$(CC -H 'Sec-Fetch-Site: cross-site' '$V/shop/context/images/bad.svg') == 403 ]]"
+# even from a console sign-in, with its write token
+JW="$R/jar-console"; CSRF=$(login "$JW" | sed 's/.*csrf=//')
+for m in POST PUT DELETE; do printf '%s ' "$m:$(code -b "$JW" -X $m -H "Origin: $URL" -H "X-Gojo-CSRF: $CSRF" -H 'X-Requested-With: gojo-console' -H 'Content-Type: application/json' -d '{}' "$V/shop/context/workspace.md")"; done > "$R/writes.txt"
+t 'there is no way to write' "$R/writes.txt" eval "[[ -n '$CSRF' && \$(cat '$R/writes.txt') == 'POST:404 PUT:501 DELETE:403 ' && \$(head -1 '$D/workspace.md') == '# Shop' ]]"
+headers() { C -D "$R/h.txt" -o /dev/null "$1"; tr -d '\r' < "$R/h.txt" > "$R/h2.txt"; }
+headers "$V/shop/context/images/bad.svg"
+t 'an SVG is an image that can neither run script nor load anything' "$R/h2.txt" eval "grep -qix 'content-type: image/svg+xml' '$R/h2.txt' && grep -qi '^content-security-policy: default-src .none.;.*; sandbox;' '$R/h2.txt' && ! grep -Eqi 'script-src|allow-scripts' '$R/h2.txt' && grep -qix 'x-content-type-options: nosniff' '$R/h2.txt' && grep -qix 'cross-origin-resource-policy: same-origin' '$R/h2.txt' && grep -qix 'cache-control: no-store' '$R/h2.txt'"
+headers "$V/shop/context/workspace.md"
+t 'Markdown is served as plain text, sandboxed' "$R/h2.txt" eval "grep -qix 'content-type: text/plain; charset=utf-8' '$R/h2.txt' && grep -qi '^content-security-policy: .*sandbox' '$R/h2.txt'"
+for w in markdown mermaid; do
+  headers "$URL/_console/assets/$(cd "$B/mcp/console/assets" && echo $w-*.js)"
+  t "the $w worker may request nothing" "$R/h2.txt" eval "grep -qi '^content-type: text/javascript' '$R/h2.txt' && [[ \$(grep -i '^content-security-policy:' '$R/h2.txt' | cut -d' ' -f2-) == \"default-src 'none'; base-uri 'none'; frame-ancestors 'none'\" ]]"
+done
+C -D "$R/h.txt" -o /dev/null -H 'Accept: text/html' "$URL/"
+t "the console's own policy is what it was" "$R/h.txt" eval "grep -Fq \"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'\" '$R/h.txt'"
+t 'the log names no document, workspace or session' "" eval "! grep -Eq 'api-docs|workspace\.md|docs/shop|flow\.mmd' '$R/state/mcp/logs/custom-mcps.log'"
+
+# a session that ends takes its drafts along
+sed 's/"active"/"merged"/' "$W/.gojo/state/tasks/old-docs.json" > "$R/rec.json" && cp "$R/rec.json" "$W/.gojo/state/tasks/old-docs.json"; G workspaces use shop > /dev/null 2>&1
+t 'the draft of a merged session is gone' "" eval "[[ \$(CC '$V/shop/draft/old-docs/repos/shop/web/README.md') == 404 ]] && ! C '$V/shop' | grep -Fq old-docs"
+git -C "$W" worktree remove --force "$W/.worktrees/docs/api-docs"
+t 'a removed session worktree is gone at once, before the map is written again' "" eval "[[ \$(CC '$V/shop/draft/api-docs/repos/shop/api/README.md') == 404 && \$(CC '$V/shop') == 200 && \$(CC '$V/shop/context/workspace.md') == 200 ]]"
+
+# gojo docs view (openDocsView): signs the browser in, prints no code or token
+view() { (cd "$W" && node --input-type=module -e 'const [root, ws, ref] = process.argv.slice(1); const { openDocsView } = await import(`${root}/src/services/docs-view.mjs`); try { await openDocsView(ws, ref || null); } catch (e) { console.error(e.message); process.exitCode = 1; }' "$B" "$W" "${1:-}"); }
+: > "$R/opened.log"; view shop/api > "$R/view.log" 2>&1; rc=$?
+for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s $R/opened.log ]] && break; sleep 0.3; done
+t 'gojo docs view opens the repository in the browser' "$R/view.log" eval "[[ $rc == 0 ]] && grep -Fq '$URL/#/docs/shop/repo/shop/api' '$R/view.log' && grep -Eq '^$URL/_console/login\?code=[A-Za-z0-9_-]+$' '$R/opened.log'"
+CODE=$(sed -n 's/.*code=//p' "$R/opened.log")
+t 'it prints neither the code nor the token' "$R/view.log" eval "[[ -n '$CODE' ]] && ! grep -Fq -- '$CODE' '$R/view.log' && no_token_in '$R/view.log' '$R/opened.log'"
+t 'the opened address signs in at the repository' "" eval "curl -s --max-time 10 '$URL/_console/login?code=$CODE' | grep -Fq 'url=/#/docs/shop/repo/shop/api\"'"
+t 'a bad repository is refused before anything opens' "$R/view.log" eval "! view '../x' > '$R/view.log' 2>&1"
+
+# the organization and the served profile often have one name: both address forms work, on one gateway
+printf '{"servers":{"demo":{"command":["true"]}}}\n' > "$R/catalog.json"; printf 'direct-token-0123456789\n' > "$R/direct.token"; chmod 600 "$R/direct.token"
+PORT2=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+direct() { # ENGINE: serves profile acme with the route demo and the map
+  python3 "$1" --serve --catalog "$R/catalog.json" --log-dir "$R/log2" --port "$PORT2" --token-file "$R/direct.token" --profile-name acme --artifacts-map "$MAP" --no-sync-clients --no-env-file > "$R/direct.out" 2>&1 &
+  DIRECT_PIDS+=($!); local i; for i in $(seq 40); do [[ $(code "http://127.0.0.1:$PORT2/") != 000 ]] && return 0; sleep 0.25; done; return 1
+}
+E2() { code -H "Authorization: Bearer $(cat "$R/direct.token")" "http://127.0.0.1:$PORT2$1"; }
+direct "$B/mcp/engine.py"
+for p in /profile/acme/mcp/demo /mcp/demo /profile/acme/mcp/nope /profile/other/mcp/demo /profile/acme/artifacts/shop/ /profile/acme/artifacts/nope/ /profile/acme; do printf '%s ' "$p:$(E2 "$p")"; done > "$R/both.txt"
+t 'an organization named like the served profile: MCP routes and artifacts side by side' "$R/both.txt" eval "[[ \$(cat '$R/both.txt') == '/profile/acme/mcp/demo:405 /mcp/demo:405 /profile/acme/mcp/nope:404 /profile/other/mcp/demo:409 /profile/acme/artifacts/shop/:200 /profile/acme/artifacts/nope/:404 /profile/acme:404 ' ]]"
+
+# apart from artifacts, and next to files written by others
+control() { curl -s --max-time 10 -H "Authorization: Bearer $(tok)" -H 'Content-Type: application/json' -d "$1" "$URL/__control/artifacts" > "$R/off.log"; }
+control '{"enabled":false}'
+t 'the Docs view stays when artifacts are switched off' "$R/off.log" eval "[[ \$(CC '$V/shop/context/workspace.md') == 200 && \$(A '$URL/artifacts/shop/') == 404 ]]"
+control "{\"enabled\":true,\"map\":\"$MAP\"}"
+cp "$MAP" "$R/map.good"; python3 -I -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+for w in d["workspaces"]: w.pop("docs",None)
+json.dump(d,open(sys.argv[1],"w"))' "$MAP"
+t 'a map from an older gojo: no docs, everything else as before' "" eval "[[ \$(CC '$V/shop') == 404 && \$(C '$V') == '{\"schema\": 1, \"workspaces\": []}' && \$(A '$URL/artifacts/shop/') == 200 ]]"
+printf '{"workspaces":[{"name":"a","docs":7},{"name":"b","docs":{"context":"rel"}},{"name":"../c","docs":{"context":"/etc"}},{"name":"d","docs":{"context":"/etc/../etc"}},{"name":"e","docs":{"context":"%s","sessions":[3,{"name":"x"},{"name":"../y","context":"/etc"}]}}]}' "$D" > "$MAP"
+t 'bad docs rows are left out, good ones stay' "" eval "[[ \$(CC '$V/e/context/workspace.md') == 200 && \$(CC '$V/a') == 404 && \$(CC '$V/b') == 404 && \$(CC '$V/d/context/hosts.md') == 404 ]]"
+cp "$R/map.good" "$MAP"
+
+# a gateway that is too old, or not running: say what to do, restart nothing
+PID=$(gw_pid)
+G mcp down > /dev/null 2>&1; stop_pid "$PID"; : > "$R/opened.log"
+view > "$R/view.log" 2>&1; rc=$?
+t 'without a running gateway it says how to start one, and starts none' "$R/view.log" eval "[[ $rc == 1 && ! -s '$R/opened.log' ]] && grep -Fq 'gojo mcp up' '$R/view.log' && ! port_open"
+sed 's/"docs": enabled and bool(DOCS_MAP),//' "$B/mcp/engine.py" > "$R/older.py"; cp "$R/older.py" "$B/mcp/engine.py"
+in_ws shop artifacts up < /dev/null > "$R/up2.log" 2>&1; PID=$(gw_pid)
+view > "$R/view.log" 2>&1; rc=$?
+t 'a gateway too old for it: says gojo mcp restart and leaves it running' "$R/view.log" eval "[[ $rc == 1 && ! -s '$R/opened.log' && -n '$PID' && \$(gw_pid) == '$PID' ]] && kill -0 '$PID' && grep -Fq 'too old' '$R/view.log' && grep -Fq 'gojo mcp restart' '$R/view.log'"
+
 echo "$pass passed, $failed failed"
 [[ $failed == 0 ]]

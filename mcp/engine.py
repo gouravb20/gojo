@@ -20,6 +20,7 @@ The same port also serves (all optional):
                            organization's shared clone (folders in the map only)
     POST /__shutdown, /__control/artifacts, /__control/console-login   (Bearer only)
     /_console/login, /_console/assets/<file>, /_console/api/v1/...    the local console
+    /_console/api/v1/docs/...    its Docs view: read-only docs of every workspace (--docs-map)
 
 Sections (in file order): helpers and catalogs; MCP Bundles; stdio sessions;
 policy; HTTP upstream auth; console: static assets, sessions, scrubber, bridge
@@ -171,6 +172,9 @@ ARTIFACTS_DIR = ""
 ARTIFACTS_MAP = ""
 ARTIFACTS_MAP_MAX_BYTES = 1024 * 1024
 ARTIFACTS_LOCK = threading.Lock()
+# --docs-map: the same kind of file, read for the console's Docs view (docs_workspaces()).
+# Apart from ARTIFACTS_MAP, so the view stays when artifacts are unmounted.
+DOCS_MAP = ""
 ARTIFACTS_COOKIE = "gojo_artifacts"
 ARTIFACTS_MAX_BYTES = int(os.environ.get("GOJO_ARTIFACTS_MAX_BYTES", str(100 * 1024 * 1024)))
 ARTIFACTS_MAX_LISTING = 5000
@@ -1692,6 +1696,12 @@ CONSOLE_SECURITY_HEADERS = (
     ("Content-Security-Policy", CONSOLE_CSP),
 )
 CONSOLE_ASSET_CACHE = "public, max-age=31536000, immutable"
+# The Docs view parses Markdown and draws Mermaid diagrams, which teammates and agents
+# wrote, in Web Workers. A worker runs under the policy of its own script, not the
+# page's: these get one that allows nothing, so neither can send a request.
+CONSOLE_WORKER_RE = re.compile(r"(?:markdown|mermaid)-[A-Za-z0-9]+\.js")
+CONSOLE_WORKER_HEADERS = (*CONSOLE_SECURITY_HEADERS[:-1],
+                          ("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"))
 _CONSOLE_PAGE = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>gojo console</title></head>'
                  '<body><h1>gojo console</h1><p>{text}</p><pre>gojo console open</pre>'
                  '<p>or, for the artifacts folder:</p><pre>gojo artifacts open</pre></body></html>')
@@ -1701,7 +1711,7 @@ CONSOLE_LOGIN_INVALID_PAGE = _CONSOLE_PAGE.format(
     text="This sign-in link is invalid, expired or already used. Get a new one with:").encode("utf-8")
 CONSOLE_LOGIN_LIMITED_PAGE = _CONSOLE_PAGE.format(
     text="Too many failed sign-ins; wait a minute, then get a new link with:").encode("utf-8")
-LOGIN_DESTS = ("console", "artifacts")
+LOGIN_DESTS = ("console", "artifacts", "docs")
 
 
 def login_bounce_page(target: str) -> bytes:
@@ -1831,7 +1841,7 @@ def _same(a: str, b: str) -> bool:
 # console: one-time login codes and server-side sessions (memory only)
 # --------------------------------------------------------------------------- #
 CONSOLE_LOCK = threading.Lock()
-CONSOLE_CODES: dict[str, tuple[float, str, str]] = {}   # sha256(code) -> (expiry, dest, workspace)
+CONSOLE_CODES: dict[str, tuple[float, str, str, str]] = {}   # sha256(code) -> (expiry, dest, workspace, repository)
 CONSOLE_SESSIONS: dict[str, dict] = {}      # sha256(session id) -> session
 CONSOLE_LOGIN_FAILURES: list[float] = []
 CONSOLE_LOGIN_BLOCKED_UNTIL = 0.0
@@ -1848,10 +1858,11 @@ CONSOLE_RESPONSE_MAX = 1024 * 1024
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9_-]{32,128}")
 
 
-def mint_login_code(dest: str = "console", workspace: str = "") -> str:
+def mint_login_code(dest: str = "console", workspace: str = "", repository: str = "") -> str:
     """A single-use 128-bit code for one destination, valid CODE_TTL seconds; at most CODE_MAX live.
 
-    `workspace` names the artifacts page an artifacts sign-in moves on to."""
+    `workspace` names the page an artifacts or docs sign-in moves on to, `repository`
+    the repository a docs sign-in opens."""
     if dest not in LOGIN_DESTS:
         raise ValueError(f"dest must be one of {', '.join(LOGIN_DESTS)}")
     code = secrets.token_urlsafe(16)
@@ -1862,7 +1873,7 @@ def mint_login_code(dest: str = "console", workspace: str = "") -> str:
                 del CONSOLE_CODES[key]
         while len(CONSOLE_CODES) >= CODE_MAX:
             del CONSOLE_CODES[min(CONSOLE_CODES, key=lambda k: CONSOLE_CODES[k][0])]
-        CONSOLE_CODES[_digest(code)] = (now + CODE_TTL, dest, workspace)
+        CONSOLE_CODES[_digest(code)] = (now + CODE_TTL, dest, workspace, repository)
     return code
 
 
@@ -1870,7 +1881,7 @@ def _new_session(now: float, writable: bool) -> tuple[str, dict]:
     """Create a session (caller holds CONSOLE_LOCK): (session id, session).
 
     A console session gets a CSRF token, handed to the browser once in the
-    sign-in page and never served again. An artifacts session gets none, so
+    sign-in page and never served again. An artifacts or docs session gets none, so
     every console write from it is refused (least privilege)."""
     sid = secrets.token_urlsafe(32)
     while len(CONSOLE_SESSIONS) >= SESSION_MAX:
@@ -1882,7 +1893,7 @@ def _new_session(now: float, writable: bool) -> tuple[str, dict]:
 
 
 def redeem_login_code(code: str) -> tuple[dict | None, str]:
-    """({"sid", "csrf", "dest", "workspace"}, "") for a valid code, else (None, "unauthorized" | "rate_limited").
+    """({"sid", "csrf", "dest", "workspace", "repository"}, "") for a valid code, else (None, "unauthorized" | "rate_limited").
 
     A valid code always signs in. Only failures are limited: after
     LOGIN_FAILURE_LIMIT failures in a minute, further FAILED attempts answer
@@ -1909,9 +1920,10 @@ def redeem_login_code(code: str) -> tuple[dict | None, str]:
                 return None, "rate_limited"
             CONSOLE_LOGIN_FAILURES[:] = recent
             return None, "unauthorized"
-        _expiry, dest, workspace = match[1]
+        _expiry, dest, workspace, repository = match[1]
         sid, session = _new_session(now, writable=dest == "console")
-        return {"sid": sid, "csrf": session["csrf"], "dest": dest, "workspace": workspace}, ""
+        return {"sid": sid, "csrf": session["csrf"], "dest": dest, "workspace": workspace,
+                "repository": repository}, ""
 
 
 def token_session() -> str:
@@ -2910,7 +2922,8 @@ def health_document() -> dict:
         "legacy_endpoint": f"{_gateway_base()}/<mcp-name>",
         "legacy_aliases": True,
         "console": "/" if enabled else None,
-        "features": {"console": enabled, "artifacts": bool(mount), "mcp_routes": len(CATALOG),
+        "features": {"console": enabled, "artifacts": bool(mount), "docs": enabled and bool(DOCS_MAP),
+                     "mcp_routes": len(CATALOG),
                      "console_login_bounce": True, "artifacts_map": True, "artifacts_organizations": True},
         "api": {"console": CONSOLE_API_VERSION},
     }
@@ -2982,7 +2995,7 @@ def session_document(session: dict) -> dict:
     return {"schema": 1, "expires_at": _iso(session["expires"]),
             "gateway": {"version": BRIDGE.get("version") if BRIDGE else None, "port": PORT,
                         "auth_required": REQUIRE_TOKEN, "engine_sha256": ENGINE_SHA256},
-            "features": {"console": True, "artifacts": _artifacts_enabled(), "bridge": BRIDGE is not None,
+            "features": {"console": True, "artifacts": _artifacts_enabled(), "docs": bool(DOCS_MAP), "bridge": BRIDGE is not None,
                          "console_login_bounce": True,
                          # set/clear MCP server variables: needs the bridge and a session that can write
                          "env_write": BRIDGE is not None and bool(session.get("csrf"))}}
@@ -3072,11 +3085,21 @@ _ARTIFACTS_WORKSPACE_RE = re.compile(r"(?!\.)[A-Za-z0-9._-]{1,255}")
 _ORGANIZATION_PATH_RE = re.compile(r"/profile/([A-Za-z0-9][A-Za-z0-9._-]{0,99})/artifacts(?=/|$)")
 
 
+class WorkspaceDocs(NamedTuple):
+    """Where one workspace's docs are; "" when it has no such folder."""
+    context: str
+    wiki: str
+    context_path: str   # the same folders relative to the workspace, for links between docs
+    wiki_path: str
+    sessions: dict[str, tuple[str, tuple[str, ...]]]   # open docs session -> (its context folder, its repositories' folders)
+
+
 class ArtifactsMap(NamedTuple):
     """What the file gojo writes says; every key a gojo before it did not write is empty."""
     workspaces: dict[str, str] = {}
     default: str = ""
     organizations: dict[str, tuple[str, tuple[str, ...]]] = {}
+    docs: dict[str, WorkspaceDocs] = {}
 
 
 _ARTIFACTS_MAP_CACHE: tuple = ("", None, ArtifactsMap())   # (file, version, content)
@@ -3100,8 +3123,28 @@ def _map_organizations(rows) -> dict[str, tuple[str, tuple[str, ...]]]:
     return found
 
 
+def _map_docs(value) -> WorkspaceDocs | None:
+    """A workspace row's `docs`, or None when it names no usable folder."""
+    if not isinstance(value, dict):
+        return None
+    context, wiki = _map_folder(value.get("context")), _map_folder(value.get("wiki"))
+    if not context and not wiki:
+        return None
+
+    def shown(key: str, folder: str) -> str:
+        return value[key] if isinstance(value.get(key), str) and value[key] else os.path.basename(folder)
+
+    sessions = {}
+    for row in value.get("sessions") if isinstance(value.get("sessions"), list) else []:
+        name, root = (row.get("name"), _map_folder(row.get("context"))) if isinstance(row, dict) else (None, "")
+        if isinstance(name, str) and _ARTIFACTS_WORKSPACE_RE.fullmatch(name) and root and name not in sessions:
+            folders = row.get("folders") if isinstance(row.get("folders"), list) else [""]   # not said: all of it
+            sessions[name] = (root, tuple(f for f in folders if isinstance(f, str)))
+    return WorkspaceDocs(context, wiki, shown("contextPath", context), shown("wikiPath", wiki), sessions)
+
+
 def parse_artifacts_map(text: str) -> ArtifactsMap:
-    """The file gojo writes ({workspace: folder}, default workspace, organizations); ValueError when it is not one.
+    """The file gojo writes ({workspace: folder}, default workspace, organizations, docs); ValueError when it is not one.
 
     A bad row is left out, so one workspace can never take the others down. Whether
     a folder exists is checked per request: one created later is served without a restart."""
@@ -3109,15 +3152,19 @@ def parse_artifacts_map(text: str) -> ArtifactsMap:
     if not isinstance(doc, dict) or not isinstance(doc.get("workspaces"), list):
         raise ValueError('expected {"workspaces": [{"name": ..., "dir": ...}]}')
     found: dict[str, str] = {}
+    docs: dict[str, WorkspaceDocs] = {}
     for row in doc["workspaces"]:
         name, directory = (row.get("name"), _map_folder(row.get("dir"))) if isinstance(row, dict) else (None, "")
         if isinstance(name, str) and _ARTIFACTS_WORKSPACE_RE.fullmatch(name) and name not in found and directory:
             found[name] = directory
-        else:
+        spot = _map_docs(row.get("docs")) if isinstance(row, dict) else None
+        if isinstance(name, str) and _ARTIFACTS_WORKSPACE_RE.fullmatch(name) and name not in docs and spot:
+            docs[name] = spot
+        elif name not in found:
             log.warning("artifacts map: a row without a valid name and absolute folder was left out")
     default = doc.get("default")
     return ArtifactsMap(found, default if isinstance(default, str) and default in found else "",
-                        _map_organizations(doc.get("organizations")))
+                        _map_organizations(doc.get("organizations")), docs)
 
 
 def read_artifacts_map(file: str) -> ArtifactsMap:
@@ -3153,6 +3200,128 @@ def artifacts_mount() -> ArtifactsMount | None:
             content = read_artifacts_map(file)
             return ArtifactsMount("", content.workspaces, content.default, content.organizations)
     return ArtifactsMount(directory, None, "") if directory else None
+
+
+# --------------------------------------------------------------------------- #
+# docs: the read-only files behind the console's Docs view (/_console/api/v1/docs/...)
+# --------------------------------------------------------------------------- #
+DOCS_TYPES = {
+    ".md": "text/plain; charset=utf-8", ".markdown": "text/plain; charset=utf-8",
+    ".mmd": "text/plain; charset=utf-8", ".mermaid": "text/plain; charset=utf-8",
+    ".svg": "image/svg+xml", ".png": "image/png",
+}
+DOCS_TEXT_MAX = 1024 * 1024
+DOCS_IMAGE_MAX = 8 * 1024 * 1024
+DOCS_MAX_FILES = 3000   # files listed per request, over all of a workspace's areas
+DOCS_MAX_DEPTH = 16
+# On every docs file. An SVG may hold script: opened on its own it is sandboxed without
+# scripts, and as an image (how the view shows it) a browser never runs any.
+DOCS_HEADERS = (*CONSOLE_SECURITY_HEADERS[:-1],
+                ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox; base-uri 'none'; "
+                                            "form-action 'none'; frame-ancestors 'none'"))
+_DOCS_REPOSITORY_RE = re.compile(r"(?=.{3,200}\Z)(?!.*(?:^|/)\.{1,2}(?:/|\Z))[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+")
+
+
+def docs_workspaces() -> dict[str, WorkspaceDocs]:
+    """Where the docs of each workspace are right now (the map file, read again when it changes)."""
+    if not DOCS_MAP:
+        return {}
+    with ARTIFACTS_LOCK:
+        return read_artifacts_map(DOCS_MAP).docs
+
+
+def _docs_type(name: str) -> str | None:
+    return DOCS_TYPES.get(os.path.splitext(name)[1].lower())
+
+
+def _docs_limit(name: str) -> int:
+    return DOCS_TEXT_MAX if _docs_type(name) == DOCS_TYPES[".md"] else DOCS_IMAGE_MAX
+
+
+def _docs_files(root: str, room: int, below: str = "") -> tuple[list[dict], bool]:
+    """([{"path", "size"}], truncated): the documentation files under `root` (or its folder
+    `below`), sorted. Never through a symlink, no dotfile, no other type, at most `room`."""
+    start = _artifact_parts("/" + below, "")
+    if not root or start is None or artifact_dir_problem(root):
+        return [], False
+    found, waiting, truncated = [], [start], False
+    while waiting:
+        parts = waiting.pop()
+        opened = _artifact_open(parts, root, False)
+        if opened is None:
+            continue
+        fd, info = opened
+        try:
+            for name, item in _folder_entries(fd, os.path.join(root, *parts)) if stat.S_ISDIR(info.st_mode) else ():
+                if stat.S_ISDIR(item.st_mode):
+                    if len(parts) < DOCS_MAX_DEPTH:
+                        waiting.append([*parts, name])
+                    else:
+                        truncated = True
+                elif stat.S_ISREG(item.st_mode) and _docs_type(name):
+                    if len(found) >= room:
+                        return sorted(found, key=lambda f: f["path"].lower()), True
+                    found.append({"path": "/".join([*parts, name]), "size": item.st_size})
+        finally:
+            os.close(fd)
+    return sorted(found, key=lambda f: f["path"].lower()), truncated
+
+
+def _docs_read(root: str, parts: list[str]) -> bytes | None:
+    """One documentation file, or None when it is missing or not servable; _BodyError when it is too large."""
+    if not parts or not _docs_type(parts[-1]) or artifact_dir_problem(root):
+        return None
+    opened = _artifact_open(parts, root, False)
+    if opened is None:
+        return None
+    if not stat.S_ISREG(opened[1].st_mode):
+        os.close(opened[0])
+        return None
+    limit = _docs_limit(parts[-1])
+    with os.fdopen(opened[0], "rb") as handle:
+        body = handle.read(limit + 1)
+    if len(body) > limit:
+        raise _BodyError(413, f"this file is larger than {limit // (1024 * 1024)} MiB")
+    return body
+
+
+def _docs_differs(draft: str, merged: str, file: dict) -> str | None:
+    """"new" or "changed" for a file of a docs session, None when the workspace has the same one."""
+    parts = file["path"].split("/")
+    opened = _artifact_open(parts, merged, False) if merged and not artifact_dir_problem(merged) else None
+    if opened is None:
+        return "new"
+    os.close(opened[0])
+    if not stat.S_ISREG(opened[1].st_mode) or opened[1].st_size != file["size"]:
+        return "changed"
+    try:
+        return None if _docs_read(draft, parts) == _docs_read(merged, parts) else "changed"
+    except _BodyError:
+        return None   # both have the same size and neither can be shown
+
+
+def docs_document(name: str, docs: WorkspaceDocs) -> dict:
+    """One workspace's docs: context files, wiki files, and the drafts of its open docs
+    sessions (only files that differ from the workspace's own). No absolute path."""
+    context, cut = _docs_files(docs.context, DOCS_MAX_FILES)
+    wiki, more = _docs_files(docs.wiki, DOCS_MAX_FILES - len(context))
+    room, truncated, drafts = DOCS_MAX_FILES - len(context) - len(wiki), cut or more, []
+    for session, (root, folders) in sorted(docs.sessions.items()):
+        files: dict[str, dict] = {}
+        for folder in folders:
+            listed, cut = _docs_files(root, DOCS_MAX_FILES, folder)
+            truncated = truncated or cut
+            for file in listed:
+                state = _docs_differs(root, docs.context, file) if file["path"] not in files else None
+                if state and room > 0:
+                    files[file["path"]] = {**file, "state": state}
+                    room -= 1
+                elif state:
+                    truncated = True
+        drafts.append({"session": session, "files": list(files.values())})
+    return {"schema": 1, "workspace": {"name": name}, "truncated": truncated,
+            "context": {"path": docs.context_path, "files": context},
+            "wiki": {"path": docs.wiki_path, "files": wiki}, "drafts": drafts}
 
 
 def set_artifacts(enabled, directory=None, map_file=None) -> str | None:
@@ -3302,21 +3471,27 @@ def _organization_index(name: str, root: str, folders: tuple[str, ...]) -> bytes
                           items or "<li><em>no folder is on this machine yet</em></li>")
 
 
-def _artifact_listing(fd: int, parts: list[str], root: str, prefix: tuple = (), mount: str = "artifacts") -> bytes:
-    """A folder's page; `prefix` is the part of the address above `root` (the workspace name)."""
-    rows = []
+def _folder_entries(fd: int, path: str):
+    """(name, lstat) of a folder's entries, without dotfiles; `path` is used where fds are not supported."""
     try:
-        names = os.listdir(fd) if os.listdir in os.supports_fd else os.listdir(os.path.join(root, *parts))
+        names = os.listdir(fd) if os.listdir in os.supports_fd else os.listdir(path)
     except OSError:
-        names = []
+        return
     for name in sorted(names, key=str.lower)[:ARTIFACTS_MAX_LISTING]:
         if name.startswith("."):
             continue
         try:
             info = os.stat(name, dir_fd=fd, follow_symlinks=False) if os.stat in os.supports_dir_fd \
-                else os.lstat(os.path.join(root, *parts, name))
+                else os.lstat(os.path.join(path, name))
         except OSError:
             continue
+        yield name, info
+
+
+def _artifact_listing(fd: int, parts: list[str], root: str, prefix: tuple = (), mount: str = "artifacts") -> bytes:
+    """A folder's page; `prefix` is the part of the address above `root` (the workspace name)."""
+    rows = []
+    for name, info in _folder_entries(fd, os.path.join(root, *parts)):
         if stat.S_ISDIR(info.st_mode):
             rows.append((0, name + "/", ""))
         elif stat.S_ISREG(info.st_mode):
@@ -3351,8 +3526,8 @@ def _redact_log_text(text: str) -> str:
 
 
 _CONSOLE_PATH_WORDS = frozenset({"session", "overview", "workspaces", "jobs", "doctor", "refresh", "env", "mcp",
-                                 "clients", "sync", "logout"})
-_CONSOLE_PATH_SLOTS = {"workspaces": "<ws>", "jobs": "<job>", "mcp": "<server>", "clients": "<client>"}
+                                 "clients", "sync", "logout", "docs", "context", "wiki", "draft"})
+_CONSOLE_PATH_SLOTS = {"workspaces": "<ws>", "docs": "<ws>", "context": "<doc>", "wiki": "<doc>", "draft": "<session>", "jobs": "<job>", "mcp": "<server>", "clients": "<client>"}
 
 
 def console_route_shape(sub: str) -> str:
@@ -3973,7 +4148,9 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith(CONSOLE_ASSET_PREFIX):
             asset = CONSOLE_ASSETS.get(path[len(CONSOLE_ASSET_PREFIX):])   # exact name, never a filesystem path
             if asset is not None:
-                self._console_send(200, asset[0], asset[1], cache=CONSOLE_ASSET_CACHE)
+                worker = CONSOLE_WORKER_RE.fullmatch(path[len(CONSOLE_ASSET_PREFIX):])
+                self._console_send(200, asset[0], asset[1], cache=CONSOLE_ASSET_CACHE,
+                                   security=CONSOLE_WORKER_HEADERS if worker else CONSOLE_SECURITY_HEADERS)
                 return
         self._console_error(404, "not_found", "Not Found")
 
@@ -4010,6 +4187,9 @@ class Handler(BaseHTTPRequestHandler):
         log.info("browser session started (%s)", grant["dest"])
         if grant["dest"] == "artifacts":
             target = f"{ARTIFACTS_MOUNT}/{grant['workspace']}/" if grant["workspace"] else ARTIFACTS_MOUNT + "/"
+        elif grant["dest"] == "docs":   # both checked when the code was made: URL-safe characters only
+            target = "/#/docs" + (f"/{grant['workspace']}" if grant["workspace"] else "") + \
+                (f"/repo/{grant['repository']}" if grant["repository"] else "")
         else:
             target = "/#csrf=" + grant["csrf"]
         self._console_send(200, login_bounce_page(target), "text/html; charset=utf-8",
@@ -4070,6 +4250,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._console_json(session_document(session))
             elif parts == ["overview"]:
                 self._console_json(overview_document(run_bridge("overview")))
+            elif parts[0] == "docs":
+                self._console_docs(parts[1:])
             elif len(parts) == 2 and parts[0] == "workspaces":
                 ws = name(parts[1])
                 nonce = secrets.token_hex(32)
@@ -4135,6 +4317,36 @@ class Handler(BaseHTTPRequestHandler):
         else:
             raise ConsoleError(404, "not_found", "Not Found")
 
+    def _console_docs(self, parts: list[str]) -> None:
+        """GET docs: the workspaces that have a docs folder now; docs/<ws>: its files; docs/<ws>/context|wiki/<path>
+        and docs/<ws>/draft/<session>/<path>: one file. Names are looked up in the map, never used as paths."""
+        known = docs_workspaces()
+        if not parts:
+            shown = sorted((n for n, d in known.items() if os.path.isdir(d.context) or os.path.isdir(d.wiki)), key=str.lower)
+            self._console_json({"schema": 1, "workspaces": [{"name": n} for n in shown]}, scrubbed=False)
+            return
+        docs = known.get(parts[0])
+        if docs is None:
+            raise ConsoleError(404, "not_found", "no workspace with docs has that name")
+        if len(parts) == 1:
+            # Not _console_json: a long file list may pass its 1 MiB limit, and it has its own (DOCS_MAX_FILES).
+            self._console_send(200, json.dumps(docs_document(parts[0], docs)).encode("utf-8"), "application/json")
+            return
+        area, rest = parts[1], parts[2:]
+        root = {"context": docs.context, "wiki": docs.wiki}.get(area, "")
+        if area == "draft" and rest:
+            root, rest = docs.sessions.get(rest[0], ("", ()))[0], rest[1:]
+        try:
+            path = _artifact_parts("/" + "/".join(rest), "") if root else None
+            body = _docs_read(root, path) if path else None
+        except UnicodeDecodeError:
+            body = None
+        except _BodyError as exc:
+            raise ConsoleError(413, "too_large", str(exc)) from None
+        if body is None:
+            raise ConsoleError(404, "not_found", "no such document")
+        self._console_send(200, body, _docs_type(path[-1]), security=DOCS_HEADERS)
+
     # -- POST /__control/* (Bearer only, even with client auth off) ------------ #
     def _control(self, path: str) -> None:
         if not self._request_allowed(shutdown=True):
@@ -4161,13 +4373,22 @@ class Handler(BaseHTTPRequestHandler):
         if path == CONTROL_CONSOLE_LOGIN_PATH:
             dest = body.get("dest", "console")
             workspace = body.get("workspace", "")
-            if (set(body) - {"dest", "workspace"} or dest not in LOGIN_DESTS or not isinstance(workspace, str)
-                    or ("workspace" in body and dest != "artifacts")):
+            repository = body.get("repository", "")
+            if (set(body) - {"dest", "workspace", "repository"} or dest not in LOGIN_DESTS or not isinstance(workspace, str)
+                    or ("workspace" in body and dest == "console")
+                    or ("repository" in body and (dest != "docs" or not workspace or not isinstance(repository, str)
+                                                  or not _DOCS_REPOSITORY_RE.fullmatch(repository)))):
                 self._send_json({"error": {"code": "bad_request", "message":
-                                           'the body is {}, {"dest": "console"|"artifacts"} or '
-                                           '{"dest": "artifacts", "workspace": "<name>"}'}}, 400)
+                                           'the body is {}, {"dest": "console"|"artifacts"|"docs"}, '
+                                           '{"dest": "artifacts"|"docs", "workspace": "<name>"} or '
+                                           '{"dest": "docs", "workspace": "<name>", "repository": "<group>/<repo>"}'}}, 400)
                 return
-            enabled, code, reason = console_state() if dest == "console" else sessions_state()
+            enabled, code, reason = sessions_state() if dest == "artifacts" else console_state()
+            if enabled and dest == "docs":
+                if not DOCS_MAP:
+                    enabled, code, reason = False, "not_found", "this gateway serves no docs"
+                elif workspace and workspace not in docs_workspaces():   # only a known name, never a path
+                    enabled, code, reason = False, "not_found", "this gateway knows no docs of that workspace"
             if enabled and dest == "artifacts":
                 live = artifacts_mount()
                 if live is None:
@@ -4177,7 +4398,7 @@ class Handler(BaseHTTPRequestHandler):
             if not enabled:
                 self._send_json({"error": {"code": code, "message": reason}}, 403 if code == "auth_off" else 404)
                 return
-            login = mint_login_code(dest, workspace)
+            login = mint_login_code(dest, workspace, repository)
             self._send_json({"code": login, "expires_in": CODE_TTL, "dest": dest,
                              "path": f"{CONSOLE_LOGIN_PATH}?code={login}"})
             return
@@ -4756,7 +4977,7 @@ def launch_detached(args) -> None:
     for flag, value in (("--package-dir", args.package_dir), ("--bundle-cache", BUNDLE_CACHE),
                         ("--env-file", args.env_file), ("--token-file", TOKEN_FILE),
                         ("--manifest", MANIFEST_FILE), ("--artifacts", ARTIFACTS_DIR),
-                        ("--artifacts-map", ARTIFACTS_MAP),
+                        ("--artifacts-map", ARTIFACTS_MAP), ("--docs-map", DOCS_MAP),
                         ("--console-dir", getattr(args, "console_dir", "")),
                         ("--console-bridge-file", os.path.abspath(args.console_bridge_file)
                          if getattr(args, "console_bridge_file", "") else "")):
@@ -5544,7 +5765,7 @@ def _check_routes(names: list[str]) -> int:
 
 
 def main() -> int:
-    global PORT, HOST, TOKEN_FILE, REQUIRE_TOKEN, MANIFEST_FILE, ARTIFACTS_DIR, ARTIFACTS_MAP, CONSOLE_OFF, BRIDGE_PROBLEM
+    global PORT, HOST, TOKEN_FILE, REQUIRE_TOKEN, MANIFEST_FILE, ARTIFACTS_DIR, ARTIFACTS_MAP, DOCS_MAP, CONSOLE_OFF, BRIDGE_PROBLEM
     global SERVED_PROFILE, SERVED_PROFILE_DIR
     ap = argparse.ArgumentParser(description="gojo MCP gateway engine")
     ap.add_argument("--serve", action="store_true")
@@ -5589,6 +5810,8 @@ def main() -> int:
     ap.add_argument("--artifacts-map", default="", metavar="FILE",
                     help="serve the artifacts folder of every workspace in this JSON file under "
                          "/artifacts/<workspace>/; the file is read again when it changes")
+    ap.add_argument("--docs-map", default="", metavar="FILE",
+                    help="serve the docs of every workspace in this file (written by gojo) to the console's Docs view")
     ap.add_argument("--no-mcp-routes", action="store_true",
                     help="serve no MCP route (catalogs are ignored): an artifacts- or console-only gateway")
     ap.add_argument("--console-dir", default="", metavar="DIR",
@@ -5641,6 +5864,8 @@ def main() -> int:
     if args.artifacts_map:
         # The folder from --artifacts (or its environment variable) gives way: one form at a time.
         ARTIFACTS_DIR, ARTIFACTS_MAP = "", os.path.abspath(args.artifacts_map)
+    if args.docs_map:
+        DOCS_MAP = os.path.abspath(args.docs_map)
     _enforce_host_policy()
 
     if args.codex_config is not None:

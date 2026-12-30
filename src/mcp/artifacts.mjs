@@ -1,21 +1,25 @@
 // The artifacts folders the gateway serves: one per workspace on this machine,
 // at /artifacts/<workspace>/, and the folders of each organization's shared clone
-// at /profile/<organization>/artifacts/<folder>/. gojo writes them to
+// at /profile/<organization>/artifacts/<folder>/. The same file says where each
+// workspace's docs are, for the console's Docs view. gojo writes them to
 // <state>/mcp/artifacts.json and the engine reads that file again whenever it
-// changes, so registering or forgetting a workspace needs no restart and never
-// talks to the gateway.
+// changes, so registering or forgetting a workspace, or opening a docs session,
+// needs no restart and never talks to the gateway.
 import fs from 'node:fs';
 import path from 'node:path';
 import { readJson, writeJson } from '../core/files.mjs';
 import { gitText } from '../core/git.mjs';
-import { realpathLoose, safeDomainPath } from '../core/paths.mjs';
+import { isWithin, realpathLoose, safeDomainPath } from '../core/paths.mjs';
 import { readGojoSettings } from '../core/settings.mjs';
 import { samePlace } from '../core/workspace.mjs';
 import { softly, warn } from '../cli/output.mjs';
+import { contextSource } from '../docs-rules.mjs';
+import { openDocsSessions } from '../docs-sessions.mjs';
 import { isArtifactsLink, organizationArtifacts, organizationNameProblem } from '../domain/organization.mjs';
 import {
   cachedGitProfile, isGitProfile, profileDeclaration, refreshProfilesFromSource, refreshProfileSources, resolvedProfiles,
 } from '../domain/profiles.mjs';
+import { normalizeRepo } from '../domain/load.mjs';
 import { rawDomain } from '../domain/store.mjs';
 import { workspaceEntries } from '../workspaces.mjs';
 import { gatewayRunDir } from './gateway.mjs';
@@ -76,13 +80,12 @@ export function artifactsServeDir(ws) {
 const segment = (name) => String(name).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+/, '').slice(0, 100) || 'workspace';
 
 /**
- * Every workspace with a usable artifacts path: the registered ones, plus `ws`
- * when it is not registered (GOJO_WORKSPACE, --workspace). Each row is
- * { name, path, dir, registered }; `default` is the registry's default
- * workspace, where addresses without a workspace name go.
+ * Every workspace on this machine under the name it has in addresses: the
+ * registered ones, plus `ws` when it is not registered (GOJO_WORKSPACE,
+ * --workspace). Each row is { name, path, dir, registered }; `dir` is the
+ * artifacts folder, or null when the declared one is unusable.
  */
-export function artifactsWorkspaces(ws = null) {
-  const settings = readGojoSettings();
+function machineWorkspaces(settings, ws) {
   const rows = [];
   const add = (wanted, dir, registered) => {
     let name = segment(wanted);
@@ -91,11 +94,24 @@ export function artifactsWorkspaces(ws = null) {
   };
   for (const entry of workspaceEntries(settings)) add(entry.name, entry.path, true);
   if (ws && !rows.some((row) => samePlace(row.path, ws))) add(path.basename(path.resolve(ws)), path.resolve(ws), false);
-  const usable = rows.filter((row) => row.dir);
+  return rows;
+}
+
+/**
+ * Every workspace with a usable artifacts path (rows as above); `default` is the
+ * registry's default workspace, where addresses without a workspace name go.
+ */
+export function artifactsWorkspaces(ws = null, rows = null) {
+  const settings = readGojoSettings();
+  const usable = (rows || machineWorkspaces(settings, ws)).filter((row) => row.dir);
   const chosen = usable.find((row) => settings.workspace && samePlace(row.path, settings.workspace))
     || usable.find((row) => ws && samePlace(row.path, ws)) || usable[0];
   return { default: chosen?.name || null, workspaces: usable };
 }
+
+/** The name `ws` has in the gateway's addresses, whether or not it has an artifacts folder. */
+export const gatewayWorkspaceName = (ws) =>
+  machineWorkspaces(readGojoSettings(), ws).find((row) => samePlace(row.path, ws))?.name || null;
 
 /** The name `ws` has under /artifacts/, or null when it has no folder to serve. */
 export function artifactsWorkspaceName(ws) {
@@ -105,6 +121,50 @@ export function artifactsWorkspaceName(ws) {
 
 /** The workspaces whose artifacts folder exists now. */
 export const servableArtifacts = (ws = null) => artifactsWorkspaces(ws).workspaces.filter((row) => artifactsServeDir(row.path));
+
+/** The real path of a folder a workspace declares, or null: the whole workspace, or a path that goes through a link. */
+function realFolder(root, value, label) {
+  const dir = safeDomainPath(root, value, label);
+  const base = realpathLoose(root);
+  const real = path.join(base, path.relative(path.resolve(root), dir));
+  return real === base || realpathLoose(dir) !== real ? null : real;
+}
+
+const posix = (p) => p.split(path.sep).join('/');
+
+/**
+ * Where the Docs view finds a workspace's docs, or null when its domain.json is
+ * unusable: absolute real paths of the context folder and the wiki (each may be
+ * null, and need not exist yet), and one entry per open docs session with the
+ * folders its repositories' docs go to. `contextPath` and `wikiPath` are the
+ * same folders relative to the workspace: links between docs are resolved there.
+ */
+export function workspaceDocs(ws) {
+  return quietly(() => {
+    const domain = rawDomain(ws);
+    if (!domain) return null;
+    const source = contextSource(domain);
+    const listed = domain.repositories?.wiki?.[0];
+    const wiki = domain.wiki?.path || (listed && normalizeRepo(listed).path) || 'wiki';
+    const base = realpathLoose(ws);
+    const context = quietly(() => realFolder(ws, source, 'context.source'));
+    const wikiDir = quietly(() => realFolder(ws, wiki, 'wiki.path'));
+    const sessions = [];
+    for (const session of quietly(() => openDocsSessions(ws)) || []) {
+      const worktree = realpathLoose(session.worktree);
+      const folder = worktree !== base && isWithin(base, worktree) ? quietly(() => realFolder(worktree, source, 'context.source')) : null;
+      if (!folder) continue;
+      const folders = session.repos.map((repo) => posix(path.relative(path.resolve(session.worktree, source), repo.docs)))
+        .filter((rel) => rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+      sessions.push({ name: String(session.id), context: folder, folders });
+    }
+    if (!context && !wikiDir) return null;
+    return {
+      context, contextPath: context && posix(path.relative(base, context)),
+      wiki: wikiDir, wikiPath: wikiDir && posix(path.relative(base, wikiDir)), sessions,
+    };
+  });
+}
 
 /** The folders of an organization's clone that are on this machine: its sparse set, one folder name each. */
 function sparseFolders(clone) {
@@ -133,11 +193,19 @@ export function artifactsOrganizations(workspaces) {
 /** Write the map for a gateway about to start or already running. */
 export function writeArtifactsMap(ws = null) {
   const file = artifactsMapFile();
-  const rows = artifactsWorkspaces(ws);
-  const paths = workspaceEntries(readGojoSettings()).map((entry) => entry.path);
-  const organizations = artifactsOrganizations(ws ? [...paths, path.resolve(ws)] : paths);
-  // An engine from before a key ignores it; without an organization the file is what it was.
-  const next = { schemaVersion: 1, ...rows, ...(organizations.length ? { organizations } : {}) };
+  const rows = machineWorkspaces(readGojoSettings(), ws);
+  const organizations = artifactsOrganizations(rows.map((row) => row.path));
+  for (const row of rows) {
+    const docs = workspaceDocs(row.path);
+    if (docs) row.docs = docs;
+  }
+  // A workspace without a usable artifacts path stays out, unless it has docs to show.
+  const listed = rows.filter((row) => row.dir || [row.docs?.context, row.docs?.wiki].some((dir) => dir && fs.existsSync(dir)));
+  // An engine from before a key ignores it.
+  const next = {
+    schemaVersion: 1, default: artifactsWorkspaces(ws, rows).default, workspaces: listed,
+    ...(organizations.length ? { organizations } : {}),
+  };
   if (JSON.stringify(readJson(file, null)) !== JSON.stringify(next)) writeJson(file, next, false, { mode: 0o600 });
   return file;
 }

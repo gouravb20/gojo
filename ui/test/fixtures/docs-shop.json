@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "workspace": {
+    "name": "shop"
+  },
+  "truncated": false,
+  "context": {
+    "path": "context",
+    "files": [
+      {
+        "path": "glossary.md",
+        "size": 40
+      },
+      {
+        "path": "images/map.svg",
+        "size": 300
+      },
+      {
+        "path": "repos/shop/api/flow.mmd",
+        "size": 60
+      },
+      {
+        "path": "repos/shop/api/overview.md",
+        "size": 60
+      },
+      {
+        "path": "repos/shop/api/README.md",
+        "size": 900
+      },
+      {
+        "path": "repos/shop/web/README.md",
+        "size": 40
+      },
+      {
+        "path": "workspace.md",
+        "size": 80
+      }
+    ]
+  },
+  "wiki": {
+    "path": "wiki",
+    "files": [
+      {
+        "path": "guides/release.md",
+        "size": 30
+      },
+      {
+        "path": "Home.md",
+        "size": 30
+      }
+    ]
+  },
+  "drafts": [
+    {
+      "session": "api-docs",
+      "files": [
+        {
+          "path": "repos/shop/api/errors.md",
+          "size": 30,
+          "state": "new"
+        },
+        {
+          "path": "repos/shop/api/README.md",
+          "size": 950,
+          "state": "changed"
+        }
+      ]
+    }
+  ]
+}

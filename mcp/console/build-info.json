@@ -1,26 +1,36 @@
 {
   "files": {
     "THIRD-PARTY-LICENSES.txt": {
-      "bytes": 3924,
-      "sha256": "8e11a3c05ac501a2e886aa7ece29ef3ea0c6253a4925b56a56ed7bd66306cb20"
+      "bytes": 43037,
+      "sha256": "196c98a24ea6f428a64d3433fcafd796fe3049d45171c9c2002ecbaf7644667e"
     },
-    "assets/main-266JZV5D.css": {
-      "bytes": 8773,
-      "sha256": "8680169aaa2417fd0f5a7e29643a271872be456685c07eab99e0913011e88a2d"
+    "assets/main-AZHYWBFY.js": {
+      "bytes": 294350,
+      "sha256": "73cea6225b59c74233a68687a8e20fa329d2fd150add7795fbdae069ecf9d1c0"
     },
-    "assets/main-Y53ZGHCJ.js": {
-      "bytes": 276570,
-      "sha256": "cc5552c48f5365a42a10cb0eb64b5146178602dbc02f2194dd11a132e92542dd"
+    "assets/main-NJAIHEW4.css": {
+      "bytes": 10989,
+      "sha256": "2e4de410207bfa11686f816f17c5a782920c249146fb71d1dc7c71b5446b8b5f"
+    },
+    "assets/markdown-UPTMY2ZG.js": {
+      "bytes": 75733,
+      "sha256": "c5d803b2ff697ac77c5f59a80657a82cc4760d1b29fd35f6d14f8e4197c1814e"
+    },
+    "assets/mermaid-6ZES4QRZ.js": {
+      "bytes": 2651564,
+      "sha256": "81e46c73121d2c2255c62b4a40846858d83ec8617eb84bc409a47be307192903"
     },
     "index.html": {
       "bytes": 591,
-      "sha256": "3f74b41719be64494ea430b54241fb750f3232193e7d3fe8fe942037d73df0bd"
+      "sha256": "f347455a34bd99e72c5332047860030093df08a69f5b41f132839527acd0df51"
     }
   },
   "schema": 1,
-  "sourceDigest": "8cb3db608d70b6c995d7f9c04d41926846384abdc52f362ad0d5eac75b511ebf",
+  "sourceDigest": "3fc0f3c229f718dd0234be4edfba3e5c33071a13f28b282766c8a5693a7739de",
   "versions": {
     "esbuild": "0.28.2",
+    "marked": "18.4.5",
+    "mermaid": "13.0.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   }

@@ -60,7 +60,10 @@ token by itself. To make changes, run `gojo console open` again.
 or to `/artifacts/<workspace>/` when the code names a workspace
 (`{"dest": "artifacts", "workspace": "<name>"}`). One session opens every
 workspace's artifacts. That session gets no write token, so it can read the artifacts and (while the
-console is on) the console's pages, but never make a change. Artifacts sign-in needs only client
+console is on) the console's pages, but never make a change. `gojo docs view`
+signs in the same way for the [Docs view](#docs-view)
+(`{"dest": "docs", "workspace": "<name>", "repository": "<group>/<repo>"}`), also
+without a write token; that one needs the console. Artifacts sign-in needs only client
 auth on and a loopback bind: it also works while the console is turned off or
 its files failed verification. The gateway token never goes into a URL or a
 browser cookie. See [Artifacts on the same gateway](mcp.md) for the rest.
@@ -91,6 +94,36 @@ The page is one application served at `/` and at `/mcp`. Deeper views use
 | Workspace | `/#/workspaces/<name>` | setup, lock, repositories (cloned, dirty, drift), active tasks, MCP servers by client (enabled and registered), last doctor result | client switches, **Sync clients**, **Run doctor**, **Refresh** |
 | MCP servers | `/mcp` or `/#/mcp` | every route the gateway serves or cannot serve here: kind, state, tool count, needed variable names, the address with a copy button (`/profile/<profile>/mcp/<name>` while a profile is served, `/mcp/<name>` otherwise) and "Serving profile NAME."; for the serving workspace, each server's [variables](#variables) and whether a restart is needed | client switches and variables for the serving workspace |
 | Environments | `/#/profiles` | environments (bundled, home, workspace, Git), the workspaces that use them, and the one the gateway serves ("gateway serves it"; a Git environment gets the mark only while the workspace's lock pins it and that commit is cached on this machine) | the command to switch |
+| Docs | `/#/docs/<workspace>` and below | the workspace's [docs](#docs-view); in the menu only when the gateway serves them | none (read-only) |
+
+## Docs view
+
+`gojo docs view [<group>/<repo>]` opens it; so does **Docs** in the menu. It
+shows, for each registered workspace on this machine that has any:
+
+- **Workspace:** the context files in `context.source` (`docs/` or `context/`);
+- **Repositories:** the docs about each repository, in
+  `<context.source>/repos/<group>/<repo>/`;
+- **Wiki:** the wiki folder.
+
+A document is read from disk when you open it; the list is read when the page
+loads, so reload the page to see new files. While a docs session is open
+(`gojo docs`), each file under its repositories' docs that differs from the
+workspace's own is listed too, marked "draft, not merged" with the session's
+name, next to the workspace's version. After the workspace took in newer docs,
+that includes files the session has not touched but still has in the older
+version, until the session's branch is updated. A file the session deletes is
+not marked. The drafts leave the view when the session is merged or its
+worktree is removed.
+
+Listed and served are only Markdown (`.md`, `.markdown`), Mermaid (`.mmd`,
+`.mermaid`) and images (`.svg`, `.png`); never a dotfile, a symbolic link or a
+file outside those folders. Raw HTML in Markdown is shown as text. A link to
+another document stays in the view, a web address opens in a new tab, and a
+link that leads elsewhere is not a link. Images from other sites are not
+loaded: the view shows a link instead. Mermaid diagrams, also those in
+Markdown, are drawn in the browser from files that ship with gojo; one that
+cannot be drawn shows the reason and its source. The view needs no network.
 
 ## What the console can change
 
@@ -441,6 +474,7 @@ gateway's port.
 | `GET/POST/DELETE /profile/<profile>/mcp/<name>` | Bearer | the MCP route, when `<profile>` is the profile the gateway serves (compared byte for byte, not percent-decoded) |
 | `GET/POST/DELETE /profile/<other>/mcp/<name>` | Bearer | `409`, JSON-RPC error `-32001`: "this gateway serves gojo profile SERVED, not the one in this URL; run gojo mcp up in the workspace you want, then reload this MCP client" |
 | `GET/POST/DELETE /profile/<profile>/mcp/<name>` while no profile is served | Bearer | `409`, JSON-RPC error `-32001`: "this gateway serves no gojo profile; run gojo mcp up in the workspace you want (or use /mcp/<name>), then reload this MCP client" |
+| `GET /profile/<organization>/artifacts/...` | Bearer, or a browser session (console or artifacts sign-in) | an organization's shared artifacts, from its one clone on this machine: `/profile/<organization>/artifacts/` lists the folders that are here and `/profile/<organization>/artifacts/<folder>/...` is one of them; every answer is sandboxed like `/artifacts/`. The organization's name is not a profile name: this address never gets the `409` above |
 | any other path under `/profile` (`/profile`, `/profile/<profile>`, `/profile/<profile>/mcp`, a fourth segment, a segment that is not a valid name), or an unknown route under the served profile | Bearer | `404 Not Found` |
 | `GET/POST/DELETE /mcp/<name>` | Bearer | the MCP route of whatever profile the gateway serves, unchanged from 0.38 (not deprecated) |
 | `GET/POST/DELETE /<name>` | Bearer | deprecated alias with `Deprecation: true` and `Link: <http://127.0.0.1:<port>/profile/<profile>/mcp/<name>>; rel="successor-version"`; none for the names `mcp`, `artifacts`, `manifest.json`, `profile` |
@@ -448,8 +482,8 @@ gateway's port.
 | `GET /artifacts/...` | Bearer, or a browser session (console or artifacts sign-in) | every workspace's artifacts, while they are mounted: `/artifacts/` lists the workspaces and `/artifacts/<workspace>/...` is one workspace's folder; every answer is sandboxed (see [Response headers](#response-headers)) |
 | `POST /__shutdown` | Bearer only, also with client auth off | stops the gateway |
 | `POST /__control/artifacts` | Bearer only, also with client auth off | body `{"enabled": true, "map": "<absolute path>"}` (the workspace list gojo writes), `{"enabled": true, "dir": "<absolute path>"}` (one folder at `/artifacts/`, for older gojo versions) or `{"enabled": false}`; answers `{"artifacts": "/artifacts"}` or `{"artifacts": null}` |
-| `POST /__control/console-login` | Bearer only, also with client auth off | body `{}` (the console) or `{"dest": "console"}` or `{"dest": "artifacts"}`, optionally with `"workspace": "<name>"`; answers `{"code": "<one-time code>", "expires_in": 60, "dest", "path": "/_console/login?code=<code>"}` |
-| `GET /_console/login?code=<code>` | the one-time code; refused for a cross-site or same-site request | `200`, the "Signed in" page with the session cookie; it moves on to `/#csrf=<write token>` (console), or `/artifacts/` or `/artifacts/<workspace>/` (artifacts) |
+| `POST /__control/console-login` | Bearer only, also with client auth off | body `{}` (the console) or `{"dest": "console"}` or `{"dest": "artifacts"}` or `{"dest": "docs"}`, the last two optionally with `"workspace": "<name>"`, and docs with a workspace optionally with `"repository": "<group>/<repo>"`; answers `{"code": "<one-time code>", "expires_in": 60, "dest", "path": "/_console/login?code=<code>"}` |
+| `GET /_console/login?code=<code>` | the one-time code; refused for a cross-site or same-site request | `200`, the "Signed in" page with the session cookie; it moves on to `/#csrf=<write token>` (console), `/artifacts/` or `/artifacts/<workspace>/` (artifacts), or `/#/docs...` (docs) |
 | `GET /_console/assets/<file>` | none (static files, no data) | one file of the verified bundle, looked up by exact name in memory |
 | `GET`, `POST /_console/api/v1/...` | browser session; writes also need the write token and headers | the console API (below) |
 
@@ -493,7 +527,7 @@ when no profile is served), `mcp_endpoint` is
 `http://127.0.0.1:<port>/mcp/<mcp-name>`, and
 it adds `legacy_endpoint` (the deprecated `/<mcp-name>` form),
 `legacy_aliases: true`, `console` (`"/"` or null),
-`features: {console, artifacts, mcp_routes, console_login_bounce}` and
+`features: {console, artifacts, docs, mcp_routes, console_login_bounce, artifacts_map, artifacts_organizations}` and
 `api: {console: 1}`. `console_login_bounce: true` means the gateway signs
 browsers in with the "Signed in" page and never sets a token cookie;
 `gojo artifacts open` refuses a gateway without it ("the running gateway
@@ -521,7 +555,7 @@ Base path `/_console/api/v1`. JSON in and out, `Cache-Control: no-store`.
 
 | Method and path | Body | Answer |
 |---|---|---|
-| `GET /session` | | `{schema, expires_at, gateway: {version, port, auth_required, engine_sha256}, features: {console, artifacts, bridge, console_login_bounce, env_write}}`; `version` is the gojo version that started the gateway, or null; `env_write` is true when this gateway can set variables and the session came from a console sign-in (false for an artifacts or `?token=` session); never the write token |
+| `GET /session` | | `{schema, expires_at, gateway: {version, port, auth_required, engine_sha256}, features: {console, artifacts, docs, bridge, console_login_bounce, env_write}}`; `version` is the gojo version that started the gateway, or null; `env_write` is true when this gateway can set variables and the session came from a console sign-in (false for an artifacts, docs or `?token=` session); never the write token |
 | `POST /logout` | `{}` | `{"ok": true}`; the session ends and the cookie is cleared |
 | `GET /overview` | | `{schema, gateway: {running, pid, started_at, port, fingerprint, auth_required, mcp_routes, unavailable, legacy_aliases, profile}, artifacts: {mounted, url, enabled_pref, folder}, workspaces: [{name, path, team, default, serving, profile, valid, artifacts, artifacts_url}], profiles: [{name, kind, dir, used_by, serving}]}`; `gateway.profile` is the served profile or null; while a profile is served, each profile row has `serving`, true only for the one whose name and resolved directory both match it; a Git profile's `dir` is its locked commit's cache on this machine, or null when the workspace's lock does not pin it or the commit is not cached, and a row without `dir` is never `serving`; a workspace's `artifacts` is its folder relative to the workspace, or null, and `artifacts_url` is its page while it is served, else null |
 | `GET /workspaces/<name>` | | `{schema, workspace: {name, path, team, branch, profile}, setup: {complete}, lock: {present, ok, problems}, repositories: [{ref, cloned, dirty, drift}], tasks: {active}, mcp: {servers: [{name, kind, needed, configured, missing, unavailable, enabled, registered, env}], unknown, restart_needed}, doctor}`; `doctor` is the last result the gateway holds for that workspace, or null; `env` is described below the table |
@@ -531,6 +565,10 @@ Base path `/_console/api/v1`. JSON in and out, `Cache-Control: no-store`.
 | `POST /workspaces/<name>/env` | `{"set": {"NAME": "value"}, "clear": ["NAME"]}` (either may be left out) | `{schema, changed: {set, cleared}, mcp: {servers: [{name, env}], restart_needed}, restart_command: "gojo mcp restart"}`; names only, never a value |
 | `POST /workspaces/<name>/refresh` | `{}` | `202 {schema, job: {id, workspace, state: "queued"}}` |
 | `GET /jobs/<id>` | | `{schema, job: {id, workspace, kind: "refresh", state, started_at, finished_at, steps: [{name, state, exit, lines, truncated}], doctor}}`; steps are `sync`, `clients`, `doctor` |
+
+| `GET /docs` | | `{schema, workspaces: [{name}]}`; the workspaces that have a docs folder now |
+| `GET /docs/<workspace>` | | `{schema, workspace: {name}, truncated, context: {path, files: [{path, size}]}, wiki: {path, files}, drafts: [{session, files: [{path, size, state}]}]}`; the first `path` is the folder relative to the workspace, a file's is relative to that folder; `state` is `new` or `changed` |
+| `GET /docs/<workspace>/context/<path>`, `.../wiki/<path>`, `.../draft/<session>/<path>` | | the file: `text/plain` for Markdown and Mermaid, `image/svg+xml` or `image/png`; `404 not_found` for anything not servable, `413 too_large` above the limit |
 
 `enabled_pref` is `enabled` or `disabled` after `gojo artifacts up` or
 `gojo artifacts down`, and null when nothing was chosen on this machine.
@@ -572,9 +610,9 @@ Errors are `{"error": {"code": "<code>", "message": "<text>"}}`:
 | `invalid_value` | 400 | a value that is not a string, empty, whitespace only, over 8192 characters, or holds a control character, U+2028, U+2029, a lone surrogate or `${` |
 | `trust_surface_change` | 409 | storing or clearing the value would change the trust check of a workspace registered on this machine; the message names the variables and workspaces; nothing was written |
 | `auth_off` | 403 | client auth is off, or the gateway is not on loopback |
-| `not_found` | 404 | unknown path, workspace or job; the console is turned off or its files failed verification |
+| `not_found` | 404 | unknown path, workspace, job or document; the console is turned off or its files failed verification |
 | `bad_request` | 400 | invalid name, client or body |
-| `too_large` | 413 | request body over 64 KiB |
+| `too_large` | 413 | request body over 64 KiB, or a document over its limit |
 | `rate_limited` | 429 | over 30 writes a minute in one session |
 | `busy` | 409 | another change is running (a client switch, client sync or variable change waited 10 seconds), or a Refresh is already queued or running for any workspace |
 | `busy` | 503 | two reading gojo processes already run for the console, or 20 jobs are running |
@@ -585,7 +623,7 @@ Errors are `{"error": {"code": "<code>", "message": "<text>"}}`:
 ## Sign-in, sessions and requests
 
 - **Code.** 128 random bits, kept only as a hash, single use, 60 seconds, for
-  one destination (the console or the artifacts); at most 4 live codes (the
+  one destination (the console, the artifacts or the docs); at most 4 live codes (the
   oldest is dropped). Only a Bearer request to `/__control/console-login`
   mints one. gojo hands the sign-in address to the system's browser opener,
   so the code is briefly on that opener's command line.
@@ -602,7 +640,7 @@ Errors are `{"error": {"code": "<code>", "message": "<text>"}}`:
   Max-Age=28800`. It holds a random id, never the gateway token. A console
   sign-in also gets a 128-bit write token, handed to the tab once in the
   "Signed in" page's `/#csrf=` address and never served again. An artifacts
-  sign-in (and an old `?token=` link) gets none.
+  or docs sign-in (and an old `?token=` link) gets none.
 - **What a session opens.** The console page, the console API's reads, the
   JSON at `/` and `/mcp`, and `/artifacts/`. Never an MCP route, an alias,
   `/manifest.json`, `/__shutdown` or `/__control/*`. A session counts only
@@ -638,9 +676,22 @@ Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'
 ```
 
 Assets (hash-named) use `Cache-Control: public, max-age=31536000, immutable`
-instead. The page has no inline script or style.
+instead. The page has no inline script or style. The two Web Workers of the
+Docs view (`markdown-<hash>.js`, `mermaid-<hash>.js`) have a stricter policy of
+their own, so nothing they run can send a request:
 
-Every response under `/artifacts/`, whatever its type (HTML, SVG, XML, PDF,
+```
+Content-Security-Policy: default-src 'none'; base-uri 'none'; frame-ancestors 'none'
+```
+
+A docs file is sandboxed without scripts, so that an SVG opened on its own
+cannot run any:
+
+```
+Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+```
+
+Every response under `/artifacts/` and `/profile/<organization>/artifacts/`, whatever its type (HTML, SVG, XML, PDF,
 images, listings, redirects and errors), carries:
 
 ```
@@ -662,7 +713,8 @@ headers above minus `Cross-Origin-Resource-Policy`.
 | What | Limit |
 |---|---|
 | Request body | 64 KiB |
-| Response | 1 MiB |
+| Response | 1 MiB (not the docs) |
+| Docs | 1 MiB for a text, 8 MiB for an image; 3000 files and 16 folder levels listed per workspace |
 | Writes | 30 a minute per session |
 | gojo processes for reading | 2 (overview, workspace, doctor); a third request gets `503 busy` |
 | Changes | one at a time across all workspaces (client switch, client sync, Refresh); a client change waits up to 10 s and a queued Refresh up to 60 s, then `busy` |
@@ -687,6 +739,8 @@ forgets them.
 | A link on another site signs you in or spends your code | `/_console/login` refuses `cross-site` and `same-site` requests before it looks at the code; they never count as failures |
 | Session fixation, guessing codes | a new session id only after a valid code; 128-bit codes; after 10 failures in a minute, failed attempts get `429`; a valid code always signs in |
 | An artifact attacks the console | every file, listing and error under `/artifacts`, of any type (XML too), is sandboxed in an opaque origin; its requests are cross-site, so they carry no session cookie, and their `Origin: null` is refused; the cookie is `HttpOnly` |
+| A document or diagram attacks the console | Markdown becomes page elements, never HTML; only `http`, `https` and `mailto` links and images from the docs; Markdown and Mermaid run in Web Workers that may send no request and are ended after 15 seconds; a diagram is shown as an image, where scripts and links do nothing; an SVG file is served sandboxed without scripts |
+| The Docs view shows other files | names are looked up in the list gojo writes, never used as paths; files are opened one folder at a time without following links; documentation types only, no dotfiles, size limits; an open session's worktree must be inside the workspace |
 | A refused request smuggles a second one | a response sent before the request body was read closes the connection, so the body is never parsed as a request that skipped the `Origin` and `Host` checks |
 | Secrets in answers | answers are built field by field from allowlists; no environment or header value, command, upstream URL, `user_config` or bundle hash; the gateway replaces its token and every route credential value with `<redacted>`; the gojo side replaces every value in the credential store and the token, removes terminal escapes and masks URL userinfo and query values |
 | The bridge environment is visible to other users | the spec (environment, proxy settings) is in an owner-only 0600 file passed as `--console-bridge-file`, never on the engine's command line; the engine refuses a link, a foreign owner or any group or other permission |
@@ -705,8 +759,8 @@ forgets them.
 | Writes without a session | every API write needs a session and its write token; `/__control/*` and `/__shutdown` accept only the Bearer token, never a cookie; no console while client auth is off |
 | Exhaustion, racing changes | body and response caps, writes per minute, one change at a time across all workspaces, one Refresh at a time, two reading gojo processes, 8 sessions, 20 jobs |
 | Changed or stale console files | every file is checked against `build-info.json` at start and served from memory; a mismatch turns the console off |
-| Cookies are not separated by port | residual risk: the browser sends `gojo_console` to any `127.0.0.1` server you visit. Another local user who runs a server you open could capture a session. A stolen cookie gives read access to console data and artifacts, no writes: the write token is never served for a cookie. The cookie holds a random id, never the gateway token; sessions end after 30 idle minutes or 8 hours, on logout and on restart |
-| The sign-in code on a command line | residual risk: the browser opener's command line briefly contains a one-time login code; whoever redeems that code first gets the console session, and a console sign-in includes write access. Artifacts sign-ins are read-only. The code is single use, expires after 60 seconds and is normally spent within a second |
+| Cookies are not separated by port | residual risk: the browser sends `gojo_console` to any `127.0.0.1` server you visit. Another local user who runs a server you open could capture a session. A stolen cookie gives read access to console data, docs and artifacts, no writes: the write token is never served for a cookie. The cookie holds a random id, never the gateway token; sessions end after 30 idle minutes or 8 hours, on logout and on restart |
+| The sign-in code on a command line | residual risk: the browser opener's command line briefly contains a one-time login code; whoever redeems that code first gets the console session, and a console sign-in includes write access. Artifacts and docs sign-ins are read-only. The code is single use, expires after 60 seconds and is normally spent within a second |
 | A child outlives the gateway | `gojo mcp down` and `gojo mcp restart` stop every child with the commands it started. Known limit: a child killed with SIGKILL without a SIGTERM first leaves its commands running until they finish |
 | An alias hides a console path | the names `mcp`, `artifacts` and `manifest.json` have no alias; route names cannot start with `_`, so `/_console/` never meets a route |
 

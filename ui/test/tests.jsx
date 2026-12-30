@@ -8,17 +8,26 @@ import { transientError } from '../src/hooks.js';
 import { href, parseRoute } from '../src/router.js';
 import { applyToCatalog, applyToWorkspace, CLIENTS, toggleChange } from '../src/matrix.jsx';
 import { ReadOnlyBanner, Shell, SignedOut } from '../src/app.jsx';
+import { chosenDocument, documents, findDocument, resolveLink } from '../src/doc-paths.js';
+import { decodeEntities, DiagramView } from '../src/markdown.jsx';
 import { applyEnvAnswer, envState, isServedWorkspace, isSettable, lockedReason, lockHint, missingSettable, readOnlyReason, saveValue, sharedNote, unknownOutcome, valueProblem, VariablesView } from '../src/env.jsx';
 import { CSRF_KEY, forgetCsrf, takeCsrf } from '../src/csrf.js';
 import { ErrorNote } from '../src/ui.jsx';
+import { DocsTree, DocsView, DocumentBody, NoDocument, VersionNote } from '../src/pages/docs.jsx';
 import { McpView } from '../src/pages/mcp.jsx';
 import { OverviewView, sameOriginPath } from '../src/pages/overview.jsx';
 import { ProfilesView } from '../src/pages/profiles.jsx';
 import { JobView, WorkspaceView } from '../src/pages/workspace.jsx';
+import { askWorker } from '../src/workers.js';
+import { lex } from '../src/workers/markdown.js';
+import { draw } from '../src/workers/mermaid.js';
 
 import catalog from './fixtures/catalog.json';
 import clientSet from './fixtures/client-set.json';
 import clientsSync from './fixtures/clients-sync.json';
+import docsList from './fixtures/docs.json';
+import docsPage from './fixtures/docs-page.md';
+import docsShop from './fixtures/docs-shop.json';
 import doctor from './fixtures/doctor.json';
 import envSet from './fixtures/env-set.json';
 import errorBusy from './fixtures/error-busy.json';
@@ -87,7 +96,7 @@ function checkJob(doc, where) {
 test('fixture session.json matches GET /session (no csrf: S3)', () => {
   keys(session, ['schema', 'expires_at', 'gateway', 'features'], 'session');
   keys(session.gateway, ['version', 'port', 'auth_required', 'engine_sha256'], 'session.gateway');
-  keys(session.features, ['console', 'artifacts', 'bridge', 'console_login_bounce', 'env_write'], 'session.features');
+  keys(session.features, ['console', 'artifacts', 'docs', 'bridge', 'console_login_bounce', 'env_write'], 'session.features');
   assert.ok(!JSON.stringify(session).toLowerCase().includes('csrf'), 'the cookie alone never yields the write token');
 });
 
@@ -984,4 +993,203 @@ test('profile URLs: the MCP page and overview name the served profile; older eng
   const two = clone(overview);
   two.profiles.push({ ...two.profiles[0], used_by: [] });
   assert.equal(count(html(<ProfilesView profiles={two.profiles} workspaces={two.workspaces} />), 'gateway serves it'), 2);
+});
+
+// ---- Docs view --------------------------------------------------------------------
+const API_DOC = { area: 'context', session: null, path: 'repos/shop/api/README.md' };
+const DRAFT_DOC = { ...API_DOC, area: 'draft', session: 'api-docs' };
+const docRoute = (rest = {}) => ({ page: 'docs', workspace: 'shop', repository: null, doc: null, heading: null, ...rest });
+const markdownHtml = (text, doc = API_DOC) =>
+  html(<DocumentBody tree={docsShop} workspace="shop" doc={doc} content={{ front: null, tokens: lex(text) }} />);
+
+test('fixtures docs*.json match GET /docs and /docs/<ws>', () => {
+  keys(docsList, ['schema', 'workspaces'], 'docs');
+  for (const w of docsList.workspaces) keys(w, ['name'], 'docs.workspaces');
+  keys(docsShop, ['schema', 'workspace', 'truncated', 'context', 'wiki', 'drafts'], 'docs-shop');
+  for (const area of ['context', 'wiki']) {
+    keys(docsShop[area], ['path', 'files'], area);
+    for (const f of docsShop[area].files) keys(f, ['path', 'size'], `${area} ${f.path}`);
+  }
+  for (const d of docsShop.drafts) {
+    keys(d, ['session', 'files'], 'draft');
+    for (const f of d.files) { keys(f, ['path', 'size', 'state'], f.path); assert.ok(['new', 'changed'].includes(f.state)); }
+  }
+});
+
+test('docs routes: workspace, repository, document, draft and heading, there and back', () => {
+  assert.deepEqual(parseRoute('#/docs', '/'), docRoute({ workspace: null }));
+  assert.deepEqual(parseRoute('#/docs/shop', '/'), docRoute());
+  assert.deepEqual(parseRoute('#/docs/shop/repo/shop/api', '/'), docRoute({ repository: 'shop/api' }));
+  assert.deepEqual(parseRoute('#/docs/shop/context/a%20b%23c.md#two%20words', '/'), docRoute({ doc: { area: 'context', session: null, path: 'a b#c.md' }, heading: 'two words' }));
+  for (const doc of [API_DOC, DRAFT_DOC, { area: 'wiki', session: null, path: 'a%2f#?/ü.md' }]) {
+    assert.deepEqual(parseRoute(href.doc('my shop', doc, 'x#y'), '/'), docRoute({ workspace: 'my shop', doc, heading: 'x#y' }));
+  }
+  for (const bad of ['#/docs/shop/nope/x', '#/docs/shop/context', '#/docs/shop/draft/x', '#/docs/shop/repo/x', '#/docs/%E0%A4%A']) assert.deepEqual(parseRoute(bad, '/'), { page: 'notfound' }, bad);
+  assert.deepEqual(parseRoute('#/docsx', '/'), { page: 'notfound' });
+});
+
+test('docs client: plain GETs, encoded paths, a document as text', async () => {
+  const seen = [];
+  const client = createClient({ fetch: async (url, init) => { seen.push([init.method, url]); return new Response('{"not": parsed', { status: 200 }); } });
+  assert.equal(await client.document('/docs/my%20shop/context/a%23b.md'), '{"not": parsed');
+  assert.deepEqual(seen, [['GET', '/_console/api/v1/docs/my%20shop/context/a%23b.md']]);
+  const refused = createClient({ fetch: async () => new Response('{"error":{"code":"too_large","message":"this file is larger than 1 MiB"}}', { status: 413 }) });
+  await assert.rejects(refused.document('/docs/shop/context/x.md'), (e) => e instanceof ApiError && e.code === 'too_large');
+});
+
+test('the first document: README of a repository, workspace.md, a draft when nothing is merged', () => {
+  assert.equal(chosenDocument(docsShop, docRoute()).path, 'workspace.md');
+  const own = chosenDocument(docsShop, docRoute({ repository: 'shop/api' }));
+  assert.deepEqual([own.area, own.path], ['context', 'repos/shop/api/README.md']);
+  const tree = clone(docsShop);
+  tree.context.files = [];
+  assert.deepEqual([chosenDocument(tree, docRoute({ repository: 'shop/api' })).session, chosenDocument(tree, docRoute()).path], ['api-docs', 'Home.md']);
+  assert.equal(chosenDocument(docsShop, docRoute({ repository: 'shop/nothing' })), null);
+  assert.equal(chosenDocument(docsShop, docRoute({ doc: { ...DRAFT_DOC, session: 'closed' } })), null, 'the draft of a closed session');
+});
+
+test('links between docs: relative, from the top, into a folder, in a draft; nothing leaves the docs', () => {
+  const to = (target, from = API_DOC) => { const r = resolveLink(docsShop, from, target); return r && (r.external || `${r.doc.session || r.doc.area}:${r.doc.path}${r.heading ? `#${r.heading}` : ''}`); };
+  assert.equal(to('overview.md#start'), 'context:repos/shop/api/overview.md#start');
+  assert.equal(to('./overview.md?x=1'), 'context:repos/shop/api/overview.md');
+  assert.equal(to('../web/'), 'context:repos/shop/web/README.md');
+  assert.equal(to('/context/glossary.md'), 'context:glossary.md');
+  assert.equal(to('../../../../wiki/Home.md'), 'wiki:Home.md');
+  assert.equal(to('../../context/workspace.md', { area: 'wiki', session: null, path: 'guides/release.md' }), 'context:workspace.md');
+  assert.equal(to('#part'), 'context:repos/shop/api/README.md#part');
+  assert.equal(to('errors.md'), null, 'only a draft has it: a merged document does not lead there');
+  assert.equal(to('errors.md', DRAFT_DOC), 'api-docs:repos/shop/api/errors.md');
+  assert.equal(to('overview.md', DRAFT_DOC), 'context:repos/shop/api/overview.md', 'the session did not change it');
+  assert.equal(to('https://docs.example.com/x'), 'https://docs.example.com/x');
+  for (const bad of ['../../../../domain.json', '../../../../../../etc/hosts', 'javascript:alert(1)', ' JAVASCRIPT:alert(1)', 'java\nscript:alert(1)', '\u0001javascript:alert(1)', 'data:text/html,x', 'vbscript:x', 'blob:x', 'file:///etc/hosts', '//evil.example/x', '\\\\evil.example\\x', '/\\evil.example', 'https:///x', '', '%E0%A4%A']) {
+    assert.equal(to(bad), null, JSON.stringify(bad));
+  }
+});
+
+test('Markdown page: raw HTML is text, links and images stay in the docs, scripts never become links', () => {
+  const text = docsPage.slice(docsPage.indexOf('# API'));
+  const out = markdownHtml(text);
+  for (const never of ['<script', '<b ', '<b>', 'src="x"', 'javascript:alert(1)"', 'evil.example/', 'img.example.com/a.png" alt', 'style=', 'src="data:', 'a note']) {
+    assert.ok(!out.includes(never), never);
+  }
+  assert.ok(!/<[a-z][^>]*\son[a-z]+=/i.test(out), 'no event handler attribute');
+  assert.deepEqual([...out.matchAll(/<a href="([^"]*)"([^>]*)>/g)].map((m) => [m[1], m[2].trim()]), [
+    ['#/docs/shop/context/repos/shop/api/overview.md#start', ''],
+    ['#/docs/shop/context/repos/shop/web/README.md', ''],
+    ['#/docs/shop/wiki/Home.md', ''],
+    ['https://docs.example.com/x', 'target="_blank" rel="noopener noreferrer"'],
+    ['mailto:team@example.com', 'target="_blank" rel="noopener noreferrer"'],
+    ['#/docs/shop/context/repos/shop/api/README.md#tasks', ''],
+    ['#/docs/shop/context/glossary.md', ''],
+    ['https://img.example.com/a.png', 'target="_blank" rel="noopener noreferrer"'],
+  ]);
+  assert.deepEqual([...out.matchAll(/<img [^>]*src="([^"]*)"/g)].map((m) => m[1]), ['/_console/api/v1/docs/shop/context/images/map.svg']);
+  assert.ok(out.includes('&lt;script&gt;alert(1)&lt;/script&gt;') && out.includes('&lt;b onclick=&quot;alert(3)&quot;&gt;html&lt;/b&gt;'), 'shown as the text it is');
+  assert.ok(out.includes('<h1 id="doc-api--friends">API &amp; friends</h1>') && out.includes('<h2 id="doc-tasks">') && out.includes('<h2 id="doc-tasks-1">'));
+  assert.ok(out.includes('<code>a &amp;amp; &lt;b&gt;</code>'), 'code is shown as written');
+  assert.ok(out.includes('<td class="align-right">1</td>') && out.includes('a<br/>b') && out.includes('<th scope="col" class="align-left">Name</th>'));
+  assert.ok(out.includes('aria-label="done"') && out.includes('aria-label="not done"'));
+  assert.ok(out.includes('Drawing the diagram') && out.includes('flowchart LR'), 'a diagram waits for its worker, source at hand');
+});
+
+test('Markdown: entities, deep nesting and odd input', () => {
+  assert.equal(decodeEntities('&lt;b&gt; &#65;&#x42; &nope; &constructor; &#0; &#xD800; &amp;lt;'), '<b> AB &nope; &constructor; \ufffd \ufffd &lt;');
+  assert.ok(markdownHtml(`${'> '.repeat(300)}deep`).includes('deep'));
+  assert.ok(markdownHtml(`# ${'*a **b '.repeat(200)}`).includes('<h1'));
+  assert.ok(markdownHtml('').includes('This document is empty.'));
+  assert.ok(markdownHtml('[x]: javascript:alert(1)\n\n[x] <javascript:alert(1)>').includes('dead-link'));
+  const plain = html(<DocumentBody tree={docsShop} workspace="shop" doc={API_DOC} content={{ text: '<b>x</b>', problem: 'too deep' }} />);
+  assert.ok(plain.includes('shown as plain text: too deep') && plain.includes('&lt;b&gt;x&lt;/b&gt;'));
+  const front = html(<DocumentBody tree={docsShop} workspace="shop" doc={API_DOC} content={{ front: 'owner: <b>', tokens: lex('x') }} />);
+  assert.ok(front.includes('<summary>Front matter</summary>') && front.includes('owner: &lt;b&gt;'));
+});
+
+test('docs tree: groups, drafts marked with their session next to the merged document, current page', () => {
+  const docs = documents(docsShop);
+  const out = html(<DocsTree docs={docs} workspace="shop" current={findDocument(docs, DRAFT_DOC)} />);
+  for (const label of ['Workspace', 'Repositories', 'Wiki']) assert.ok(out.includes(`>${label}</h2>`), label);
+  assert.equal(count(out, 'draft, not merged'), 2);
+  assert.equal(count(out, 'aria-current="page"'), 1);
+  const merged = out.indexOf('href="#/docs/shop/context/repos/shop/api/README.md"');
+  const draft = out.indexOf('href="#/docs/shop/draft/api-docs/repos/shop/api/README.md" aria-current="page"');
+  assert.ok(merged > 0 && draft > merged && !out.slice(merged + 5, draft).includes('href='), 'the draft follows its merged version');
+  assert.ok(/<details open=""><summary>api<\/summary>/.test(out) && /<details><summary>web<\/summary>/.test(out), 'open where the current document is');
+  assert.ok(out.startsWith('<nav class="docs-tree" aria-label="Documents">'));
+});
+
+test('docs page: version notes, workspace picker, nothing to show', () => {
+  const docs = documents(docsShop);
+  const draftNote = html(<VersionNote docs={docs} doc={findDocument(docs, DRAFT_DOC)} workspace="shop" />);
+  assert.ok(draftNote.includes('<strong>draft, not merged</strong> · docs session api-docs') && draftNote.includes('href="#/docs/shop/context/repos/shop/api/README.md"'));
+  assert.ok(html(<VersionNote docs={docs} doc={findDocument(docs, { ...DRAFT_DOC, path: 'repos/shop/api/errors.md' })} workspace="shop" />).includes('there is no merged version yet'));
+  assert.ok(html(<VersionNote docs={docs} doc={findDocument(docs, API_DOC)} workspace="shop" />).includes('href="#/docs/shop/draft/api-docs/repos/shop/api/README.md"'));
+  assert.equal(html(<VersionNote docs={docs} doc={findDocument(docs, { area: 'context', path: 'workspace.md' })} workspace="shop" />), '');
+  const view = (names, tree = docsShop, route = docRoute()) => html(<DocsView names={names} workspace="shop" tree={tree} route={route} client={{}} />);
+  assert.ok(view(['platform', 'shop']).includes('<option value="shop" selected="">shop</option>') && !view(['shop']).includes('<select'));
+  assert.ok(view(['shop'], { ...docsShop, truncated: true }).includes('more files than this view lists'));
+  assert.ok(html(<NoDocument route={docRoute({ repository: 'shop/new' })} />).includes('gojo docs shop/new'));
+  assert.ok(view(['shop'], docsShop, docRoute({ doc: { ...DRAFT_DOC, session: 'closed' } })).includes('its docs session is closed'));
+});
+
+test('diagram: an image with a size and its source, or the reason and the source', () => {
+  const ok = html(<DiagramView source="a <b>" image={{ src: 'data:image/svg+xml,x', width: 10, height: 20 }} error={null} />);
+  assert.ok(ok.includes('<img src="data:image/svg+xml,x" width="10" height="20" alt="Mermaid diagram; its source follows"/>') && ok.includes('a &lt;b&gt;') && !ok.includes('<details open'));
+  const bad = html(<DiagramView source="nope" image={null} error="line 1" />);
+  assert.ok(bad.includes('could not be drawn: line 1') && bad.includes('<details open=""'));
+});
+
+test('Mermaid worker: hostile sources give an SVG without script, HTML or outside reference', async () => {
+  const hostile = [
+    '%%{init: {"securityLevel":"loose","htmlLabels":true,"themeCSS":"* { background: url(https://evil.example/x) }"}}%%\nflowchart LR\n  a["<img src=x onerror=alert(1)>"] --> b["<script>alert(1)</script>"]\n  click a "javascript:alert(1)"\n  click b call alert(1)',
+    'sequenceDiagram\n  participant A as <b onclick="alert(1)">A</b>\n  link A: x @ javascript:alert(1)\n  A->>A: <iframe src="https://evil.example"></iframe>',
+    'classDiagram\n  class A\n  link A "https://evil.example" "x"\n  callback A "alert"',
+  ];
+  for (const source of hostile) {
+    let svg = '';
+    try { ({ svg } = await draw('t1', source, false)); } catch (error) { assert.ok(error.message); continue; } // refused is fine too
+    assert.ok(svg.startsWith('<svg'), svg.slice(0, 80));
+    // a web link stays as an <a>, which does nothing in an image; no other address may be left
+    const rest = svg.replace(/<a href="https:\/\/evil\.example"[^>]*>/g, '');
+    assert.ok(!/<(?:script|foreignObject|iframe|img)\b|<[^>]*\son[a-z]+\s*=|(?:href|src)\s*=\s*"(?!#)|url\(\s*["']?(?:https?:|\/\/)/i.test(rest), source);
+  }
+  const { svg, width, height } = await draw('t2', 'flowchart LR\n  a --> b', true);
+  assert.ok(svg.includes('</svg>') && width > 0 && height > 0);
+  await assert.rejects(draw('t3', 'flowchart LR\n  a -->', false));
+});
+
+test('workers: one job at a time, a stuck or broken one is replaced', async () => {
+  const made = [];
+  class FakeWorker {
+    constructor(url) { this.url = url; this.ended = false; made.push(this); }
+    terminate() { this.ended = true; }
+    postMessage(data) {
+      if (data.text === 'break') queueMicrotask(() => this.onerror({}));
+      else if (data.text === 'refuse') queueMicrotask(() => this.onmessage({ data: { id: data.id, error: 'no' } }));
+      else if (data.text !== 'hang') queueMicrotask(() => { this.onmessage({ data: { id: -1 } }); this.onmessage({ data: { id: data.id, tokens: [data.text] } }); });
+    }
+  }
+  const saved = { Worker: globalThis.Worker, setTimeout: globalThis.setTimeout };
+  globalThis.Worker = FakeWorker;
+  try {
+    const [a, b] = await Promise.all([askWorker('markdown', { text: 'a' }), askWorker('markdown', { text: 'b' })]);
+    assert.deepEqual([a.tokens, b.tokens, made.length, made[0].url], [['a'], ['b'], 1, '/markdown.js'], 'one worker, reused, started when first needed');
+    await assert.rejects(askWorker('markdown', { text: 'refuse' }), /no/);
+    assert.equal(made.length, 1);
+    await assert.rejects(askWorker('markdown', { text: 'break' }), /could not run/);
+    assert.ok(made[0].ended);
+    globalThis.setTimeout = (fn) => saved.setTimeout(fn, 5);
+    await assert.rejects(askWorker('markdown', { text: 'hang' }), /took too long/);
+    globalThis.setTimeout = saved.setTimeout;
+    assert.ok(made[1].ended);
+    assert.deepEqual((await askWorker('markdown', { text: 'c' })).tokens, ['c']);
+    assert.equal(made.length, 3);
+  } finally { Object.assign(globalThis, saved); }
+});
+
+test('shell: Docs in the menu only when the gateway serves it, and no read-only note there', () => {
+  const nav = (s, page) => html(<Shell session={s} route={{ page }} onLogout={() => {}} readOnly="read-only-session"><p>x</p></Shell>);
+  assert.ok(nav(session, 'docs').includes('href="#/docs" aria-current="page"'));
+  assert.ok(!nav({ ...session, features: { ...session.features, docs: undefined } }, 'overview').includes('#/docs'));
+  assert.equal(nav(session, 'docs').includes(html(<ReadOnlyBanner reason="read-only-session" />)), false);
+  assert.ok(nav(session, 'overview').includes(html(<ReadOnlyBanner reason="read-only-session" />)));
 });
