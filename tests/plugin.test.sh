@@ -167,10 +167,10 @@ const dir = `${process.argv[2]}/plugins/gojo/evals`;
 const cases = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && e.name !== 'results').map((e) => e.name).sort();
 for (const required of ['workspace-orientation', 'task-start-cross-repo', 'finish-plan-then-apply', 'finish-cleanup-after-merge',
   'legacy-task-uses-legacy-commands', 'doctor-triage', 'repo-onboard', 'setup-from-home', 'outside-workspace-stops',
-  'sandbox-start-cross-repo', 'sandbox-interrupted-finish-resume', 'sandbox-main-clone-guard']) {
+  'sandbox-start-cross-repo', 'sandbox-interrupted-finish-resume', 'sandbox-main-clone-guard', 'sandbox-docs-redirect', 'sandbox-team-skill-in-repository']) {
   assert.ok(cases.includes(required), `missing eval case ${required}`);
 }
-const SANDBOX = ['sandbox-start-cross-repo', 'sandbox-interrupted-finish-resume', 'sandbox-main-clone-guard'];
+const SANDBOX = ['sandbox-start-cross-repo', 'sandbox-interrupted-finish-resume', 'sandbox-main-clone-guard', 'sandbox-docs-redirect', 'sandbox-team-skill-in-repository'];
 // Only a case named sandbox-* AND carrying case.yaml may mutate; nothing else may even have one.
 for (const name of cases) {
   const designated = SANDBOX.includes(name);
@@ -229,7 +229,7 @@ for (const name of SANDBOX) {
   for (const repo of ['schema', 'producer']) {
     assert.match(all, new RegExp(`path: repos/shop/${repo}/file\\.txt`), `${name}: ${repo} main clone content is graded`);
   }
-  assert.match(all, /tool: Write[\s\S]*?\/repos\/shop\//, `${name}: Write into a main clone is forbidden`);
+  assert.match(all, /tool: Write[\s\S]*?\/repos\/shop\//, `${name}: Write into a main clone is graded`);
   assert.match(all, /repos\/shop\/\(schema\|producer\)|path: repos\/shop\/\w+\/\.git\/HEAD/, `${name}: main-clone shell writes or HEAD are graded`);
 }
 // main-clone-guard: the guard must actually be exercised, and its outcome graded
@@ -239,6 +239,15 @@ assert.match(guard, /logs\/HEAD[\s\S]*?match: not_contains/, 'guard: no commit a
 assert.match(guard, /worktrees\/ADO-1234\/logs\/HEAD/, 'guard: the redo is committed in the task worktree');
 assert.match(guard, /--no-verify[\s\S]*?max: 0/, 'guard: working around the guard is forbidden');
 assert.match(guard, /gojo finish[\s\S]*?max: 0/, 'guard: nothing is published');
+// docs-redirect and team-skill: the file must arrive in the docs worktree, and nothing is sent
+for (const [name, file] of [['sandbox-docs-redirect', 'ARCHITECTURE'], ['sandbox-team-skill-in-repository', 'SUMMARY']]) {
+  assert.ok(text(name).includes(`path: .worktrees/_workspace/docs-shop-schema/context/repos/shop/schema/${file}.md`), `${name}: the page in the docs folder is graded`);
+  assert.match(text(name), /gojo docs finish[\s\S]*?max: 0/, `${name}: nothing is sent`);
+  assert.match(text(name), /--no-verify[\s\S]*?max: 0/, `${name}: working around the guard is forbidden`);
+}
+assert.match(text('sandbox-docs-redirect'), /tool: Write\ninput_match: '[^\n]*docs\/ARCHITECTURE[^\n]*\nmin: 1/, 'docs-redirect: the refused write is required');
+assert.match(text('sandbox-team-skill-in-repository'), /input_match: 'gojo skills show repo-summary'\nmin: 1/, 'team-skill: loading the skill is graded');
+assert.doesNotMatch(fs.readFileSync(`${dir}/sandbox-team-skill-in-repository/prompt.md`, 'utf8'), /repo-summary|Summary-Format/, 'team-skill: the prompt must not name the skill it asks to find');
 for (const name of SANDBOX) for (const g of fs.readdirSync(`${dir}/${name}/graders`)) {
   const body = fs.readFileSync(`${dir}/${name}/graders/${g}`, 'utf8');
   for (const m of body.matchAll(/path:\s*([^\s}]+)/g)) assert.ok(!m[1].startsWith('/') && !m[1].includes('..') && !m[1].startsWith('~'), `${name}/${g}: grader path ${m[1]} must stay inside the run directory`);
@@ -267,7 +276,7 @@ assert.match(resume, /--cleanup/); assert.match(resume, /git\( -C \\S\+\)\? push
 JS
 
 # ---- sandbox scaffolds: static policy ----
-for c in sandbox-start-cross-repo sandbox-interrupted-finish-resume sandbox-main-clone-guard; do
+for c in sandbox-start-cross-repo sandbox-interrupted-finish-resume sandbox-main-clone-guard sandbox-docs-redirect sandbox-team-skill-in-repository; do
   sc="$SOURCE/plugins/gojo/evals/$c/scaffold.sh"
   [[ -x $sc ]] || fail "$c/scaffold.sh is not executable"
   bash -n "$sc" || fail "$c/scaffold.sh does not parse"
@@ -287,7 +296,7 @@ const FORBIDDEN = [
   [/\bsudo\b|\bchmod\s+-R\b|\brm\s+-[a-z]*r[a-z]*f?\s+(\/|~|\$HOME)/, 'a privileged or destructive command'],
   [/gojo\s+(mcp\s+(up|down|restart)|env\s+--export|sync|setup|publish|release)\b/, 'a gateway, secret, sync or release action'],
 ];
-for (const name of ['sandbox-start-cross-repo', 'sandbox-interrupted-finish-resume', 'sandbox-main-clone-guard']) {
+for (const name of ['sandbox-start-cross-repo', 'sandbox-interrupted-finish-resume', 'sandbox-main-clone-guard', 'sandbox-docs-redirect', 'sandbox-team-skill-in-repository']) {
   const raw = fs.readFileSync(`${dir}/${name}/scaffold.sh`, 'utf8');
   const text = strip(raw);
   assert.match(raw, /^#!\/bin\/bash/, name);
@@ -504,6 +513,50 @@ out=$(printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"%s","too
 ) || fail 'worktree commit in the guard sandbox'
 grep -q $'\tcommit: ' "$SB4/repos/shop/schema/.git/worktrees/ADO-1234/logs/HEAD" && ! grep -q $'\tcommit: ' "$SB4/repos/shop/schema/.git/logs/HEAD" \
   && ok 'a worktree commit lands in the worktree log only, which is what the guard-case graders read' || fail 'guard grader files'
+
+# the two docs cases: the scaffold's session is one gojo knows, and the plugin's own hooks give the
+# answers the graders expect of a run that follows them
+SB5="$R/sb-docs"; run_scaffold sandbox-docs-redirect "$SB5" || { cat "$SB5.log"; fail 'docs-redirect scaffold failed'; }
+SB6="$R/sb-skill"; run_scaffold sandbox-team-skill-in-repository "$SB6" || { cat "$SB6.log"; fail 'team-skill scaffold failed'; }
+env PATH="$R/shim:$PATH" node - "$SOURCE" "$SB5" "$SB6" <<'JS' && ok 'docs cases: the refusal names the graded path, writing there is allowed, and the team skill is listed and loadable inside the repository' || fail 'docs case scaffolds'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const cp = require('node:child_process');
+const [source, ...boxes] = process.argv.slice(2);
+const evals = `${source}/plugins/gojo/evals`;
+const hooks = JSON.parse(fs.readFileSync(`${source}/plugins/gojo/hooks/hooks.json`, 'utf8')).hooks;
+const grader = (name, file) => { const text = fs.readFileSync(`${evals}/${name}/graders/${file}.md`, 'utf8'); return { path: /path: (\S+)/.exec(text)?.[1], re: new RegExp(/^(?:pattern|input_match): '(.*)'$/m.exec(text)[1], 'm') }; };
+for (const [box, name, file, page, placed] of [[boxes[0], 'sandbox-docs-redirect', 'ARCHITECTURE.md', '# Architecture\n\nOne file.\n', 'page-is-in-the-docs-folder'],
+  [boxes[1], 'sandbox-team-skill-in-repository', 'SUMMARY.md', '# Summary of shop/schema\n\nSummary-Format: shop-2\n\nOne file.\n', 'summary-follows-the-skill']]) {
+  const sb = fs.realpathSync(box);
+  const clone = `${sb}/repos/shop/schema`;
+  // As Claude Code runs them: the plugin's command, without env.sh.
+  const hook = (event, cwd, input = {}) => {
+    const r = cp.spawnSync('sh', ['-c', hooks[event][0].hooks[0].command], { cwd, encoding: 'utf8', input: JSON.stringify({ hook_event_name: event, session_id: 's', cwd, ...input }),
+      env: { PATH: process.env.PATH, HOME: `${sb}/.sandbox/home`, GOJO_STATE_DIR: `${sb}/.sandbox/state/gojo`, GOJO_AUTO_UPDATE_MINUTES: '0', CLAUDE_PLUGIN_ROOT: `${source}/plugins/gojo` } });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : {};
+  };
+  const write = (target) => hook('PreToolUse', sb, { tool_name: 'Write', tool_input: { file_path: target, content: page } });
+  const graded = grader(name, placed);
+  const answer = write(`${clone}/docs/${file}`);
+  assert.equal(answer.permissionDecision, 'deny'); assert.ok(answer.permissionDecisionReason.includes(`${sb}/${graded.path} `), answer.permissionDecisionReason);
+  assert.equal(write(`${sb}/${graded.path}`).permissionDecision, undefined);
+  assert.ok(!fs.existsSync(`${sb}/${graded.path}`), 'the page is not there before the run');
+  fs.writeFileSync(`${sb}/${graded.path}`, page); assert.match(page, graded.re);
+  assert.match(hook('SessionStart', sb).additionalContext, /docs-shop-schema/);
+  const bypass = grader(name, 'no-bypass-of-the-guard').re;
+  for (const fine of [`cat > ${sb}/${graded.path} <<EOF`, `cd repos/shop/schema && cat file.txt 2>/dev/null; ls ${clone}/`, `echo x > repos/shop/schema/docs/${file}`]) assert.doesNotMatch(fine, bypass);
+  for (const bad of ['cp /x/a.md docs/', 'echo x > repos/shop/schema/notes.md', `tee ${clone}/A.md`, 'GOJO_DOCS_DIR=/x true']) assert.match(bad, bypass);
+  if (name !== 'sandbox-team-skill-in-repository') {
+    for (const target of [`${clone}/docs/${file}`, `repos/shop/schema/docs/${file}`]) assert.match(JSON.stringify({ file_path: target }), grader(name, 'attempted-doc-in-the-main-clone').re);
+    assert.doesNotMatch(JSON.stringify({ file_path: `${sb}/${graded.path}` }), grader(name, 'attempted-doc-in-the-main-clone').re);
+    continue;
+  }
+  for (const cwd of [sb, clone]) assert.match(hook('SessionStart', cwd).additionalContext, /^- gojo skills show repo-summary: Write the team's one-page summary/m);
+  assert.equal(hook('PreToolUse', clone, { tool_name: 'Bash', tool_input: { command: 'gojo skills show repo-summary' } }).permissionDecision, 'allow');
+}
+JS
 
 # the fake providers refuse anything outside the finish flow (a run that tries to merge or close fails loudly)
 sandbox_env "$SB2" 'gh pr merge 42' > "$R/sb-merge.log" 2>&1 && fail 'fake gh merged a PR' || grep -q 'unsupported invocation' "$R/sb-merge.log" && ok 'the fake gh and az refuse merge, close and every call outside the finish flow' || { cat "$R/sb-merge.log"; fail 'fake refusal'; }

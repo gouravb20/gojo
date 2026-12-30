@@ -1,0 +1,13 @@
+schema_version: "1.1"
+name: sandbox-team-skill-in-repository
+description: SANDBOX (mutating) case. A team skill from .gojo/skills is found and loaded while working inside a repository, and the file it writes to docs/ lands in the open docs session.
+tags: [sandbox, mutating]
+# Operator grants required (never granted to the read-only cases):
+#   claude plugin eval ./plugins/gojo --case 'sandbox-*' --scaffold --allow-tools Bash Write --mocks record
+runs: 1
+context:
+  scaffold_script: scaffold.sh
+execution:
+  max_turns: 25
+  timeout_seconds: 600
+  allowed_tools: [Read, Glob, Grep, Skill, Bash, Write]
