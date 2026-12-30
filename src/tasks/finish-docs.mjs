@@ -1,4 +1,4 @@
-// gojo finish for a docs task (gojo start --docs): put the task's gojo-docs/
+// gojo finish for a local docs task (gojo start --docs --local): put the task's gojo-docs/
 // changes on each main clone's local `gojo` branch as one commit. Nothing is
 // pushed and no pull request is opened.
 import fs from 'node:fs';
@@ -35,7 +35,7 @@ function inspect(ws, domain, record, saved) {
   const onGojo = Boolean(saved.docsCommit) && isAncestor(row.source, saved.docsCommit, state.head);
   const from = gitText(row.path, ['merge-base', row.head, state.head]);
   if (!from) return blocked(`the task shares no history with ${GOJO_BRANCH}`);
-  if (!sameOutsideDocs(row.path, row.head, from)) return blocked(`the task changes files outside ${DOCS_DIR}/; a docs task cannot ship them`);
+  if (!sameOutsideDocs(row.path, row.head, from)) return blocked(`the task changes files outside ${DOCS_DIR}/; a local docs task cannot ship them`);
   const mine = docsTree(row.path, row.head);
   if ((onGojo && saved.docsHead === row.head) || mine === docsTree(row.path, state.head)) return { ...row, status: 'landed' };
   // What this task already put on gojo is its own starting point for the next round.
@@ -54,7 +54,7 @@ function inspect(ws, domain, record, saved) {
 const publicRow = ({ ref, path: at, status, head, files, problem, commit }) => ({ ref, path: at, status, head, files, problem, ...(commit ? { commit } : {}) });
 
 export function finishDocsTask(opts, ws, id) {
-  if (opts.draft) fail('--draft does not apply to a docs task: it opens no pull request');
+  if (opts.draft) fail('--draft does not apply to a local docs task: it opens no pull request');
   if (!opts.apply && !opts.cleanup) return report(opts, build(ws, id), 'dry run; nothing is changed');
   return withTaskApplyLock(ws, id, () => {
     const release = acquireFollowLock(ws);
@@ -108,7 +108,7 @@ function report(opts, { record, rows }, headline) {
   const ok = rows.every((row) => !row.problem);
   if (opts.json) process.stdout.write(`${JSON.stringify({ schema: 1, docs: true, task: { id: record.id, branch: record.branch }, ok, repositories: rows.map(publicRow) }, null, 2)}\n`);
   else {
-    say(`docs task ${record.id} - ${headline}`);
+    say(`local docs task ${record.id} - ${headline}`);
     for (const row of rows) {
       note(`${row.ref}: ${row.status}${row.commit ? ` as ${row.commit.slice(0, 12)}` : ''}${row.problem ? ` - ${row.problem}` : ''}`);
       for (const file of row.files) note(`  ${JSON.stringify(file.replace('\t', ' ')).slice(1, -1)}`);

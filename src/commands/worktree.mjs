@@ -7,7 +7,7 @@ import { loadWorktreePolicy, taskDirectoryName } from '../worktrees/policy.mjs';
 import { activeProfileDir } from '../domain/profiles.mjs';
 import { baseChoiceNote, createTaskWorktree, ensureActiveContextPath, pruneWorktrees, removeTaskWorktree, topLevelRepos, worktreeDestination, worktreeParts, worktreeSource } from '../worktrees/paths.mjs';
 import { fail, note, say, warn } from '../cli/output.mjs';
-import { groupedWorktrees, guardDenial, identityShellLines, worktreeIdentity } from '../worktrees/identity.mjs';
+import { docsWorktrees, groupedWorktrees, guardDenial, identityShellLines, worktreeIdentity } from '../worktrees/identity.mjs';
 import { ensureActiveContext } from '../worktrees/lifecycle.mjs';
 export async function run(opts) {
   const sub = opts.positionals[0] || 'list';
@@ -83,7 +83,7 @@ export async function run(opts) {
     return;
   }
   if (sub === 'list') {
-    const groups = groupedWorktrees(ws, domain);
+    const groups = [...groupedWorktrees(ws, domain), ...docsWorktrees(ws, domain)];
     if (opts.json) { process.stdout.write(`${JSON.stringify(groups, null, 2)}\n`); return; }
     if (!groups.length) { note('no task worktrees'); return; }
     for (const g of groups) {

@@ -98,27 +98,50 @@ export function mergeTarget(source, { group, repoName, branch, from, start, poli
   return parted.status === 0 && target.base !== branch ? { base: target.base, baseRef: target.baseRef, commit: parted.stdout.trim() } : recorded;
 }
 
-export function createLifecycleWorktree({ ws, source, sourceGitDir, group, repoName, branch, destination, baseOverride, lockedCommit, policy, declaredRef = '', useLockedBase = false, topLevel = false, taskId = '', now = new Date() }) {
+/** gojo's own note about a worktree it made: what it is, where it started and what it merges into. */
+export function writeWorktreeMarker(source, sourceGitDir, { destination, branch, base, baseRef, baseCommit, group, repoName, taskDir, taskId = '', now = new Date() }) {
+  const marker = markerPath(sourceGitDir, destination);
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  // The agent identity is <repo>/<task>: grouping uses the real repository,
+  // never the worktree folder or branch name. The remote is credential-free.
+  const url = run(source, ['config', '--local', '--get', 'remote.origin.url']);
+  const remote = url.status === 0 ? url.stdout.trim().replace(/\/\/[^/@]*@/, '//') : null;
+  fs.writeFileSync(marker, `${JSON.stringify({
+    path: path.resolve(destination), branch, base, base_ref: baseRef, base_commit: baseCommit,
+    group, repo: repoName, task: taskDir, agent: `${repoName}/${taskDir}`, remote,
+    created_by: 'gojo', created_at: now.toISOString(),
+    ...(taskId ? { task_id: taskId } : {}),
+  }, null, 2)}\n`);
+  return marker;
+}
+
+/**
+ * `workspaceRepository`: the source is the workspace repository itself, for the
+ * worktree of a docs session. Only gojo docs passes it, after its own fetch:
+ * everywhere else the workspace is never a source.
+ */
+export function createLifecycleWorktree({ ws, source, sourceGitDir, group, repoName, branch, destination, baseOverride, lockedCommit, policy, declaredRef = '', useLockedBase = false, topLevel = false, workspaceRepository = false, taskId = '', now = new Date() }) {
   // The wiki and artifacts repositories sit outside the organization's repository groups.
-  if (!topLevel && policy.repositoryGroups.length && !policy.repositoryGroups.includes(group)) {
+  if (!topLevel && !workspaceRepository && policy.repositoryGroups.length && !policy.repositoryGroups.includes(group)) {
     fail(`${group}/${repoName}: group is not allowed by worktree policy (${policy.repositoryGroups.join(', ')})`);
   }
   const workspace = path.resolve(ws);
   const main = path.resolve(source);
-  if (main === workspace || main.includes(`${path.sep}.worktrees${path.sep}`)) fail('refusing to use the workspace or a linked worktree as the main clone');
+  if ((main === workspace) !== workspaceRepository || main.includes(`${path.sep}.worktrees${path.sep}`)) fail('refusing to use the workspace or a linked worktree as the main clone');
   if (fs.existsSync(destination)) fail(`worktree already exists: ${destination}`);
   if (run(source, ['check-ref-format', '--branch', branch]).status !== 0) fail(`invalid Git branch name: ${branch}`);
   const branchExists = run(source, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]).status === 0;
   if (branchExists) fail(`branch ${branch} already exists; choose a fresh task/branch name`);
 
-  const taskDir = taskDirectoryName(branch, policy);
+  // A docs session's folder is its name, also when its branch is called something else.
+  const taskDir = workspaceRepository ? path.basename(destination) : taskDirectoryName(branch, policy);
   // Validate the complete destination before any fetch, ref or worktree mutation.
   activeContextDestination(ws, policy.contextRoot, group, repoName, taskDir);
 
   const hasOrigin = run(source, ['remote', 'get-url', 'origin']).status === 0;
   const lockAllowed = Boolean(useLockedBase && lockedCommit);
-  if (hasOrigin) output(source, ['fetch', 'origin', '--prune'], 'fetch origin --prune failed');
-  else if (!baseOverride && !lockAllowed) fail(`${source}: no origin remote; pass --base explicitly or enable the locked base`);
+  if (hasOrigin && !workspaceRepository) output(source, ['fetch', 'origin', '--prune'], 'fetch origin --prune failed');
+  if (!hasOrigin && !baseOverride && !lockAllowed) fail(`${source}: no origin remote; pass --base explicitly or enable the locked base`);
 
   const select = (declared) => selectBaseBranch({ git: (args) => run(source, args) }, group, repoName, policy, declared);
   let selected = null;
@@ -144,18 +167,9 @@ export function createLifecycleWorktree({ ws, source, sourceGitDir, group, repoN
   const target = mergeTarget(source, { group, repoName, branch, from: selected, start: commit, policy, declaredRef });
 
   fs.mkdirSync(path.dirname(destination), { recursive: true });
-  output(source, ['worktree', 'add', '-b', branch, destination, commit], 'git worktree add failed');
-  const marker = markerPath(sourceGitDir, destination);
-  fs.mkdirSync(path.dirname(marker), { recursive: true });
-  // The agent identity is <repo>/<task>: grouping uses the real repository,
-  // never the worktree folder or branch name. The remote is credential-free.
-  const remote = hasOrigin ? output(source, ['config', '--local', '--get', 'remote.origin.url'], 'origin URL').replace(/\/\/[^/@]*@/, '//') : null;
-  fs.writeFileSync(marker, `${JSON.stringify({
-    path: path.resolve(destination), branch, base: target.base, base_ref: target.baseRef, base_commit: target.commit,
-    group, repo: repoName, task: taskDir, agent: `${repoName}/${taskDir}`, remote,
-    created_by: 'gojo', created_at: now.toISOString(),
-    ...(taskId ? { task_id: taskId } : {}),
-  }, null, 2)}\n`);
+  // The workspace's submodules (the main clones) are never populated in a second worktree.
+  output(source, [...(workspaceRepository ? ['-c', 'submodule.recurse=false'] : []), 'worktree', 'add', '-b', branch, destination, commit], 'git worktree add failed');
+  const marker = writeWorktreeMarker(source, sourceGitDir, { destination, branch, base: target.base, baseRef: target.baseRef, baseCommit: target.commit, group, repoName, taskDir, taskId, now });
   const context = ensureActiveContext(ws, policy.contextRoot, group, repoName, taskDir);
   return { destination, branch, base: target.base, baseRef: target.baseRef, baseCommit: target.commit, commit, policyBase, marker, context };
 }

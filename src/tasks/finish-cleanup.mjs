@@ -47,7 +47,7 @@ function mergedObservation(row) {
  * guard stays. Only the planner's single newest selected PR may attest: an
  * older merged PR never covers a branch whose newest PR is open or closed.
  */
-function providerAttestation(row) {
+export function providerAttestation(row) {
   if (row.status !== 'merged' || !row.trusted || row.dirty || !row.head) return null;
   const selected = row.pr || row.selectedPr || null;
   if (!selected || selected.state !== 'merged' || selected.headRefOid !== row.head) return null;
@@ -60,7 +60,7 @@ function providerAttestation(row) {
   };
 }
 
-function whyKept(row, attested) {
+export function whyKept(row, attested) {
   if (row.status === 'cleaned') return null;
   if (!row.exists) return 'worktree is missing; its PR state cannot be checked';
   if (!row.trusted) return 'the directory is not this task’s recorded worktree';

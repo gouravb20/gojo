@@ -9,6 +9,7 @@ import { declaredRepositories, loadDomain, normalizeRepo, slashTrim } from '../d
 import { gitOriginUrl, gitRefProblem, gitText, maskTextUrls } from '../core/git.mjs';
 import { shellQuote } from '../agent.mjs';
 import { codeTaskProblem } from '../gojo-branch.mjs';
+import { DOCS_KIND, WORKSPACE_REF } from '../docs-sessions.mjs';
 import { worktreeIdentity } from '../worktrees/identity.mjs';
 import { azureProjectOf, githubRepoOf, readTaskRecord } from './record.mjs';
 import { fail } from '../cli/output.mjs';
@@ -104,7 +105,13 @@ function recordedPath(ws, saved, id) {
   return path.resolve(ws, saved.path);
 }
 
-function inspectRepository(ws, domain, record, ref) {
+/** Whether the directory at a recorded path is the worktree this task made. A docs session's worktree is known by the session's name. */
+function ownsWorktree(identity, record, ref) {
+  if (record.kind === DOCS_KIND && ref === WORKSPACE_REF) return identity?.kind === 'docs' && identity.task === record.slug;
+  return identity?.kind === 'worktree' && `${identity.group}/${identity.repo}` === ref && identity.taskId === record.id;
+}
+
+function inspectRepository(ws, domain, record, ref, docs) {
   const saved = record.repos.find((item) => item.ref === ref);
   if (!saved) fail(`task ${record.id}: merge order names ${ref}, but the record has no such repository`);
   const destination = recordedPath(ws, saved, record.id);
@@ -118,7 +125,7 @@ function inspectRepository(ws, domain, record, ref) {
     checks: [{ name: 'tests', status: 'not-run', detail: 'gojo finish is a read-only planner' }],
     test: null, reviewers: [], commits: [], diffStat: '', changeSummary: { commits: [], omittedCommits: 0, diffStat: '', truncated: false },
     testResult: saved.finish?.test || null, pr: null, recordedPr: saved.pr || null,
-    actions: [], problems: [], warnings: [], status: 'missing',
+    actions: [], problems: [], warnings: [], status: 'missing', ...(docs ? { docs: true } : {}),
   };
   if (cleaned && !fs.existsSync(destination)) {
     row.exists = false;
@@ -132,7 +139,7 @@ function inspectRepository(ws, domain, record, ref) {
     return row;
   }
   const identity = worktreeIdentity(ws, domain, destination);
-  if (identity?.kind !== 'worktree' || `${identity.group}/${identity.repo}` !== ref || identity.taskId !== record.id) {
+  if (!ownsWorktree(identity, record, ref)) {
     row.problems.push('the directory at the recorded path is not this task’s recorded worktree');
     row.status = 'blocked';
     return row;
@@ -146,7 +153,9 @@ function inspectRepository(ws, domain, record, ref) {
   const dirty = gitText(destination, ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all', '--no-renames']);
   if (dirty === null) row.problems.push('could not read Git status');
   else row.dirty = Boolean(dirty);
-  if (row.dirty) row.problems.push('uncommitted changes');
+  // gojo docs finish --apply commits what a docs session wrote; for every other task that is the user's step.
+  if (docs) row.toCommit = docs.pending;
+  else if (row.dirty) row.problems.push('uncommitted changes');
   const local = codeTaskProblem(destination, row.head);
   if (local) row.problems.push(local);
   row.upstream = gitText(destination, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']);
@@ -196,7 +205,7 @@ function inspectRepository(ws, domain, record, ref) {
   const shown = row.commits.slice(-MAX_SUMMARY_COMMITS);
   row.changeSummary = {
     commits: shown.map((commit) => ({ sha: commit.commit.slice(0, 12), subject: commit.subject })),
-    omittedCommits: row.commits.length - shown.length, diffStat: row.diffStat, truncated: false,
+    omittedCommits: row.commits.length - shown.length, diffStat: row.diffStat, truncated: false, ...(docs ? { docs: docs.summary } : {}),
   };
   return row;
 }
@@ -217,11 +226,14 @@ function matchingPrs(row) {
 
 function planActions(row) {
   if (!row.trusted) return;
-  if (row.dirty) row.actions.push({ type: 'commit', detail: 'review and commit the worktree changes' });
+  // Docs that --apply commits first count as unpushed work.
+  const unpushed = row.unpushed || row.toCommit;
+  if (row.toCommit) row.actions.push({ type: 'commit', detail: `commit ${row.toCommit} changed file(s)` });
+  else if (row.dirty) row.actions.push({ type: 'commit', detail: 'review and commit the worktree changes' });
   if (row.behindOrigin) {
     row.problems.push(`origin/${row.branch} is ${row.behindOrigin} commit(s) ahead; reconcile before pushing`);
     row.actions.push({ type: 'reconcile', detail: `review/fast-forward origin/${row.branch}; local and remote histories must not diverge` });
-  } else if (row.unpushed) row.actions.push({ type: 'push', command: `git -C ${shellQuote(row.path)} push -u origin ${shellQuote(row.branch)}` });
+  } else if (unpushed) row.actions.push({ type: 'push', command: `git -C ${shellQuote(row.path)} push -u origin ${shellQuote(row.branch)}` });
   const candidates = matchingPrs(row);
   if (row.pullRequests.length && !candidates.length) {
     row.warnings.push('PRs returned for this branch did not match the recorded base and head repository');
@@ -234,15 +246,15 @@ function planActions(row) {
   // Head-bound proof for cleanup: the newest PR merged exactly this HEAD.
   // A squash merge whose source branch was deleted still qualifies, even
   // though row.unpushed (kept truthful) then counts those commits.
-  row.mergedPr = selected?.state === 'merged' && selected.headRefOid && row.head && selected.headRefOid === row.head
+  row.mergedPr = !row.toCommit && selected?.state === 'merged' && selected.headRefOid && row.head && selected.headRefOid === row.head
     ? { provider: row.provider.kind, id: selected.id, url: selected.url, head: row.head }
     : null;
   if (row.mergedPr) row.actions = row.actions.filter((action) => action.type !== 'push');
   const open = selected?.state === 'open' ? selected : null;
   const merged = selected?.state === 'merged' ? selected : null;
   const closed = selected?.state === 'closed' ? selected : null;
-  const changed = (pr) => Boolean(pr?.headRefOid && row.head && pr.headRefOid !== row.head);
-  const hasWork = Boolean(row.aheadBase || row.unpushed || changed(open) || changed(merged) || changed(closed));
+  const changed = (pr) => Boolean(pr && row.toCommit) || Boolean(pr?.headRefOid && row.head && pr.headRefOid !== row.head);
+  const hasWork = Boolean(row.aheadBase || unpushed || changed(open) || changed(merged) || changed(closed));
   const newestTerminal = candidates.find((pr) => pr.state !== 'open');
   const currentOpens = openCandidates.filter((pr) => !newestTerminal || candidates.indexOf(pr) < candidates.indexOf(newestTerminal));
   if (hasWork && open && currentOpens.length > 1) {
@@ -257,8 +269,8 @@ function planActions(row) {
   }
   if (hasWork && !baseBranch(row.baseRef)) row.problems.push('the task record has no usable base branch; restore baseRef before finishing');
   if (open) {
-    row.actions.push({ type: row.unpushed ? 'update-pr' : 'review-pr', url: open.url, detail: row.unpushed ? 'push to update the existing PR' : 'no new commits to publish' });
-    if (!row.unpushed && changed(open)) row.problems.push('the open PR tip differs from local HEAD; reconcile before finishing');
+    row.actions.push({ type: unpushed ? 'update-pr' : 'review-pr', url: open.url, detail: unpushed ? 'push to update the existing PR' : 'no new commits to publish' });
+    if (!unpushed && changed(open)) row.problems.push('the open PR tip differs from local HEAD; reconcile before finishing');
   } else if (merged && !changed(merged) && (merged.headRefOid || !row.aheadBase)) {
     row.status = 'merged';
     if (!row.problems.length) row.actions.push({ type: 'cleanup', url: merged.url, detail: 'the PR is merged; remove this worktree with gojo finish --cleanup' });
@@ -275,8 +287,12 @@ function planActions(row) {
   else row.status = row.dirty ? 'dirty' : 'blocked';
 }
 
-/** Build the complete dry-run document. Throws only for an invalid task/request. */
-export function buildFinishPlan(opts, { run = spawnSync } = {}) {
+/**
+ * Build the complete dry-run document. Throws only for an invalid task/request.
+ * `docs` describes a docs session's files (finish-docs-session.mjs): how many
+ * --apply would commit, and the summary its pull request shows.
+ */
+export function buildFinishPlan(opts, { run = spawnSync, docs = null } = {}) {
   const ws = opts.workspacePath || workspaceDir();
   const id = opts.positionals?.[0];
   if (!id) fail('usage: gojo finish <task> [--json]');
@@ -298,19 +314,20 @@ export function buildFinishPlan(opts, { run = spawnSync } = {}) {
   };
   for (const ref of mergeOrder) {
     const saved = record.repos.find((item) => item.ref === ref);
-    const row = inspectRepository(ws, domain, record, ref);
+    const row = inspectRepository(ws, domain, record, ref, docs);
     const declaration = declarations.get(ref);
     row.test = typeof declaration?.test === 'string' && declaration.test.trim() ? declaration.test.trim() : null;
     row.testPath = row.test ? slashTrim(declaration.path) : null;
     row.testTimeoutSeconds = row.test && Number.isInteger(declaration?.testTimeoutSeconds) ? declaration.testTimeoutSeconds : null;
     row.testCommand = row.test;
     // load.mjs already rejected unusable reviewer handles and removed duplicates.
-    row.reviewers = Array.isArray(declaration?.reviewers) ? [...declaration.reviewers] : [];
+    const reviewers = docs ? domain.context.reviewers : declaration?.reviewers;
+    row.reviewers = Array.isArray(reviewers) ? [...reviewers] : [];
     row.checks = [{
       name: 'tests', status: row.status === 'cleaned' ? 'skipped-cleaned' : 'not-run', command: row.test,
       detail: row.test ? 'declared; runs with --apply before any push' : 'no test command declared in domain.json',
     }];
-    if (!row.test && row.status !== 'cleaned') row.warnings.push('tests not run; no test command is declared in domain.json');
+    if (!row.test && !docs && row.status !== 'cleaned') row.warnings.push('tests not run; no test command is declared in domain.json');
     const remote = declarations.get(ref)?.repo || (row.trusted ? gitOriginUrl(row.path) : null);
     row.provider = providerOf(remote, ref);
     if (row.trusted) {

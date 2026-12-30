@@ -103,7 +103,7 @@ function runDeclaredTests(plan, run, warnings) {
       const outcome = { command: null, status: 'not-run' };
       outcomes.set(row.ref, outcome);
       row.testResult = outcome;
-      warnings.push(`${row.ref}: tests not run; no test command is declared in domain.json`);
+      if (!row.docs) warnings.push(`${row.ref}: tests not run; no test command is declared in domain.json`);
       continue;
     }
     const seconds = row.testTimeoutSeconds || DEFAULT_TEST_TIMEOUT_SECONDS;

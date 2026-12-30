@@ -5,7 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { workspaceDir } from '../core/workspace.mjs';
-import { declaredRepositories, loadDomain } from '../domain/load.mjs';
+import { loadDomain } from '../domain/load.mjs';
 import { readDomainLock } from '../domain/store.mjs';
 import { lockIdentityProblems } from '../domain/lock.mjs';
 import { fastForwardFetched } from '../repo-follow.mjs';
@@ -17,36 +17,13 @@ import { mergeTarget } from '../worktrees/lifecycle.mjs';
 import { baseChoiceNote, createTaskWorktree, declaredRef, removeTaskWorktree, topLevelRepos, worktreeDestination, worktreeSource } from '../worktrees/paths.mjs';
 import { findWorktreeMarker } from '../worktrees/identity.mjs';
 import { hooksState } from '../hooks/infra.mjs';
+import { DOCS_KIND } from '../docs-sessions.mjs';
+import { openDocsSession, printSession } from './docs-session.mjs';
+import { resolveRef } from './refs.mjs';
 import { TASK_ID_RE, readTaskRecord, taskSlug, workItemOf, writeTaskRecord } from './record.mjs';
 import { UserError } from '../errors.mjs';
 import { cleanTitle, lookupWorkItemTitle } from './title.mjs';
 import { fail, note, say, softly, warn } from '../cli/output.mjs';
-
-const REF_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
-
-/** Every declared repository as `group/repo`: a short name must be unambiguous. */
-function declaredRefs(domain) {
-  const root = String(domain.repositories.root || '').replace(/\/+$/, '');
-  const refs = [];
-  for (const item of declaredRepositories(domain)) {
-    const relative = String(item.path).replace(/^\/+/, '');
-    if (!relative.startsWith(`${root}/`)) continue;
-    const ref = relative.slice(root.length + 1);
-    if (REF_RE.test(ref)) refs.push(ref);
-  }
-  return refs;
-}
-
-function resolveRef(domain, name) {
-  const refs = declaredRefs(domain);
-  if (!refs.length) fail('no repositories are declared in domain.json; gojo repo add, then gojo start');
-  const matches = name.includes('/')
-    ? refs.filter((ref) => ref === name)
-    : refs.filter((ref) => ref.split('/')[1] === name);
-  if (!matches.length) fail(`'${name}' is not declared in domain.json (gojo repo list shows what is)`);
-  if (matches.length > 1) fail(`'${name}' is ambiguous: ${matches.join(', ')}`);
-  return matches[0];
-}
 
 /** A context directory gojo created holds only the generated README until it is used. */
 function dropEmptyContext(contextDir) {
@@ -55,10 +32,26 @@ function dropEmptyContext(contextDir) {
   if (entries.length === 1 && entries[0] === 'README.md') fs.rmSync(contextDir, { recursive: true, force: true });
 }
 
+/** gojo start <name> --docs: the docs session gojo docs starts, under the name given here. Claude is not opened. */
+function startDocsTask(opts, ws, id) {
+  if (opts.base || opts.lockedBase) fail('a docs session starts from the team branch of the workspace repository; leave out --base and --locked-base');
+  if (opts.order) fail('--order does not apply to a docs session: it sends one pull request');
+  const refs = (opts.repoFlags || []).flatMap((value) => String(value).split(',')).map((name) => name.trim()).filter(Boolean);
+  const session = openDocsSession(ws, { id, refs, branch: opts.branch, scratch: Boolean(opts.scratch), title: opts.message || opts.title });
+  if (opts.json) process.stdout.write(`${JSON.stringify(session.record, null, 2)}\n`);
+  else printSession(ws, session);
+  return session.record;
+}
+
 export function startTask(opts) {
   const ws = opts.workspacePath || workspaceDir();
   const id = opts.positionals[0];
   if (!id || !TASK_ID_RE.test(id)) fail('usage: gojo start <work-item> [--repos group/repo,...] [--branch NAME] [--order LIST] [--json]');
+  const known = readTaskRecord(ws, id);
+  // Before 0.42.0 --docs meant the local gojo branch; such a task (docs: true) resumes without --local.
+  if (known?.kind === DOCS_KIND && opts.local) fail(`task ${id} is a docs session; leave out --local, or use another name`);
+  if (known?.kind === DOCS_KIND || (opts.docs && !opts.local && known?.docs !== true)) return startDocsTask(opts, ws, id);
+  if (opts.scratch) fail('--scratch does not apply to a local docs task');
   const domain = loadDomain(ws);
   const policy = loadWorktreePolicy(ws, activeProfileDir(ws));
   const slug = taskSlug(id);
@@ -66,14 +59,14 @@ export function startTask(opts) {
   const branchProblem = gitRefProblem(branch);
   if (branchProblem) fail(`branch '${branch}' ${branchProblem}`);
 
-  const existing = readTaskRecord(ws, id);
+  const existing = known;
   if (existing && existing.branch !== branch) {
     fail(`task ${id} is already on branch ${existing.branch}; re-run with --branch ${existing.branch} to resume it`);
   }
 
   if (branch === GOJO_BRANCH || branch.startsWith(`${GOJO_BRANCH}/`)) fail(`branch '${branch}' is reserved for gojo's local docs branch; pass --branch`);
-  if (opts.docs && (opts.base || opts.lockedBase)) fail(`--docs starts from the local ${GOJO_BRANCH} branch; it cannot be combined with --base or --locked-base`);
-  if (opts.docs && existing && existing.docs !== true) fail(`task ${id} is a code task; use another task name for docs`);
+  if (opts.docs && (opts.base || opts.lockedBase)) fail(`--docs --local starts from the local ${GOJO_BRANCH} branch; it cannot be combined with --base or --locked-base`);
+  if (opts.docs && existing && existing.docs !== true) fail(`task ${id} is a code task; use another task name for local docs`);
   const docs = Boolean(opts.docs || existing?.docs);
 
   // Which repositories: the names given (in merge order), else the record's.
@@ -217,7 +210,7 @@ export function startTask(opts) {
     if (choice) note(choice);
   }
   if (plan.length > 1) note(`merge order: ${plan.map((step) => step.ref).join(' -> ')}`);
-  if (docs) note(`docs task: edit ${DOCS_DIR}/ only (Markdown and Mermaid); gojo finish ${id} --apply puts it on the local ${GOJO_BRANCH} branch`);
+  if (docs) note(`local docs task: edit ${DOCS_DIR}/ only (Markdown and Mermaid); gojo finish ${id} --apply puts it on the local ${GOJO_BRANCH} branch`);
   if (record.workItem?.url) note(`work item: ${record.workItem.url}`);
   const live = plan.filter((step) => !step.cleaned);
   if (live.length > 1) {
