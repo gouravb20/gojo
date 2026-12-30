@@ -240,7 +240,7 @@ async function main(argv) {
   if (opts.clients) opts.clients = parseClientIds(opts.clients); // unknown ids fail here, before any work
   if (opts.status && !(cmd === 'mcp' && opts.positionals[0] === 'clients')) fail('--status is only valid with gojo mcp clients');
   if (opts.maintainer && cmd !== 'help') fail('--maintainer is only valid with gojo help');
-  if (opts.draft && !(cmd === 'finish' && opts.apply)) fail('--draft is only valid with gojo finish --apply');
+  if (opts.draft && !(opts.apply && (cmd === 'finish' || (cmd === 'docs' && opts.positionals[0] === 'finish')))) fail('--draft is only valid with gojo finish --apply or gojo docs finish --apply');
   if (opts.source !== undefined && !(cmd === 'profile' && opts.positionals[0] === 'use')) fail('--source is only valid with gojo profile use');
   if (opts.commit && cmd !== 'sync') fail('--commit is only valid with gojo sync');
   if (opts.resume && cmd !== 'new') fail('--resume is only valid with gojo new');
