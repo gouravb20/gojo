@@ -360,25 +360,13 @@ kill_at() { # kill_at N COMMAND...: kill gojo right after its Nth git worktree a
 kill_at 1 G docs a-b/c,shop/api && [[ -d $TREES/docs-a-b-c-and-1-more-2 || -d $TREES/docs-a-b-c-and-1-more ]] && G docs list > "$R/k" 2>&1 && grep -q 'a-b/c, shop/api' "$R/k" && G docs shop/api,a-b/c --json > "$R/k.json" 2> "$R/err" && js "$R/k.json" 'return !j.starting&&/^docs-a-b-c-and-1-more(-2)?$/.test(j.id)&&j.repos[0].baseCommit.length===40' && [[ $(ls -d "$TREES"/docs-a-b-c-and-1-more* | wc -l) -eq 2 ]] && ok 'the next run completes a start that was killed, instead of starting another' || { cat "$R/err" "$R/k"; ls "$TREES"; fail 'killed start'; }
 kill_at 2 G docs shop/web --name cut --scratch && G docs shop/web --name cut > "$R/k" 2>&1 && js "$TASKS/cut.json" 'return j.scratch===true&&!j.starting&&j.docsRepos[0].code===".worktrees/shop/web/cut-scratch"&&j.docsRepos[0].scratchBase.length===40' && G docs finish cut --cleanup > "$R/k" 2>&1 && [[ ! -e $WS/.worktrees/shop/web/cut-scratch && ! -e $TREES/cut ]] && ok 'also with a scratch worktree' || { cat "$R/k"; fail 'killed scratch start'; }
 
-# 19. Damaged records, and one read per hook call
+# 19. Damaged records
 echo '{"schema":1,"kind":"docs","id":"bad1","branch":"b","status":"active","repos":{},"docsRepos":[]}' > "$TASKS/bad1.json"
 echo '{"schema":1,"kind":"docs","id":"bad2","branch":"b","status":"active","repos":[{"ref":"_workspace/repository","path":".worktrees/x"}],"docsRepos":[null]}' > "$TASKS/bad2.json"
 printf '{"cwd":"%s","tool_name":"Write","tool_input":{"file_path":"%s/wiki/a.md","content":"x"}}' "$WS" "$WS" | G hook pre-tool-use > "$R/hook" 2>&1; ! grep -q 'deny' "$R/hook" && ok 'a damaged docs record does not block other writes' || { cat "$R/hook"; fail 'damaged record blocks writes'; }
 G docs list --json > "$R/d.json" 2> "$R/err" && js "$R/d.json" 'return j.length>3&&!j.some((s)=>/^bad/.test(s.name))' && ok 'gojo docs list skips it' || { cat "$R/err"; fail 'damaged record in list'; }
 G status --json > "$R/d.json" 2> "$R/err" && js "$R/d.json" 'return j.tasks.invalid===1||j.tasks.active.length>3' && ok 'and so does gojo status' || { cat "$R/err"; fail 'damaged record in status'; }
 rm "$TASKS/bad1.json" "$TASKS/bad2.json"
-node --input-type=module - "$B" "$WS" <<'JS' && ok 'readDocsSessionsOnce reads the records once' || fail 'one read'
-import fs from 'node:fs';
-import { pathToFileURL } from 'node:url';
-const [bundle, ws] = process.argv.slice(2);
-const { openDocsSessions, readDocsSessionsOnce } = await import(pathToFileURL(`${bundle}/src/docs-sessions.mjs`));
-const real = fs.readFileSync; let reads = 0;
-fs.readFileSync = (...args) => { reads += 1; return real(...args); };
-const all = openDocsSessions(ws); const one = reads; reads = 0;
-readDocsSessionsOnce(() => { for (let i = 0; i < 50; i += 1) if (openDocsSessions(ws).length !== all.length) process.exit(1); });
-const inside = reads; reads = 0; openDocsSessions(ws);
-if (!(all.length && one && inside === one && reads === one)) { console.error({ one, inside, after: reads }); process.exit(1); }
-JS
 
 # 20. Azure DevOps, another host, and a workspace nobody published
 git -C "$WS" remote set-url origin git@ssh.dev.azure.com:v3/acme/Shop/shop-workspace; git config --global "url.$SHOP.insteadOf" git@ssh.dev.azure.com:v3/acme/Shop/shop-workspace

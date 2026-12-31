@@ -13,30 +13,9 @@ export const DOCS_KIND = 'docs';
  *   { id, branch, baseRef, worktree, scratch, repos: [{ ref, docs, code }] }
  * with absolute paths. `baseRef` is the branch it started from (origin/main), or null. `docs` is the folder for the docs about that repository;
  * `code` is where its code is read: the main clone, or the scratch worktree.
+ * A record somebody damaged by hand is skipped: it may not stop every write in the workspace.
  */
 export function openDocsSessions(ws) {
-  const key = path.resolve(ws);
-  if (once?.has(key)) return once.get(key);
-  const found = readSessions(ws);
-  once?.set(key, found);
-  return found;
-}
-
-let once = null;
-
-/**
- * Run `fn` with the task records of a workspace read at most once, however often
- * openDocsSessions is called in it: the guard asks for every path of a command.
- * `fn` is synchronous, and does not start, change or end a session itself.
- */
-export function readDocsSessionsOnce(fn) {
-  if (once) return fn();
-  once = new Map();
-  try { return fn(); } finally { once = null; }
-}
-
-/** A record somebody damaged by hand is skipped: it may not stop every write in the workspace. */
-function readSessions(ws) {
   const found = [];
   for (const file of taskRecordFiles(ws)) {
     let record;
