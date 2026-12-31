@@ -75,7 +75,7 @@ at() { "$REAL_GIT" -C "$1" show "main:$2" 2>/dev/null; }          # a file in a 
 tip() { "$REAL_GIT" -C "$1" rev-parse -q --verify main 2>/dev/null; }
 # teammate <bare> <message> <shell commands>: a commit pushed by plain Git, without gojo.
 teammate() {
-  local d="$R/mate.$((MATES = ${MATES:-0} + 1)).$RANDOM$RANDOM"; mkdir "$d" || exit 1
+  local n=0 d; while [ -e "$R/mate.$n" ]; do n=$((n+1)); done; d=$R/mate.$n; mkdir "$d" || exit 1
   "$REAL_GIT" clone -q "$1" "$d/c" 2>/dev/null
   (cd "$d/c" && eval "$3" && "$REAL_GIT" add -A && "$REAL_GIT" commit -qm "$2" && "$REAL_GIT" push -q origin HEAD:main) || { echo "not ok - teammate: $2" >&2; exit 1; }
 }
@@ -409,7 +409,9 @@ sync m3 "$H3/acme" > "$R/d5.log" 2>&1; G m3 "$H3/acme" doctor --offline > "$R/d6
 
 # ── a repository of its own (artifacts.repo), or none: as before ────────────
 bare "$R/own.git"; teammate "$R/own.git" init 'echo own > own.html'
+MAP=$R/m1/state/mcp/artifacts.json; mkdir -p "$(dirname "$MAP")"; echo '{"schemaVersion":1,"workspaces":[]}' > "$MAP"
 G m1 "$H1/platform" artifacts set "$R/own.git" > "$R/n1.log" 2>&1 || { say_log "$R/n1.log"; fail 'set on a linked workspace'; }
+grep -q "$H1/platform/artifacts" "$MAP" && ok "the gateway's list of folders follows when the link goes" || { cat "$MAP"; fail 'map not refreshed'; }
 sync m1 "$H1/platform" > "$R/n2.log" 2>&1 || { say_log "$R/n2.log"; fail 'sync with artifacts.repo'; }
 [ ! -L "$H1/platform/artifacts" ] && [ "$(cat "$H1/platform/artifacts/own.html")" = own ] && [ -f "$C1/platform/plan.html" ] && git -C "$H1/platform" ls-files -s artifacts | grep -q '^160000' && ok 'artifacts.repo opts out: a submodule of the workspace, and the shared files stay' || { say_log "$R/n2.log"; fail 'opt-out'; }
 ! grep -qxE '/artifacts/?' "$H1/platform/.gitignore" && ! grep -qxE '/artifacts/?' "$H1/platform/.git/info/exclude" && ok 'its submodule is not ignored' || { cat "$H1/platform/.gitignore"; fail 'stale ignore'; }

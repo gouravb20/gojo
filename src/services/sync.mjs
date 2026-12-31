@@ -116,6 +116,7 @@ export async function syncDomain(opts = {}) {
   }
   for (const key of SHARED_FOLDERS) reconcileSharedFolder(ws, domain, key, { deferSubmoduleRegistration: Boolean(opts.deferSubmoduleRegistration), commit: Boolean(opts.commit) });
   await syncOrganizationArtifacts(ws, domain, { agents: !opts.noAgents });
+  refreshArtifactsMap(); // a running gateway serves the link from now on, whatever happens in the steps below
   const nonMarkdown = wikiNonMarkdownFiles(ws, domain);
   if (nonMarkdown.length) {
     warn(`${domain.wiki.path}/ has ${nonMarkdown.length} non-Markdown file(s); the wiki is Markdown-only, put HTML in ${domain.artifacts.path}/ (gojo doctor lists them)`);
