@@ -162,12 +162,16 @@ function publishedVersions(git, base, published, folder) {
  * Normally the folder at the merge base. The clone cannot always move to the
  * newest commit (another workspace has changes in the way), so its HEAD may be
  * older than our files. The index knows better: an entry there that the team
- * published is the version the file on disk was made from.
+ * published is the version the file on disk was made from, and a file that is
+ * not there while the team deleted it is one we do not have any more.
  */
 function baseFolder(git, base, published, folder, staged) {
   const entries = treeFolder(git, base && treeHere(git, base), folder);
   const versions = publishedVersions(git, base, published, folder);
   for (const [p, entry] of staged) if (versions.get(p)?.has(entry.oid)) entries.set(p, entry);
+  // A file that is not in the index was taken out here by gojo when the team deleted it. Without
+  // this, one that a teammate brought back since would look like deleted by this workspace.
+  for (const p of [...entries.keys()]) if (!staged.has(p) && [...(versions.get(p) || [])].some((oid) => /^0+$/.test(oid))) entries.delete(p);
   return entries;
 }
 
@@ -274,8 +278,8 @@ function send(git, shared, commit, tip) {
 }
 
 /**
- * Publish this workspace's folder. Returns { commit, changed, claimed,
- * incomplete, rewritten, folder, ref }: commit null when there was nothing to
+ * Publish this workspace's folder. Returns { commit, added, changed, deleted,
+ * claimed, incomplete, rewritten, folder, ref }: commit null when there was nothing to
  * publish, incomplete when the clone could not move to the newest commit,
  * rewritten when somebody force-pushed the branch since the last time, left a
  * text about files that cannot be here. Throws UserError; then nothing was published and every local file is as it was.
@@ -336,7 +340,8 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
           complete = advance(git, shared, { head, base, published, ours: here, merged, target });
         } catch { /* incomplete */ }
         keepFolders(clone);
-        return { commit, changed: changed.length, claimed, incomplete: !complete, rewritten, left: clashText(git, tip || 'HEAD', [folder]), folder, ref: shared.ref };
+        const count = { added: changed.filter((p) => !theirs.has(p)).length, deleted: changed.filter((p) => !merged.has(p)) };
+        return { commit, ...count, changed: changed.length - count.added - count.deleted.length, claimed, incomplete: !complete, rewritten, left: clashText(git, tip || 'HEAD', [folder]), folder, ref: shared.ref };
       };
       if (!changed.length && !claimed) {
         setIndexFolder(git, folder, here);

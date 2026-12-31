@@ -86,6 +86,16 @@ rewrite "$good"; echo page2 > "$A/page.html"; G m1 "$H1/shop" artifacts publish 
 [ -z "$(at "$ART" shop/customers.csv)" ] && [ "$(at "$ART" shop/page.html)" = page2 ] && [ ! -e "$A/customers.csv" ] && [ "$(cat "$H1/platform/artifacts/plan.html")" = ours ] && ok 'also when this workspace published it and the clone could not move since' || { say_log "$R/v5.log"; git -C "$ART" show --stat main; fail 'purge of an own file'; }
 git -C "$C1" show origin/main:platform/plan.html > "$H1/platform/artifacts/plan.html"; G m1 "$H1/platform" artifacts publish > "$R/v6.log" 2>&1; [ "$(git -C "$C1" rev-parse HEAD)" = "$(tip "$ART")" ] && [ -z "$(git -C "$C1" status --porcelain)" ] || { say_log "$R/v6.log"; git -C "$C1" status --short; fail 'after the rewrites'; }
 
+# ── a file that a teammate brings back ──────────────────────────────────────
+# platform keeps the clone from moving, so shop's files are newer than its commit.
+echo ours > "$H1/platform/artifacts/plan.html"; teammate "$ART" plan3 'echo theirs3 > platform/plan.html'
+rm "$A/more.html"; echo b > "$A/back.html"; echo c >> "$A/report.html"; G m1 "$H1/shop" artifacts publish > "$R/t1.log" 2>&1
+grep -q 'not all here yet' "$R/t1.log" && grep -q 'published shop/: 1 file added, 1 changed, 1 deleted; commit' "$R/t1.log" && grep -A1 'deleted for everyone' "$R/t1.log" | grep -q -- '- shop/more.html$' && ok 'publish says how many files are added, changed and deleted, and names the deleted ones' || { say_log "$R/t1.log"; fail 'counts'; }
+teammate "$ART" restore 'echo restored > shop/more.html'; echo 1 > "$A/t1.html"; G m1 "$H1/shop" artifacts publish > "$R/t2.log" 2>&1
+[ "$(at "$ART" shop/more.html)" = restored ] && [ "$(at "$ART" shop/t1.html)" = 1 ] && [ "$(cat "$A/more.html")" = restored ] && ok 'a file that a teammate restored is not deleted again' || { say_log "$R/t2.log"; git -C "$ART" show --stat main; fail 'restored file'; }
+rm "$A/more.html"; G m1 "$H1/shop" artifacts publish > "$R/t3.log" 2>&1; [ -z "$(at "$ART" shop/more.html)" ] && grep -q '1 deleted' "$R/t3.log" && ok 'unless it is deleted here once more' || { say_log "$R/t3.log"; fail 'second deletion'; }
+git -C "$C1" show origin/main:platform/plan.html > "$H1/platform/artifacts/plan.html"; G m1 "$H1/platform" artifacts publish > "$R/t4.log" 2>&1; [ "$(git -C "$C1" rev-parse HEAD)" = "$(tip "$ART")" ] && [ -z "$(git -C "$C1" status --porcelain)" ] || { say_log "$R/t4.log"; git -C "$C1" status --short; fail 'after the restored file'; }
+
 # ── names that are one file on macOS and Windows ────────────────────────────
 # plumb <message> <"mode oid<TAB>path" lines>: a commit from a computer that can have any name (oid 0: remove).
 plumb() { (export GIT_INDEX_FILE=$R/plumb.index; cd "$ART" && "$REAL_GIT" read-tree main && printf "$2" | "$REAL_GIT" update-index --index-info && "$REAL_GIT" update-ref refs/heads/main "$("$REAL_GIT" commit-tree "$("$REAL_GIT" write-tree)" -p main -m "$1")") || fail "plumb: $1"; }
@@ -254,4 +264,4 @@ NODE_OPTIONS="--import=file://$R/nolink.mjs" UPD; [ "$(cat "$A/linkless.html")" 
 teammate "$ART" linkless2 'echo theirs > shop/taken.html'; echo "echo mine > '$A/taken.html'" > "$R/hook"
 NODE_OPTIONS="--import=file://$R/nolink.mjs" HOOK=$R/hook HOOK_AT=--numstat UPD; [ "$(cat "$A/taken.html")" = mine ] && ok 'and do not take the place of a local one there' || fail 'overwritten without hard links'
 
-finish org-artifacts-publish 65
+finish org-artifacts-publish 68
