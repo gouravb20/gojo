@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { safeDomainPath } from '../core/paths.mjs';
+import { artifactsPath } from '../domain/organization.mjs';
+import { artifactsDoctorRows } from '../org-artifacts.mjs';
 import { gitText, maskGitUrl, repositoryDirty } from '../core/git.mjs';
 import { adoptionLeftovers, isAdoptableFolder } from '../adopt.mjs';
 import { wikiNonMarkdownFiles } from '../services/adoption.mjs';
@@ -189,6 +191,10 @@ export function doctorClientProfiles(ws, warnRow) {
   }
 }
 
+/** Whether Git ignores the path of a plain ignore rule through another line (or .git/info/exclude). */
+const ignoredAnyway = (ws, rule) => !/[*?[!\\]/.test(rule)
+  && spawnSync('git', ['-C', ws, 'check-ignore', '-q', '--', rule.replace(/^\//, '')], { stdio: 'ignore' }).status === 0;
+
 export function doctorWikiAndArtifacts(ws, domain, report, warnRow) {
   const wiki = domain.wiki;
   const wikiDir = safeDomainPath(ws, wiki.path, 'wiki.path');
@@ -203,7 +209,7 @@ export function doctorWikiAndArtifacts(ws, domain, report, warnRow) {
   for (const key of SHARED_FOLDERS) doctorSharedFolder(ws, domain, key, report, warnRow);
   for (const key of ['wiki', ...SHARED_FOLDERS]) {
     const entry = domain[key];
-    for (const left of adoptionLeftovers(safeDomainPath(ws, entry.path, `${key}.path`))) {
+    for (const left of adoptionLeftovers(key === 'artifacts' ? artifactsPath(ws, domain) : safeDomainPath(ws, entry.path, `${key}.path`))) {
       warnRow(left.kind === 'prev'
         ? `${entry.path}: your original folder was kept after adoption at ${left.path}; once the clone is checked, remove it with rm -rf '${left.path}'`
         : `${entry.path}: unfinished adoption left ${left.path}; inspect it, then remove it with rm -rf '${left.path}'`);
@@ -331,7 +337,11 @@ export function run(opts = {}) {
   const domain = loadDomain(ws);
   report(fs.existsSync(path.join(activeProfileDir(ws), 'gojo.json')), `profile ${activeProfileName(ws)} (${activeProfileInfo(ws).kind})`);
   const gitignore = fs.existsSync(path.join(ws, '.gitignore')) ? fs.readFileSync(path.join(ws, '.gitignore'), 'utf8').split(/\r?\n/) : [];
-  for (const rule of domainIgnoreRules(domain, ws)) report(gitignore.includes(rule), `.gitignore contains ${rule}`);
+  for (const rule of domainIgnoreRules(domain, ws)) {
+    // A line a newer gojo adds is no failure while Git ignores the path here anyway.
+    if (!gitignore.includes(rule) && ignoredAnyway(ws, rule)) warnRow(`.gitignore has no line ${rule}, though Git ignores that path here; gojo sync adds it, commit it for your team`);
+    else report(gitignore.includes(rule), `.gitignore contains ${rule}`);
+  }
   const tracked = trackedIgnoredPaths(ws, domain);
   report(tracked.length === 0, tracked.length ? `${tracked.length} ignored path(s) are still tracked; untrack them before relying on ignore rules` : 'no generated local paths tracked');
   for (const [label, p] of [
@@ -433,6 +443,11 @@ export function run(opts = {}) {
 }
 
 export function doctorSharedFolder(ws, domain, key, report, warnRow) {
+  const rows = key === 'artifacts' ? artifactsDoctorRows(ws, domain) : null;
+  if (rows) {
+    for (const { level, text } of rows) (level === 'warn' ? warnRow(text) : report(level === 'ok', text));
+    return;
+  }
   const artifacts = domain[key];
   const dest = safeDomainPath(ws, artifacts.path, `${key}.path`);
   if (!artifacts.repo) {

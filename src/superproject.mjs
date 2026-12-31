@@ -214,6 +214,25 @@ function scanContent(rel, buffer, findings, declaredUrls = []) {
   }
 }
 
+/** The secret scan of gojo publish for one file's content: findings as `<file>:<line>: <what> (<masked>)`. */
+export function secretFindings(rel, buffer) {
+  const findings = [];
+  scanContent(rel, buffer, findings);
+  return findings;
+}
+
+const NOT_CREDENTIALS = new Set(['.ds_store', 'thumbs.db', 'domain.local.json', 'settings.json', 'settings.local.json']);
+const NOT_KEYS = new Set(['.log', '.sock']);
+
+/** Why a file is refused for its name alone (keys, environment files, credential stores), or null. */
+export function credentialFileReason(rel) {
+  const lower = rel.split('/').at(-1).toLowerCase();
+  if (/^\.env(\..+)?$/.test(lower) && lower !== '.env.example') return 'environment files may hold credentials';
+  if (/^id_(rsa|dsa|ecdsa|ed25519)/.test(lower) && !lower.endsWith('.pub')) return 'SSH private keys are never published';
+  const named = DENIED_BASENAMES.has(lower) && !NOT_CREDENTIALS.has(lower);
+  return named || DENIED_SUFFIX.some((suffix) => !NOT_KEYS.has(suffix) && lower.endsWith(suffix)) ? 'files that hold credentials are never published' : null;
+}
+
 /** Recursively collect publishable files below dir into out (relative paths). */
 function collectTree(ws, rel, out, findings) {
   const abs = path.join(ws, rel);

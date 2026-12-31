@@ -6,6 +6,7 @@ import { AGENT_NAME_RE, safeDomainPath } from '../core/paths.mjs';
 import { copyLocalInto, isAdoptableFolder, isSymlinkedFolder, preflightLocalFolder, removeQuietly, siblingPath, swapIn } from '../adopt.mjs';
 import { fail, note, say, warn } from '../cli/output.mjs';
 import { ensureIgnoreRules, removeIgnoreRules } from '../domain/layout.mjs';
+import { organizationArtifacts } from '../domain/organization.mjs';
 import { SHARED_FOLDERS } from '../domain/load.mjs';
 import { spawnSync } from 'node:child_process';
 import { notClonedMessage, repositoryDestinationMissing, repositoryOriginProblem } from '../domain/repositories.mjs';
@@ -149,6 +150,8 @@ export function adoptFolder(ws, domain, { key, entry, dest }, locks) {
 
 export function reconcileSharedFolderCore(ws, domain, key, { deferSubmoduleRegistration = false, commit = false } = {}) {
   const artifacts = domain[key];
+  // The organization's artifacts repository: syncOrganizationArtifacts clones and links it.
+  if (key === 'artifacts' && organizationArtifacts(ws, domain)) return;
   const dest = safeDomainPath(ws, artifacts.path, `${key}.path`);
   if (!artifacts.repo) {
     fs.mkdirSync(dest, { recursive: true });

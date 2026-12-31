@@ -26,6 +26,8 @@ export async function run(opts) {
   assetPaths.add('.gojo/tasks/workspace');
   // Heal proposals are team state too; a legacy .claude/heal stays local.
   assetPaths.add('.gojo/heal');
+  // The shared context folder (`context`, or `docs` in older workspaces).
+  assetPaths.add(domain.context.source);
   const publishBranch = gitText(ws, ['branch', '--show-current']);
   if (publishBranch && domain.teamName && publishBranch !== domain.teamName) assetPaths.add('.gojo/tasks/mine');
   const declared = declaredRepositories(domain);

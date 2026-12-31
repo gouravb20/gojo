@@ -5,10 +5,15 @@ import { fail, note, say, warn } from '../cli/output.mjs';
 import { assertGitSource, gitRefProblem, maskGitUrl } from '../core/git.mjs';
 import { sharedUntrackedText } from '../domain/workspace-git.mjs';
 import { safeDomainPath } from '../core/paths.mjs';
+import { artifactsPath, isArtifactsLink, organizationArtifacts } from '../domain/organization.mjs';
 import { countLocalFiles, isAdoptableFolder } from '../adopt.mjs';
 import { probeAdoptionRemote, resolveRemoteRef } from './adoption.mjs';
 import { updateDomain } from '../host/domain-config.mjs';
 import { hasUserContent } from '../local-stores.mjs';
+import { UserError } from '../errors.mjs';
+/** The folder on disk; for artifacts that may be the link to the organization's repository. */
+const outputPath = (ws, domain, kind) => (kind === 'artifacts' ? artifactsPath(ws, domain) : safeDomainPath(ws, domain[kind].path, `${kind}.path`));
+
 /** gojo wiki|artifacts [show|set <url> [--ref R]|unset] */
 export async function cmdWikiOrArtifacts(kind, opts) {
   const ws = opts.workspacePath || workspaceDir();
@@ -17,14 +22,17 @@ export async function cmdWikiOrArtifacts(kind, opts) {
     const domain = loadDomain(ws);
     const entry = domain[kind];
     say(`${kind}: ${entry.path}/`);
-    if (entry.repo) {
+    const shared = kind === 'artifacts' ? organizationArtifacts(ws, domain) : null;
+    if (shared) {
+      for (const line of await organizationLines(ws, domain)) note(line);
+    } else if (entry.repo) {
       note(`repository: ${maskGitUrl(entry.repo)}${entry.ref ? ` (ref ${entry.ref})` : ''}`);
       note(kind === 'wiki' ? 'cloned and locked like a declared repository' : kind === 'tasks'
         ? 'Git submodule of the workspace; works on your user branch, default branch is the team branch'
         : 'Git submodule of the workspace; gojo publish records its commit');
     } else if (kind === 'wiki') {
       note('folder tracked by the workspace repository (Markdown only)');
-    } else if (hasUserContent(safeDomainPath(ws, entry.path, `${kind}.path`))) {
+    } else if (hasUserContent(outputPath(ws, domain, kind))) {
       warn(sharedUntrackedText(kind, entry.path), 'local-store-untracked');
     } else {
       note('local folder, not tracked by Git (empty)');
@@ -37,9 +45,11 @@ export async function cmdWikiOrArtifacts(kind, opts) {
     if (opts.ref) { const p = gitRefProblem(opts.ref); if (p) fail(`--ref ${p}`); }
     // A folder with files will be adopted into the clone by the next sync: prove the
     // repository is usable now, before domain.json changes.
-    const local = loadDomain(ws)[kind];
-    const localDest = safeDomainPath(ws, local.path, `${kind}.path`);
-    const adopting = isAdoptableFolder(localDest);
+    const domain = loadDomain(ws);
+    const local = domain[kind];
+    const localDest = outputPath(ws, domain, kind);
+    const linked = kind === 'artifacts' && isArtifactsLink(ws, domain); // its files are in the organization's clone and stay there
+    const adopting = !linked && isAdoptableFolder(localDest);
     const heads = adopting ? probeAdoptionRemote(url, opts.ref, local.path, kind) : null;
     // A wiki repository keeps its pages on a `wiki` branch; artifacts use the remote default.
     let ref = opts.ref;
@@ -61,6 +71,11 @@ export async function cmdWikiOrArtifacts(kind, opts) {
       doc[kind] = next;
       return doc;
     });
+    if (linked) {
+      const { unlinkArtifacts } = await import('../org-artifacts.mjs');
+      unlinkArtifacts(ws, domain);
+      note(`${local.path}: removed the link to the organization's artifacts; the files stay in ${organizationArtifacts(ws, domain).dir}`);
+    }
     say(`${kind} repository set to ${maskGitUrl(url)}`);
     if (adopting) {
       warn(`${local.path}/ has ${countLocalFiles(localDest)} local file(s); gojo sync will clone ${maskGitUrl(url)} beside it, move them in as uncommitted changes (files already on the remote win; clashes are kept as <name>.local) and register the submodule`);
@@ -77,8 +92,10 @@ export async function cmdWikiOrArtifacts(kind, opts) {
     });
     say(`${kind} repository removed from domain.json; the local folder was left in place`);
     if (kind !== 'wiki') {
-      const rel = loadDomain(ws)[kind].path;
-      if (hasUserContent(safeDomainPath(ws, rel, `${kind}.path`))) warn(sharedUntrackedText(kind, rel), 'local-store-untracked');
+      const domain = loadDomain(ws);
+      const rel = domain[kind].path;
+      if (kind === 'artifacts' && organizationArtifacts(ws, domain)) note(`${rel}/ is still the old clone; to use the organization's artifacts, move it aside before gojo sync`);
+      else if (hasUserContent(outputPath(ws, domain, kind))) warn(sharedUntrackedText(kind, rel), 'local-store-untracked');
     }
     note('next: gojo sync --update-lock');
     return;
@@ -87,7 +104,62 @@ export async function cmdWikiOrArtifacts(kind, opts) {
   if (kind === 'artifacts' && sub === 'up') return artifactsUp(ws);
   if (kind === 'artifacts' && sub === 'down') return artifactsDown(ws);
   if (kind === 'artifacts' && sub === 'status') return artifactsStatus(ws);
-  fail(`unknown ${kind} subcommand: ${sub} (show|set|unset${kind === 'artifacts' ? '|url|open|up|down|status' : ''})`);
+  if (kind === 'artifacts' && sub === 'path') { process.stdout.write(`${artifactsPath(ws, loadDomain(ws))}\n`); return; } // the bare path, for scripts
+  if (kind === 'artifacts' && sub === 'publish') return artifactsPublish(ws, opts);
+  if (kind === 'artifacts' && sub === 'browse') return artifactsBrowse(ws, opts);
+  fail(`unknown ${kind} subcommand: ${sub} (show|set|unset${kind === 'artifacts' ? '|url|open|up|down|status|path|publish|browse' : ''})`);
+}
+
+/** What gojo artifacts show and status say about the organization's repository; [] when the workspace does not use one. */
+async function organizationLines(ws, domain) {
+  const { describeArtifacts } = await import('../org-artifacts.mjs');
+  const facts = describeArtifacts(ws, domain);
+  if (!facts) return [];
+  const { shared } = facts;
+  const lines = [`repository: ${maskGitUrl(shared.repo)} (${shared.ref}), the artifacts of ${shared.organization || 'the organization'}`];
+  if (facts.problem) return [...lines, facts.problem];
+  lines.push(facts.link.text);
+  if (facts.claim.state !== 'mine') lines.push(facts.claim.text);
+  const n = facts.changes.length;
+  lines.push(n ? `${n} unpublished file${n === 1 ? '' : 's'}; gojo artifacts publish shares ${n === 1 ? 'it' : 'them'} with everyone who can read the repository` : 'nothing to publish');
+  if (facts.behind) lines.push(`${facts.behind} new commit${facts.behind === 1 ? '' : 's'} from teammates, not here yet; gojo ${n ? 'artifacts publish' : 'sync'} brings ${facts.behind === 1 ? 'it' : 'them'} in`);
+  if (facts.browsed.length) lines.push(`browsing: ${facts.browsed.join(', ')} (in ${shared.clone})`);
+  return lines;
+}
+
+/** gojo artifacts publish [-m MSG]: share this workspace's folder with the organization. */
+async function artifactsPublish(ws, opts) {
+  if (opts.positionals.length > 1) fail('usage: gojo artifacts publish [-m MESSAGE]');
+  const { publishArtifacts } = await import('../org-artifacts-publish.mjs');
+  const { refreshArtifactsMap } = await import('../mcp/artifacts.mjs');
+  let r;
+  try { r = publishArtifacts(ws, loadDomain(ws), { message: opts.message }); } catch (error) {
+    if (!(error instanceof UserError)) throw error;
+    return fail(error.message);
+  }
+  if (r.commit) say(`published ${r.folder}/: ${r.changed} file${r.changed === 1 ? '' : 's'} changed, commit ${r.commit.slice(0, 12)} on ${r.ref}${r.claimed ? '; the folder is now claimed for this workspace' : ''}`);
+  else say(`nothing to publish: ${r.folder}/ is the same as on ${r.ref}`);
+  if (r.incomplete) note('teammates\' newer files are not all here yet: a local file is in the way, or a download failed. Yours are safe; the next gojo artifacts publish brings the rest');
+  refreshArtifactsMap();
+}
+
+/** gojo artifacts browse <folder> [--remove]: another workspace's folder, next to this one's in the shared clone. */
+async function artifactsBrowse(ws, opts) {
+  const [, folder, ...rest] = opts.positionals;
+  if (!folder || rest.length) fail('usage: gojo artifacts browse <folder> [--remove]');
+  const { browseArtifacts } = await import('../org-artifacts.mjs');
+  const { refreshArtifactsMap } = await import('../mcp/artifacts.mjs');
+  let r;
+  try { r = browseArtifacts(ws, loadDomain(ws), folder, { remove: Boolean(opts.remove) }); } catch (error) {
+    if (!(error instanceof UserError)) throw error;
+    return fail(error.message);
+  }
+  say({
+    present: `${folder}/ is already here: ${r.dir}`, added: `${folder}/ is at ${r.dir}; read it there, only its own workspace changes it`,
+    removed: `${folder}/ is no longer checked out here; it stays in the repository`, 'not-browsed': `${folder}/ is not checked out here`,
+    waiting: `${folder}/ was added, but its files wait: ${r.reason}. gojo artifacts publish or gojo sync brings them in`,
+  }[r.state]);
+  refreshArtifactsMap();
 }
 
 const NO_FOLDER = 'no workspace on this machine has an artifacts folder to serve (gojo artifacts set <git-url>, then gojo sync)';
@@ -165,6 +237,7 @@ async function artifactsStatus(ws) {
   const auth = gatewayAuth();
   say(`artifacts: ${artifactsStatusText(ws, { running, info })}`);
   note(`folder:     ${dir ? `${path.relative(ws, dir) || '.'}/ (${dir})` : 'none'}`);
+  for (const line of await organizationLines(ws, loadDomain(ws))) note(`shared:     ${line}`);
   note(`preference: ${pref === 'default' ? 'default (served whenever a gateway with MCP routes runs)' : pref} (${featuresFile()})`);
   const routes = Array.isArray(info?.servers) ? info.servers.length : 0;
   note(`gateway:    ${!running ? 'stopped' : !info ? 'running (did not answer with this client-auth setting; gojo mcp restart)'

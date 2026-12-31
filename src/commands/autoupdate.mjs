@@ -10,10 +10,13 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fail, note, warn } from '../cli/output.mjs';
 import { HERE, stateDir } from '../core/env.mjs';
+import { maskTextUrls } from '../core/git.mjs';
 import { readGojoSettings } from '../core/settings.mjs';
 import { workspaceEntries } from '../workspaces.mjs';
 import { rawDomain } from '../domain/store.mjs';
 import { whichOnPath } from '../agent.mjs';
+import { updateOrganizationArtifacts } from '../org-artifacts.mjs';
+import { clonedArtifacts } from '../org-artifacts-clone.mjs';
 import { followedItems, followStatusLine, runFollowUpdate } from '../repo-follow.mjs';
 
 export const LABEL = 'com.gojo.autoupdate';
@@ -131,25 +134,31 @@ function disable() {
   }
 }
 
-/** Every registered workspace that follows origin: update its main clones, quietly. */
-async function runAll() {
-  let updated = 0;
-  for (const entry of workspaceEntries(readGojoSettings())) {
+/**
+ * Update quietly: the main clones of each workspace that follows origin, and
+ * each organization's artifacts clone once. All registered workspaces, or `only`
+ * one (the refresh a session start runs in the background).
+ */
+async function runAll(only = null) {
+  const source = process.env.GOJO_FOLLOW_SOURCE || 'scheduled';
+  const clones = new Set();
+  for (const ws of only ? [only] : workspaceEntries(readGojoSettings()).map((entry) => entry.path)) {
     try {
-      const domain = rawDomain(entry.path);
-      if (!domain || !followedItems(domain).length) continue;
-      const result = await runFollowUpdate(entry.path, domain, { source: 'scheduled' });
-      if (result.ran) updated += result.summary.updated;
+      const domain = rawDomain(ws);
+      if (domain && followedItems(domain).length) await runFollowUpdate(ws, domain, { source, mask: maskTextUrls });
     } catch { /* one workspace never stops the rest */ }
+    const clone = clonedArtifacts(ws)?.clone;
+    if (!clone || clones.has(clone)) continue;
+    clones.add(clone);
+    await updateOrganizationArtifacts(ws); // never throws
   }
-  return updated;
 }
 
 export async function run(opts) {
   const sub = opts.positionals[0] || 'status';
   if (!['on', 'off', 'status', 'run'].includes(sub)) fail('usage: gojo autoupdate on [--minutes N] | off | status');
   if (opts.minutes !== undefined && sub !== 'on') fail('--minutes is only valid with gojo autoupdate on');
-  if (sub === 'run') { await runAll(); return; }
+  if (sub === 'run') { await runAll(opts.workspacePath); return; }
   if (sub === 'on') {
     const minutes = opts.minutes === undefined ? DEFAULT_MINUTES : Number(opts.minutes);
     if (!Number.isInteger(minutes) || minutes < MIN_MINUTES || minutes > 1440) fail(`--minutes must be a whole number from ${MIN_MINUTES} to 1440`);

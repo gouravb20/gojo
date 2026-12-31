@@ -12,6 +12,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { HERE, stateDir } from './core/env.mjs';
 import { safeDomainPath } from './core/paths.mjs';
 import { normalizeRepo } from './domain/load.mjs';
+import { clonedArtifacts } from './org-artifacts-clone.mjs';
 import { fetchOriginAsync, preflightMainClone, updateMainClone } from './repo-update.mjs';
 
 export const AUTO_UPDATE_MINUTES = 30;
@@ -203,13 +204,14 @@ export const autoUpdateMinutes = (env = process.env) => {
 /** Whether a background refresh is due: following, enabled, not run recently, not already running. */
 export function autoUpdateDue(ws, domain, { now = Date.now(), env = process.env } = {}) {
   const minutes = autoUpdateMinutes(env);
-  if (minutes === 0 || !followedItems(domain).length) return false;
+  if (minutes === 0 || !(followedItems(domain).length || clonedArtifacts(ws, domain))) return false;
   const last = Date.parse(readFollowState(ws)?.lastAttemptAt || '');
   return !(Number.isFinite(last) && now - last < minutes * 60 * 1000);
 }
 
 /**
- * Start `gojo repo update --quiet` detached when it is due. Never throws and
+ * Start `gojo autoupdate run` for this workspace detached when it is due (main
+ * clones and the organization's artifacts). Never throws and
  * never waits: a session must not slow down or fail because of it.
  */
 export function startBackgroundUpdate(ws, domain, { env = process.env, spawnFn = spawn } = {}) {
@@ -217,7 +219,7 @@ export function startBackgroundUpdate(ws, domain, { env = process.env, spawnFn =
     if (!autoUpdateDue(ws, domain, { env })) return false;
     // Claim the slot first, so sessions opened together start one refresh.
     writeFollowState(ws, { lastAttemptAt: new Date().toISOString(), source: 'background' });
-    const child = spawnFn(process.execPath, [path.join(HERE, 'gojo.mjs'), 'repo', 'update', '--quiet', '--workspace', ws], {
+    const child = spawnFn(process.execPath, [path.join(HERE, 'gojo.mjs'), 'autoupdate', 'run', '--workspace', ws], {
       detached: true, stdio: 'ignore', env: { ...env, GOJO_FOLLOW_SOURCE: 'background' }, cwd: ws,
     });
     child.on?.('error', () => {});
