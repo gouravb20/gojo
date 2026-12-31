@@ -19,7 +19,7 @@ import { homeOf, isOpenSession, sessionDomain, sessionRefs, sessionWorktree, sta
 import { applyFinishPlan } from './finish-apply.mjs';
 import { cleanupFinishedTask, providerAttestation, whyKept } from './finish-cleanup.mjs';
 import { baseBranch, buildFinishPlan } from './finish-plan.mjs';
-import { concludeMerge, lookAtOrigin, mergeHelp, mergeOrigin, openMerge, renameBranch, settleRename, strayCommits, unmarked } from './docs-branch.mjs';
+import { concludeMerge, lookAtOrigin, lostDocs, mergeHelp, mergeOrigin, openMerge, ownsPullRequest, renameBranch, settleRename, strayCommits, unmarked } from './docs-branch.mjs';
 import { applyHarvest, excludePatterns, planHarvest, toCopy, unsentDocs } from './harvest.mjs';
 import { readTaskRecord, withTaskApplyLock, writeTaskRecord } from './record.mjs';
 
@@ -116,13 +116,13 @@ function build(opts, ws, id, origin) {
   for (const glob of live ? exclude.unused() : []) harvest.problems.push(`--exclude ${JSON.stringify(glob)} matches no doc that is new or changed in a scratch worktree and no ignored doc in the docs folders`);
   // What --apply is going to copy counts as work to send. Cleanup sends nothing: there, unsent files only keep the scratch worktree.
   const copies = opts.cleanup ? 0 : toCopy(harvest).length;
-  const plan = buildFinishPlan({ ...opts, workspacePath: ws, positionals: [id] }, { docs: { pending: changes.pending.length + copies, summary: changes.groups, pushed: origin.pushed, sentHead: homeOf(record).sentHead || null } });
+  const plan = buildFinishPlan({ ...opts, workspacePath: ws, positionals: [id] }, { docs: { pending: changes.pending.length + copies, summary: changes.groups, pushed: origin.pushed, ownsPr: ownsPullRequest(ws, record, origin), sentHead: homeOf(record).sentHead || null, lostDocs: (pr) => lostDocs(ws, record, pr) } });
   const [row] = plan.repositories;
   // Cleanup sends nothing: whether the merged or empty session may go is decided by its commits and files, not by what could be sent.
   if (!opts.cleanup) row.problems.push(...changes.problems, ...harvest.problems);
   row.warnings.push(...harvest.warnings, ...changes.broken);
   for (const file of unmarked(changes.merge)) row.warnings.push(`${shown(file)} was changed on both sides; the version in the folder now is the one that is sent (git show origin/${record.branch}:${shown(file)} has the other)`);
-  if (origin.state === 'unknown') (opts.cleanup ? row.warnings : row.problems).push(`could not ask origin about branch ${record.branch}, so its state is unknown: ${origin.reason}`);
+  if (origin.state === 'unknown') (opts.cleanup ? row.warnings : row.problems).push(origin.reason);
   for (const action of origin.foreign ? row.actions : []) if (action.type === 'push') action.command = `git -C ${shellQuote(worktree)} push -u origin ${shellQuote(origin.next)}`;
   if (!opts.cleanup && row.actions.some((action) => action.type === 'manual-pr')) {
     row.problems.push(`gojo opens pull requests on GitHub and Azure DevOps only; commit and push ${record.branch} in ${worktree} yourself, then open the pull request against ${baseBranch(row.baseRef)}`);
@@ -136,7 +136,8 @@ function build(opts, ws, id, origin) {
     repositories: changes.groups.filter((g) => g.ref || g.files.length),
     harvest: harvest.files.map(({ ref, source, target, state }) => ({ ref, source, target, state })),
     ignored: changes.ignored,
-    branch: origin.foreign ? { name: record.branch, taken: true, next: origin.next } : { name: record.branch, taken: false },
+    // With nothing new to send, a branch somebody else has now is no matter of this session.
+    branch: origin.foreign && row.actions.some((action) => action.type === 'push') ? { name: record.branch, taken: true, next: origin.next } : { name: record.branch, taken: false },
     nothingToSend: live && nothingToSend(row),
   };
   return { record, worktree, domain, changes, harvest, plan, row };
@@ -176,6 +177,7 @@ function printPlan({ record, changes, plan, row }) {
   else if (plan.docs.nothingToSend) note(nothingText(changes));
   else if (row.status === 'merged') note(`the pull request is merged; remove the worktree with: gojo docs finish ${name} --cleanup`);
   else if (row.actions.some((a) => ['commit', 'merge', 'push', 'create-pr'].includes(a.type))) note(`send it with: gojo docs finish ${name} --apply`);
+  else if (row.pr?.state === 'closed') note(`the pull request was closed without a merge, so nothing is sent again until a doc changes; to give these docs up: gojo worktree remove _workspace repository ${name} --force`);
   else note('everything is sent');
 }
 
@@ -207,7 +209,7 @@ function apply(opts, ws, id) {
   if (!state.plan.ok) refuse(state.plan);
   if (state.plan.docs.nothingToSend) return { record, plan: state.plan, changes: state.changes, sent: false };
 
-  const renamed = origin.foreign ? { from: record.branch, to: origin.next } : null;
+  const renamed = state.plan.docs.branch.taken ? { from: record.branch, to: origin.next } : null;
   if (renamed) {
     renameBranch(ws, record, origin.next);
     origin = { ...origin, state: 'absent', tip: null, foreign: false, next: null };

@@ -99,6 +99,17 @@ function pullRequests(provider, branch, cwd, saved, run) {
   }
 }
 
+/**
+ * What the Git host says about pull requests from the recorded branch, for a
+ * docs session: { saved, pullRequests }, or { problem } when it could not be asked.
+ */
+export function branchPullRequests(ws, record, ref, { run = spawnSync } = {}) {
+  const provider = providerOf(gitOriginUrl(ws), ref);
+  const saved = normalizePr(provider, record.repos.find((item) => item.ref === ref).pr);
+  const { status, pullRequests: found, warning } = pullRequests(provider, record.branch, ws, saved, run);
+  return ['found', 'none'].includes(status) ? { saved, pullRequests: found, problem: null } : { saved, pullRequests: [], problem: warning || 'this Git host cannot be asked' };
+}
+
 /** Resolve a record path without confining it to the workspace: external roots are supported. */
 function recordedPath(ws, saved, id) {
   if (typeof saved.path !== 'string' || !saved.path || path.isAbsolute(saved.path) || saved.path.includes('\0')) fail(`task ${id}: invalid recorded worktree path`);
@@ -171,7 +182,7 @@ function inspectRepository(ws, domain, record, ref, docs) {
     if (row.aheadBase === null) row.problems.push('the task record has no usable base commit or base branch; cannot tell whether there is work to ship');
     else row.warnings.push(`the task record has no base commit; counted against origin/${base}`);
   }
-  // A docs session that never pushed has nothing on origin: a branch of that name there is somebody else's.
+  // A docs session's branch may not be on origin although one of that name is: then it is somebody else's.
   const originTip = docs && !docs.pushed ? null : gitText(destination, ['rev-parse', '--verify', `refs/remotes/origin/${record.branch}`]);
   row.originBranchExists = Boolean(originTip);
   if (originTip) {
@@ -227,17 +238,20 @@ function matchingPrs(row) {
 
 /**
  * Whether the merged pull request of a docs session holds HEAD although its last
- * commit is another one: a teammate added commits before the merge. True only
+ * commit is another one: a teammate added commits before the merge. Asked only
  * when HEAD is what this session sent last, before the merge. A push after the
  * merge is in no pull request, and leaves HEAD as the tip of the branch on origin.
+ * `lostDocs` then looks for proof: a teammate may also have rewritten the branch,
+ * and nothing but this clone may hold the docs that were dropped.
  */
-function mergeCovers(row, saved, pr, sentHead) {
+function mergeCovers(row, saved, pr, { sentHead, lostDocs }) {
   if (pr.state !== 'merged' || !pr.headRefOid || !sentHead || sentHead !== row.head || pr.headRefOid === row.head) return false;
   if (row.originBranchExists && row.aheadOrigin === 0 && row.behindOrigin === 0) return false;
   const [pushed, merged] = [Date.parse(saved.finish?.pushedAt), Date.parse(pr.mergedAt)];
   if (!(merged >= pushed)) return false;
-  if (gitText(row.path, ['rev-parse', '--verify', '-q', `${pr.headRefOid}^{commit}`]) === null) return true;
-  return gitText(row.path, ['merge-base', sentHead, pr.headRefOid]) === sentHead;
+  const lost = lostDocs(pr);
+  if (lost) row.warnings.push(lost);
+  return !lost;
 }
 
 function planActions(row) {
@@ -272,6 +286,8 @@ function planActions(row) {
   const open = selected?.state === 'open' ? selected : null;
   const merged = selected?.state === 'merged' ? selected : null;
   const closed = selected?.state === 'closed' ? selected : null;
+  // Somebody decided against these docs: nothing is sent again until there is something new.
+  if (row.docs && closed?.headRefOid && closed.headRefOid === row.head && !row.toCommit) row.actions = row.actions.filter((action) => action.type !== 'push');
   const changed = (pr) => Boolean(pr && row.toCommit) || Boolean(pr?.headRefOid && row.head && pr.headRefOid !== row.head);
   const hasWork = Boolean(row.aheadBase || unpushed || changed(open) || changed(merged) || changed(closed));
   const newestTerminal = candidates.find((pr) => pr.state !== 'open');
@@ -309,8 +325,10 @@ function planActions(row) {
 /**
  * Build the complete dry-run document. Throws only for an invalid task/request.
  * `docs` describes a docs session's files (finish-docs-session.mjs): how many
- * --apply would commit, the summary its pull request shows, whether it has
- * `pushed` its branch before, and the commit it sent last (`sentHead`).
+ * --apply would commit, the summary its pull request shows, whether the branch
+ * on origin is the one it `pushed`, which pull requests of that name are its own
+ * (`ownsPr`), the commit it sent last (`sentHead`), and what a merged pull
+ * request that ends at another commit is missing of it (`lostDocs`).
  */
 export function buildFinishPlan(opts, { run = spawnSync, docs = null } = {}) {
   const ws = opts.workspacePath || workspaceDir();
@@ -353,11 +371,14 @@ export function buildFinishPlan(opts, { run = spawnSync, docs = null } = {}) {
     if (row.trusted) {
       const savedPr = saved.pr ? normalizePr(row.provider, saved.pr) : null;
       const result = pullRequests(row.provider, record.branch, row.path, savedPr, run);
-      // Pull requests for a branch this session never pushed are not its own: the name was used before, or by somebody else.
-      if (docs && !docs.pushed) { result.pullRequests = []; if (result.status === 'found') result.status = 'none'; }
+      // The name of a docs branch may have been used before, or again, by somebody else: their pull requests are not this session's.
+      if (docs) {
+        result.pullRequests = result.pullRequests.filter((pr) => pr.id === savedPr?.id || docs.ownsPr(pr));
+        if (result.status === 'found' && !result.pullRequests.length) result.status = 'none';
+      }
       for (const pr of result.pullRequests) {
         if (savedPr && pr.id === savedPr.id) {
-          if (docs && mergeCovers(row, saved, pr, docs.sentHead)) pr.headRefOid = row.head;
+          if (docs && mergeCovers(row, saved, pr, docs)) pr.headRefOid = row.head;
           if (pr.body === null) pr.body = savedPr.body || (typeof saved.prBody === 'string' ? saved.prBody : null);
           if (pr.draft === null) pr.draft = savedPr.draft;
           if (!pr.createdAt) pr.createdAt = savedPr.createdAt;

@@ -8,6 +8,7 @@
 import path from 'node:path';
 import { readJsonStrict, withFileLock, writeJson } from '../core/files.mjs';
 import { existingTaskRecordFile, taskRecordFiles, taskRecordsDir } from '../domain/local-state.mjs';
+import { untrackedFiles } from '../git-guard.mjs';
 import { SHARED_FOLDERS, normalizeRepo, repositoryEntries } from '../domain/load.mjs';
 import { fail, softly } from '../cli/output.mjs';
 
@@ -41,9 +42,17 @@ export function validateTaskRecord(record, file) {
   return record;
 }
 
+/** A record in the workspace's Git is never read (local-state.mjs): written there, this machine's own would be lost. */
+export function assertOwnRecordFile(ws, idOrSlug) {
+  const file = taskRecordFile(ws, idOrSlug);
+  if (untrackedFiles(ws, [file]).length) return;
+  fail(`${path.relative(ws, file)} is in the workspace's Git, so gojo cannot keep its own record of ${idOrSlug} there; use another name, or take it out of Git: git rm -r --cached .gojo/state`);
+}
+
 /** Write one record under the cross-process lock (concurrent `gojo start` runs share this directory). */
 export function writeTaskRecord(ws, record) {
   const slug = record.slug || taskSlug(record.id);
+  assertOwnRecordFile(ws, slug);
   withFileLock(taskRecordFile(ws, slug), () => {
     writeJson(taskRecordFile(ws, slug), record, false);
   });
@@ -66,6 +75,7 @@ export function withTaskApplyLock(ws, idOrSlug, fn, opts) {
  */
 export function updateTaskRecord(ws, idOrSlug, mutator) {
   const file = taskRecordFile(ws, idOrSlug);
+  assertOwnRecordFile(ws, idOrSlug);
   return withFileLock(file, () => {
     const source = existingTaskRecordFile(ws, taskSlug(idOrSlug));
     if (!source) fail(`no gojo start task record for ${idOrSlug}`);

@@ -6,9 +6,6 @@ set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/docs-command-lib.sh" || exit 1
 
 # 1. Teammates on the same branch
-tip() { git -C "$SHOP" rev-parse "$1"; }
-mutations() { grep -c '"create"\|"edit"' "$FAKE/calls"; }
-mate() { rm -rf "$R/m"; git clone -q -b "$1" "$SHOP" "$R/m"; } # mate BRANCH: a fresh clone at R/m
 start pair a-b/c; P=$TREES/pair/context/repos/a-b/c; printf 'one\ntwo\n' > "$P/a.md"; G docs finish pair --apply > "$R/p" 2>&1 || { cat "$R/p"; fail 'pair apply'; }
 git clone -q -b shop "$SHOP" "$R/ci"; echo ci > "$R/ci/ci.yml"; commit "$R/ci" ci; git -C "$R/ci" push -q origin shop
 mate pair; git -C "$R/m" merge -q --no-edit origin/shop > /dev/null; echo fix > "$R/m/context/repos/a-b/c/fix.md"; commit "$R/m" 'review fix'; git -C "$R/m" push -q
@@ -34,11 +31,9 @@ start pic a-b/c; PI=$TREES/pic/context/repos/a-b/c; printf 'PNG\0one' > "$PI/d.p
 mate pic; printf 'PNG\0theirs' > "$R/m/context/repos/a-b/c/d.png"; commit "$R/m" pic; git -C "$R/m" push -q; printf 'PNG\0ours' > "$PI/d.png"
 refuses 'd.png: Git could not combine both versions' env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=merge.ff GIT_CONFIG_VALUE_0=only node "$B/gojo.mjs" docs finish pic --apply && G docs finish pic > "$R/p" 2>&1 && grep -q 'd.png was changed on both sides; the version in the folder now is the one that is sent' "$R/p" && G docs finish pic --apply > "$R/p" 2>&1 && grep -q 'd.png was changed on both sides' "$R/p" && ok 'a conflict without markers is named until it is sent, also with merge.ff=only' || { cat "$R/out" "$R/p"; fail 'picture conflict'; }
 
-# A second member, with the clone gojo clone --team makes: one branch only
+# A second member
+second_member
 git -C "$SHOP" branch docs-shop-web shop
-W2=$R/ws2; git clone -q --branch shop --single-branch "$SHOP" "$W2"; git -C "$W2" remote set-url origin git@github.com:acme/shop-workspace.git
-for pair in shop/api:api shop/web:web a-b/c:dash1; do mkdir -p "$W2/repos/$(dirname "${pair%%:*}")"; [[ ! -d $W2/repos/${pair%%:*} ]] || rmdir "$W2/repos/${pair%%:*}"; git clone -q "$R/${pair##*:}.git" "$W2/repos/${pair%%:*}"; done
-G2() { node "$B/gojo.mjs" "$@" --workspace "$W2"; }
 G2 docs shop/web --json > "$R/b.json" 2> "$R/err" && js "$R/b.json" 'return j.id==="docs-shop-web-2"' && ok 'a name on origin is seen from a clone of one branch' || { cat "$R/err"; fail 'single-branch name'; }
 for n in idle clash; do G2 docs shop/api --name $n > "$R/b" 2>&1 || { cat "$R/b"; fail "bob $n"; }; start $n shop/api; echo "$n by Ann" > "$TREES/$n/context/repos/shop/api/ann.md"; G docs finish $n --apply > "$R/p" 2>&1 || { cat "$R/p"; fail "ann $n"; }; done
 G2 docs finish idle > "$R/b" 2>&1 && ! grep -q 'pull request:' "$R/b" && G2 docs finish idle --cleanup > "$R/b" 2>&1 && [[ ! -e $W2/.worktrees/_workspace/idle ]] && ok "an empty session whose name somebody else took is removed; their pull request is not shown as its own" || { cat "$R/b"; fail 'foreign empty cleanup'; }

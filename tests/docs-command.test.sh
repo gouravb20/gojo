@@ -2,7 +2,7 @@
 # gojo docs, part 1: a session writes docs about product repositories in a worktree of
 # the workspace repository and sends them as one pull request. Starting, names, opening
 # Claude, finish, cleanup, ignored files, providers, a 0.41.0 workspace.
-# Parts 2 and 3: docs-command-scratch and docs-command-team.
+# Parts 2 to 4: docs-command-scratch, docs-command-team and docs-command-merge.
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/docs-command-lib.sh" || exit 1
 
