@@ -116,6 +116,9 @@ Claude picks a skill by itself only inside a gojo workspace:
   `setup`) with what each is for. Claude loads one with `gojo skills show
   <name>`. The guard hook approves exactly that command, so you are not asked;
   a longer command that contains it goes through the usual permission question.
+- The team's own skills in `.gojo/skills/` are listed and approved the same way,
+  also in a main clone or a task worktree; see
+  [team skills](context.md#team-skills).
 - A subagent gets the same list when it starts. A session that started somewhere
   else and moved into a workspace later does not; `gojo skills list` and
   `gojo skills show <name>` work there too.
@@ -145,7 +148,7 @@ runs `gojo hook <event>`:
 
 | Event | Matcher | Purpose |
 |---|---|---|
-| `SessionStart` | `startup\|resume\|clear\|compact\|fork` | Lists the skills, and tells the agent it is in a gojo workspace and what the rules are |
+| `SessionStart` | `startup\|resume\|clear\|compact\|fork` | Lists the skills, and tells the agent it is in a gojo workspace, what the rules are and which [shared context](context.md#what-agents-see) applies here |
 | `PreToolUse` | `Bash\|Monitor\|Edit\|Write\|MultiEdit\|NotebookEdit\|Read` | The guard. Fails closed (`onFailure: block`): a guard that cannot run denies the tool call |
 | `Stop` | none | End-of-turn checks: task notes, and the once-per-session [heal check](agents.md#heal-loop) |
 | `SubagentStart` | none | Gives a subagent the list of skills |

@@ -107,7 +107,7 @@ npm install -g @gouravb20/gojo
 # Put your credentials in place first: SSH keys and known_hosts in ~/.ssh,
 # the APM registry configuration (~/.apm/config.json), MCP credentials.
 gojo clone <workspace-ssh-url> --team <team> --trust --install-tools --install-plugin
-cd ~/gojo/<team>
+cd ~/gojo/<organization>/<team>
 gojo hooks install --scope user
 gojo doctor
 ```

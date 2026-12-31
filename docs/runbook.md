@@ -72,15 +72,18 @@ non-interactive setup.
 ```bash
 cd "$HOME"
 gojo new team1 --team your-team --user your-username
-cd "$HOME/gojo/team1"
+cd "$HOME/gojo/base/team1"
 gojo setup -y
 gojo doctor
 ```
 
-This creates `~/gojo/team1`, scaffolds `domain.json`, installs gojo's skills,
+This creates `~/gojo/base/team1`: `base` is the profile's name, and an
+environment can name an `organization` instead (see [layout](reference/layout.md)).
+It scaffolds `domain.json` and `context/`, installs gojo's skills,
 registers the workspace (making it the registry default when it is the first
 one; later workspaces need `--default` or `gojo workspaces use`), and performs
-the first sync. With no name, the default is `~/gojo/gojo`.
+the first sync. Without a name it uses the team's name, or `gojo` when there is no
+team.
 
 Setup reuses installed tools without a blanket version check. It still runs
 checks declared by the environment, such as VPN status. Orca and herdr are not
@@ -106,8 +109,9 @@ The copied profile is named after the environment directory's basename; pass
 gojo home, `defaultGojoHome` in `~/.gojo/settings.json` (`gojo setup` records
 `~/gojo`; change it with `gojo settings set defaultGojoHome <dir>`;
 `GOJO_WORKSPACE_HOME` overrides it for one shell). `gojo clone <url>` uses it
-too, unless you pass a directory as the second argument. Existing legacy workspaces rooted
-directly at `~/gojo` remain valid.
+too, unless you pass a directory as the second argument. Workspaces from before
+0.42.0, at `~/gojo/<name>` or directly at `~/gojo`, stay where they are and remain
+valid.
 
 ## 3. Create, list, and switch workspaces
 
@@ -116,7 +120,7 @@ gojo new workspace-1 --team your-team --user your-username
 gojo new workspace-2 --team your-team --user your-username
 gojo workspaces
 gojo workspaces use workspace-1
-gojo workspace use "$HOME/gojo/workspace-2"   # singular alias; paths work too
+gojo workspace use "$HOME/gojo/base/workspace-2"   # singular alias; paths work too
 ```
 
 The registry lives in `~/.gojo/settings.json`. Each entry has a unique local
@@ -147,7 +151,8 @@ The effective workspace is selected in this order:
    `.worktrees/` and `repos/` trees; a directory containing a `domain.json`
    that is not registered also matches
 4. `workspace` in `~/.gojo/settings.json` (the registry default)
-5. `~/gojo/gojo` (or a legacy `~/gojo/domain.json` installation)
+5. `~/gojo/gojo` (or a legacy `~/gojo/domain.json` installation; when `gojo` is an
+   organization's folder, `~/gojo/gojo/gojo`)
 
 A `GOJO_WORKSPACE` line in gojo's `.env` (an older-install leftover) is no
 longer read since 0.16.1. gojo warns once that it is ignored (silently for the
@@ -187,7 +192,7 @@ Use a fresh destination and avoid unrelated local Git histories:
 
 ```bash
 gojo clone <workspace-git-url> --team team1   # asks the team if omitted; continues into gojo setup
-cd "$HOME/gojo/team1"
+cd "$HOME/gojo/acme/team1"                    # acme: the organization its environment names
 gojo doctor
 ```
 
@@ -196,7 +201,8 @@ question on a terminal; `--install-tools --install-plugin` answer it for scripts
 `--no-setup` skips the setup step), so `gojo setup` is only run again by hand
 after a problem or with `--no-setup`.
 
-`clone` asks for the team first; the team names the directory and is the only
+`clone` asks for the team first; the team names the directory (`--name` gives it
+another name, for a second clone) and is the only
 branch fetched (`origin/<team>`), so the git link plus the team is enough even
 if the repository's default branch is something else. Without a terminal and
 without `--team` it uses the repository name and its default branch. With declared MCP routes, an
@@ -351,6 +357,15 @@ Read-only inspection and exactly `fetch origin --prune` are allowed. Writes
 belong in a task worktree. Guarded removal is a separate migration stage; do
 not force-remove worktrees.
 
+### Docs sessions
+
+`gojo docs <group/repo>` makes a worktree of the workspace repository in
+`.worktrees/_workspace/<session>/` and opens Claude in the repository's read-only
+code. `gojo docs finish` shows the plan, `--apply` pushes the session's branch and
+opens one pull request, and `--cleanup` removes the worktrees after the merge.
+Changing the shared docs needs no lock update. See
+[docs sessions](reference/docs.md) and [shared context](reference/context.md).
+
 ## 8. Repositories, wiki, artifacts and tasks
 
 Declare repositories without hand-editing `domain.json`:
@@ -374,7 +389,9 @@ hand are warned about but left alone, and `gojo worktree list` marks such
 groups `(undeclared)`.
 
 The wiki, artifacts and tasks folders are each either a plain folder or their
-own repository:
+own repository. Artifacts can also be a folder in one repository for the whole
+organization, which the environment declares; then leave `gojo artifacts set`
+out (see [artifacts](reference/artifacts.md)):
 
 ```bash
 gojo wiki set <url> [--ref BRANCH]        # then: gojo sync --update-lock

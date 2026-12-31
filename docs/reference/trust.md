@@ -39,6 +39,12 @@ Trust is never shared through Git.
 - On the first run after upgrading, workspaces already registered on this
   machine are trusted as they are. Anything added later needs a review.
 
+The review covers what runs. It lists the team's skills for information only, and
+does not list the organization's artifacts repository, which `gojo sync` clones
+and links without running anything from it. A change of the profile that names the
+repository is part of the review like any change of the profile, when the
+workspace runs anything at all.
+
 ## Trust modes
 
 Each workspace has a mode on each machine, stored in `<state>/trust-mode.json`

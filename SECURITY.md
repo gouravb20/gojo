@@ -20,6 +20,8 @@ Terms used below:
 | Term | Meaning |
 |---|---|
 | workspace | the directory that holds `domain.json`, its `repos/`, `.worktrees/`, `.gojo/` and `.claude/` |
+| gojo home | `~/gojo` (`GOJO_WORKSPACE_HOME`, or `defaultGojoHome` in the settings) |
+| organization folder | `<gojo home>/<organization>`, which holds the workspaces of one organization and its artifacts clone |
 | config home | `~/.gojo` (`GOJO_CONFIG_HOME`) |
 | state dir | `~/.local/share/gojo` (`GOJO_STATE_DIR`) |
 | credential store | `~/.gojo.json` (`GOJO_SECRETS_FILE`), mode 0600 |
@@ -194,6 +196,65 @@ Each write below carries one of these labels:
   catches mistakes and is not a security boundary. The hooks only protect sessions that load
   them: install them for the user scope to cover sessions started inside a
   main clone or task worktree (`gojo hooks install --scope user`).
+- **Shared folders in the guard.** The guard also keeps an agent to the right place
+  in the folders a team shares. In a docs session it allows only the shared
+  context folder of the session's worktree and refuses Git writes there; doc files
+  written into the product code are refused with the path to use instead. In the
+  shared context folder it allows only Markdown, Mermaid, SVG and PNG, within the
+  size limits (in a workspace that still uses `docs/`, only below `docs/repos/`).
+  In the organization's artifacts clone it allows only the folder of
+  the session's own workspace, and refuses writes to other folders, to the top of
+  the clone and to `.git`, and Git writes. It checks the file tools and what it can
+  read from a Bash or Monitor command line. It does not see what a script writes,
+  a target built from a variable, an alias, the body of a here-document, or
+  anything run through a PowerShell tool. It is a heuristic against mistakes, not
+  access control.
+- **Commands that push.** The guard has no rule for `gojo finish --apply`,
+  `gojo docs finish --apply`, `gojo artifacts publish` or `gojo publish --push`.
+  gojo's skills tell an agent to ask first, which is an instruction and not a
+  control. Whether an agent can run them without a question is decided by Claude
+  Code's own permission rules, so do not allow them there if you want to be asked.
+- **Team skills and shared docs are instructions.** At session start gojo lists the
+  skills in the workspace's `.gojo/skills/` (names and descriptions) and shows the
+  start of the shared `workspace.md`. The guard approves `gojo skills show <name>`
+  for a listed team skill without asking you, so the text of that skill reaches the
+  agent without a question. None of this waits for the trust prompt. The command
+  only prints a regular file of at most 1 MiB; it follows no link and runs nothing,
+  and what the agent does next goes through the usual permissions. Still, whoever
+  can merge into the team branch can write instructions for every member's agent:
+  review `.gojo/skills/` and the shared context folder like code. A skill with
+  `disable-model-invocation: true` is neither listed nor approved.
+- **Organization artifacts.** When the environment declares an artifacts repository,
+  `gojo sync` clones it to `<organization folder>/artifacts` with your Git
+  credentials, makes `artifacts/` in the workspace a link into it, and adds that
+  one folder to `permissions.additionalDirectories` in the workspace's
+  `.claude/settings.local.json`. Claude Code then treats the folder as part of the
+  workspace, so edits there need no more approval than edits inside it. That is
+  wider than the workspace itself: files there are one `gojo artifacts publish`
+  away from everyone who can read the repository. `gojo sync --no-agents` does not
+  add the entry, and gojo removes the one it added when the workspace stops using
+  the repository. The trust review does not list this repository.
+  - Everyone who can read the repository can read every workspace's folder, and
+    everything ever published in its history. Give a sensitive workspace a
+    repository of its own (`gojo artifacts set`).
+  - Its content comes from other people. gojo checks it out with
+    `core.symlinks=false`, so a committed link becomes a small text file, serves it
+    sandboxed on the gateway, and never runs it.
+  - `gojo artifacts publish` refuses what its secret scan finds, credential file
+    names, symbolic links, nested repositories and files over the limit. The scan
+    knows common patterns; it does not recognise every secret or any customer
+    data. A pushed file stays in the history.
+  - The claim of a folder in `.gojo-artifacts.json` prevents mix-ups. It is not
+    access control.
+- **Docs and scratch worktrees.** `gojo docs` works in a worktree of the workspace
+  repository, and with `--scratch` in one of the product repository. `gojo docs
+  finish --apply` commits only the shared context folder and checks file types and
+  sizes; it does not scan the docs for secrets, so review the files the plan lists.
+  A scratch worktree is a place where the agent may write and run code; it is not a
+  sandbox. gojo sets its branch up so that a plain `git push` fails, and the guard
+  refuses an agent's `git push` there. Neither stops a script, or you, from pushing
+  with an explicit remote. `--cleanup` deletes a scratch worktree with everything in
+  it, except when it holds docs that were not sent.
 - **Git.** Main clones are read-only to agents; writes happen in task
   worktrees. `gojo publish` stages new changes from an allowlisted file set,
   keeps pre-existing tracked files in the published tree, and scans planned
@@ -284,7 +345,9 @@ repeated here.
 |---|---|---|---|
 | `~/.gojo/settings.json` | workspace registry, default workspace and environment, gojo home, username, trust-migration flags | Default (`new`, `init`, `clone`, `setup`, `workspaces`, `settings`, `branch`) | atomic replace under a lock; no credentials; created with the process umask |
 | `~/.gojo/profiles/<name>/` | environments you create or extend: `gojo.json`, `mcp-catalog.json`, `bundles/*.mcpb`, `plugins.json` | Command (`gojo profile create`, `gojo mcp bundle add`, `gojo mcp move` when the active environment lives here) | never overwrites an existing destination on `profile create` |
-| `~/.gojo/cache/profiles/<commit>/` | immutable cache of a Git-backed profile | Declared (a profile with a Git source) | keyed by commit; replaced only when incomplete |
+| `~/.gojo/cache/profiles/<commit>/` | immutable cache of a Git-backed profile | Declared (a profile with a Git source) | keyed by commit, plus the folder when the profile is in one; replaced only when incomplete |
+| `~/gojo/.incoming/<name>-<random>/` | a clone in progress | Default (`gojo clone` without a directory) | moved to `<organization folder>/<name>` when it is complete; removed when the clone stops |
+| `~/gojo/<organization>/artifacts/`, `~/gojo/<organization>/.artifacts*` | the clone of the organization's artifacts repository, its lock, and a clone in progress | Declared (`artifacts` in the environment's `gojo.json`), by `gojo sync` | only the folders of this machine's workspaces and those added with `gojo artifacts browse` are checked out; `.git/gojo-workspaces.json` in it says which workspace has which folder; updated only while it has no unpublished changes |
 | `~/.gojo.json` | credential values you enter or import | Default when you answer a credential prompt; Command (`add-mcp`, `mcp use`, `mcp import`, `mcp move`, `init-profile`, and **Set**, **Replace** or **Clear** in the console's MCP servers page) | mode 0600, atomic, locked; no backup copy; values are never printed or written to `domain.json` |
 | `~/gojo/tasks/` | legacy user-tier task files | Command (`gojo task ... --scope user`) | mode 0600 files; the gojo home may be moved with `defaultGojoHome` |
 
@@ -299,6 +362,8 @@ repeated here.
 | `gateway/console-bridge.json` | how the gateway runs gojo for the console: the Node and gojo paths, the allowlisted non-secret environment (proxy settings included), the state directory and the gojo version | Default on every gateway start where the engine supports it | mode 0600; written to a temporary file and renamed; passed to the engine as a path, never on its command line; the engine refuses a link, a foreign owner or any group or other permission |
 | `mcp/logs/custom-mcps.log` (+ `.1`), `custom-mcps.pid` | redacted gateway log and JSON pidfile | Default while the gateway runs | mode 0600; log rotates at 5 MiB with one backup |
 | `mcp/manifest.json` | names of the routes the gateway serves and which variables they need, the workspace name and the per-client choices, never values | Default on every client registration pass when a catalog exists | mode 0600 |
+| `workspace-names.json` | the names of workspaces that are being made right now, each with the process id and host name | `gojo new`, `gojo clone` and `gojo init` | a name is dropped when its command ends; the file is removed when no name is left |
+| `mcp/artifacts.json` | which folders the gateway may serve: the artifacts folder of each workspace, the organizations' artifacts clones, and the docs folders for the Docs view | Default (every gateway start, and whenever a workspace, its artifacts or a docs session changes) | paths and file hashes, no content |
 | `mcp/features.json` | this machine's artifacts choice: `{"artifacts": "enabled"}` or `"disabled"` | Command (`gojo artifacts up`, `gojo artifacts down`) | mode 0600; absent means the default |
 | `mcp/credentials.state` | salted digest used to detect changed credentials | Default while the gateway is managed | mode 0600; holds no credential values |
 | `mcp/.env` | legacy dotenv file for an engine build that still reads one | Default only for such a build, otherwise it is deleted | mode 0600 |
@@ -476,15 +541,28 @@ commands it started running until they finish.
 
 ### Writes to remote systems
 
-These are network writes rather than files, all **Command**:
+The pushes are network writes rather than files, all **Command**. The fetches at the
+end of the list only read:
 
 - `gojo finish <task> --apply` pushes the task's recorded branch to `origin`
   and opens pull requests through `gh` or `az`. It never force-pushes.
+- `gojo docs finish --apply` pushes the session's branch of the workspace repository
+  to `origin` and opens one pull request into the team branch through `gh` or `az`.
+  It never force-pushes, and never pushes a product repository.
+- `gojo artifacts publish` commits this workspace's folder and pushes the commit
+  straight to the declared branch of the organization's artifacts repository,
+  without a pull request. It never force-pushes. Use branch policies on that
+  repository if you need a review.
 - `gojo publish --push` pushes the workspace branch. It never force-pushes,
   never pushes tags and never pushes child repositories.
 - `gojo task save --push` and `gojo task land --push` push the tasks repository.
 - `gojo clone`, `gojo sync` and `gojo repo update` fetch from your remotes, and
-  so does Refresh in the gateway console (it runs `gojo sync`).
+  so does Refresh in the gateway console (it runs `gojo sync`). `gojo docs` and
+  `gojo docs finish` fetch the workspace repository.
+- A Claude Code session start fetches in the background, at most every 30 minutes:
+  the main clones of a workspace that follows origin, and the organization's
+  artifacts. `gojo autoupdate on` does the same on a schedule.
+  `GOJO_AUTO_UPDATE_MINUTES=0` turns the session-start fetch off.
 
 ### Backups gojo leaves behind
 
@@ -521,4 +599,9 @@ defaults:
   accept a malicious change by running `gojo trust` without reading
   `gojo trust --show`.
 - MCP servers and bundles are not sandboxed.
+- The guard does not ask before gojo's own commands that push; see "Commands that
+  push" in the threat model.
+- `gojo docs finish --apply` does not scan the docs for secrets.
+- All workspaces of an organization share one artifacts repository, without access
+  control per folder.
 - Backups are not pruned.

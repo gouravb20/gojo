@@ -17,6 +17,31 @@ does not replace the workspace's repositories, docs, or skills. Machine-specific
 differences belong in `domain.local.json` or `~/.gojo/settings.json`, not in
 separate machine profiles.
 
+### The organization
+
+Two optional keys in `gojo.json` describe the organization the profile belongs
+to, and an optional folder holds docs for all its workspaces:
+
+```json
+{
+  "schemaVersion": 1,
+  "name": "acme-dev",
+  "organization": "acme",
+  "artifacts": { "repo": "git@git.example.com:acme/artifacts.git", "ref": "main" }
+}
+```
+
+- `organization` is the folder new workspaces go to,
+  `<gojo home>/<organization>/<workspace>`. Without it, gojo uses the profile's
+  name. See [layout.md](layout.md#the-organization).
+- `artifacts` names the Git repository in which all its workspaces share their
+  artifacts. All profiles of one organization must name the same one. See
+  [artifacts.md](artifacts.md).
+- `context/`, next to `gojo.json`, holds docs for agents in every workspace on the
+  profile. See [context.md](context.md#layers).
+
+gojo 0.41.0 ignores these keys, so members can upgrade one by one.
+
 ### Profile sources and commands
 
 Profiles resolve in this order for a given name:

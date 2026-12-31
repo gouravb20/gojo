@@ -6,10 +6,14 @@ Creating a workspace, cloning a team workspace, where workspaces live and how go
 
 ```bash
 cd ~
-gojo new                                   # creates ~/gojo/gojo (the default name)
-gojo new work --env-from <environment-dir> # ~/gojo/work with that environment copied in
-cd ~/gojo/gojo && gojo setup -y && gojo doctor
+gojo new demo                              # creates ~/gojo/base/demo
+gojo new work --env-from <environment-dir> # ~/gojo/<organization>/work with that environment copied in
+cd ~/gojo/base/demo && gojo setup -y && gojo doctor
 ```
+
+The folder between the gojo home and the workspace is the organization, which
+the environment names; [layout.md](layout.md) has the rules. Without a name,
+`gojo new` uses the team's name, else `gojo`.
 
 `gojo new [name]` refuses a non-empty target, scaffolds `domain.json`, copies the
 environment (`--env-from DIR`, never its `mcp/.env` credentials; the copied
@@ -21,7 +25,7 @@ first sync. A new workspace becomes the registry default only when it is the
 first one, when the recorded default's `domain.json` no longer exists, or with
 `--default`; otherwise gojo registers it and prints
 `default stays <name>; run gojo workspaces use <name> (or pass --default)`.
-The parent directory is the **gojo home**: `~/gojo` unless you change it with
+The **gojo home** is `~/gojo` unless you change it with
 `gojo settings set defaultGojoHome <dir>` (`gojo setup` records `~/gojo` there
 once; `GOJO_WORKSPACE_HOME` overrides it for one shell). Existing installations
 whose settings still point at `~/gojo` remain valid.
@@ -29,8 +33,9 @@ whose settings still point at `~/gojo` remain valid.
 ### Clone a team workspace
 
 ```bash
-gojo clone git@host:team/workspace.git              # asks the team, e.g. <gojo home>/enterprise
-gojo clone git@host:team/workspace.git --team enterprise
+gojo clone git@host:team/workspace.git              # asks the team, e.g. <gojo home>/acme/shop
+gojo clone git@host:team/workspace.git --team shop
+gojo clone git@host:team/workspace.git --name shop-review   # a second clone under another name
 gojo clone git@host:team/workspace.git ~/gojo1      # exactly ~/gojo1
 ```
 
@@ -39,9 +44,9 @@ and runs the first sync, so it is `git clone` plus `gojo init` plus
 `gojo workspaces add` in one step. (`gojo new` makes an empty workspace,
 `gojo init` turns the directory you are in into one, `gojo clone` fetches a
 team's.) `gojo clone` first asks for the team name (`--team NAME` skips the
-question). The team is the shared branch *and* the directory name: the
-destination is `dir` when you give one, else `<gojo home>/<team>`, and only the
-`<team>` branch is fetched. Without a terminal and without `--team` it falls
+question). The team is the shared branch *and* the directory name, unless
+`--name` gives another one: the destination is `dir` when you give one, else
+`<gojo home>/<organization>/<name>`, and only the `<team>` branch is fetched. Without a terminal and without `--team` it falls
 back to the repository name and the repository's own branch. Since 0.17.0 the
 current directory no longer matters; `--home` is deprecated (it is now the
 default). Afterwards gojo reports the environment (profile) it detected
@@ -78,7 +83,7 @@ the gojo home (`~/gojo`) is only the default parent for `gojo new` and
 `gojo clone`, not a requirement. Two rules keep this safe: a workspace never goes inside another
 workspace (commands there would resolve to the outer one), and its folder name
 is its registry name, so a name already registered for another path is refused
-before anything is cloned (pass a different `dir`). A non-empty destination is
+(pass `--name` or a different `dir`). A non-empty destination is
 refused; to use an existing clone, `cd` into it and run `gojo init`.
 
 Multiple workspaces coexist in the same registry. Each has a unique local name,
@@ -87,7 +92,7 @@ an absolute path, and optional team metadata read from its `domain.json`:
 ```bash
 gojo workspaces                    # list all; * marks the effective workspace
 gojo workspaces use work           # switch by registered name
-gojo workspace use ~/gojo/gojo    # singular alias; paths work too
+gojo workspace use ~/gojo/acme/shop   # singular alias; paths work too
 gojo workspaces add client ~/client-workspace
 gojo workspaces remove client      # forget only; never deletes files
 ```

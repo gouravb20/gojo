@@ -13,8 +13,10 @@ current.
 | `repositories.follow: "lock"` | Clones stay where they are; `gojo doctor` reports drift from `domain.lock.json`. This is the default without a `teamName`. |
 | a repository with `"pinned": true` | Never moved by gojo while following; `gojo repo update <path>` moves it on purpose. |
 
-The wiki and the artifacts repository are working copies you edit, so they are
-never followed. `GOJO_FOLLOW=0` turns following off for a machine or a CI job.
+The wiki and a workspace's own artifacts repository are working copies you edit,
+so they are never followed. The [organization's artifacts](artifacts.md#teammates-files)
+are updated at the same moments as the main clones, and only while they have no
+unpublished changes. `GOJO_FOLLOW=0` turns following off for a machine or a CI job.
 
 ## When it runs
 
@@ -23,7 +25,7 @@ never followed. `GOJO_FOLLOW=0` turns following off for a machine or a CI job.
 | `gojo start` | The worktrees are created from a fresh fetch of each declared branch; the followed main clones then catch up to the same tip (no second fetch). |
 | `gojo sync` | Fetches every followed clone (in parallel, `GOJO_CLONE_JOBS`, default 24) and fast-forwards. `--frozen` and `--update-lock` leave the clones alone. |
 | `gojo repo update [path]` | The same, on demand. `--quiet` prints nothing and exits 0. A whole run records its result for `gojo status`. |
-| a Claude session starts | A detached `gojo repo update --quiet` starts when the last attempt is older than 30 minutes (`GOJO_AUTO_UPDATE_MINUTES`; `0` turns it off). The session never waits for it. One run at a time per workspace (a lock in the gojo state directory). |
+| a Claude session starts | A detached `gojo autoupdate run` for this workspace starts when the last attempt is older than 30 minutes (`GOJO_AUTO_UPDATE_MINUTES`; `0` turns it off). The session never waits for it. One run at a time per workspace (a lock in the gojo state directory). |
 | `gojo autoupdate on` | A launchd agent (macOS) or a systemd user timer (Linux) runs the update for every registered workspace every 30 minutes (`--minutes 5..1440`), even with no session open. `gojo autoupdate off` removes it; `status` shows it. |
 
 ## What it never does

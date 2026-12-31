@@ -36,14 +36,16 @@ gojo clone <workspace-repo-url>
 That is the whole setup. `gojo clone`:
 
 1. asks the team name (Enter keeps the repository name), checks your SSH key and
-   fetches only the team branch into `~/gojo/<team>`;
+   fetches only the team branch into `~/gojo/<organization>/<team>`, where the
+   organization comes from the workspace's environment
+   ([layout](reference/layout.md));
 2. shows a short summary of what the workspace will run on your machine (tools,
    checks, MCP servers, hooks, test commands) and asks `Continue? [Y/n]` — Enter
    accepts; `--review` shows every command and defaults to no;
 3. continues into `gojo setup` in the same process, with at most one question:
    `install N missing tools (...) and the gojo Claude Code plugin? [Y/n]`;
 4. ends with the line that starts your first task:
-   `ready: cd ~/gojo/<team> && gojo start <work-item> --repos <group/repo,...>`.
+   `ready: cd ~/gojo/<organization>/<team> && gojo start <work-item> --repos <group/repo,...>`.
 
 If a step cannot finish, the last line says `setup reported problems` instead of
 `ready:`; run `gojo doctor` in the workspace, it names the command that fixes each
@@ -102,6 +104,22 @@ gojo finish ADO-1234 --cleanup     # after the merge: remove the finished worktr
   `gojo doctor` warns when it is missing and `gojo setup --install-tools`
   installs it.
 
+### Docs about a repository
+
+```bash
+gojo docs shop/api                 # Claude opens in the read-only code, with a docs folder attached
+gojo docs finish shop/api          # dry run: which files would be sent
+gojo docs finish shop/api --apply  # one pull request against the workspace repository
+gojo docs finish shop/api --cleanup
+```
+
+The docs land in `context/repos/shop/api/` of the workspace, so the whole team
+and every agent reads the same ones. See [docs sessions](reference/docs.md).
+
+Reports and generated pages go to `artifacts/`. When the organization shares its
+artifacts, `gojo artifacts publish` sends yours to the team; see
+[artifacts](reference/artifacts.md).
+
 ## 5. Connect the MCP servers
 
 ```bash
@@ -123,8 +141,11 @@ reads the value from the environment.
 2. **No recursive submodule updates.** Never run `git submodule update
    --recursive` or `git pull --recurse-submodules` in the workspace. Use
    `gojo sync` and `gojo repo update`.
-3. **Ask before you push.** gojo never pushes on its own; `gojo finish --apply`
-   is the one command that does, and only after you run it. An agent asks you first.
+3. **Ask before you push.** gojo never pushes on its own. These commands push,
+   and only when you run them: `gojo finish --apply`, `gojo docs finish --apply`,
+   `gojo artifacts publish` and `gojo publish --push`. gojo's skills tell an agent
+   to ask you first; Claude Code's own permission settings decide whether it can
+   run them without a prompt.
 
 ## 7. Maintainers: declare repositories
 

@@ -13,6 +13,9 @@ gojo finish ADO-1234 --cleanup       # after the pull requests merged
 gojo finish ADO-1234 --json          # any of the above as JSON
 ```
 
+A docs session started with `gojo docs` or `gojo start --docs` is finished the same
+way, with other rules: see [docs sessions](docs.md#send-the-docs).
+
 ## The plan
 
 Without a flag it changes nothing. It resolves the task record and the merge

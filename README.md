@@ -12,7 +12,7 @@ under `repos/` stay read-only.
 This distribution is CLI-only: no container images and no downloaded tool
 artifacts. MCP servers run as host processes and Docker is not required.
 
-Try it without a team workspace: `gojo new demo && cd ~/gojo/demo && gojo doctor`.
+Try it without a team workspace: `gojo new demo && cd ~/gojo/base/demo && gojo doctor`.
 [`domains/example`](domains/example) is a small, harmless domain you can copy.
 
 ## Member quickstart
@@ -34,8 +34,18 @@ prefix problems, `pnpm`, running from a clone and other options are in
 
     gojo clone <workspace-git-url>
 
-gojo asks for the team name, clones the workspace under `~/gojo/<team>`,
-registers it, runs the first sync and continues into `gojo setup`. A shared
+gojo asks for the team name, clones the workspace to
+`~/gojo/<organization>/<team>`, registers it, runs the first sync and continues
+into `gojo setup`. The organization is the name the team's environment gives:
+
+    ~/gojo/acme/shop/
+      context/                 reviewed docs, shared by the team
+      repos/shop/api/          main clones, read-only
+      .worktrees/              where you and your agents work
+      artifacts/  wiki/        generated pages, and Markdown for people
+
+The whole tree, and what happens to workspaces you already have, is in
+[layout](docs/reference/layout.md). A shared
 workspace can make gojo run checks, install declared tools and plugins, install
 hooks and start MCP servers on your machine, so before any of that it shows a
 short summary and asks:
@@ -44,8 +54,8 @@ short summary and asks:
 
 Enter accepts (`--review` lists every command and defaults to no). Then it asks
 at most one more question, `install N missing tools (...) and the gojo Claude
-Code plugin? [Y/n]`, and ends with `ready: cd ~/gojo/<team> && gojo start
-<work-item> --repos ...`. For scripts: `GOJO_TRUST=1`, `--install-tools`,
+Code plugin? [Y/n]`, and ends with `ready: cd ~/gojo/<organization>/<team>
+&& gojo start <work-item> --repos ...`. For scripts: `GOJO_TRUST=1`, `--install-tools`,
 `--install-plugin`; `--no-setup` stops after the clone. Your answer is stored on
 this machine only; later changes the team merges to its branch are accepted
 without asking, while anything else still asks (`gojo trust --mode strict` asks
@@ -55,7 +65,7 @@ trust, and without a terminal an untrusted workspace fails closed. Details:
 
 ### 3. Set up the machine
 
-    cd ~/gojo/<team>
+    cd ~/gojo/<organization>/<team>
     gojo setup
 
 `gojo setup` runs the environment's checks, reports missing tools, installs the
@@ -117,7 +127,19 @@ merges included when the provider confirms the merge at the worktree's current
 commit. Notes, remote branches and main clones are never touched. Details:
 [finishing a task](docs/reference/finish.md).
 
-### 7. When something is wrong
+### 7. Write docs about a repository
+
+    gojo docs shop/api
+    gojo docs finish shop/api
+    gojo docs finish shop/api --apply
+
+The first command opens Claude in the read-only code of `shop/api`, with a docs
+folder of the workspace repository attached. Whatever documents the code, a
+person or a skill, writes there; the product repository is not touched.
+`finish` shows what would be sent, and `--apply` opens one pull request against
+the workspace repository. Details: [docs sessions](docs/reference/docs.md).
+
+### 8. When something is wrong
 
     gojo doctor
 
@@ -141,6 +163,8 @@ with `gojo metrics` ([guide](docs/maintainers/pilot-measurement.md)).
 | Operate gojo: install, workspaces, MCP, recovery | [docs/runbook.md](docs/runbook.md) |
 | Connect Claude Code, Desktop, Cursor and Codex to MCP | [docs/mcp-clients.md](docs/mcp-clients.md) |
 | See workspaces and MCP clients in a browser (`gojo console open`) | [docs/reference/console.md](docs/reference/console.md) |
+| Upgrade a team to 0.42 | [docs/upgrade-0.42.md](docs/upgrade-0.42.md) |
+| Know what belongs in `context/`, `artifacts/` and `wiki/` | [context](docs/reference/context.md), [artifacts](docs/reference/artifacts.md) |
 | Understand the domain file, lock, worktrees, profiles, gateway | [docs/reference/](docs/reference/index.md) |
 | See what gojo writes outside the workspace | [SECURITY.md](SECURITY.md) |
 | Know what is deprecated and when it goes | [docs/deprecations.md](docs/deprecations.md) |
