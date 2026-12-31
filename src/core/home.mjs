@@ -11,7 +11,7 @@ import { ORGANIZATION_ARTIFACTS } from '../domain/organization-manifest.mjs';
 import { artifactsCloneAt } from '../workspace-owner.mjs';
 import { looksLikeWorkspace, workspaceEntries } from '../workspaces.mjs';
 import { cfg, DEFAULT_WORKSPACE_NAME, posixPath } from './env.mjs';
-import { isWithin, realpathLoose } from './paths.mjs';
+import { isWithin, onDiskSpelling, realpathLoose } from './paths.mjs';
 import { readGojoSettings } from './settings.mjs';
 
 /** ~/gojo, the built-in default of the gojo home. */
@@ -42,7 +42,7 @@ export function organizationFolders(entries = workspaceEntries(readGojoSettings(
 
 /** Why no workspace may be at `dir`: it is an organization folder, a name reserved in one, or a clone in progress. Null when it may. */
 export function reservedPlaceProblem(dir, entries) {
-  const real = realpathLoose(dir);
+  const real = realpathLoose(onDiskSpelling(dir));
   if (isWithin(realpathLoose(incomingRoot()), real)) return `is inside ${incomingRoot()}, where gojo clone keeps unfinished clones`;
   for (const organization of organizationFolders(entries)) {
     if (!isWithin(organization.dir, real)) continue;

@@ -7,9 +7,10 @@ import { reservedPlaceProblem, workspaceHome } from '../core/home.mjs';
 import { contextSource } from '../docs-rules.mjs';
 import { scaffoldContext } from '../context-files.mjs';
 import { organizationNameProblem } from '../domain/organization.mjs';
-import { assertGojoHomeIsNoWorkspace, assertWorkspaceNameFree, forgetMissing, organizationWorkspace, profileOrganizationFolder } from '../services/init.mjs';
+import { assertGojoHomeIsNoWorkspace, claimName, forgetMissing, organizationWorkspace, profileOrganizationFolder } from '../services/init.mjs';
 import { armPendingRecovery, assertCopyTreeMissing, assertDomainMatchesIncompleteSetup, clearPendingRecovery, copyTreeMissing, incompleteSetupFile, physicalChildPath, readIncompleteSetup, removeIncompleteSetup, resolveResumeCreationOptions, resumeCommand, tryReadIncompleteSetup, writeIncompleteSetup } from '../new-setup.mjs';
 import { assertGitSource } from '../core/git.mjs';
+import { onDiskSpelling } from '../core/paths.mjs';
 import { branchSegment, currentUsername, normalizeUsername, platformName, workspaceIdentity } from '../identity.mjs';
 import { domainFile, rawDomain } from '../domain/store.mjs';
 import { askText } from '../cli/prompt.mjs';
@@ -73,13 +74,13 @@ export async function run(opts) {
   if (resuming && opts.workspacePath) fail('--workspace cannot be combined with --resume; use --path to select the incomplete workspace');
 
   let name = opts.positionals[0] || DEFAULT_WORKSPACE_NAME;
-  let ws = opts.path ? posixPath(path.resolve(opts.path)) : '';
+  let ws = opts.path ? posixPath(onDiskSpelling(opts.path)) : '';
   let marker = null;
   let creation;
   let existingDomain = null;
 
   if (resuming) {
-    ws ||= resumableWorkspace(name);
+    ws ||= posixPath(onDiskSpelling(resumableWorkspace(name)));
     // A resume never prompts: every creation choice comes from the marker.
     marker = readIncompleteSetup(ws);
     if (opts.positionals[0] && opts.positionals[0] !== marker.name) {
@@ -119,11 +120,11 @@ export async function run(opts) {
     if (ws) {
       const reserved = reservedPlaceProblem(ws);
       if (reserved) fail(`${ws} ${reserved}; use another directory`);
-      assertWorkspaceNameFree(name, ws, { hint: HINT });
     } else ws = newWorkspacePlace(name, chosenEnvironment(opts));
     if (fs.existsSync(ws) && fs.readdirSync(ws).filter((n) => n !== '.DS_Store').length) {
       fail(`${ws} already exists and is not empty; choose another name or remove it first`);
     }
+    claimName(name, ws, { hint: HINT });
   }
 
   const { source, profile, sourceAvailable } = chosenEnvironment(opts, creation);

@@ -2,9 +2,10 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fail, invocation, note, softly, warn } from '../cli/output.mjs';
 import { assertGitSource } from '../core/git.mjs';
-import { assertGojoHomeIsNoWorkspace, assertWorkspaceDestination, assertWorkspaceNameFree, finishRegistration, forgetMissing, organizationWorkspace, profileOrganizationFolder, repoNameFromGitUrl, setUpWorkspace } from '../services/init.mjs';
+import { assertGojoHomeIsNoWorkspace, assertWorkspaceDestination, claimName, finishRegistration, forgetMissing, organizationWorkspace, profileOrganizationFolder, registryName, repoNameFromGitUrl, setUpWorkspace } from '../services/init.mjs';
 import { cloneWorkspaceRepository, moveIntoPlace, openIncoming } from '../services/incoming.mjs';
 import { posixPath } from '../core/env.mjs';
+import { onDiskSpelling } from '../core/paths.mjs';
 import { incomingRoot } from '../core/home.mjs';
 import { organizationNameProblem } from '../domain/organization.mjs';
 import { activeProfileDir, activeProfileName, isGitProfile, profileDeclaration, resolvedProfiles, resolveProfile } from '../domain/profiles.mjs';
@@ -52,7 +53,7 @@ export async function run(opts) {
   }
   const before = readGojoSettings();
   const dest = dirArg
-    ? await cloneInto(posixPath(path.resolve(dirArg)), url, opts)
+    ? await cloneInto(posixPath(onDiskSpelling(dirArg)), url, opts)
     : await cloneIntoOrganization(opts.name || opts.team || repoName, url, opts);
   opts.workspacePath = dest;
   invocation.workspaceOverride = dest;
@@ -103,8 +104,10 @@ async function prepareSsh(ws, url, opts) {
 
 /** Clone into the directory the user named. */
 async function cloneInto(dest, url, opts) {
-  assertWorkspaceDestination(dest, { name: opts.name, hint: opts.name ? HINT : `use a directory with a different name, or ${HINT}` });
+  const hint = opts.name ? HINT : `use a directory with a different name, or ${HINT}`;
+  assertWorkspaceDestination(dest, { name: opts.name, hint });
   assertEmpty(dest, 'pick another directory');
+  claimName(registryName(dest, opts.name, readGojoSettings()), dest, { hint });
   await prepareSsh(dest, url, opts);
   await cloneWorkspaceRepository(url, dest, opts);
   return dest;
@@ -123,7 +126,7 @@ async function cloneIntoOrganization(name, url, opts) {
   if (problem) fail(`the workspace name '${name}' ${problem}; ${HINT}`);
   // What can be refused before anything is fetched, is.
   assertGojoHomeIsNoWorkspace(ELSEWHERE);
-  assertWorkspaceNameFree(name, null, { hint: HINT });
+  claimName(name, null, { hint: HINT });
   const nowhere = path.join(incomingRoot(), name); // never created: every run's folder has a random suffix
   await prepareSsh(nowhere, url, opts);
 
@@ -149,6 +152,7 @@ async function cloneIntoOrganization(name, url, opts) {
   assertEmpty(dest, 'choose another name with --name or pass a directory');
   forgetMissing(dest, name);
   await moveIntoPlace(incoming, dest);
+  opts.name ||= name; // an empty folder made by hand may spell it in another letter case
   resolvedProfiles.delete(path.resolve(incoming.ws));
   // A profile from outside the workspace did not move: keep the very version that chose the place.
   if (resolved.info.kind !== 'workspace') resolvedProfiles.set(path.resolve(dest), resolved);

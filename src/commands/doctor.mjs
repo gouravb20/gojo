@@ -195,6 +195,11 @@ export function doctorClientProfiles(ws, warnRow) {
 const ignoredAnyway = (ws, rule) => !/[*?[!\\]/.test(rule)
   && spawnSync('git', ['-C', ws, 'check-ignore', '-q', '--', rule.replace(/^\//, '')], { stdio: 'ignore' }).status === 0;
 
+/** Ignore lines that gojo 0.42.0 introduced: a workspace last synced by an older gojo cannot have them. */
+const NEW_IGNORES = new Set(['/.gojo/state/']);
+/** The same for the link to an organization's artifacts: an older gojo wrote its rule with a final slash only. */
+const newIgnore = (rule, lines) => NEW_IGNORES.has(rule) || lines.includes(`${rule}/`);
+
 export function doctorWikiAndArtifacts(ws, domain, report, warnRow) {
   const wiki = domain.wiki;
   const wikiDir = safeDomainPath(ws, wiki.path, 'wiki.path');
@@ -338,8 +343,9 @@ export function run(opts = {}) {
   report(fs.existsSync(path.join(activeProfileDir(ws), 'gojo.json')), `profile ${activeProfileName(ws)} (${activeProfileInfo(ws).kind})`);
   const gitignore = fs.existsSync(path.join(ws, '.gitignore')) ? fs.readFileSync(path.join(ws, '.gitignore'), 'utf8').split(/\r?\n/) : [];
   for (const rule of domainIgnoreRules(domain, ws)) {
-    // A line a newer gojo adds is no failure while Git ignores the path here anyway.
+    // A line a newer gojo adds is no failure: not while Git ignores the path here anyway, nor before the first sync of that gojo.
     if (!gitignore.includes(rule) && ignoredAnyway(ws, rule)) warnRow(`.gitignore has no line ${rule}, though Git ignores that path here; gojo sync adds it, commit it for your team`);
+    else if (!gitignore.includes(rule) && newIgnore(rule, gitignore)) warnRow(`.gitignore has no line ${rule} yet, which this gojo adds; run gojo sync, then commit .gitignore for your team`);
     else report(gitignore.includes(rule), `.gitignore contains ${rule}`);
   }
   const tracked = trackedIgnoredPaths(ws, domain);
