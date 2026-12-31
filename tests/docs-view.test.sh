@@ -280,7 +280,7 @@ def test_others():
     entities = '<!DOCTYPE svg [<!ENTITY a "<g/><g/>">' + "".join(f'<!ENTITY {chr(98 + i)} "{("&" + chr(97 + i) + ";") * 10}">' for i in range(6)) + "]>" + SVG % "&g;"
     for text, reason in ((entities, "too many shapes"), (SVG % ("<g>" * 300 + "</g>" * 300), "too deeply"), (SVG % '<g id="a"><use href="#a"/></g>', "refers to itself"),
                          (SVG % '<g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g>', "refers to itself"), (SVG % '<use href="#a"><set attributeName="href" to="#b"/></use>', "while it runs"),
-                         ('<?xml-stylesheet href="data:text/css,a"?>' + SVG % "", "style sheet"), (SVG % "<style>@import url(a.css);</style>", "style sheet"), (SVG % "<g>", "well-formed")):
+                         ('<?xml-stylesheet href="data:text/css,a"?>' + SVG % "", "style sheet"), (SVG % "<style>@import url(a.css);</style>", "style sheet"), (SVG % "<g>", "well-formed"), (SVG % ("<!--" + "x" * 2097152 + "-->"), "larger than 2 MiB")):
         assert reason in (why(text) or ""), (reason, why(text), text[:200])
     assert why(SVG % ('<filter id="f"><feFlood/></filter>' + '<rect filter="url(#f)"/>' * 300)) and not why(SVG % ('<filter id="f"><feFlood/></filter>' + '<rect filter="url(#f)"/>' * 100))
 def test_ordinary():

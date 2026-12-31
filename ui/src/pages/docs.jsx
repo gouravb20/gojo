@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { API_BASE } from '../api.js';
 import { chosenDocument, docHref, documents, findDocument, isDiagram, isImage, REPOSITORY_RE, resolveLink } from '../doc-paths.js';
 import { useResource } from '../hooks.js';
-import { anchorId, Diagram, Markdown } from '../markdown.jsx';
+import { anchorId, Diagram, Markdown, Picture } from '../markdown.jsx';
 import { docFile, href } from '../router.js';
 import { Badge, Empty, ErrorNote, Loading, Terminal } from '../ui.jsx';
 import { askWorker } from '../workers.js';
@@ -99,10 +99,10 @@ export function VersionNote({ docs, doc, workspace }) {
 const FRONT_MATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 
 /** The Markdown file `text` as { front, tokens }, parsed in the worker; { text, problem } when that fails. */
-async function parseMarkdown(text) {
+async function parseMarkdown(text, wanted) {
   const front = FRONT_MATTER.exec(text);
   try {
-    const { tokens } = await askWorker('markdown', { text: front ? text.slice(front[0].length) : text });
+    const { tokens } = await askWorker('markdown', { text: front ? text.slice(front[0].length) : text }, wanted);
     return { front: front ? front[1] : null, tokens };
   } catch (error) { return { text, problem: error.message }; }
 }
@@ -114,7 +114,7 @@ export function DocumentBody({ tree, workspace, doc, content }) {
     href: (to, heading) => docHref(workspace, to, heading),
     file: (to) => API_BASE + docFile(workspace, to),
   };
-  if (isImage(doc.path)) return <p><img src={view.file(doc)} alt={doc.path.split('/').pop()} /></p>;
+  if (isImage(doc.path)) return <p><Picture key={view.file(doc)} src={view.file(doc)} alt={doc.path.split('/').pop()} /></p>;
   if (isDiagram(doc.path)) return <Diagram source={content.text} />;
   if (content.problem) {
     return (
@@ -132,10 +132,10 @@ export function DocumentBody({ tree, workspace, doc, content }) {
   );
 }
 
-async function loadContent(client, workspace, doc) {
+async function loadContent(client, workspace, doc, wanted) {
   if (isImage(doc.path)) return {};
   const text = await client.document(docFile(workspace, doc));
-  return isDiagram(doc.path) ? { text } : parseMarkdown(text);
+  return isDiagram(doc.path) ? { text } : parseMarkdown(text, wanted);
 }
 
 function Document({ client, tree, docs, workspace, doc, heading }) {
@@ -146,7 +146,7 @@ function Document({ client, tree, docs, workspace, doc, heading }) {
   useEffect(() => {
     let live = true;
     setState({ doc: null, content: null, error: null });
-    loadContent(client, workspace, doc).then(
+    loadContent(client, workspace, doc, () => live).then(
       (content) => { if (live) setState({ doc: key, content, error: null }); },
       (error) => { if (live) setState({ doc: key, content: null, error }); },
     );

@@ -3259,8 +3259,7 @@ def _docs_type(name: str) -> str | None:
 
 
 def _docs_limit(name: str) -> int:
-    kind = _docs_type(name)
-    return DOCS_TEXT_MAX if kind == DOCS_TYPES[".md"] else DOCS_SVG_MAX if kind == DOCS_TYPES[".svg"] else DOCS_IMAGE_MAX
+    return DOCS_TEXT_MAX if _docs_type(name) == DOCS_TYPES[".md"] else DOCS_IMAGE_MAX
 
 
 def _docs_root_problem(root: str) -> str | None:
@@ -3569,6 +3568,8 @@ def undrawable(name: str, body: bytes) -> str | None:
     """Why the browser gets no image to draw for this file, or None."""
     try:
         if _docs_type(name) == DOCS_TYPES[".svg"]:
+            if len(body) > DOCS_SVG_MAX:
+                raise _Undrawable(f"it is larger than {DOCS_SVG_MAX // (1024 * 1024)} MiB")
             _SvgCost().measure(body)
         elif _docs_type(name) == DOCS_TYPES[".png"]:
             _check_pixels(body)
