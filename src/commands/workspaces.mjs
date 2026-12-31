@@ -2,7 +2,8 @@ import path from 'node:path';
 import { gojoSettingsFile, readGojoSettings, updateGojoSettings } from '../core/settings.mjs';
 import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, workspaceContaining, workspaceEntries } from '../workspaces.mjs';
 import { fail, note, say } from '../cli/output.mjs';
-import { currentDirectory, resolveWorkspace, sourceLabel, warnWorkspaceOverride, workspaceDir, workspaceLabel } from '../core/workspace.mjs';
+import { organizationFolders } from '../core/home.mjs';
+import { currentDirectory, resolveWorkspace, samePlace, sourceLabel, warnWorkspaceOverride, workspaceDir, workspaceLabel } from '../core/workspace.mjs';
 import { rawDomain } from '../domain/store.mjs';
 import { refreshArtifactsMap } from '../mcp/artifacts.mjs';
 export function run(opts) {
@@ -12,13 +13,16 @@ export function run(opts) {
     const entries = workspaceEntries(settings);
     say(`workspaces (${entries.length})`);
     const active = workspaceDir();
+    const organizations = organizationFolders(entries);
     for (const entry of entries) {
       const domain = rawDomain(entry.path);
       const marker = path.resolve(active) === path.resolve(entry.path) ? '*' : ' ';
       const team = domain?.teamName || entry.teamName || '-';
       const missing = domain ? '' : '  (missing domain.json)';
       const current = settings.workspace && path.resolve(settings.workspace) === path.resolve(entry.path) ? '  [default]' : '';
-      note(`${marker} ${entry.name.padEnd(20)} ${team.padEnd(20)} ${entry.path}${current}${missing}`);
+      const organization = organizations.find((folder) => samePlace(folder.dir, path.dirname(entry.path)));
+      const inside = organization ? `  (organization ${organization.name})` : '';
+      note(`${marker} ${entry.name.padEnd(20)} ${team.padEnd(20)} ${entry.path}${current}${inside}${missing}`);
     }
     if (!entries.length) note('none registered; gojo new [name] creates and registers one');
     note(`registry: ${gojoSettingsFile()}`);

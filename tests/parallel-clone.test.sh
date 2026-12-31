@@ -79,7 +79,7 @@ cd "$R/cwd"
 : > "$R/concurrency.log"
 PATH="$R/bin:$PATH" GOJO_CLONE_JOBS=3 G clone "file://$R/remote/six.git" --trust > "$R/c1.log" 2>&1 < /dev/null \
   || { cat "$R/c1.log"; fail 'clone of a workspace with six repositories'; }
-WS="$R/gojohome/six"
+WS="$R/gojohome/team/six"
 for n in r1 r2 r3 r4 r5 r6; do [[ -d "$WS/repos/team/$n/.git" && -f "$WS/repos/team/$n/README" ]] || { cat "$R/c1.log"; fail "repos/team/$n was not cloned"; }; done
 ok 'every declared repository is cloned and checked out'
 grep -Fq 'cloning 6 repositories, 3 at a time' "$R/c1.log" && grep -Fq '[6/6] cloned repos/team/' "$R/c1.log" \

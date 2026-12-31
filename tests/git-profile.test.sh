@@ -45,7 +45,7 @@ chmod +x "$R/bin/ssh"
 SYSTEM_PATH=$PATH
 export PATH="$R/bin:$PATH"
 check_rc 0 'workspace fixture' G new offline --team acme --user alice --no-plugins --no-mcp --yes >"$R/new.out" 2>"$R/new.err"
-W=$GOJO_WORKSPACE_HOME/offline
+W=$GOJO_WORKSPACE_HOME/base/offline
 
 export PATH="$R/bin:$PATH"
 json() { node -p "const d=JSON.parse(require('fs').readFileSync('$1','utf8'));$2"; }
@@ -73,7 +73,7 @@ FIRST=$(git -C "$P" rev-parse HEAD)
 for name in one two root; do
   check_rc 0 "workspace $name" G new "$name" --team acme --user alice --no-plugins --no-mcp --yes >"$R/new-$name.out" 2>"$R/new-$name.err"
 done
-W1=$GOJO_WORKSPACE_HOME/one W2=$GOJO_WORKSPACE_HOME/two W3=$GOJO_WORKSPACE_HOME/root
+W1=$GOJO_WORKSPACE_HOME/base/one W2=$GOJO_WORKSPACE_HOME/base/two W3=$GOJO_WORKSPACE_HOME/base/root
 sync_ws() { G sync --workspace "$1" --no-plugins --no-mcp "${@:2}"; }
 
 # Refusals leave domain.json alone.

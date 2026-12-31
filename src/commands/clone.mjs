@@ -1,11 +1,13 @@
 import path from 'node:path';
 import fs from 'node:fs';
-import { fail, invocation, note, warn } from '../cli/output.mjs';
+import { fail, invocation, note, softly, warn } from '../cli/output.mjs';
 import { assertGitSource } from '../core/git.mjs';
-import { assertWorkspaceDestination, finishRegistration, initDomain, repoNameFromGitUrl } from '../services/init.mjs';
+import { assertGojoHomeIsNoWorkspace, assertWorkspaceDestination, assertWorkspaceNameFree, finishRegistration, forgetMissing, organizationWorkspace, profileOrganizationFolder, repoNameFromGitUrl, setUpWorkspace } from '../services/init.mjs';
+import { cloneWorkspaceRepository, moveIntoPlace, openIncoming } from '../services/incoming.mjs';
 import { posixPath } from '../core/env.mjs';
-import { workspaceHome } from '../core/home.mjs';
-import { activeProfileDir, activeProfileName, resolveProfile } from '../domain/profiles.mjs';
+import { incomingRoot } from '../core/home.mjs';
+import { organizationNameProblem } from '../domain/organization.mjs';
+import { activeProfileDir, activeProfileName, isGitProfile, profileDeclaration, resolvedProfiles, resolveProfile } from '../domain/profiles.mjs';
 import { branchSegment } from '../identity.mjs';
 import { askText, askYes } from '../cli/prompt.mjs';
 import { run as runSetup } from './setup.mjs';
@@ -22,55 +24,41 @@ import { AZ_EXTENSION, AZ_EXTENSION_COMMAND, needsAzExtension } from '../host/az
 import { collectTrustSurface, readTrust, recordTrust } from '../trust.mjs';
 import { enableSourceMode, trustContext } from '../services/trust-gate.mjs';
 import { stateDir, VERSION } from '../core/env.mjs';
+
 /**
  * gojo clone <git-url> [dir]: clone a team workspace and run its first sync.
- * The destination is `dir`, else <gojo home>/<repo-name> (the gojo home is
- * ~/gojo unless defaultGojoHome says otherwise). A workspace may live anywhere:
- * the registry stores its absolute path, and its profiles are detected from
- * that path. It may not live inside another workspace, where commands would
+ * The destination is `dir`, else <gojo home>/<organization>/<name> (the gojo
+ * home is ~/gojo unless defaultGojoHome says otherwise). A workspace may live
+ * anywhere: the registry stores its absolute path, and its profiles are detected
+ * from that path. It may not live inside another workspace, where commands would
  * resolve to the outer one.
  */
 export async function run(opts) {
-  const url = opts.positionals[0] || fail('usage: gojo clone <git-url> [dir] [--team NAME] [--profile NAME] [--branch NAME] [--default] [--review] [--trust] [--no-setup]');
+  const url = opts.positionals[0] || fail('usage: gojo clone <git-url> [dir] [--name NAME] [--team NAME] [--profile NAME] [--branch NAME] [--default] [--review] [--trust] [--no-setup]');
   const dirArg = opts.positionals[1];
   if (opts.home) warn('--home is deprecated since 0.17.0 and will be removed in a later minor release; gojo clone now puts the workspace in the gojo home by default');
   assertGitSource(url, 'workspace repository');
+  const nameProblem = opts.name === undefined ? null : organizationNameProblem(opts.name, dirArg ? { reserved: [] } : {});
+  if (nameProblem) fail(`--name '${opts.name}' ${nameProblem}`);
   const repoName = repoNameFromGitUrl(url);
-  // The team names the shared branch and, unless you give a directory, the
-  // workspace directory. Ask before anything is fetched; a terminal answer
-  // that is blank keeps the repository name and the repository's own branch.
+  // The team names the shared branch and, unless you give a directory or a
+  // name, the workspace directory. Ask before anything is fetched; a terminal
+  // answer that is blank keeps the repository name and the repository's own branch.
   if (opts.team) opts.team = branchSegment(opts.team, 'team name');
   else if (!opts.yes && process.stdin.isTTY) {
     const suggested = /^[A-Za-z0-9._-]+$/.test(repoName) ? repoName : '';
     const answer = await askText('Team name (shared branch and directory)', suggested);
     opts.team = answer ? branchSegment(answer, 'team name') : '';
   }
-  let dest;
-  if (dirArg) dest = path.resolve(dirArg);
-  else {
-    const name = opts.team || repoName;
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) fail(`cannot derive a directory name from the URL; pass one: gojo clone <git-url> <dir>`);
-    dest = path.join(workspaceHome(), name);
-  }
-  dest = posixPath(dest);
-  if (fs.existsSync(dest) && (!fs.statSync(dest).isDirectory() || fs.readdirSync(dest).length)) {
-    fail(`${dest} already exists and is not empty; pick another directory, or cd there and run gojo init to use it as a workspace`);
-  }
   const before = readGojoSettings();
-  assertWorkspaceDestination(dest, before);
-  // A private workspace repository needs a working key before the first byte is
-  // fetched. The cloned domain.json is not there yet, so the key type comes
-  // from --profile (else the machine's default environment), else the host:
-  // Azure DevOps wants RSA, GitHub and others ed25519.
-  if (sshHostsOf([url]).length) {
-    await ensureProfileSshKey(dest, opts, [url]);
-    await ensureSshAccess(dest, [url], { bundles: false, acceptHostKeys: opts.acceptHostKeys });
-  }
+  const dest = dirArg
+    ? await cloneInto(posixPath(path.resolve(dirArg)), url, opts)
+    : await cloneIntoOrganization(opts.name || opts.team || repoName, url, opts);
   opts.workspacePath = dest;
   invocation.workspaceOverride = dest;
   // The clone is the consent: a short summary with a default of yes (--review
   // shows the full list and defaults to no; --trust or GOJO_TRUST=1 skips the question).
-  await initDomain({ ...opts, positionals: [url], scaffold: false, cloneConsent: true });
+  await setUpWorkspace(dest, { ...opts, positionals: [url], cloned: true, scaffold: false, cloneConsent: true });
   finishRegistration(dest, before, opts);
   adoptSourceTrust(dest);
   try {
@@ -90,6 +78,81 @@ export async function run(opts) {
   await runSetup({ ...opts, positionals: [], gitSsh: '', fromClone: true });
   if (process.exitCode && process.exitCode !== exitBefore) note(`setup reported problems; fix them, then run: cd ${dest} && gojo doctor`);
   else note(readyLine(dest));
+}
+
+const HINT = 'give this one another name: gojo clone <git-url> --name NAME';
+const ELSEWHERE = 'gojo clone <git-url> <dir>';
+
+const assertEmpty = (dest, other) => {
+  if (fs.existsSync(dest) && (!fs.statSync(dest).isDirectory() || fs.readdirSync(dest).length)) {
+    fail(`${dest} already exists and is not empty; ${other}, or cd there and run gojo init to use it as a workspace`);
+  }
+};
+
+/**
+ * A private repository needs a working key before the first byte is fetched.
+ * `ws` has no domain.json yet, so the key type comes from --profile (else the
+ * machine's default environment), else the host: Azure DevOps wants RSA,
+ * GitHub and others ed25519.
+ */
+async function prepareSsh(ws, url, opts) {
+  if (!sshHostsOf([url]).length) return;
+  await ensureProfileSshKey(ws, opts, [url]);
+  await ensureSshAccess(ws, [url], { bundles: false, acceptHostKeys: opts.acceptHostKeys });
+}
+
+/** Clone into the directory the user named. */
+async function cloneInto(dest, url, opts) {
+  assertWorkspaceDestination(dest, { name: opts.name, hint: opts.name ? HINT : `use a directory with a different name, or ${HINT}` });
+  assertEmpty(dest, 'pick another directory');
+  await prepareSsh(dest, url, opts);
+  await cloneWorkspaceRepository(url, dest, opts);
+  return dest;
+}
+
+/**
+ * Clone to <gojo home>/<organization>/<name>. Only the cloned files name the
+ * organization, so the clone waits in a private folder until the profile is
+ * read, and moves before anything stores its path: no submodule, trust record,
+ * sync or registry row ever sees the first place. Reading the profile may fetch
+ * its repository; nothing from either repository runs.
+ */
+async function cloneIntoOrganization(name, url, opts) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) fail(`cannot derive a directory name from the URL; pass one: ${ELSEWHERE}`);
+  const problem = organizationNameProblem(name);
+  if (problem) fail(`the workspace name '${name}' ${problem}; ${HINT}`);
+  // What can be refused before anything is fetched, is.
+  assertGojoHomeIsNoWorkspace(ELSEWHERE);
+  assertWorkspaceNameFree(name, null, { hint: HINT });
+  const nowhere = path.join(incomingRoot(), name); // never created: every run's folder has a random suffix
+  await prepareSsh(nowhere, url, opts);
+
+  const incoming = openIncoming(name);
+  await cloneWorkspaceRepository(url, incoming.ws, opts);
+  // Messages name the files as they are in the repository: the folder they are in now is about to go.
+  const read = (fn) => {
+    try { return softly(fn); } catch (e) { return fail(String(e.message).split(`${path.resolve(incoming.ws)}${path.sep}`).join('')); }
+  };
+  const domain = read(() => rawDomain(incoming.ws));
+  if (!domain) fail('the repository has no domain.json on this branch, so it is not a gojo workspace; nothing was kept');
+  if (opts.team && domain.teamName && domain.teamName !== opts.team) {
+    fail(`teamName is already '${domain.teamName}' in the repository's domain.json; nothing was kept`);
+  }
+  const profile = profileDeclaration(incoming.ws);
+  if (isGitProfile(profile)) {
+    assertGitSource(profile.source, `profile ${profile.name}`);
+    // The workspace's own host is ready by now, and asking about it again would repeat its questions.
+    if (sshHostsOf([url, profile.source]).length > sshHostsOf([url]).length) await prepareSsh(nowhere, profile.source, opts);
+  }
+  const resolved = read(() => resolveProfile(incoming.ws));
+  const dest = organizationWorkspace(profileOrganizationFolder(resolved.dir), name, { hint: HINT, elsewhere: ELSEWHERE });
+  assertEmpty(dest, 'choose another name with --name or pass a directory');
+  forgetMissing(dest, name);
+  await moveIntoPlace(incoming, dest);
+  resolvedProfiles.delete(path.resolve(incoming.ws));
+  // A profile from outside the workspace did not move: keep the very version that chose the place.
+  if (resolved.info.kind !== 'workspace') resolvedProfiles.set(path.resolve(dest), resolved);
+  return dest;
 }
 
 /** The line that ends a clone: where to go and how to start the first task. */

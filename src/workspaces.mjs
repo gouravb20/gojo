@@ -59,11 +59,12 @@ export function findWorkspace(settings, selector) {
 
 export function registerWorkspace(settings, { name, directory, teamName }, { activate = true } = {}) {
   const resolved = path.resolve(directory);
-  name ||= path.basename(resolved);
-  if (!validName(name)) throw new UserError('workspace name must be one simple path segment');
-  if (teamName && !validName(teamName)) throw new UserError('teamName must be a safe branch segment');
   const entries = workspaceEntries(settings);
   const byPath = entries.findIndex((entry) => samePath(entry.path, resolved));
+  // Registering a path again without a name keeps the one it has.
+  name ||= byPath >= 0 ? entries[byPath].name : path.basename(resolved);
+  if (!validName(name)) throw new UserError('workspace name must be one simple path segment');
+  if (teamName && !validName(teamName)) throw new UserError('teamName must be a safe branch segment');
   const byName = entries.findIndex((entry) => entry.name === name);
   if (byName >= 0 && byName !== byPath) throw new UserError(`workspace name '${name}' already points to ${entries[byName].path}`);
   const previous = byPath >= 0 ? entries[byPath] : {};
@@ -90,6 +91,21 @@ export function removeWorkspace(settings, selector) {
     throw new UserError(`workspace '${entry.name}' is active; switch to another workspace before forgetting it`);
   }
   return { ...settings, workspaces: workspaceEntries(settings).filter((candidate) => !samePath(candidate.path, entry.path)) };
+}
+
+/**
+ * Drop registry rows whose folder is gone and that are in the way of a new
+ * workspace: the same name, or a path in `places`. Without this, somebody who
+ * deleted a workspace to clone it again would be stopped by its own old row.
+ */
+export function forgetMissingWorkspaces(settings, { name, places = [] }) {
+  const missing = workspaceEntries(settings).filter((entry) => !fs.existsSync(entry.path)
+    && (entry.name === name || places.some((place) => samePath(entry.path, place))));
+  if (!missing.length) return settings;
+  const gone = (dir) => missing.some((entry) => samePath(entry.path, dir));
+  const next = { ...settings, workspaces: workspaceEntries(settings).filter((entry) => !gone(entry.path)) };
+  if (next.workspace && gone(next.workspace)) delete next.workspace;
+  return next;
 }
 
 const realOrResolved = (dir) => {

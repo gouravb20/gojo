@@ -29,7 +29,7 @@ cd "$R"
 G() { node "$B/gojo.mjs" "$@"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 
-WS="$GOJO_WORKSPACE_HOME/project"
+WS="$GOJO_WORKSPACE_HOME/base/project"
 ORIGIN="file://$R/origin.git"
 G new project --team acme --user alice --yes --no-mcp --no-plugins >"$R/new.log" 2>&1 || { cat "$R/new.log"; fail 'workspace fixture'; }
 git init -q --bare "$R/origin.git"

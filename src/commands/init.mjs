@@ -33,7 +33,7 @@ export async function run(opts) {
   const ws = posixPath(path.resolve(opts.workspacePath || currentDirectory() || '.'));
   if (samePlace(ws, os.homedir()) || path.dirname(ws) === ws) fail(`${ws} is too broad to be a workspace; cd into a project folder, or use gojo new`);
   const before = readGojoSettings();
-  assertWorkspaceDestination(ws, before);
+  assertWorkspaceDestination(ws);
   opts.workspacePath = ws;
   invocation.workspaceOverride = ws;
   const domain = rawDomain(ws);

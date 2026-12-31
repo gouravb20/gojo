@@ -519,7 +519,7 @@ ok 'first new defers repository/shared registration and leaves HEAD unborn'
 
 # A successful plain new has no marker and keeps the existing refusal behavior.
 G new plain --team acme --user alice --no-plugins --no-mcp --yes > "$R/plain.out" 2> "$R/plain.err" || { cat "$R/plain.out" "$R/plain.err"; fail 'plain successful new failed'; }
-PLAIN_WS="$HOME/gojo/plain"
+PLAIN_WS="$HOME/gojo/base/plain"
 [[ ! -e "$PLAIN_WS/.gojo/incomplete-setup.json" ]] || fail 'plain successful new left a marker'
 before=$(tree_hash "$PLAIN_WS")
 G new plain --team acme --user alice --no-plugins --no-mcp --yes > /dev/null 2> "$R/plain-refusal.err"

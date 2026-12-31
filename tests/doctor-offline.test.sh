@@ -45,7 +45,7 @@ chmod +x "$R/bin/ssh"
 SYSTEM_PATH=$PATH
 export PATH="$R/bin:$PATH"
 check_rc 0 'workspace fixture' G new offline --team acme --user alice --no-plugins --no-mcp --yes >"$R/new.out" 2>"$R/new.err"
-W=$GOJO_WORKSPACE_HOME/offline
+W=$GOJO_WORKSPACE_HOME/base/offline
 mkdir -p "$W/repos/acme/service"
 git -C "$W/repos/acme/service" init -qb main
 printf 'locked content\n' > "$W/repos/acme/service/README.md"
@@ -140,7 +140,7 @@ ok 'missing locked clone, changed locked content hash, and tracked generated pat
 
 # A locked Git profile resolves from its content cache without clone/fetch.
 check_rc 0 'Git profile workspace fixture' G new profile-case --team acme --user alice --no-plugins --no-mcp --yes >"$R/profile-new.out" 2>"$R/profile-new.err"
-PW=$GOJO_WORKSPACE_HOME/profile-case
+PW=$GOJO_WORKSPACE_HOME/base/profile-case
 mkdir -p "$R/git-profile"
 git -C "$R/git-profile" init -qb main
 printf '%s\n' '{"schemaVersion":1,"name":"git-env","version":"1","features":{},"sync":{"plugins":false,"mcp":false}}' > "$R/git-profile/gojo.json"

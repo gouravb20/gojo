@@ -66,7 +66,7 @@ DOM
 git -C "$S" init -qb shop && git -C "$S" add -A && git -C "$S" commit -qm team
 git clone -q --bare "$S" "$R/shop.git"
 URL="file://$R/shop.git"
-WS=$R/gojohome/shop
+WS=$R/gojohome/team/shop
 
 # 1. without a terminal, nothing is installed; the tool is listed and the run ends with the ready line
 reset
@@ -137,7 +137,7 @@ EXP
   expect "$R/lit.exp" > "$R/lit.log" 2>&1 || { cat "$R/lit.log"; fail 'clone with no flags under a terminal'; }
   [[ $(grep -c 'Team name' "$R/lit.log") == 1 && $(grep -c 'Continue? \[Y/n\]' "$R/lit.log") == 1 && $(grep -c 'missing tool' "$R/lit.log") -ge 1 ]] \
     && [[ $(grep -c '\[Y/n\]' "$R/lit.log") == 2 ]] && ok 'no flags: the questions are the team name, Continue? and one install question (three Enters)' || { cat "$R/lit.log"; fail 'literal question count'; }
-  G doctor --workspace "$R/gojohome/shop" > "$R/lit-doctor.log" 2>&1 && ok 'and gojo doctor then exits 0 with no failure' || { cat "$R/lit-doctor.log"; fail 'doctor after the literal flow'; }
+  G doctor --workspace "$R/gojohome/team/shop" > "$R/lit-doctor.log" 2>&1 && ok 'and gojo doctor then exits 0 with no failure' || { cat "$R/lit-doctor.log"; fail 'doctor after the literal flow'; }
 fi
 
 # 6. a failing install is reported, the exit code says so and there is no ready line

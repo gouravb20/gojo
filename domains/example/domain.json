@@ -10,7 +10,7 @@
     ],
     "wiki": []
   },
-  "context": { "source": "docs" },
+  "context": { "source": "context" },
   "skills": [],
   "mcp": { "enabled": false, "servers": [] }
 }
