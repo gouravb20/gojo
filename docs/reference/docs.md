@@ -135,7 +135,8 @@ push, and which branch to open the pull request against.
 After the merge this removes the session's worktrees and local branches. A
 scratch copy goes with everything in it, code changes and commits included. Only
 Markdown and Mermaid files there that were not sent stop that: gojo then keeps
-the copy and the session, names the files and exits 1. It also keeps a session
+the copy and the session, names the files and exits 1 (`--cleanup --exclude GLOB`
+drops them). It also keeps a session
 whose pull request isn't merged. A session without any docs can be cleaned up
 without a pull request.
 
