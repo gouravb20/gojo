@@ -160,6 +160,22 @@ ok('gojo context check exits 1 and has a JSON form');
 for (const gone of ['BAD.md', 'run.sh', 'big.svg', 'link.md', 'repos/shop/gone', 'repos/shop/web', '.DS_Store', 'empty']) fs.rmSync(`${C}/${gone}`, { recursive: true });
 assert.deepEqual(markdownLinks('[a]( b.md ) [x](y.md \'t\')\n[^1]: note'), ['b.md', 'y.md']);
 
+// Files of other types that Git already tracks may stay: one warning, exit 0.
+const kept = ['etl/a.py', 'etl/b.sql', 'etl/é.csv', 'x.json', 'z.html'].map((f) => `context/${f}`); for (const file of kept) put(`${ws}/${file}`, 'x');
+r = G(ws, ['context', 'check']); assert.equal(r.status, 1); assert.match(r.stdout, /5 problems in context\//);
+git(ws, 'add', '-A', 'context');
+r = G(ws, ['context', 'check']); assert.equal(r.status, 0, r.stderr);
+assert.equal(r.stderr.split('\n').filter((l) => l.startsWith('warning: ') && !l.startsWith('warning: repository ')).length, 1, r.stderr); assert.match(r.stdout, /context\/ is fine otherwise/);
+assert.match(r.stderr, /^warning: 5 files that are not documentation, but tracked by Git already, may stay in context\/: context\/etl\/a\.py, context\/etl\/b\.sql, context\/\S+ and 2 more \(--json lists them\)$/m);
+r = G(ws, ['context', 'check', '--json']); assert.equal(r.status, 0);
+const listed = JSON.parse(r.stdout); assert.equal(listed.ok, true); assert.deepEqual(listed.problems.map((p) => [p.path.normalize(), p.severity]).sort(), kept.map((f) => [f.normalize(), 'warning']).sort());
+put(`${C}/new.py`, 'x'); put(`${C}/repos/shop/api/in.py`, 'x'); put(`${C}/huge.md`, 'x'.repeat(1024 * 1024 + 1)); git(ws, 'add', 'context/repos', 'context/huge.md');
+r = G(ws, ['context', 'check', '--json']); assert.equal(r.status, 1); assert.equal(JSON.parse(r.stdout).ok, false);
+assert.deepEqual(JSON.parse(r.stdout).problems.filter((p) => p.severity === 'error').map((p) => p.path), ['context/huge.md', 'context/new.py', 'context/repos/shop/api/in.py']);
+r = G(ws, ['context', 'check']); assert.equal(r.status, 1); assert.match(r.stderr, /5 files that are not/); assert.match(r.stdout, /3 problems in context\//);
+git(ws, 'rm', '-rqf', '--cached', 'context'); for (const gone of ['etl', 'x.json', 'z.html', 'new.py', 'huge.md', 'repos/shop/api/in.py']) fs.rmSync(`${C}/${gone}`, { recursive: true });
+ok('files of other types that Git tracks are one warning; new ones, large docs and those below repos/ still fail');
+
 // On docs/ the check agrees with the guard: other files are fine, except in the docs about repositories.
 put(`${old}/docs/data.json`, '{}'); put(`${old}/docs/tool.py`, 'x'); put(`${old}/docs/long.md`, 'x'.repeat(1024 * 1024 + 1)); fs.symlinkSync('map.md', `${old}/docs/link.md`); G(old, ['context', 'update']);
 assert.equal(G(old, ['context', 'check']).status, 0, G(old, ['context', 'check']).stderr);
@@ -169,6 +185,7 @@ assert.deepEqual(contextProblems(old, oldDomain).map((p) => p.path), ['docs/repo
 git(old, 'add', '-A', 'docs', 'domain.json'); git(old, 'commit', '-qm', 'start');
 const oldDocs = `${old}/.worktrees/_workspace/docs-shop-api`; git(old, 'worktree', 'add', '-q', '-b', 'docs-shop-api', oldDocs); owner.markDocsWorktree(oldDocs, { ws: old, name: 'docs-shop-api' });
 assert.deepEqual(contextProblems(oldDocs, oldDomain).map((p) => p.path), ['docs/data.json', 'docs/link.md', 'docs/long.md', 'docs/repos/shop/api/long.md', 'docs/repos/shop/api/run.js', 'docs/tool.py']);
+assert.ok(contextProblems(oldDocs, oldDomain).every((p) => p.severity === 'error'), 'gojo docs finish judges tracked files as before');
 git(old, 'worktree', 'remove', '--force', oldDocs); for (const gone of ['data.json', 'tool.py', 'long.md', 'link.md', 'repos/shop/api']) fs.rmSync(`${old}/docs/${gone}`, { recursive: true });
 ok('on docs/ the check fails for nothing the guard allows; in a docs session it judges all of docs/');
 

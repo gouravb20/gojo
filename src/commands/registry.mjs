@@ -280,10 +280,11 @@ view opens the docs in the gateway console, with the drafts of open sessions.`,
 organization's, the workspace's, the docs about this repository, the notes of
 this task, artifacts and the wiki. check validates the shared context folder:
 file types and sizes, folders for repositories domain.json does not declare,
-and links between the files. It exits 1 when something is wrong. update
-writes repos.md, the list of repositories, from domain.json; gojo repo add and
-remove do it too. A workspace that still uses docs/ gets the file only after
-its first gojo context update.`,
+and links between the files. It exits 1 when something is wrong. A file of
+another type that Git already tracks is only a warning, except below repos/.
+update writes repos.md, the list of repositories, from domain.json; gojo repo
+add and remove do it too. A workspace that still uses docs/ gets the file only
+after its first gojo context update.`,
     examples: ['gojo context', 'gojo context check', 'gojo context update'],
   },
   {
