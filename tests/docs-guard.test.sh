@@ -121,6 +121,13 @@ for (const file of ['domain.json', '.gojo/skills/x/SKILL.md', 'repos/shop/api/a.
 denied(bash(one, 'echo {} > domain.json'), 'only'); denied(bash(API, `rm -r ${one}`), 'gojo docs finish docs-shop-api --cleanup');
 for (const command of ['git commit -am x', 'git push', 'git add -A', `git -C ${one} commit -m x`]) denied(bash(one, command), 'gojo docs finish docs-shop-api');
 free(bash(one, 'git status && git diff')); free(write(one, `${one}/context/architecture.md`)); free(bash(one, 'rm context/repos/shop/api/README.md'));
+for (const command of ['git merge origin/docs-shop-api', 'git pull', 'git fetch origin docs-shop-api', 'git rebase origin/docs-shop-api', 'git merge --abort']) denied(bash(one, command), 'gojo docs finish docs-shop-api', 'takes in what teammates pushed');
+// A merge gojo docs finish left open: the conflicted docs can be edited or removed.
+const both = 'context/repos/shop/api/README.md'; const inTree = (...args) => spawnSync('git', ['-C', one, ...args], { encoding: 'utf8' });
+const base = git(one, 'rev-parse', 'HEAD'); git(one, 'checkout', '-qb', 'theirs'); put(`${one}/${both}`, 'theirs\n'); git(one, 'add', both); git(one, 'commit', '-qm', 'theirs'); git(one, 'checkout', '-q', 'docs-shop-api'); put(`${one}/${both}`, 'ours\n'); git(one, 'add', both); git(one, 'commit', '-qm', 'ours');
+assert.notEqual(inTree('merge', 'theirs').status, 0); assert.match(fs.readFileSync(`${one}/${both}`, 'utf8'), /^<{7} /);
+for (const cwd of [one, API]) { free(write(cwd, `${one}/${both}`)); free(hook(cwd, 'Edit', { file_path: `${one}/${both}`, old_string: '<<<<<<< HEAD\n', new_string: '' })); free(bash(cwd, `rm ${one}/${both}`)); }
+git(one, 'merge', '--abort'); git(one, 'reset', '-q', '--hard', base); put(`${one}/${both}`, '# shop/api\n');
 denied(write(one, `${one}/context/repos/shop/api/run.js`), 'only documentation');
 ok('in the docs worktree only the context folder changes, and gojo docs finish does the Git writes');
 
@@ -174,6 +181,23 @@ free(write(ws, `${C}/repos/shop/api/small.md`, { content: 'x'.repeat(500) }));
 denied(write(ws, `${C}/repos/shop/api/more.md`, { content: 'x'.repeat(5000) }), 'context/repos/shop/api/ would hold', '8 MiB per repository');
 free(write(ws, `${C}/repos/shop/web/more.md`, { content: 'x'.repeat(5000) })); fs.rmSync(`${C}/repos`, { recursive: true });
 ok('the limits per file and per repository folder hold, and a file may always get smaller');
+// Files of other types that were in the folder before the rule: they may move within it.
+for (const file of ['etl/load.py', 'etl/q.sql', 'etl/notes.md', 'one.csv', 'two.csv', 'three.json', 'Makefile', 'huge.md', 'repos/shop/web/kept.py']) put(`${C}/${file}`, file === 'huge.md' ? 'x'.repeat(mib + 10) : 'x');
+put(`${ws}/tools/x.py`, 'x'); fs.rmSync(`${C}/big.md`, { force: true });
+git(ws, 'add', '-A', 'context', 'tools'); git(ws, 'commit', '-qm', 'older files'); put(`${C}/fresh.py`, 'x'); put(`${C}/mixed/a.py`, 'x'); git(ws, 'add', 'context/mixed'); put(`${C}/mixed/b.py`, 'x'); put(`${C}/etl/new.md`, 'x');
+for (const mv of ['mv -f', 'git mv -k']) {
+  for (const args of ['context/one.csv context/uno.csv', 'context/one.csv context/two.csv context/etl/', 'context/etl context/jobs', 'context/etl/ context/decisions', `${C}/three.json context/deep/new/three.json`, 'context/Makefile context/Makefile.old/', 'context/*.csv context/etl/', 'context/huge.md context/etl/huge.md', 'context/repos/shop/web/kept.py context/kept.py', 'context/old.py context/OLD.PY']) free(bash(ws, `${mv} ${args}`), `${mv} ${args}`);
+  for (const args of ['context/one.csv context/one.js', 'context/one.csv context/repos/shop/api/one.csv', 'context/etl context/repos/shop/', 'context/etl context/repos', 'context/fresh.py context/fresher.py', 'context/mixed context/blend', 'context/*.py context/etl/', 'tools/x.py context/x.py', 'tools context/']) denied(bash(ws, `${mv} ${args}`), 'only documentation');
+}
+free(bash(ws, 'cd context && mv one.csv etl/ && git mv two.csv etl/')); free(bash(ws, 'git -C context mv one.csv uno.csv')); free(bash(ws, 'mv -t context/etl context/one.csv'));
+denied(bash(ws, 'git -C context mv one.csv one.txt'), 'only documentation'); denied(bash(ws, 'mv context/etl/notes.md context/repos.md'), 'generated from domain.json');
+denied(bash(ws, 'cp context/one.csv context/uno.csv'), 'only documentation'); denied(bash(ws, 'cp -r context/etl context/jobs'), 'only documentation'); denied(write(ws, `${C}/uno.csv`), 'only documentation');
+free(bash(ws, 'git mv tools/x.py tools/y.py')); free(bash(task, 'git mv src/a.js src/b.js'));
+git(ws, 'worktree', 'add', '-q', '-b', 'docs-later', `${R}/later`); owner.markDocsWorktree(`${R}/later`, { ws, name: 'docs-later' });
+denied(bash(`${R}/later`, 'mv context/one.csv context/uno.csv'), 'only documentation'); free(bash(`${R}/later`, 'mv context/etl/notes.md context/etl/more.md'));
+git(ws, 'worktree', 'remove', '--force', `${R}/later`); git(ws, 'rm', '-rqf', '--cached', 'context/etl', 'context/mixed', 'context/one.csv', 'context/two.csv', 'context/three.json', 'context/Makefile', 'context/huge.md', 'context/repos');
+for (const gone of ['etl', 'mixed', 'fresh.py', 'one.csv', 'two.csv', 'three.json', 'Makefile', 'huge.md', 'repos']) fs.rmSync(`${C}/${gone}`, { recursive: true });
+ok('tracked files and folders move within the context folder under the same extension; nothing new comes in that way');
 denied(write(ws, `${C}/repos.md`), 'generated from domain.json', 'gojo context update');
 assert.equal(G(ws, ['context', 'update', '--workspace', ws]).status, 0);
 denied(hook(ws, 'Edit', { file_path: `${C}/repos.md`, old_string: 'a', new_string: 'b' }), 'gojo context update'); denied(bash(ws, 'echo x >> context/repos.md'), 'gojo context update');

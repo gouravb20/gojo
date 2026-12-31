@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { artifactsDenial, artifactsGitDenial, checkoutOfGitDir, docsWorktreeOf, scratchPushDenial, writeDenial } from './guard-places.mjs';
+import { artifactsDenial, artifactsGitDenial, checkoutOfGitDir, docsWorktreeOf, gitMoveDenial, scratchPushDenial, writeDenial } from './guard-places.mjs';
 import { real, within } from './real-path.mjs';
 import { ownerAt } from './workspace-owner.mjs';
 import { DESTRUCTIVE_DEFAULT, DESTRUCTIVE_MODES, destructiveReason } from './destructive.mjs';
@@ -499,7 +499,8 @@ function operands(args, withValue = []) {
  * The paths a simple command obviously writes: [{ target, removes, kind, sources }],
  * where `removes` marks rm/mv operands (removing a directory that holds main clones
  * is a write into them) and kind is 'write', 'mkdir' or 'remove'. `sources` are the
- * operands cp and mv put at the target. Empty when the command is not one it knows.
+ * operands cp and mv put at the target; `moves` tells mv from cp. Empty when the
+ * command is not one it knows.
  */
 export function writeTargets(words, redirects) {
   const found = [];
@@ -522,7 +523,7 @@ export function writeTargets(words, redirects) {
     const moves = name === 'mv';
     const sources = dirs.length || plain.length < 2 ? plain : plain.slice(0, -1);
     if (moves) add(sources, { removes: true, kind: 'remove' });
-    if (dirs.length) add(dirs, { sources }); else if (plain.length > 1) add([plain[plain.length - 1]], { removes: moves, sources });
+    if (dirs.length) add(dirs, { sources, moves }); else if (plain.length > 1) add([plain[plain.length - 1]], { removes: moves, sources, moves });
   } else if (name === 'touch' || name === 'mkdir') {
     add(operands(rest, ['-m', '--mode', '-r', '-d', '-t']).plain, name === 'mkdir' ? { kind: 'mkdir' } : {});
   } else if (name === 'sed' || name === 'gsed') {
@@ -546,9 +547,9 @@ export function writeTargets(words, redirects) {
 
 /**
  * The files one write target of a shell command stands for, as writeDenial takes
- * them: [{ target, kind, bytes, from }]. `cp a.md docs/` writes docs/a.md.
+ * them: [{ target, kind, bytes, from, moved }]. `cp a.md docs/` writes docs/a.md.
  */
-function writtenPlaces(dir, { target, kind, sources }) {
+function writtenPlaces(dir, { target, kind, sources, moves = false }) {
   const abs = path.resolve(dir, expandHome(target));
   if (!sources) return [{ target: real(abs), kind }];
   const stat = (file) => { try { return fs.statSync(file); } catch { return null; } };
@@ -559,7 +560,8 @@ function writtenPlaces(dir, { target, kind, sources }) {
     // Of a glob only a plain extension says what is written (*.js, not src/*).
     if (/[*?[]/.test(path.basename(source)) && !/\.\w+$/.test(source)) return { target: real(abs), kind: 'mkdir' };
     const to = real(into ? path.join(abs, path.basename(from)) : abs);
-    return found?.isDirectory() ? { target: to, kind: 'tree', from } : { target: to, kind: 'write', bytes: found?.size ?? null };
+    const moved = moves ? from : null;
+    return found?.isDirectory() ? { target: to, kind: 'tree', from, moved } : { target: to, kind: 'write', bytes: found?.size ?? null, moved };
   });
   return places.length ? places : [{ target: real(abs), kind: into ? 'mkdir' : kind }];
 }
@@ -600,7 +602,7 @@ function gitDenial(info, { at, denied }, command, shown) {
   const shared = artifactsGitDenial(at, shown, denied);
   if (shared || !info) return shared;
   const docs = docsWorktreeOf(real(at));
-  if (docs) return `${docs.root} is the worktree of docs session ${docs.name}: git ${shown.join(' ')} is not allowed there (${denied}). gojo docs finish ${docs.name} shows what would be sent; with --apply, after the user confirms, it commits, pushes and opens the pull request.`;
+  if (docs) return `${docs.root} is the worktree of docs session ${docs.name}: git ${shown.join(' ')} is not allowed there (${denied}). gojo docs finish ${docs.name} shows what would be sent; with --apply, after the user confirms, it takes in what teammates pushed to the session's branch on origin, commits, pushes and opens the pull request.`;
   const clone = mainCloneOf(info, at);
   return clone && `${clone.group}/${clone.repo} is a read-only main clone: git ${shown.join(' ')} is not allowed (${denied}). ${createHint(clone)}`;
 }
@@ -679,6 +681,11 @@ function shellWrites(text, { info, cwd, guardDenial }) {
     for (const place of places) {
       const reason = gitDenial(info, place, command, tokens);
       if (reason) return deny(reason);
+    }
+    if (info && command[0] === 'mv') {
+      const { plain } = operands(command.slice(1));
+      const moved = plain.length > 1 ? writtenPlaces(places[1].at, { target: plain.at(-1), kind: 'write', sources: plain.slice(0, -1), moves: true }) : [];
+      for (const place of moved) { const reason = gitMoveDenial(info, place); if (reason) return deny(reason); }
     }
   }
   return null;
