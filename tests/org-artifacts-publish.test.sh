@@ -107,4 +107,92 @@ refused "a server's refusal is shown and not retried" 'main is protected'; rm "$
 git -C "$H1/shop" remote remove origin; refused 'a workspace without an origin cannot claim' 'no origin'; git -C "$H1/shop" remote add origin "$SHOP_SSH"
 G m1 "$H1/shop" artifacts publish > "$R/x.log" 2>&1 || { say_log "$R/x.log"; fail 'publish after the refusals'; }
 
-finish org-artifacts-publish 28
+# ── files that arrived only in part ─────────────────────────────────────────
+# Killed, or no room, while files arrive: the part that is here must never be
+# taken for an edit, because the next publish would send it to everyone.
+lines() { wc -l < "$1" 2>/dev/null | tr -d ' '; }
+UPD() { G m1 "$H1/shop" autoupdate run; }
+all_quiet() { [ -z "$(git -C "$C1" status --porcelain)" ] && [ ! -e "$C1/.git/gojo-moving.json" ] && [ "$(git -C "$C1" rev-parse HEAD)" = "$(tip "$ART")" ]; }
+UPD; all_quiet || { git -C "$C1" status --short; fail 'before the interruptions'; }
+
+# The first checkout, on a new machine.
+teammate "$ART" large 'long 20000 shop/large.csv end; for i in 1 2 3 4 5 6; do echo $i > "shop/z$i.html"; done'
+workspace m2 "$H2/shop" "$SHOP_SSH" "$URL"
+cut_off set m2 "$H2/shop" sync --no-plugins --no-mcp --update-lock
+[ "$(lines "$C2/shop/large.csv")" -lt 20001 ] || fail 'the first checkout was not cut off'
+git -C "$C2" status > /dev/null 2>&1   # somebody has a look, which may refresh the index
+sync m2 "$H2/shop" > "$R/w1.log" 2>&1; grep -q 'was interrupted.*index.lock.*delete' "$R/w1.log" && [ -e "$C2/.git/index.lock" ] && ok 'sync names the lock files a killed Git left, and does not delete them' || { say_log "$R/w1.log"; ls "$C2/.git"; fail 'lock named'; }
+unlock "$C2"; sync m2 "$H2/shop" > "$R/w2.log" 2>&1 || { say_log "$R/w2.log"; fail 'sync after the cut'; }
+[ "$(lines "$H2/shop/artifacts/large.csv")" = 20001 ] && [ -z "$(git -C "$C2" status --porcelain)" ] && ok 'a first checkout that was cut off is done again, completely' || { say_log "$R/w2.log"; git -C "$C2" status --short; fail 'first checkout'; }
+rm -rf "$H2/shop/artifacts" "$C2"
+(export FULL=1; ulimit -f 200; sync m2 "$H2/shop") > "$R/w3.log" 2>&1; grep -q 'large.csv' "$R/w3.log" || { say_log "$R/w3.log"; fail 'the disk was not full'; }
+sync m2 "$H2/shop" > "$R/w4.log" 2>&1; G m2 "$H2/shop" artifacts publish > "$R/w5.log" 2>&1
+[ "$(at "$ART" shop/large.csv | wc -l | tr -d ' ')" = 20001 ] && [ "$(lines "$H2/shop/artifacts/large.csv")" = 20001 ] && ok 'and so is one for which there was no room' || { say_log "$R/w4.log"; say_log "$R/w5.log"; fail 'first checkout on a full disk'; }
+
+# An update of a file that is here. The old text is the first part of the new one.
+UPD; all_quiet || fail 'before the cut update'
+teammate "$ART" longer 'cp shop/large.csv x; cat x >> shop/large.csv; rm x; echo z > shop/z1.html'
+cut_off read-tree m1 "$H1/shop" autoupdate run
+[ "$(lines "$A/large.csv")" -lt 20001 ] || fail 'the update was not cut off'
+refused 'nothing is published while an interrupted update cannot be put right' 'nothing was published: .*was interrupted.*index.lock'
+G m1 "$H1/shop" doctor --offline > "$R/w6.log" 2>&1; grep -q 'FAIL artifacts: Git still runs.*index.lock' "$R/w6.log" && ! grep -q 'unpublished file' "$R/w6.log" && ok 'doctor names the lock file too' || { say_log "$R/w6.log"; fail 'doctor lock'; }
+unlock "$C1"; G m1 "$H1/shop" artifacts status > "$R/w7.log" 2>&1; grep -q 'shared:     an update .* was interrupted; run gojo sync' "$R/w7.log" && ok 'status says that an update was interrupted' || { say_log "$R/w7.log"; fail 'status interrupted'; }
+G m1 "$H1/shop" artifacts publish > "$R/w8.log" 2>&1; grep -q 'nothing to publish' "$R/w8.log" && [ "$(lines "$A/large.csv")" = 40002 ] && [ "$(at "$ART" shop/large.csv | wc -l | tr -d ' ')" = 40002 ] && all_quiet && ok 'the next publish puts a cut-off file right, and does not publish it' || { say_log "$R/w8.log"; git -C "$C1" status --short; fail 'cut update'; }
+teammate "$ART" other 'long 20000 shop/large.csv other'
+(export FULL=1; ulimit -f 200; UPD) > "$R/w9.log" 2>&1; [ "$(tail -1 "$A/large.csv")" != other ] || fail 'the disk was not full for the update'
+G m1 "$H1/shop" artifacts publish > "$R/w10.log" 2>&1; grep -q 'nothing to publish' "$R/w10.log" && [ "$(tail -1 "$A/large.csv")" = other ] && [ "$(at "$ART" shop/large.csv | tail -1)" = other ] && all_quiet && ok 'the same when there was no room for it' || { say_log "$R/w10.log"; git -C "$C1" status --short; fail 'full disk update'; }
+teammate "$ART" new-large 'long 20000 shop/new-large.csv end'
+(export FULL=1; ulimit -f 200; UPD) > "$R/w11.log" 2>&1
+[ ! -e "$A/new-large.csv" ] && [ -z "$(git -C "$C1" status --porcelain)" ] && [ -z "$(ls "$C1/.git" | grep gojo-new)" ] && ok 'a new file without enough room does not appear at all' || { ls -la "$A"; fail 'half of a new file'; }
+
+# An empty file is the first part of any file, but not when it was there before.
+UPD; all_quiet || fail 'before the empty file'
+teammate "$ART" there 'echo there > platform/empty.html'; : > "$H1/platform/artifacts/empty.html"; echo mine > "$A/own.html"
+G m1 "$H1/shop" artifacts publish > "$R/w17.log" 2>&1; grep -q 'not all here yet' "$R/w17.log" && [ -f "$H1/platform/artifacts/empty.html" ] && [ ! -s "$H1/platform/artifacts/empty.html" ] && ok 'an empty file that was in the way before is not taken for a part' || { say_log "$R/w17.log"; fail 'empty file'; }
+rm "$H1/platform/artifacts/empty.html"; G m1 "$H1/shop" artifacts publish > /dev/null 2>&1
+
+# What somebody wrote after the interruption stays, and is named.
+all_quiet || fail 'before the edit'
+teammate "$ART" again 'long 20000 shop/large.csv again; echo z2 > shop/z2.html'
+echo mine2 > "$A/own.html"
+cut_off read-tree m1 "$H1/shop" artifacts publish
+unlock "$C1"; echo 'my own text' > "$A/large.csv"
+sync m1 "$H1/shop" > "$R/w12.log" 2>&1; grep -q 'left what is changed here' "$R/w12.log" && grep -q -- '- shop/large.csv' "$R/w12.log" && [ "$(cat "$A/large.csv")" = 'my own text' ] && ok 'what somebody wrote after the interruption stays, and is named' || { say_log "$R/w12.log"; fail 'edit after the cut'; }
+git -C "$C1" show origin/main:shop/large.csv > "$A/large.csv"
+G m1 "$H1/shop" artifacts publish > "$R/w13.log" 2>&1; all_quiet || { say_log "$R/w13.log"; git -C "$C1" status --short; fail 'after the edit'; }
+
+# Killed between two steps, then the team changes its mind: nothing comes back, nothing is deleted.
+KILL='kill -9 $(ps -o ppid= -p $PPID) $PPID'   # gojo, and the git it was starting
+teammate "$ART" n 'echo n > shop/n.html; echo r > shop/r.html'; echo "$KILL" > "$R/hook"
+(HOOK=$R/hook HOOK_AT=--index-info UPD) > /dev/null 2>&1; [ -f "$A/r.html" ] || fail 'not killed after the files were made'
+teammate "$ART" n2 'echo n2 > shop/n.html; git rm -q shop/r.html'
+G m1 "$H1/shop" artifacts publish > "$R/w14.log" 2>&1; grep -q 'nothing to publish' "$R/w14.log" && [ "$(cat "$A/n.html")" = n2 ] && [ ! -e "$A/r.html" ] && all_quiet && ok 'files that arrived before a kill are not published as new ones' || { say_log "$R/w14.log"; fail 'kill before the index'; }
+teammate "$ART" title 'echo t > shop/Title.html'; UPD; teammate "$ART" lower 'git mv shop/Title.html shop/title.html'
+printf '[ -e "%s/Title.html" ] || { rm -f "%s"; %s; }\n' "$A" "$R/hook" "$KILL" > "$R/hook"
+(HOOK_ALWAYS=1 HOOK=$R/hook HOOK_AT=-C UPD) > /dev/null 2>&1
+teammate "$ART" upper 'git mv shop/title.html shop/Title.html'; echo z > "$A/zz.html"
+G m1 "$H1/shop" artifacts publish > "$R/w15.log" 2>&1; [ "$(at "$ART" shop/Title.html)" = t ] && [ "$(cat "$A/Title.html")" = t ] && all_quiet && ok 'nor is half of a rename published as a deletion' || { say_log "$R/w15.log"; fail 'kill in a rename'; }
+# The branch has moved, only the record is still there.
+teammate "$ART" moved 'echo moved > shop/moved.html; echo z3 > shop/z3.html; git rm -q shop/z4.html'
+echo 'cp "$R/m1/home/gojo/acme/artifacts/.git/gojo-moving.json" "$R/record.json"' > "$R/hook"
+HOOK=$R/hook HOOK_AT=update-ref UPD; [ -s "$R/record.json" ] && all_quiet || fail 'no record during the update'
+cp "$R/record.json" "$C1/.git/gojo-moving.json"
+G m1 "$H1/shop" artifacts publish > "$R/w16.log" 2>&1; grep -q 'nothing to publish' "$R/w16.log" && [ "$(cat "$A/moved.html" "$A/z3.html" | tr '\n' ' ')" = 'moved z3 ' ] && [ ! -e "$A/z4.html" ] && all_quiet && ok 'an update that was complete except for its record stays' || { say_log "$R/w16.log"; git -C "$C1" status --short; fail 'record after the branch'; }
+
+# Browsing uses the same steps.
+teammate "$ART" library 'mkdir library; long 20000 library/book.txt end; echo i > library/zindex.html'; UPD
+cut_off set m1 "$H1/shop" artifacts browse library; unlock "$C1"
+UPD; [ ! -e "$C1/library" ] && [ -z "$(git -C "$C1" status --porcelain)" ] && ok 'a folder that was cut off while it was added is taken out again' || { git -C "$C1" status --short; ls "$C1/library"; fail 'cut browse'; }
+G m1 "$H1/shop" artifacts browse library > /dev/null 2>&1; [ "$(tail -1 "$C1/library/book.txt")" = end ] || fail 'browse after the cut'
+printf 'rm "%s/library/book.txt"; %s\n' "$C1" "$KILL" > "$R/hook"
+(HOOK=$R/hook HOOK_AT=set G m1 "$H1/shop" artifacts browse library --remove) > /dev/null 2>&1
+UPD; [ ! -e "$C1/library" ] && all_quiet && ok 'and one that was half removed is removed' || { git -C "$C1" status --short; fail 'cut removal'; }
+
+# A file system without hard links.
+echo 'import fs from "node:fs"; fs.linkSync = () => { throw Object.assign(new Error("no links"), { code: "ENOTSUP" }); };' > "$R/nolink.mjs"
+teammate "$ART" linkless 'echo one > shop/linkless.html; printf "#!/bin/sh\n" > shop/run.sh; chmod +x shop/run.sh'
+NODE_OPTIONS="--import=file://$R/nolink.mjs" UPD; [ "$(cat "$A/linkless.html")" = one ] && [ -x "$A/run.sh" ] && all_quiet && ok 'new files arrive on a file system without hard links' || { git -C "$C1" status --short; fail 'no hard links'; }
+teammate "$ART" linkless2 'echo theirs > shop/taken.html'; echo "echo mine > '$A/taken.html'" > "$R/hook"
+NODE_OPTIONS="--import=file://$R/nolink.mjs" HOOK=$R/hook HOOK_AT=--numstat UPD; [ "$(cat "$A/taken.html")" = mine ] && ok 'and do not take the place of a local one there' || fail 'overwritten without hard links'
+
+finish org-artifacts-publish 46

@@ -17,18 +17,17 @@ import { UserError } from './errors.mjs';
 import { sleep } from './cli/output.mjs';
 import { maskGitUrl, maskTextUrls } from './core/git.mjs';
 import {
-  assertDeclaredBranch, claimsWith, CLAIMS_FILE, cloneGit, fetchClone, folderClaim, moveTree, originRef, plain, readClaims, sparseFolders,
+  assertDeclaredBranch, claimsWith, CLAIMS_FILE, cloneGit, fetchClone, folderClaim, listed as list, originRef, plain, readClaims, sparseFolders,
   treeOf, withCloneLock, withTemporaryIndex, workspaceKey,
 } from './org-artifacts-clone.mjs';
+import { finishInterrupted, moveTree } from './org-artifacts-move.mjs';
 import { keepFolders, linkState, requireArtifacts } from './org-artifacts.mjs';
 import { credentialFileReason, secretFindings } from './superproject.mjs';
 
 const RETRIES = 3;
 const PUSH_TIMEOUT_MS = 10 * 60 * 1000;
-const LISTED = 10;
 const FILE = /^100/;
 const same = (a, b) => a?.oid === b?.oid && a?.mode === b?.mode;
-const list = (items) => `${items.slice(0, LISTED).map((item) => `\n  - ${plain(item)}`).join('')}${items.length > LISTED ? `\n  - ... and ${items.length - LISTED} more` : ''}`;
 const shellWord = (text) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(text) ? text : `'${text.replace(/'/g, `'\\''`)}'`);
 const files = (n) => `${n} file${n === 1 ? '' : 's'}`;
 
@@ -208,11 +207,12 @@ function advance(git, shared, { head, base, ours, merged, target }) {
   const { folder } = shared;
   const mine = treeWith(git, base, folder, ours);
   const both = treeWith(git, base, folder, merged);
-  if (!moveTree(git, mine, both) || !moveTree(git, both, treeOf(git, target))) return false;
-  // Commits someone made here by hand are now one published commit (this folder) and
-  // uncommitted changes (other folders). Keep them reachable.
-  if (head && !git.isAncestor(head, target)) git.run(['update-ref', `refs/gojo/replaced/${head.slice(0, 12)}`, head]);
-  return git.run(['update-ref', '-m', 'gojo artifacts publish', 'HEAD', target, head || '0'.repeat(40)]).status === 0;
+  return moveTree(git, mine, both) && moveTree(git, both, treeOf(git, target), () => {
+    // Commits someone made here by hand are now one published commit (this folder) and
+    // uncommitted changes (other folders). Keep them reachable.
+    if (head && !git.isAncestor(head, target)) git.run(['update-ref', `refs/gojo/replaced/${head.slice(0, 12)}`, head]);
+    return git.run(['update-ref', '-m', 'gojo artifacts publish', 'HEAD', target, head || '0'.repeat(40)]).status === 0;
+  });
 }
 
 // ── publish ─────────────────────────────────────────────────────────────────
@@ -261,6 +261,9 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
   if (!key) throw new UserError(`nothing was published: this workspace has no origin, and ${folder}/ is claimed with the address of the workspace repository. Add it first: git remote add origin <url>`);
   return withCloneLock(clone, () => {
     const git = cloneGit(clone, { prompt: true });
+    // A file that arrived only in part looks like an edit; it must not get into the snapshot.
+    try { finishInterrupted(git); } catch (error) { throw new UserError(`nothing was published: ${error.message}`); }
+    keepFolders(clone);
     if (git.text(['symbolic-ref', '-q', 'HEAD']) !== `refs/heads/${shared.ref}`) throw new UserError(`nothing was published: the clone at ${clone} is not on ${shared.ref}; run gojo sync`);
     if (!sparseFolders(git).includes(folder)) throw new UserError(`nothing was published: ${folder}/ is not checked out in ${clone}; run gojo sync`);
     if (git.text(['ls-files', '-u'])) throw new UserError(`nothing was published: the clone at ${clone} has an unfinished merge; finish or abort it there`);

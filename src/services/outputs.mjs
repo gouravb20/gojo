@@ -123,8 +123,9 @@ async function organizationLines(ws, domain) {
   if (facts.problem) return [...lines, facts.problem];
   lines.push(facts.link.text);
   if (facts.claim.state !== 'mine') lines.push(facts.claim.text);
-  const n = facts.changes.length;
-  lines.push(n ? `${n} unpublished file${n === 1 ? '' : 's'}; gojo artifacts publish shares ${n === 1 ? 'it' : 'them'} with everyone who can read the repository` : 'nothing to publish');
+  // Half-arrived files would be counted as unpublished ones.
+  const n = facts.interrupted ? 0 : facts.changes.length;
+  lines.push(facts.interrupted || (n ? `${n} unpublished file${n === 1 ? '' : 's'}; gojo artifacts publish shares ${n === 1 ? 'it' : 'them'} with everyone who can read the repository` : 'nothing to publish'));
   if (facts.behind) lines.push(`${facts.behind} new commit${facts.behind === 1 ? '' : 's'} from teammates, not here yet; gojo ${n ? 'artifacts publish' : 'sync'} brings ${facts.behind === 1 ? 'it' : 'them'} in`);
   if (facts.browsed.length) lines.push(`browsing: ${facts.browsed.join(', ')} (in ${shared.clone})`);
   return lines;

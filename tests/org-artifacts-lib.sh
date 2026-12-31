@@ -23,7 +23,7 @@ export GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=protocol.
 export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid
 export GOJO_TITLE_LOOKUP=0
 unset GOJO_MCP_TOKEN_FILE GOJO_MCP_REQUIRE_TOKEN GOJO_MCP_ARTIFACTS GOJO_MCP_PACKAGES GOJO_MCP_ALLOW_REMOTE
-unset GOJO_WORKSPACE GOJO_PROFILE GOJO_AGENT GOJO_FOLLOW GOJO_AUTO_UPDATE_MINUTES GOJO_FOLLOW_SOURCE GIT_SSH HOOK HOOK_AT HOOK_ALWAYS
+unset GOJO_WORKSPACE GOJO_PROFILE GOJO_AGENT GOJO_FOLLOW GOJO_AUTO_UPDATE_MINUTES GOJO_FOLLOW_SOURCE GIT_SSH HOOK HOOK_AT HOOK_ALWAYS CUT_AT FULL
 
 mkdir -p "$R/bin"
 printf '#!/bin/sh\necho "$*" >> "%s/ssh.log"\nexit 255\n' "$R" > "$R/bin/ssh"; chmod +x "$R/bin/ssh"
@@ -32,12 +32,21 @@ for opener in open xdg-open; do printf '#!/bin/sh\necho "$*" >> "%s/opened.log"\
 export GIT_SSH_COMMAND="$R/bin/ssh"
 # A git that runs $HOOK just before the first command that has the word $HOOK_AT:
 # this is how a test does something at exactly the wrong moment.
+# CUT_AT=<word>: a command with that word can write 100 KiB per file and dies then,
+# and gojo with it: a machine that loses its power. FULL=1, with a `ulimit -f` around
+# gojo: writes beyond the limit fail, as they do on a full disk.
 REAL_GIT=$(command -v git); export REAL_GIT
 cat > "$R/bin/git" <<'SH'
 #!/bin/bash
 if [[ -n ${HOOK:-} && -f $HOOK && " $* " == *" $HOOK_AT "* ]]; then
   if [[ -z ${HOOK_ALWAYS:-} ]]; then mv "$HOOK" "$HOOK.ran"; run="$HOOK.ran"; else run=$HOOK; fi
   env -u HOOK -u GIT_INDEX_FILE bash "$run" >> "$R/hook.log" 2>&1
+fi
+[[ -z ${FULL:-} ]] || trap '' XFSZ
+if [[ -n ${CUT_AT:-} && " $* " == *" $CUT_AT "* ]]; then
+  (ulimit -c 0; ulimit -f 100; exec "$REAL_GIT" "$@"); rc=$?
+  [[ $rc -lt 128 ]] || { : > "$R/cut.ran"; kill -9 $PPID; }
+  exit $rc
 fi
 exec "$REAL_GIT" "$@"
 SH
@@ -98,6 +107,13 @@ refused() {
   G m1 "$H1/shop" artifacts publish > "$R/x.log" 2>&1 && { say_log "$R/x.log"; fail "$1: published"; }
   [ "$(tip "$ART")" = "$t" ] && grep -Eq "$2" "$R/x.log" && ok "$1" || { say_log "$R/x.log"; fail "$1"; }
 }
+
+# long <n> <file> [last line]: n lines that Git stores in little space.
+long() { yes 'the same line of forty characters, always' | head -n "$1" > "$2"; [ -z "${3:-}" ] || echo "$3" >> "$2"; }
+export -f long
+# cut_off <word> <machine> <workspace> <gojo args...>: Git is cut off while it writes, and gojo with it.
+cut_off() { local at=$1; shift; rm -f "$R/cut.ran"; (CUT_AT=$at G "$@") > "$R/cut.log" 2>&1; [ -f "$R/cut.ran" ] || { say_log "$R/cut.log"; fail "nothing was cut off at $at"; }; }
+unlock() { rm -f "$1/.git/index.lock" "$1/.git/info/sparse-checkout.lock"; }   # what the message asks the user to do
 
 # ── where a suite starts ────────────────────────────────────────────────────
 # start_shop: shop is linked on the first machine and has published report.html, two.html and more.html.

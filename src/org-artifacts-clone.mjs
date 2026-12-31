@@ -1,6 +1,7 @@
 // The shared clone of an organization's artifacts repository: running Git in it,
-// its lock, its sparse folders and the claim index. What a workspace does with
-// it is in org-artifacts.mjs, publishing in org-artifacts-publish.mjs.
+// its lock and the claim index. Changing its files is in org-artifacts-move.mjs,
+// what a workspace does with it in org-artifacts.mjs, publishing in
+// org-artifacts-publish.mjs.
 //
 // Everything in the clone comes from other people: folder names, the index and
 // file contents are untrusted. Problems are thrown as UserError, never fail():
@@ -13,7 +14,6 @@ import { UserError } from './errors.mjs';
 import { softly } from './cli/output.mjs';
 import { withFileLock } from './core/files.mjs';
 import { assertGitSource, gitOriginUrl, gitSourceProblem, maskGitUrl, maskTextUrls, normalizeOriginUrl } from './core/git.mjs';
-import { assertNoSymlinkBelow } from './core/paths.mjs';
 import { ensureIgnoreRules } from './domain/layout.mjs';
 import { organizationArtifacts } from './domain/organization.mjs';
 import { organizationNameProblem } from './domain/organization-manifest.mjs';
@@ -29,6 +29,10 @@ export const LOCK_WAIT_MS = 3 * 60 * 1000;
 /** Text from the shared repository, safe to print on one line of a terminal. */
 // eslint-disable-next-line no-control-regex
 export const plain = (text) => maskTextUrls(String(text)).replace(/[\x00-\x1f\x7f-\x9f]/g, '?').slice(0, 200);
+
+/** Names, one per line, the first few of them. */
+const LISTED = 10;
+export const listed = (items) => `${items.slice(0, LISTED).map((item) => `\n  - ${plain(item)}`).join('')}${items.length > LISTED ? `\n  - ... and ${items.length - LISTED} more` : ''}`;
 
 /** `git status` lists what Finder leaves behind; a folder someone opened must not look changed. */
 const LOCAL_EXCLUDES = ['.DS_Store'];
@@ -50,9 +54,9 @@ export function cloneGit(dir, { prompt = false, offline = false } = {}) {
     if (offline) { env.GIT_NO_LAZY_FETCH = '1'; env.GIT_OPTIONAL_LOCKS = '0'; }
     return env;
   };
-  const run = (args, { index = null, input, timeout, encoding = 'utf8' } = {}) => spawnSync('git', [
+  const run = (args, { index = null, input, timeout, encoding = 'utf8', offline: local = false } = {}) => spawnSync('git', [
     '--literal-pathspecs', '-C', dir, '-c', 'core.quotePath=false', '-c', 'submodule.recurse=false', ...args,
-  ], { encoding, input: typeof input === 'string' ? Buffer.from(input) : input, timeout, maxBuffer: MAX_OUTPUT, env: index ? { ...environment(), GIT_INDEX_FILE: index } : environment() });
+  ], { encoding, input: typeof input === 'string' ? Buffer.from(input) : input, timeout, maxBuffer: MAX_OUTPUT, env: { ...environment(), ...(index ? { GIT_INDEX_FILE: index } : {}), ...(local ? { GIT_NO_LAZY_FETCH: '1' } : {}) } });
   const text = (args, options) => { const r = run(args, options); return r.status === 0 ? (r.stdout || '').trim() : null; };
   const must = (args, label, options) => {
     const r = run(args, options);
@@ -66,6 +70,9 @@ export function cloneGit(dir, { prompt = false, offline = false } = {}) {
   };
 }
 
+const lockName = (clone) => path.join(path.dirname(clone), '.artifacts');
+export const cloneLock = (clone) => `${lockName(clone)}.lock`;
+
 /**
  * One gojo at a time per clone. The lock is next to the clone, because it must
  * exist before the clone does. `wait: false` returns null when it is held.
@@ -73,7 +80,7 @@ export function cloneGit(dir, { prompt = false, offline = false } = {}) {
 export function withCloneLock(clone, fn, { wait = true } = {}) {
   let entered = false;
   try {
-    return softly(() => withFileLock(path.join(path.dirname(clone), '.artifacts'), () => { entered = true; return fn(); }, { timeoutMs: wait ? LOCK_WAIT_MS : 0 }));
+    return softly(() => withFileLock(lockName(clone), () => { entered = true; return fn(); }, { timeoutMs: wait ? LOCK_WAIT_MS : 0 }));
   } catch (error) {
     if (!wait && !entered) return null;
     throw error;
@@ -214,17 +221,13 @@ export function fetchClone(git, shared, { timeout = FETCH_TIMEOUT_MS } = {}) {
 /** The folders checked out here: this machine's workspaces plus the browsed ones. */
 export const sparseFolders = (git) => (git.text(['sparse-checkout', 'list']) || '').split('\n').filter((name) => !organizationNameProblem(name, { reserved: [] }));
 
-export function setSparseFolders(git, folders) {
-  git.must(['sparse-checkout', 'set', ...[...new Set(folders)].sort()], 'could not choose the folders to check out');
-}
-
 /** Local changes of the clone (or of one folder), as `git status --porcelain` paths. */
 export function localChanges(git, { folder = null, ignored = false } = {}) {
   const out = git.must(['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', ...(ignored ? ['--ignored'] : []), ...(folder ? ['--', folder] : [])], 'could not read the artifacts clone');
   return out.split('\0').filter(Boolean).map((line) => line.slice(3));
 }
 
-// ── moving the working files from one tree to another ───────────────────────
+// ── trees ───────────────────────────────────────────────────────────────────
 
 /** The tree of a commit; without one, the empty tree. */
 export const treeOf = (git, commit) => (commit
@@ -235,116 +238,6 @@ export const treeOf = (git, commit) => (commit
 export function withTemporaryIndex(git, fn) {
   const index = path.join(git.dir, '.git', `gojo-index-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
   try { return fn(index); } finally { for (const file of [index, `${index}.lock`]) fs.rmSync(file, { force: true }); }
-}
-
-/** What differs between two trees in the files checked out here: [{ path, status, mode, oid }] (mode and oid of `to`). */
-function changedFiles(git, from, to) {
-  const folders = new Set(sparseFolders(git));
-  const tokens = git.must(['diff-tree', '-r', '-z', '--no-renames', from, to], 'could not compare the artifacts').split('\0');
-  const changed = [];
-  for (let i = 0; i + 1 < tokens.length; i += 2) {
-    const [, mode, , oid, status] = tokens[i].split(' ');
-    const file = tokens[i + 1];
-    if (!file.includes('/') || folders.has(file.split('/')[0])) changed.push({ path: file, status, mode, oid });
-  }
-  return changed;
-}
-
-/**
- * The removed files that take the place of an added one: Report.html where
- * report.html comes (one file on macOS and Windows), x where x/y comes, x/y where x comes.
- */
-function placeTakers(removed, added) {
-  const withParents = (file) => { const all = []; for (let p = file.toLowerCase(); p !== '.'; p = path.posix.dirname(p)) all.push(p); return all; };
-  const names = new Set(added.map((file) => file.toLowerCase()));
-  const parents = new Set(added.flatMap(withParents));
-  return removed.filter((file) => parents.has(file.toLowerCase()) || withParents(file).some((p) => names.has(p)));
-}
-
-/** The contents of blobs as they belong on disk (line endings, filters), in one Git process. */
-function checkoutContents(git, entries) {
-  const out = git.must(['cat-file', '--batch', '--filters'], 'could not read the new artifacts', { input: entries.map(({ oid, path: file }) => `${oid} ${file}\n`).join(''), encoding: 'buffer', timeout: FETCH_TIMEOUT_MS });
-  let offset = 0;
-  return entries.map(({ path: file }) => {
-    const end = out.indexOf(10, offset);
-    const size = Number(/ blob (\d+)$/.exec(out.toString('latin1', offset, end))?.[1] ?? NaN);
-    if (!Number.isInteger(size)) throw new UserError(`could not read ${plain(file)} from the artifacts repository`);
-    offset = end + 1 + size + 1;
-    return out.subarray(end + 1, end + 1 + size);
-  });
-}
-
-/**
- * Move the working files and the index from tree `from` to tree `to`; local
- * changes elsewhere stay. False, with nothing changed, when a local file is in
- * the way.
- *
- * In a sparse checkout Git (merge, read-tree, checkout and reset alike, seen in
- * 2.98) writes a new file over an untracked one without a word. So gojo creates
- * the new files itself, which fails when the name is taken, and puts them in the
- * index: Git then sees tracked files, and those it does check before writing.
- */
-export function moveTree(git, from, to) {
-  if (from === to) return true;
-  git.run(['update-index', '-q', '--refresh']);
-  if (git.run(['read-tree', '-m', '-u', '-n', from, to]).status !== 0) return false;
-  const changed = changedFiles(git, from, to);
-  const known = new Set(git.must(['ls-files', '-z'], 'could not read the artifacts index').split('\0'));
-  const added = changed.filter(({ path: file, status, mode }) => status === 'A' && mode !== '160000' && !known.has(file));
-  // A line break in a name cannot go through `cat-file --batch`; such a file waits, which only a hand-made commit can cause.
-  if (added.some(({ path: file }) => file.includes('\n'))) return false;
-  // One request for all missing contents (a diff asks for them together, single reads do not), before anything changes.
-  const wanted = changed.filter(({ status }) => status !== 'D').map(({ path: file }) => file.split('/')[0]);
-  if (wanted.length && git.run(['diff-tree', '-r', '--numstat', '--no-renames', from, to, '--', ...new Set(wanted)], { timeout: FETCH_TIMEOUT_MS }).status !== 0) return false;
-
-  // Files that go away where new ones come: remove them first, or the new file would not fit (or be removed with the old one).
-  const first = placeTakers(changed.filter(({ status }) => status === 'D').map(({ path: file }) => file), added.map(({ path: file }) => file));
-  if (first.length) {
-    const between = withTemporaryIndex(git, (index) => {
-      git.must(['read-tree', from], 'could not read the artifacts', { index });
-      git.must(['update-index', '-z', '--index-info'], 'could not update the artifacts index', { index, input: first.map((file) => `0 ${'0'.repeat(40)}\t${file}\0`).join('') });
-      return git.must(['write-tree', '--missing-ok'], 'could not write the artifacts tree', { index }).trim();
-    });
-    if (!moveTree(git, from, between)) return false;
-    if (moveTree(git, between, to)) return true;
-    moveTree(git, between, from);
-    return false;
-  }
-
-  const placed = [];
-  const undo = () => {
-    if (placed.length) git.run(['update-index', '-z', '--index-info'], { input: placed.map(({ path: file }) => `0 ${'0'.repeat(40)}\t${file}\0`).join('') });
-    for (const { path: file, content } of placed.reverse()) {
-      const full = path.join(git.dir, file);
-      try { if (fs.readFileSync(full).equals(content)) fs.unlinkSync(full); } catch { /* gone, or no longer ours */ }
-    }
-    return false;
-  };
-  try {
-    const contents = added.length ? checkoutContents(git, added) : [];
-    for (const [i, { path: file, mode }] of added.entries()) {
-      const full = path.join(git.dir, file);
-      try {
-        softly(() => assertNoSymlinkBelow(git.dir, path.dirname(full), 'the artifacts folder')); // a local link must not lead the new file elsewhere
-        fs.mkdirSync(path.dirname(full), { recursive: true });
-        const fd = fs.openSync(full, 'wx', mode === '100755' ? 0o777 : 0o666);
-        placed.push({ path: file, content: contents[i] });
-        try { fs.writeFileSync(fd, contents[i]); } finally { fs.closeSync(fd); }
-      } catch {
-        let same = false;
-        try { same = fs.lstatSync(full).isFile() && fs.readFileSync(full).equals(contents[i]); } catch { /* a folder, or a file where a folder must come */ }
-        if (!same || placed.at(-1)?.path === file) return undo();
-      }
-    }
-    if (added.length) {
-      git.must(['update-index', '-z', '--index-info'], 'could not update the artifacts index', { input: added.map(({ path: file, mode, oid }) => `${mode} ${oid}\t${file}\0`).join('') });
-      git.run(['update-index', '-q', '--refresh']);
-    }
-    return git.run(['read-tree', '-m', '-u', from, to]).status === 0 || undo();
-  } catch (error) {
-    undo();
-    throw error;
-  }
 }
 
 // ── claims: which workspace repository owns a folder ────────────────────────
