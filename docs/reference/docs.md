@@ -79,8 +79,9 @@ Nobody commits in the docs worktree by hand. `gojo docs finish --apply` does it.
 Some tools have to build the code or write files next to it. `--scratch` adds a
 throwaway worktree of the product repository, on a branch `<name>-scratch` that
 starts from the repository's declared branch. The session opens there. gojo never
-pushes the scratch branch, and sets it up so that a plain `git push` fails. You
-can add `--scratch` to a session that is already open.
+pushes the scratch branch, sets it up so that a plain `git push` fails, and the
+guard refuses an agent's `git push` there. You can add `--scratch` to a session
+that is already open.
 
 Markdown and Mermaid files that a tool wrote in the scratch copy are picked up by
 `gojo docs finish`. It takes files that are new or changed compared with the
@@ -135,10 +136,9 @@ push, and which branch to open the pull request against.
 After the merge this removes the session's worktrees and local branches. A
 scratch copy goes with everything in it, code changes and commits included. Only
 Markdown and Mermaid files there that were not sent stop that: gojo then keeps
-the copy and the session, names the files and exits 1 (`--cleanup --exclude GLOB`
-drops them). It also keeps a session
-whose pull request isn't merged. A session without any docs can be cleaned up
-without a pull request.
+the copy and the session, names the files and exits 1. `--cleanup --exclude GLOB`
+drops them. gojo also keeps a session whose pull request isn't merged. A session
+without any docs can be cleaned up without a pull request.
 
 ## Read the docs in a browser
 

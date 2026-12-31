@@ -201,7 +201,8 @@ Each write below carries one of these labels:
   context folder of the session's worktree and refuses Git writes there; doc files
   written into the product code are refused with the path to use instead. In the
   shared context folder it allows only Markdown, Mermaid, SVG and PNG, within the
-  size limits. In the organization's artifacts clone it allows only the folder of
+  size limits (in a workspace that still uses `docs/`, only below `docs/repos/`).
+  In the organization's artifacts clone it allows only the folder of
   the session's own workspace, and refuses writes to other folders, to the top of
   the clone and to `.git`, and Git writes. It checks the file tools and what it can
   read from a Bash or Monitor command line. It does not see what a script writes,
@@ -250,9 +251,10 @@ Each write below carries one of these labels:
   finish --apply` commits only the shared context folder and checks file types and
   sizes; it does not scan the docs for secrets, so review the files the plan lists.
   A scratch worktree is a place where the agent may write and run code; it is not a
-  sandbox. gojo sets its branch up so that a plain `git push` fails; an explicit
-  `git push origin <branch>` is not prevented by that. `--cleanup` deletes a scratch
-  worktree with everything in it, except when it holds docs that were not sent.
+  sandbox. gojo sets its branch up so that a plain `git push` fails, and the guard
+  refuses an agent's `git push` there. Neither stops a script, or you, from pushing
+  with an explicit remote. `--cleanup` deletes a scratch worktree with everything in
+  it, except when it holds docs that were not sent.
 - **Git.** Main clones are read-only to agents; writes happen in task
   worktrees. `gojo publish` stages new changes from an allowlisted file set,
   keeps pre-existing tracked files in the published tree, and scans planned

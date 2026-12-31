@@ -110,14 +110,19 @@ skill has the name of a bundled one, the bundled skill is used.
 
 ## Existing workspaces
 
-A workspace without `context.source` keeps `docs/`. Everything on this page
-works there too, with `docs/` in place of `context/`. gojo creates no files in
-it, and `repos.md` appears only after the first `gojo context update`.
+A workspace without `context.source` keeps `docs/`. This page holds there too,
+with `docs/` in place of `context/` and these differences:
+
+- the rules for file types and sizes apply only below `docs/repos/`, and to
+  everything a docs session sends. Other files in `docs/` can stay;
+- gojo creates no files in it, and `repos.md` appears only after the first
+  `gojo context update`.
 
 To move to `context/`, rename the folder and set the key in one reviewed commit:
 
     git mv docs context        # then set "context": { "source": "context" } in domain.json
     gojo context update
+    gojo context check         # in context/ the rules apply to every file
     gojo sync --update-lock
 
 ## The lock
