@@ -13,14 +13,16 @@ export const DOCS_KIND = 'docs';
  *   { id, branch, baseRef, worktree, scratch, repos: [{ ref, docs, code }] }
  * with absolute paths. `baseRef` is the branch it started from (origin/main), or null. `docs` is the folder for the docs about that repository;
  * `code` is where its code is read: the main clone, or the scratch worktree.
+ * A record somebody damaged by hand is skipped: it may not stop every write in the workspace.
  */
 export function openDocsSessions(ws) {
   const found = [];
   for (const file of taskRecordFiles(ws)) {
     let record;
     try { record = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { continue; }
-    if (record?.kind !== DOCS_KIND || record.status === 'merged' || !Array.isArray(record.docsRepos)) continue;
-    const home = (record.repos || []).find((r) => r?.ref === WORKSPACE_REF);
+    if (record?.kind !== DOCS_KIND || record.status === 'merged' || !Array.isArray(record.docsRepos) || !Array.isArray(record.repos)) continue;
+    if (typeof record.id !== 'string' || typeof record.branch !== 'string') continue;
+    const home = record.repos.find((r) => r?.ref === WORKSPACE_REF);
     if (typeof home?.path !== 'string' || home.cleanedAt) continue;
     const worktree = path.resolve(ws, home.path);
     if (!fs.existsSync(worktree)) continue;

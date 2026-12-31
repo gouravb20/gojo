@@ -120,7 +120,7 @@ TASKS=$WS/.gojo/state/tasks; TREES=$WS/.worktrees/_workspace
 merge_pr() { # merge_pr BRANCH [keep]: squash into the team branch, delete the branch unless kept
   local tmp="$R/merge-$RANDOM$RANDOM"
   git clone -q -b shop "$SHOP" "$tmp" && git -C "$tmp" merge -q --squash "origin/$1" > /dev/null && git -C "$tmp" commit -qm "squash $1" && git -C "$tmp" push -q origin shop || return 1
-  node -e 'const fs=require("fs"),f=process.argv[1],a=JSON.parse(fs.readFileSync(f));for(const p of a)if(p.headRefName===process.argv[2]&&p.state==="OPEN"){p.state="MERGED";p.headRefOid=process.argv[3];p.mergedAt="2026-02-02T00:00:00Z"}fs.writeFileSync(f,JSON.stringify(a))' "$FAKE/gh.json" "$1" "$(git -C "$SHOP" rev-parse "$1")"
+  node -e 'const fs=require("fs"),f=process.argv[1],a=JSON.parse(fs.readFileSync(f));for(const p of a)if(p.headRefName===process.argv[2]&&p.state==="OPEN"){p.state="MERGED";p.headRefOid=process.argv[3];p.mergedAt=new Date(Date.now()+1000).toISOString()}fs.writeFileSync(f,JSON.stringify(a))' "$FAKE/gh.json" "$1" "$(git -C "$SHOP" rev-parse "$1")"
   [[ ${2:-} == keep ]] || git -C "$SHOP" branch -qD "$1"
 }
 
@@ -249,7 +249,7 @@ echo '# Notes' > "$SA/notes.md"; git -C "$SA" add notes.md; git -C "$SA" commit 
 G docs finish try --json > "$R/plan.json" 2> /dev/null
 js "$R/plan.json" 'const s=Object.fromEntries(j.docs.harvest.map((h)=>[`${h.ref}:${h.source}`,`${h.state} ${h.target}`]));return !j.ok&&Object.keys(s).length===6&&s["shop/api:docs/flows/sync.mmd"]==="copy context/repos/shop/api/flows/sync.mmd"&&s["shop/api:README.md"].startsWith("copy ")&&s["shop/api:notes.md"].startsWith("copy ")&&s["shop/web:setup.md"].startsWith("copy ")&&s["shop/api:docs/ARCHITECTURE.md"].startsWith("blocked ")' && ok 'the plan lists new, changed and committed docs, without a leading docs/, and no symlink' || fail 'harvest plan'
 refuses 'docs/ARCHITECTURE.md from the scratch worktree differs from context/repos/shop/api/ARCHITECTURE.md' G docs finish try --apply && [[ ! -e $TD/api/notes.md && $(git -C "$TREES/try" status --porcelain) == '' ]] && ok 'a different file in the docs folder stops --apply before anything is copied' || fail 'harvest conflict'
-refuses 'matches no Markdown' G docs finish try --apply --exclude 'nope/*' && refuses 'differs from' G docs finish try --apply --exclude '*.md' && ok '* stays in one folder, and an --exclude that matches nothing is refused' || fail 'exclude rules'
+refuses 'matches no doc' G docs finish try --apply --exclude 'nope/*' && refuses 'differs from' G docs finish try --apply --exclude '*.md' && ok '* stays in one folder, and an --exclude that matches nothing is refused' || fail 'exclude rules'
 G docs finish try --apply --exclude 'docs/ARCH*.md' --exclude '**/draft.md' > "$R/ap" 2>&1 || { cat "$R/ap"; fail 'harvest apply'; }
 [[ $(git -C "$SHOP" diff --name-only shop try | tr '\n' ' ') == 'context/repos/shop/api/README.md context/repos/shop/api/flows/sync.mmd context/repos/shop/api/notes.md context/repos/shop/web/setup.md ' && $(git -C "$SHOP" show try:context/repos/shop/api/README.md) == '# api, longer' ]] && ok '--apply copies them into the docs folders and sends them; --exclude leaves files out' || { cat "$R/ap"; fail 'harvested files'; }
 echo 'edited by hand' >> "$TD/api/notes.md"; echo 'graph LR; A-->C' > "$SA/docs/flows/sync.mmd"; rm "$TD/web/setup.md"
@@ -272,9 +272,103 @@ git -C "$SP" switch -q spare-scratch; G docs finish spare --cleanup > "$R/sp" 2>
 git -C "$WS/repos/a/b-c" branch docs-a-b-c-3-scratch; G docs a/b-c --scratch --json > "$R/n.json" 2> "$R/err" && js "$R/n.json" 'return j.id==="docs-a-b-c-4"' && G docs finish docs-a-b-c-4 --cleanup > /dev/null 2>&1 && ok 'a taken scratch branch means the next name' || { cat "$R/err"; fail 'scratch free name'; }
 mv "$R/web.git" "$R/web.away"; ! G docs shop/api,shop/web --name half --scratch > "$R/half" 2>&1 && [[ ! -e $TREES/half && ! -e $WS/.worktrees/shop/api/half-scratch && ! -e $TASKS/half.json && -z $(git -C "$WS/repos/shop/api" branch --list 'half*')$(git -C "$WS" branch --list half) ]] && ok 'a start that fails half-way leaves nothing behind' || { cat "$R/half"; fail rollback; }
 mv "$R/web.away" "$R/web.git"
-refuses 'only applies to a session with a scratch worktree' G docs finish docs-shop-api-2 --exclude '*.md' && ok '--exclude needs a scratch worktree' || fail '--exclude without scratch'
+refuses 'matches no doc' G docs finish docs-shop-api-2 --exclude '*.md' && ok '--exclude needs a scratch worktree' || fail '--exclude without scratch'
 
-# 13. Azure DevOps, another host, and a workspace nobody published
+# 13. Docs the workspace's .gitignore matches
+git clone -q -b shop "$SHOP" "$R/ign"; printf 'build/\n*.local.md\n.DS_Store\n' >> "$R/ign/.gitignore"; commit "$R/ign" ignore; git -C "$R/ign" push -q origin shop
+start() { G docs "$2" --name "$1" "${@:3}" > "$R/start" 2>&1 || { cat "$R/start"; fail "start $1"; }; } # start NAME REPOS [OPTIONS]
+start ign a-b/c; IG=$TREES/ign/context; mkdir "$IG/repos/a-b/c/build"; echo '# Build' > "$IG/repos/a-b/c/build/pipeline.md"; echo '# Mine' > "$IG/plan.local.md"; touch "$IG/.DS_Store"
+G docs finish ign > "$R/ig1" 2>&1; G docs finish ign --apply > "$R/ig2" 2>&1
+for f in ig1 ig2; do grep -q 'the only docs here are ignored' "$R/$f" && grep -q 'not sent: .*build/pipeline.md.*plan.local.md\|not sent: .*plan.local.md.*build/pipeline.md' "$R/$f" || { cat "$R/$f"; fail "ignored docs in $f"; }; done; ok 'docs that .gitignore matches are named when there is nothing to send'
+refuses 'never sent.*build/pipeline.md' G docs finish ign --cleanup && refuses 'never sent.*plan.local.md' G docs finish ign --cleanup --exclude 'build/*' && [[ -f $IG/repos/a-b/c/build/pipeline.md && -f $IG/plan.local.md ]] && ok 'they keep the worktree at cleanup, wherever they are in the context folder' || fail 'ignored docs deleted'
+G docs finish ign --cleanup --exclude 'build/*' --exclude 'context/*.local.md' > "$R/ig" 2>&1 && [[ ! -e $TREES/ign ]] && ok '--exclude drops them; .DS_Store never keeps a worktree' || { cat "$R/ig"; fail 'ignored exclude'; }
+start ign2 a-b/c; IG=$TREES/ign2/context/repos/a-b/c; echo ok > "$IG/ok.md"; mkdir "$IG/build"; echo lost > "$IG/build/x.md"
+G docs finish ign2 --apply > "$R/ig" 2>&1 && merge_pr ign2 && refuses 'never sent.*build/x.md' G docs finish ign2 --cleanup && [[ -f $IG/build/x.md ]] && rm "$IG/build/x.md" && G docs finish ign2 --cleanup > "$R/ig" 2>&1 && [[ ! -e $TREES/ign2 ]] && ok 'the same after the merge' || { cat "$R/ig" "$R/out"; fail 'ignored after merge'; }
+
+# 14. Teammates on the same branch
+tip() { git -C "$SHOP" rev-parse "$1"; }
+mutations() { grep -c '"create"\|"edit"' "$FAKE/calls"; }
+mate() { rm -rf "$R/m"; git clone -q -b "$1" "$SHOP" "$R/m"; } # mate BRANCH: a fresh clone at R/m
+start pair a-b/c; P=$TREES/pair/context/repos/a-b/c; printf 'one\ntwo\n' > "$P/a.md"; G docs finish pair --apply > "$R/p" 2>&1 || { cat "$R/p"; fail 'pair apply'; }
+git clone -q -b shop "$SHOP" "$R/ci"; echo ci > "$R/ci/ci.yml"; commit "$R/ci" ci; git -C "$R/ci" push -q origin shop
+mate pair; git -C "$R/m" merge -q --no-edit origin/shop > /dev/null; echo fix > "$R/m/context/repos/a-b/c/fix.md"; commit "$R/m" 'review fix'; git -C "$R/m" push -q
+echo b > "$P/b.md"; G docs finish pair > "$R/p" 2>&1 && grep -q 'commit(s) of somebody else; --apply merges them' "$R/p" && ok 'the plan sees what a teammate pushed, without a git fetch' || { cat "$R/p"; fail 'behind plan'; }
+theirs=$(tip pair); G docs finish pair --apply > "$R/p" 2>&1 || { cat "$R/p"; fail 'behind apply'; }
+git -C "$SHOP" merge-base --is-ancestor "$theirs" pair && git -C "$SHOP" cat-file -e pair:context/repos/a-b/c/b.md && [[ -f $P/fix.md ]] && js "$FAKE/gh.json" 'const p=j.filter((x)=>x.headRefName==="pair");return p.length===1&&p[0].body.includes("b.md")&&!p[0].body.includes("ci.yml")' && ok '--apply merges it, keeps their commits and updates the same pull request' || { cat "$R/p"; fail 'merged teammate'; }
+n=$(mutations); cp "$TASKS/pair.json" "$R/pair.json"; G docs finish pair > "$R/p" 2>&1 && grep -q 'everything is sent' "$R/p" && G docs finish pair --apply > "$R/p" 2>&1 && grep -q 'already sent' "$R/p" && cmp -s "$TASKS/pair.json" "$R/pair.json" && [[ $(mutations) == "$n" ]] && ok 'then everything is sent, and a second --apply does nothing' || { cat "$R/p"; fail 'quiet second apply'; }
+mate pair; printf 'one\nTHEIRS\n' > "$R/m/context/repos/a-b/c/a.md"; commit "$R/m" theirs; git -C "$R/m" push -q; theirs=$(tip pair); printf 'one\nOURS\n' > "$P/a.md"
+refuses "conflict.*edit context/repos/a-b/c/a.md in $TREES/pair.*then run gojo docs finish pair --apply again" G docs finish pair --apply && [[ $(tip pair) == "$theirs" ]] && grep -q OURS "$P/a.md" && ok 'a conflict names the file and the next step, and pushes nothing' || { cat "$R/out"; fail conflict; }
+refuses 'not resolved: edit context/repos/a-b/c/a.md' G docs finish pair --apply && refuses 'not resolved' G docs finish pair && [[ $(tip pair) == "$theirs" ]] && ok 'an unresolved conflict is never sent' || fail 'unresolved sent'
+printf 'one\nBOTH\n' > "$P/a.md"; G docs finish pair --apply > "$R/p" 2>&1 && [[ $(git -C "$SHOP" show pair:context/repos/a-b/c/a.md) == $'one\nBOTH' ]] && git -C "$SHOP" merge-base --is-ancestor "$theirs" pair && [[ -z $(git -C "$TREES/pair" status --porcelain) ]] && ok 'with the file edited, --apply finishes the merge and sends it' || { cat "$R/p"; fail 'resolved conflict'; }
+mate pair; echo last > "$R/m/context/repos/a-b/c/last.md"; commit "$R/m" last; git -C "$R/m" push -q; merge_pr pair
+G docs finish pair --cleanup > "$R/p" 2>&1 && [[ ! -e $TREES/pair && -z $(git -C "$WS" branch --list pair) ]] && ok 'a commit a teammate added right before the merge does not stop the cleanup' || { cat "$R/p"; fail 'cleanup after teammate'; }
+
+# Merged with a teammate's commit before the last push: that push is in no merge
+start late a-b/c; L=$TREES/late/context/repos/a-b/c; echo 1 > "$L/late1.md"; G docs finish late --apply > "$R/p" 2>&1 || { cat "$R/p"; fail 'late start'; }
+mv "$R/bin/gh" "$R/bin/gh-real"; printf '#!/bin/sh\n"%s/bin/gh-real" "$@"; rc=$?\n[ "$2" = view ] && [ ! -e "$FAKE/merged" ] && { touch "$FAKE/merged"; bash "$FAKE/merge-late"; }\nexit $rc\n' "$R" > "$R/bin/gh"; chmod +x "$R/bin/gh"
+{ declare -f merge_pr; echo "R='$R' SHOP='$SHOP' FAKE='$FAKE'; exec > /dev/null 2>&1; git clone -q -b late \"\$SHOP\" \"\$R/lm\"; echo t > \"\$R/lm/context/repos/a-b/c/t.md\"; git -C \"\$R/lm\" add -A; git -C \"\$R/lm\" commit -qm t; git -C \"\$R/lm\" push -q; merge_pr late; sleep 1.2"; } > "$FAKE/merge-late"
+echo 2 > "$L/late2.md"; G docs finish late --apply > "$R/p" 2>&1; mv "$R/bin/gh-real" "$R/bin/gh"
+[[ -e $FAKE/merged ]] && js "$FAKE/gh.json" 'return j.find((x)=>x.headRefName==="late").state==="MERGED"' && git -C "$SHOP" cat-file -e late:context/repos/a-b/c/late2.md && ! G docs finish late --cleanup > "$R/p" 2>&1 && [[ -f $L/late2.md ]] && ok 'docs pushed after the merge are not taken for merged' || { cat "$R/p"; fail 'late push cleaned up'; }
+# A picture changed on both sides has no conflict markers
+start pic a-b/c; PI=$TREES/pic/context/repos/a-b/c; printf 'PNG\0one' > "$PI/d.png"; echo d > "$PI/d.md"; G docs finish pic --apply > "$R/p" 2>&1 || { cat "$R/p"; fail 'pic start'; }
+mate pic; printf 'PNG\0theirs' > "$R/m/context/repos/a-b/c/d.png"; commit "$R/m" pic; git -C "$R/m" push -q; printf 'PNG\0ours' > "$PI/d.png"
+refuses 'd.png: Git could not combine both versions' env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=merge.ff GIT_CONFIG_VALUE_0=only node "$B/gojo.mjs" docs finish pic --apply && G docs finish pic > "$R/p" 2>&1 && grep -q 'd.png was changed on both sides; the version in the folder now is the one that is sent' "$R/p" && G docs finish pic --apply > "$R/p" 2>&1 && grep -q 'd.png was changed on both sides' "$R/p" && ok 'a conflict without markers is named until it is sent, also with merge.ff=only' || { cat "$R/out" "$R/p"; fail 'picture conflict'; }
+
+# A second member, with the clone gojo clone --team makes: one branch only
+W2=$R/ws2; git clone -q --branch shop --single-branch "$SHOP" "$W2"; git -C "$W2" remote set-url origin git@github.com:acme/shop-workspace.git
+for pair in shop/api:api shop/web:web a-b/c:dash1; do mkdir -p "$W2/repos/$(dirname "${pair%%:*}")"; [[ ! -d $W2/repos/${pair%%:*} ]] || rmdir "$W2/repos/${pair%%:*}"; git clone -q "$R/${pair##*:}.git" "$W2/repos/${pair%%:*}"; done
+G2() { node "$B/gojo.mjs" "$@" --workspace "$W2"; }
+G2 docs shop/web --json > "$R/b.json" 2> "$R/err" && js "$R/b.json" 'return j.id==="docs-shop-web-2"' && ok 'a name on origin is seen from a clone of one branch' || { cat "$R/err"; fail 'single-branch name'; }
+for n in idle clash; do G2 docs shop/api --name $n > "$R/b" 2>&1 || { cat "$R/b"; fail "bob $n"; }; start $n shop/api; echo "$n by Ann" > "$TREES/$n/context/repos/shop/api/ann.md"; G docs finish $n --apply > "$R/p" 2>&1 || { cat "$R/p"; fail "ann $n"; }; done
+G2 docs finish idle > "$R/b" 2>&1 && ! grep -q 'pull request:' "$R/b" && G2 docs finish idle --cleanup > "$R/b" 2>&1 && [[ ! -e $W2/.worktrees/_workspace/idle ]] && ok "an empty session whose name somebody else took is removed; their pull request is not shown as its own" || { cat "$R/b"; fail 'foreign empty cleanup'; }
+BD=$W2/.worktrees/_workspace/clash; echo bob > "$BD/context/repos/shop/api/bob.md"; ann=$(tip clash)
+G2 docs finish clash > "$R/b" 2>&1 && ! grep -q 'pull request:' "$R/b" && grep -q 'pushed by somebody else; this session will use clash-2' "$R/b" && ok 'the plan says which branch it will use instead' || { cat "$R/b"; fail 'foreign plan'; }
+G2 docs finish clash --apply > "$R/b" 2>&1 && grep -q 'is now clash-2' "$R/b" && [[ $(tip clash) == "$ann" ]] && js "$FAKE/gh.json" 'return ["clash","clash-2"].every((b)=>j.filter((x)=>x.headRefName===b).length===1)&&!j.find((x)=>x.headRefName==="clash").body.includes("bob.md")' && git -C "$SHOP" cat-file -e clash-2:context/repos/shop/api/bob.md && ok '--apply takes the next free branch and leaves theirs alone' || { cat "$R/b"; fail 'foreign apply'; }
+n=$(mutations); before=$(tip clash-2); G2 docs finish clash > "$R/b" 2>&1 && grep -q 'everything is sent' "$R/b" && G2 docs finish clash --apply > "$R/b" 2>&1 && grep -q 'already sent' "$R/b" && [[ $(mutations) == "$n" && $(tip clash-2) == "$before" ]] && G2 docs shop/api --name clash > "$R/b" 2>&1 && grep -q 'branch clash-2' "$R/b" && ok 'a clone of one branch knows that everything is sent; the session keeps its name' || { cat "$R/b"; fail 'single-branch second apply'; }
+start away shop/web; start away2 shop/web; echo x > "$TREES/away2/context/repos/shop/web/x.md"; H=$(git -C "$TREES/away2" rev-parse HEAD); mv "$SHOP" "$SHOP.away"
+refuses 'its state is unknown' G docs finish away2 && refuses 'its state is unknown' G docs finish away2 --apply && [[ $(git -C "$TREES/away2" rev-parse HEAD) == "$H" ]] && G docs finish away --cleanup > "$R/p" 2>&1 && [[ ! -e $TREES/away ]] && ok 'when origin cannot be asked the state is unknown: nothing is committed or sent, and an empty session can still go' || { cat "$R/out" "$R/p"; fail offline; }
+mv "$SHOP.away" "$SHOP"; rm "$TREES/away2/context/repos/shop/web/x.md"; G docs finish away2 --cleanup > /dev/null 2>&1
+
+# 15. What earlier commits touched
+start hist a-b/c; HI=$TREES/hist; echo k=v > "$HI/oops.env"; echo k=v > "$HI/context/oops.env"; echo d > "$HI/context/repos/a-b/c/d.md"; commit "$HI" oops; git -C "$HI" rm -q oops.env context/oops.env; git -C "$HI" commit -qm undo; bad=$(git -C "$HI" rev-parse --short=12 HEAD~1)
+refuses "commit $bad touches context/oops.env, oops.env" G docs finish hist --apply && ! git -C "$SHOP" show-ref -q hist && ok 'a file outside the rules is not pushed because a later commit removed it' || { cat "$R/out"; fail 'stray commit pushed'; }
+fix=$(sed -n 's/.*run yourself: \(git .*\); --apply then.*/\1/p' "$R/out" | head -1); [[ -n $fix ]] && eval "$fix" && G docs finish hist --apply > "$R/p" 2>&1 && [[ $(git -C "$SHOP" log --format= --name-only shop..hist | sort -u | grep -v '^$' | tr '\n' ' ') == 'context/repos/a-b/c/d.md ' ]] && ok 'the step it names sends the docs without those commits' || { cat "$R/p"; fail 'stray fix'; }
+
+start hist2 a-b/c; HI=$TREES/hist2; echo d > "$HI/context/repos/a-b/c/d2.md"; G docs finish hist2 --apply > "$R/p" 2>&1 || { cat "$R/p"; fail 'hist2'; }
+mate hist2; echo fix > "$R/m/context/repos/a-b/c/fix2.md"; commit "$R/m" fix; git -C "$R/m" push -q; echo k > "$HI/oops.env"; echo e > "$HI/context/repos/a-b/c/e2.md"; commit "$HI" oops; git -C "$HI" rm -q oops.env; git -C "$HI" commit -qm undo
+refuses 'touches oops.env' G docs finish hist2 --apply; fix=$(sed -n 's/.*run yourself: \(git .*\); --apply then.*/\1/p' "$R/out" | head -1); [[ -n $fix ]] && eval "$fix" && G docs finish hist2 --apply > "$R/p" 2>&1 && git -C "$SHOP" cat-file -e hist2:context/repos/a-b/c/fix2.md && git -C "$SHOP" cat-file -e hist2:context/repos/a-b/c/e2.md && ok 'and it keeps what a teammate pushed in the meantime' || { cat "$R/p"; fail 'stray fix reverted a teammate'; }
+
+# 16. Starting scratch while --apply runs
+start race shop/web; echo r > "$TREES/race/context/repos/shop/web/r.md"; mv "$R/bin/gh" "$R/bin/gh-real"
+printf '#!/bin/sh\n[ "$2" = create ] && { touch "$FAKE/creating"; sleep 3; }\nexec "%s/bin/gh-real" "$@"\n' "$R" > "$R/bin/gh"; chmod +x "$R/bin/gh"
+G docs finish race --apply > "$R/p" 2>&1 & job=$!
+for _ in $(seq 100); do [[ -e $FAKE/creating ]] && break; sleep 0.1; done
+G docs shop/web --name race --scratch > "$R/s" 2>&1; rc=$?; wait $job; mv "$R/bin/gh-real" "$R/bin/gh"
+[[ $rc == 0 ]] && js "$TASKS/race.json" 'return j.scratch===true&&j.docsRepos[0].code===".worktrees/shop/web/race-scratch"&&/^[0-9a-f]{40}$/.test(j.docsRepos[0].scratchBase)&&j.repos[0].pr.number>0&&Boolean(j.repos[0].finish.pushedAt)' && ok 'neither loses what the other wrote in the record' || { cat "$R/p" "$R/s"; fail 'record race'; }
+
+# 17. Links in generated docs
+start links shop/api --scratch; LS=$WS/.worktrees/shop/api/links-scratch; LD=$TREES/links/context/repos/shop/api; mkdir -p "$LS/docs/img" "$LS/assets"
+echo '<svg/>' > "$LS/docs/img/a.svg"; echo png > "$LS/docs/img/b c.png"; echo jpg > "$LS/docs/img/d.jpg"; echo '<svg/>' > "$LS/assets/up.svg"; mkdir "$R/private"; echo secret > "$R/private/s.png"; ln -s "$R/private" "$LS/docs/linked"
+printf '# Sys\n[app](../app.js) [gone](gone.md)\n![a](img/a.svg) ![b](<img/b c.png>)\n<img src="img/d.jpg"> ![up](../assets/up.svg) ![s](linked/s.png)\n' > "$LS/docs/SYS.md"; printf '# Top\n![a](docs/img/a.svg)\n' > "$LS/TOP.md"
+G docs finish links --json > "$R/l.json" 2> /dev/null; js "$R/l.json" 'const t=j.docs.harvest.filter((h)=>h.state==="copy").map((h)=>h.target.replace("context/repos/shop/api/","")).sort();const w=j.warnings.join("\n");return j.ok&&t.join()==="SYS.md,TOP.md,docs/img/a.svg,img/a.svg,img/b c.png"&&/docs\/SYS.md shows docs\/img\/d.jpg, which is not copied: only/.test(w)&&/assets\/up.svg, which is not copied: the link leads out/.test(w)&&/linked\/s.png, which is not copied: it is behind a symbolic link/.test(w)' && ok 'images a harvested doc shows come along; the plan names the ones that cannot' || fail 'harvested images'
+G docs finish links --apply > "$R/l" 2>&1 && grep -q 'broken link: gone.md' "$R/l" && [[ -f "$LD/img/b c.png" ]] && git -C "$SHOP" cat-file -e "links:context/repos/shop/api/docs/img/a.svg" && ok 'a broken link is a warning and does not stop --apply' || { cat "$R/l"; fail 'broken link blocks'; }
+
+# 18. A start that is killed half-way
+real=$(command -v git)
+kill_at() { # kill_at N COMMAND...: kill gojo right after its Nth git worktree add
+  printf '#!/bin/sh\n"%s" "$@"; rc=$?\ncase " $* " in *" worktree add "*) echo x >> "$FAKE/adds"; [ "$(wc -l < "$FAKE/adds")" -eq %s ] && kill -9 $PPID;; esac\nexit $rc\n' "$real" "$1" > "$R/bin/git"; chmod +x "$R/bin/git"; rm -f "$FAKE/adds"; shift; ("$@") > /dev/null 2>&1; local rc=$?; rm "$R/bin/git"; hash -r; [[ $rc -ne 0 ]]; }
+kill_at 1 G docs a-b/c,shop/api && [[ -d $TREES/docs-a-b-c-and-1-more-2 || -d $TREES/docs-a-b-c-and-1-more ]] && G docs list > "$R/k" 2>&1 && grep -q 'a-b/c, shop/api' "$R/k" && G docs shop/api,a-b/c --json > "$R/k.json" 2> "$R/err" && js "$R/k.json" 'return !j.starting&&/^docs-a-b-c-and-1-more(-2)?$/.test(j.id)&&j.repos[0].baseCommit.length===40' && [[ $(ls -d "$TREES"/docs-a-b-c-and-1-more* | wc -l) -eq 2 ]] && ok 'the next run completes a start that was killed, instead of starting another' || { cat "$R/err" "$R/k"; ls "$TREES"; fail 'killed start'; }
+kill_at 2 G docs shop/web --name cut --scratch && G docs shop/web --name cut > "$R/k" 2>&1 && js "$TASKS/cut.json" 'return j.scratch===true&&!j.starting&&j.docsRepos[0].code===".worktrees/shop/web/cut-scratch"&&j.docsRepos[0].scratchBase.length===40' && G docs finish cut --cleanup > "$R/k" 2>&1 && [[ ! -e $WS/.worktrees/shop/web/cut-scratch && ! -e $TREES/cut ]] && ok 'also with a scratch worktree' || { cat "$R/k"; fail 'killed scratch start'; }
+
+# 19. Damaged records
+echo '{"schema":1,"kind":"docs","id":"bad1","branch":"b","status":"active","repos":{},"docsRepos":[]}' > "$TASKS/bad1.json"
+echo '{"schema":1,"kind":"docs","id":"bad2","branch":"b","status":"active","repos":[{"ref":"_workspace/repository","path":".worktrees/x"}],"docsRepos":[null]}' > "$TASKS/bad2.json"
+printf '{"cwd":"%s","tool_name":"Write","tool_input":{"file_path":"%s/wiki/a.md","content":"x"}}' "$WS" "$WS" | G hook pre-tool-use > "$R/hook" 2>&1; ! grep -q 'deny' "$R/hook" && ok 'a damaged docs record does not block other writes' || { cat "$R/hook"; fail 'damaged record blocks writes'; }
+G docs list --json > "$R/d.json" 2> "$R/err" && js "$R/d.json" 'return j.length>3&&!j.some((s)=>/^bad/.test(s.name))' && ok 'gojo docs list skips it' || { cat "$R/err"; fail 'damaged record in list'; }
+G status --json > "$R/d.json" 2> "$R/err" && js "$R/d.json" 'return j.tasks.invalid===1||j.tasks.active.length>3' && ok 'and so does gojo status' || { cat "$R/err"; fail 'damaged record in status'; }
+rm "$TASKS/bad1.json" "$TASKS/bad2.json"
+
+# 20. Azure DevOps, another host, and a workspace nobody published
 git -C "$WS" remote set-url origin git@ssh.dev.azure.com:v3/acme/Shop/shop-workspace; git config --global "url.$SHOP.insteadOf" git@ssh.dev.azure.com:v3/acme/Shop/shop-workspace
 echo z > "$TREES/docs-a-b-c/context/repos/a-b/c/z.md"
 G docs finish docs-a-b-c --apply > "$R/az" 2>&1 && js "$FAKE/az.json" 'const p=j[0];return p.repository==="shop-workspace"&&p.project==="Shop"&&p.targetRefName==="refs/heads/shop"&&p.reviewers.join()==="acme/docs-team,ann"' && grep -q 'https://dev.azure.com/acme/Shop/_git/shop-workspace/pullrequest/500' "$R/az" && ok 'Azure DevOps works the same way' || { cat "$R/az"; fail azure; }
@@ -285,7 +379,7 @@ new_ws() { mkdir -p "$R/$1/repos/shop"; cp "$R/seed/domain.json" "$R/$1/"; git c
 new_ws plain; new_ws local; git -C "$R/local" init -qb shop; new_ws unpublished; git -C "$R/unpublished" init -qb shop; git init -q --bare "$R/blank.git"; git -C "$R/unpublished" remote add origin "$R/blank.git"
 refuses 'is not a Git repository' G docs shop/api --workspace "$R/plain" && refuses 'has no origin remote' G docs shop/api --workspace "$R/local" && refuses 'has no branch shop on origin' G docs shop/api --workspace "$R/unpublished" && [[ ! -e $R/unpublished/.worktrees && -z $(ls "$R/unpublished/.gojo/state/tasks" 2> /dev/null) ]] && ok 'a workspace without a published team branch gets a clear error and nothing is created' || fail unpublished
 
-# 14. A 0.41.0 workspace: no teamName, docs/ as the context folder
+# 21. A 0.41.0 workspace: no teamName, docs/ as the context folder
 git init -qb trunk "$R/old-seed"; python3 -I - "$R/seed/domain.json" "$R/old-seed/domain.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1])); d.pop('teamName'); d.pop('context'); json.dump(d, open(sys.argv[2], 'w'))
