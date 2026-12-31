@@ -74,6 +74,7 @@ export async function cmdWikiOrArtifacts(kind, opts) {
     if (linked) {
       const { unlinkArtifacts } = await import('../org-artifacts.mjs');
       unlinkArtifacts(ws, domain);
+      (await import('../mcp/artifacts.mjs')).refreshArtifactsMap();
       note(`${local.path}: removed the link to the organization's artifacts; the files stay in ${organizationArtifacts(ws, domain).dir}`);
     }
     say(`${kind} repository set to ${maskGitUrl(url)}`);
