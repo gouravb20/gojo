@@ -66,7 +66,7 @@ function sessionChanges(domain, record, worktree, origin) {
   files.sort((a, b) => (a.path < b.path ? -1 : 1));
 
   const problems = [];
-  if (merge && !merge.origin) problems.push('a merge is in progress; finish it with git commit (or stop it with git merge --abort) first');
+  if (merge && !merge.origin) problems.push(`somebody started a merge in ${worktree}; whoever did finishes it there with git commit, or stops it with git merge --abort`);
   else if (merge?.marked.length) problems.push(`the merge with origin/${record.branch} is not resolved: ${mergeHelp(merge, worktree, applyCommand(record))}`);
   // A file outside that is the same on origin was sent by somebody else, who may.
   const theirs = merge ? 'MERGE_HEAD' : origin.pushed && origin.tip;
