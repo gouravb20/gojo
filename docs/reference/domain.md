@@ -94,31 +94,35 @@ migration has been performed beyond the `gojo.json` profile manifest.
     mcp/                   optional workspace gateway and policy
     claude/                optional complete shared Claude configuration
     heal/                  optional proposals to fix the workspace's guidance
+    state/                 task records and notes of this machine; always ignored
 
-  docs/                    curated agent-related context
+  context/                 reviewed docs for agents and people (docs/ in older workspaces)
   wiki/                    Markdown-only documentation, written for humans
-  artifacts/               HTML and Markdown outputs, a Git submodule
+  artifacts/               HTML and Markdown outputs: a local folder, a link into the
+                           organization's artifacts, or a Git submodule
   tasks/                   repo tasks, a Git submodule (see Tasks)
   repos/                   code repositories and submodules
   .worktrees/              derived worktrees; always ignored
   .claude/                 generated local runtime state; always ignored
 ```
 
-`context.source` is the manifest setting for the agent documentation folder;
-new domains default it to `docs`.
+`context.source` names the shared docs folder: `context` in a new workspace, and
+`docs` when the setting is missing. See [Shared context](context.md). Where the
+workspace itself goes is in [Workspace layout](layout.md).
 
-`docs/`, `wiki/`, `artifacts/`, `tasks/`, and `repos/` are consumption conventions, not
+`context/`, `wiki/`, `artifacts/`, `tasks/`, and `repos/` are consumption conventions, not
 access boundaries. Anything committed is visible to people and agents with
 repository access. Never put secrets in the manifest, local override, `.gojo/`,
-`docs/`, `wiki/`, or `artifacts/`.
+`context/`, `wiki/`, or `artifacts/`.
 
 ### Wiki and artifacts
 
 ```mermaid
 flowchart LR
-  D[docs/ agent context] --- W[wiki/ Markdown for humans] --- A[artifacts/ HTML + Markdown]
+  D[context/ reviewed docs] --- W[wiki/ Markdown for humans] --- A[artifacts/ HTML + Markdown]
   W -. optional .-> WR[(wiki repository)]
-  A -. Git submodule .-> AR[(artifacts repository)]
+  A -. link .-> OA[(the organization's artifacts repository)]
+  A -. or Git submodule .-> AR[(the workspace's own artifacts repository)]
 ```
 
 ```json
@@ -137,14 +141,16 @@ only needed when the folder has its own repository.
   repository and recorded in `domain.lock.json` like any declared repository.
   `gojo sync` and `gojo doctor` warn about files that are not Markdown
   (`.order` and dotfiles are allowed); put HTML in `artifacts/`.
-- **`artifacts`** holds HTML and Markdown outputs that the team shares through
-  Git: rendered reports, dashboards, generated pages. With `artifacts.repo` the
+- **`artifacts`** holds HTML and Markdown outputs: rendered reports, dashboards,
+  generated pages. When the environment declares the organization's artifacts
+  repository, the folder is a link into it; see [artifacts](artifacts.md). With
+  `artifacts.repo` in `domain.json` the workspace has a repository of its own: the
   folder is a Git submodule of the workspace: `gojo sync` clones it on its
   branch and registers the submodule (`.gitmodules` plus the gitlink, committed
   locally) right away, so `git add` never offers to embed the folder; it is not
   detached and not locked, since artifacts change often, and `gojo publish`
-  records its current commit as the gitlink. Without
-  `artifacts.repo` the folder is local to this machine, ignored by Git, and may
+  records its current commit as the gitlink. Without either
+  the folder is local to this machine, ignored by Git, and may
   be lost: `gojo sync` and `gojo doctor` warn about that every time.
 
 `gojo new` asks for both repository URLs (`--wiki URL` and `--artifacts URL`
@@ -184,6 +190,8 @@ local files. The same applies to the tasks repository (see [Legacy tasks](tasks.
 
 - creates the layout and missing repository, wiki and artifacts clones (a
   wiki or artifacts folder without a repository is created empty);
+- clones the organization's artifacts repository, when the environment declares one,
+  and links the workspace's folder to it (see [artifacts](artifacts.md));
 - registers each declared repository as a workspace submodule (one level, never
   recursive) unless `repositories.submodules` is `false`, and skips this under
   `--frozen`;
@@ -213,6 +221,9 @@ Every domain sync writes these rules to `.gitignore` and `.git/info/exclude`:
 /.claude/
 /.worktrees/
 /domain.local.json
+/.gojo/state/
+/.gojo/context/active/
+/.gojo/context/tasks/
 ```
 
 Custom in-workspace worktree roots and independently cloned repositories are

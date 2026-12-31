@@ -17,7 +17,7 @@ gojo branch --team enterprise     # shared enterprise, user alice/<os>
 gojo branch --user bob            # switch to bob/<os> and remember bob
 gojo branch                       # select the remembered user branch
 gojo branch --common              # select the shared team branch
-gojo new myws --team enterprise --user alice   # apply while creating ~/gojo/myws
+gojo new myws --team enterprise --user alice   # apply while creating the workspace myws
 ```
 
 Without a remembered username gojo falls back to the logged-in OS account.
@@ -115,6 +115,18 @@ With a policy file, `agent/team/123-task` maps by default to
 its original nested task path. Active notes go to `context_root` and are local
 only. Removal, session-start base merges and hook cutover remain later migration
 stages; existing worktrees are never removed by sync.
+
+### Docs sessions and scratch worktrees
+
+`gojo docs` makes two more kinds of worktree; see [docs.md](docs.md):
+
+- the docs worktree, `.worktrees/_workspace/<session>/`, a worktree of the
+  workspace repository on the session's branch. `whoami` reports
+  `docs/<session>`. Only the shared context folder may be written there.
+- with `--scratch`, a worktree of the product repository beside its task
+  worktrees, on the branch `<session>-scratch`. It is never pushed.
+
+`gojo docs finish --cleanup` removes both.
 
 ### Agent identity
 
