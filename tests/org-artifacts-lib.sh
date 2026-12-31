@@ -2,7 +2,8 @@
 # Shared by the org-artifacts suites, which source it: a temp folder, two (and a
 # third) gojo homes that play different people's machines, and helpers. Every
 # remote is a bare repository in the temp folder; workspace origins are addresses
-# that are never contacted (ssh is a stub that logs).
+# that are never contacted (ssh is a stub that logs; `ssh -G`, which only prints
+# settings, knows the alias git-work).
 set -uo pipefail
 # Never the user's real gateway (default port 3100): a port of our own, no inherited gateway URL.
 export GOJO_MCP_PORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'); unset GOJO_MCP_GATEWAY
@@ -26,7 +27,12 @@ unset GOJO_MCP_TOKEN_FILE GOJO_MCP_REQUIRE_TOKEN GOJO_MCP_ARTIFACTS GOJO_MCP_PAC
 unset GOJO_WORKSPACE GOJO_PROFILE GOJO_AGENT GOJO_FOLLOW GOJO_AUTO_UPDATE_MINUTES GOJO_FOLLOW_SOURCE GIT_SSH HOOK HOOK_AT HOOK_ALWAYS CUT_AT FULL
 
 mkdir -p "$R/bin"
-printf '#!/bin/sh\necho "$*" >> "%s/ssh.log"\nexit 255\n' "$R" > "$R/bin/ssh"; chmod +x "$R/bin/ssh"
+cat > "$R/bin/ssh" <<'SH'
+#!/bin/sh
+if [ "$1" = -G ]; then host=${2#*@}; case $host in git-work|git.example.com-work) host=git.example.com;; esac; echo "user git"; echo "hostname $host"; exit 0; fi
+echo "$*" >> "$R/ssh.log"; exit 255
+SH
+chmod +x "$R/bin/ssh"
 # No browser: the openers only log.
 for opener in open xdg-open; do printf '#!/bin/sh\necho "$*" >> "%s/opened.log"\n' "$R" > "$R/bin/$opener"; chmod +x "$R/bin/$opener"; done
 export GIT_SSH_COMMAND="$R/bin/ssh"

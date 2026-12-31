@@ -17,8 +17,8 @@ import { UserError } from './errors.mjs';
 import { sleep } from './cli/output.mjs';
 import { maskGitUrl, maskTextUrls } from './core/git.mjs';
 import {
-  accentTwins, assertDeclaredBranch, branchRewritten, claimsWith, CLAIMS_FILE, clashes, clashText, cloneGit, fetchClone, folderClaim, listed as list, movedToTip, originRef, plain, publishedCommit, readClaims, recordPublished, sparseFolders,
-  treeHere, withCloneLock, withTemporaryIndex, workspaceKey,
+  accentTwins, assertDeclaredBranch, branchRewritten, claimProblem, claimsWith, CLAIMS_FILE, clashes, clashText, cloneGit, fetchClone, folderClaim, listed as list, movedToTip, originRef, plain, publishedCommit, readClaims, recordPublished, sparseFolders,
+  treeHere, withCloneLock, withTemporaryIndex, workspaceKeys,
 } from './org-artifacts-clone.mjs';
 import { finishInterrupted, moveTree } from './org-artifacts-move.mjs';
 import { keepFolders, linkState, requireArtifacts } from './org-artifacts.mjs';
@@ -303,8 +303,8 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
   const { folder, clone } = shared;
   const link = linkState(ws, shared, domain);
   if (link.state !== 'link') throw new UserError(`nothing was published: ${link.text}`);
-  const key = workspaceKey(ws);
-  if (!key) throw new UserError(`nothing was published: this workspace has no origin, and ${folder}/ is claimed with the address of the workspace repository. Add it first: git remote add origin <url>`);
+  const keys = workspaceKeys(ws);
+  if (!keys.length) throw new UserError(`nothing was published: this workspace has no origin, and ${folder}/ is claimed with the address of the workspace repository. Add it first: git remote add origin <url>`);
   return withCloneLock(clone, () => {
     const git = cloneGit(clone, { prompt: true });
     // A file that arrived only in part looks like an edit; it must not get into the snapshot.
@@ -328,7 +328,7 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
       const rewritten = branchRewritten(git, shared);
       const base = (published && head && git.text(['merge-base', head, published])) || null;
       // Read again on every attempt: another workspace may have claimed the folder just now.
-      const claim = folderClaim(git, originRef(shared), folder, key);
+      const claim = folderClaim(git, originRef(shared), folder, keys);
       if (['other', 'invalid'].includes(claim.state)) throw new UserError(`nothing was published: ${claim.text}`);
       const from = baseFolder(git, base, published, folder, staged);
       const theirs = treeFolder(git, tip, folder);
@@ -346,6 +346,7 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
       assertNames(merged, theirs);
       const changed = [...new Set([...merged.keys(), ...theirs.keys()])].filter((p) => !same(merged.get(p), theirs.get(p)));
       const claimed = claim.state === 'free' && merged.size > 0;
+      if (claimed && claimProblem(keys)) throw new UserError(`nothing was published: ${claimProblem(keys)}`);
       const finish = (target, commit) => {
         // What is published is published: trouble here only means that the clone moves later.
         let complete = false;
@@ -362,7 +363,7 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
         return finish(tip, null);
       }
       assertPublishable(git, changed.filter((p) => merged.has(p)).map((p) => [p, merged.get(p)]), shared.maxFileMiB, checked);
-      const index = claimed ? storeBlob(git, claimsWith(readClaims(git, originRef(shared)).doc, folder, key)) : null;
+      const index = claimed ? storeBlob(git, claimsWith(readClaims(git, originRef(shared)).doc, folder, keys[0])) : null;
       const tree = treeWith(git, tip, folder, merged, index);
       const commit = git.must(['commit-tree', tree, ...(tip ? ['-p', tip] : []), '-m', commitMessage(git, shared, message, { base, head, changed: changed.length })], 'could not commit').trim();
       // Before the push: should gojo die right after it, the index already says which versions our files are.

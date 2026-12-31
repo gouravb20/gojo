@@ -8,6 +8,7 @@
 // fail() ends the process, and most callers must carry on.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { isIP } from 'node:net';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { UserError } from './errors.mjs';
@@ -89,6 +90,9 @@ export function withCloneLock(clone, fn, { wait = true } = {}) {
 
 // ── which repository ────────────────────────────────────────────────────────
 
+/** The names of hosts that take SSH on port 443, where a firewall closes port 22. */
+const SSH_ON_443 = { 'ssh.github.com': 'github.com', 'altssh.gitlab.com': 'gitlab.com', 'altssh.bitbucket.org': 'bitbucket.org' };
+
 /**
  * One spelling for every address of a repository, used to compare owners: an
  * https URL without user, port or .git, in lower case (or a file URL for a local
@@ -115,6 +119,9 @@ export function repositoryKey(url, base) {
     parts.unshift(host.slice(0, -'.visualstudio.com'.length));
     host = 'dev.azure.com';
   }
+  host = SSH_ON_443[host] || host;
+  // Bitbucket Server has /scm/ in its HTTPS addresses only.
+  if (parts.length > 2 && parts.at(-3).toLowerCase() === 'scm') parts = parts.slice(-2);
   // A project's default repository may be written without the project: org/_git/repo.
   if (host === 'dev.azure.com' && parts.length === 3 && parts[1] === '_git') parts = [parts[0], parts[2], '_git', parts[2]];
   if (!parts.length) return null;
@@ -138,12 +145,53 @@ export function clonedArtifacts(ws, domain = undefined) {
   } catch { return null; }
 }
 
-/** The repository a workspace is a clone of, as repositoryKey, or null when it has no origin (or is no repository). */
-export function workspaceKey(ws) {
-  if (!workspaceIsGitRoot(ws)) return null;
-  const url = gitOriginUrl(ws);
-  return url ? repositoryKey(url, ws) : null;
+const once = new Map(); // a lookup of local settings, once per run
+const lookup = (key, find) => { if (!once.has(key)) once.set(key, find()); return once.get(key); };
+
+/** An SSH address with the host that ~/.ssh/config gives for an alias, or null. `ssh -G` prints settings; it does not connect. */
+function withRealHost(url) {
+  const match = /^(ssh:\/\/)([^@/]*@)?([^:/]+)([:/].*)$/i.exec(url) || (/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? null : /^()([^@/]*@)?([^:/]+)(:.+)$/.exec(url));
+  if (!match || gitSourceProblem(url) === 'file') return null;
+  const [, scheme, user = '', host, rest] = match;
+  if (!/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(host) || !/^([A-Za-z0-9._~][A-Za-z0-9._~-]*@)?$/.test(user)) return null;
+  const real = lookup(`ssh ${user}${host}`, () => /^hostname (\S+)$/m.exec(spawnSync('ssh', ['-G', `${user}${host}`], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).stdout || '')?.[1]);
+  // An IP address or a short name means nothing to other people.
+  return real && real.includes('.') && !isIP(real) && real.toLowerCase() !== host.toLowerCase() ? `${scheme}${user}${real}${rest}` : null;
 }
+
+const forEverybody = (key) => /^file:/.test(key) || new URL(key).hostname.includes('.');
+
+/**
+ * Every address (repositoryKey) of the repository that `url` leads to from this
+ * computer: a Git `insteadOf` setting or a host alias in ~/.ssh/config may be in
+ * between. The first is the one to show to other people, if there is one for them.
+ */
+export function repositoryKeys(url, base) {
+  if (!repositoryKey(url, base)) return [];
+  const git = lookup(`url ${base} ${url}`, () => cloneGit(base).text(['ls-remote', '--get-url', url]) || url);
+  const [own, other] = forEverybody(repositoryKey(url, base)) ? [url, git] : [git, url];
+  const keys = [withRealHost(own), own, withRealHost(other), other].map((address) => address && repositoryKey(address, base)).filter(Boolean);
+  return [...new Set([...keys.filter(forEverybody), ...keys])];
+}
+
+/** Whether two addresses (each with the folder whose settings count for it) are one repository. */
+export function sameRepository(a, aBase, b, bBase) {
+  const key = repositoryKey(a, aBase);
+  if (key && key === repositoryKey(b, bBase)) return true;
+  const keys = repositoryKeys(b, bBase);
+  return repositoryKeys(a, aBase).some((one) => keys.includes(one));
+}
+
+/** The repository a workspace is a clone of, as repositoryKeys; none when it has no origin (or is no repository). */
+export function workspaceKeys(ws) {
+  if (!workspaceIsGitRoot(ws)) return [];
+  const url = gitOriginUrl(ws);
+  return url ? repositoryKeys(url, ws) : [];
+}
+
+/** Why a folder cannot be claimed with these addresses, or null. */
+export const claimProblem = (keys) => (forEverybody(keys[0]) ? null
+  : `the origin of this workspace is ${plain(keys[0])}, an address that only this computer understands (its host has no dot), so gojo does not write it into the shared index. Set the full address: git remote set-url origin <url>`);
 
 /** Why `clone` is not a usable clone of the declared repository, or null. No network. */
 export function cloneProblem(ws, shared) {
@@ -155,7 +203,7 @@ export function cloneProblem(ws, shared) {
     return names.length ? `${shared.clone} exists but is not a clone of the artifacts repository; move it aside, then run gojo sync` : 'not cloned yet; run gojo sync';
   }
   const origin = gitOriginUrl(shared.clone);
-  if (!stat.isDirectory() || !origin || repositoryKey(origin, shared.clone) !== repositoryKey(shared.repo, ws)) {
+  if (!stat.isDirectory() || !origin || !sameRepository(origin, shared.clone, shared.repo, ws)) {
     return `${shared.clone} is not a clone of ${maskGitUrl(shared.repo)}${origin ? ` (its origin is ${maskGitUrl(origin)})` : ''}; publish or copy what you need from it, move it aside, then run gojo sync`;
   }
   return null;
@@ -368,11 +416,11 @@ export function readClaims(git, rev) {
 }
 
 /**
- * Whether the repository `key` may use `folder` at `rev`:
+ * Whether the repository with the addresses `keys` may use `folder` at `rev`:
  * { state: 'mine' | 'free' | 'other' | 'invalid', text }. macOS and Windows see
  * Shop and shop as one folder, so names that differ only in case are one claim.
  */
-export function folderClaim(git, rev, folder, key) {
+export function folderClaim(git, rev, folder, keys) {
   const { doc, problem } = readClaims(git, rev);
   if (problem) return { state: 'invalid', text: problem };
   const claims = Object.entries(doc.folders || {});
@@ -381,9 +429,9 @@ export function folderClaim(git, rev, folder, key) {
   if (twin) return { state: 'other', text: `the artifacts repository already has a folder ${plain(twin)}, which differs from ${folder} only in upper and lower case; use that name or another one in artifacts.folder` };
   const claim = claims.find(([name]) => name === folder);
   if (!claim) return { state: 'free', text: `${folder}/ is not claimed yet; the first gojo artifacts publish claims it` };
-  if (key && repositoryKey(claim[1]) === key) return { state: 'mine', text: `${folder}/ belongs to this workspace` };
-  return { state: 'other', text: key
-    ? `${folder}/ belongs to another workspace (${typeof claim[1] === 'string' ? plain(claim[1]) : 'its claim is unreadable'}); choose another name with artifacts.folder in domain.json`
+  if (keys.includes(repositoryKey(claim[1]))) return { state: 'mine', text: `${folder}/ belongs to this workspace` };
+  return { state: 'other', text: keys.length
+    ? `${folder}/ belongs to another workspace (${typeof claim[1] === 'string' ? `${plain(claim[1])}; this one is ${plain(keys[0])}` : 'its claim is unreadable'}). If both are one repository, one address may be an alias that is known on one computer only: set the full address with git remote set-url origin <url>. If not, choose another name with artifacts.folder in domain.json`
     : `${folder}/ belongs to ${typeof claim[1] === 'string' ? plain(claim[1]) : 'another workspace'}, and this workspace has no origin to show it is the same one; add its remote (git remote add origin <url>)` };
 }
 

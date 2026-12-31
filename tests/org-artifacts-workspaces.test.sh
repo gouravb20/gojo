@@ -36,12 +36,25 @@ const { repositoryKey: key, plain } = await import(`${process.argv[2]}/src/org-a
 const same = (...urls) => urls.forEach((url) => assert.equal(key(url), key(urls[0]), url));
 same('git@git.example.com:Acme/Shop.git', 'ssh://git@git.example.com:2222/acme/shop', 'https://git.example.com/acme/shop.git', 'https://user:pw@git.example.com/acme/shop/');
 same('git@ssh.dev.azure.com:v3/acme/proj%20one/shop', 'https://acme@dev.azure.com/acme/proj%20one/_git/shop', 'https://acme.visualstudio.com/DefaultCollection/proj%20one/_git/shop');
+same('git@github.com:acme/shop.git', 'ssh://git@ssh.github.com:443/acme/shop.git');
+same('ssh://git@git.example.com:7999/acme/shop.git', 'https://git.example.com/scm/acme/shop.git', 'https://git.example.com/bitbucket/scm/acme/shop.git');
 assert.notEqual(key('git@git.example.com:acme/shop.git'), key('git@git.example.org:acme/shop.git'));
 for (const bad of [null, 7, '', '--upload-pack=x', 'ext::sh -c x', {}]) assert.equal(key(bad), null, String(bad));
 assert.ok(!key('https://user:pw@git.example.com/acme/shop').includes('pw'));
 assert.ok(!/[\x00-\x1f]/.test(plain('a\x1b[31m\nb')));
 JS
 on m1 node "$R/keys.mjs" "$SOURCE" && ok 'the addresses of one repository compare equal, whatever their form' || fail 'repository keys'
+
+# ── addresses that only one computer understands ────────────────────────────
+workspace m3 "$H3/acme/mate" git@git-work:acme/shop-space.git "$URL" '{"folder":"shop"}'; sync m3 "$H3/acme/mate" > "$R/ad1.log" 2>&1
+[ -L "$H3/acme/mate/artifacts" ] && ok 'a host alias of ~/.ssh/config leads to the folder of the workspace' || { say_log "$R/ad1.log"; fail 'ssh alias'; }
+workspace m3 "$H3/acme/aliased" git@git.example.com-work:acme/aliased.git "$URL"; sync m3 "$H3/acme/aliased" > /dev/null 2>&1; echo a > "$H3/acme/aliased/artifacts/a.html"
+G m3 "$H3/acme/aliased" artifacts publish > "$R/ad2.log" 2>&1; at "$ART" .gojo-artifacts.json > "$R/index.json"; [ "$(json "$R/index.json" .folders.aliased)" = https://git.example.com/acme/aliased ] && ok 'a claim is written with the real address, not with the alias' || { say_log "$R/ad2.log"; cat "$R/index.json"; fail 'alias in a claim'; }
+on m3 git config --global url."git@git.example.com:".insteadOf ge:; git -C "$H3/acme/mate" remote set-url origin ge:acme/shop-space.git; rm "$H3/acme/mate/artifacts"; sync m3 "$H3/acme/mate" > "$R/ad3.log" 2>&1
+[ -L "$H3/acme/mate/artifacts" ] && ok 'so does an address that Git rewrites (insteadOf)' || { say_log "$R/ad3.log"; fail 'insteadOf'; }
+workspace m3 "$H3/acme/short" git@nowhere:acme/short.git "$URL"; sync m3 "$H3/acme/short" > /dev/null 2>&1; echo s > "$H3/acme/short/artifacts/s.html"; t=$(tip "$ART")
+G m3 "$H3/acme/short" artifacts publish > "$R/ad4.log" 2>&1 && fail 'a claim for a host without a dot'; [ "$(tip "$ART")" = "$t" ] && grep -q 'only this computer understands' "$R/ad4.log" && ok 'a host without a dot is never written into the index' || { say_log "$R/ad4.log"; fail 'short host'; }
+git -C "$H3/acme/mate" remote set-url origin git@nowhere:acme/shop-space.git; G m3 "$H3/acme/mate" artifacts publish > "$R/ad5.log" 2>&1; grep -q 'may be an alias' "$R/ad5.log" && ok 'the refusal says that an address may be an alias' || { say_log "$R/ad5.log"; fail 'alias hint'; }
 
 # ── links gojo makes and leaves alone ───────────────────────────────────────
 OLD="$R/m1/old place/legacy"
@@ -145,4 +158,4 @@ mkdir -p "$H1/shop/context" "$H1/shop/.gojo/state"; echo ctx > "$H1/shop/context
 edit "$H1/shop/domain.json" 'd.context={source:"context"}'
 G m1 "$H1/shop" publish > "$R/g1.log" 2>&1; grep -q 'context/a.md' "$R/g1.log" && ! grep -qE '\.gojo/state|report\.html' "$R/g1.log" && ok 'gojo publish takes the context folder, not local state and not what the link leads to' || { say_log "$R/g1.log"; fail 'gojo publish'; }
 
-finish org-artifacts-workspaces 43
+finish org-artifacts-workspaces 48

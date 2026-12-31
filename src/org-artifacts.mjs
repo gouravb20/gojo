@@ -15,8 +15,8 @@ import { activeProfileDir, cachedGitProfile, homeProfileDir, isGitProfile, profi
 import { rawDomain } from './domain/store.mjs';
 import { hooksFile, tryReadSettingsFile } from './hooks/infra.mjs';
 import {
-  clashText, clonedArtifacts, cloneGit, cloneProblem, createClone, fetchClone, folderClaim, latestKnown, localChanges, originRef, plain, repositoryKey,
-  branchRewritten, movedToTip, publishedCommit, sparseFolders, topFolders, treeHere, withCloneLock, workspaceKey, assertDeclaredBranch,
+  clashText, clonedArtifacts, cloneGit, cloneProblem, createClone, fetchClone, folderClaim, latestKnown, localChanges, originRef, plain, sameRepository,
+  branchRewritten, movedToTip, publishedCommit, sparseFolders, topFolders, treeHere, withCloneLock, workspaceKeys, assertDeclaredBranch,
 } from './org-artifacts-clone.mjs';
 import { finishInterrupted, interruptedText, moveTree, setSparseFolders, waitForGit } from './org-artifacts-move.mjs';
 import { artifactsCloneAt, writeArtifactsOwners } from './workspace-owner.mjs';
@@ -58,7 +58,7 @@ function folderOf(other, ws, shared) {
       if (!dir) return undefined;
       const organization = profileOrganization(dir);
       const same = organization.name && organizationArtifactsDir(organization.name) === shared.clone && organization.artifacts
-        && repositoryKey(organization.artifacts.repo, other) === repositoryKey(shared.repo, ws);
+        && sameRepository(organization.artifacts.repo, other, shared.repo, ws);
       return same ? artifactsFolder(raw) : null;
     });
   } catch { return undefined; }
@@ -81,9 +81,9 @@ function machineFolders(ws, shared) {
   const folders = {};
   for (const [folder, paths] of claimed) folders[folder] = paths.find((p) => typeof before[folder] === 'string' && samePlace(p, before[folder])) || paths[0];
   const twin = Object.keys(folders).find((name) => name.toLowerCase() === shared.folder.toLowerCase());
-  const key = workspaceKey(ws);
+  const keys = workspaceKeys(ws);
   let conflict = null;
-  if (twin && (twin !== shared.folder || !key || key !== workspaceKey(folders[twin]))) conflict = folders[twin];
+  if (twin && (twin !== shared.folder || !workspaceKeys(folders[twin]).some((key) => keys.includes(key)))) conflict = folders[twin];
   if (!conflict) folders[shared.folder] = path.resolve(ws);
   return { folders, conflict };
 }
@@ -330,7 +330,7 @@ function prepareClone(ws, shared, domain) {
     if (updated) note(`organization artifacts: ${count(updated, 'new commit')} from teammates`);
   }
   const rev = latestKnown(git, shared);
-  const claim = folderClaim(git, rev, shared.folder, workspaceKey(ws));
+  const claim = folderClaim(git, rev, shared.folder, workspaceKeys(ws));
   if (claim.state === 'invalid') {
     // An index nobody can read says nothing about who owns what: everything stays as it was.
     const link = linkState(ws, shared, domain);
@@ -340,7 +340,7 @@ function prepareClone(ws, shared, domain) {
   }
   // Wanting a folder is not owning it: one that another repository claimed belongs to no workspace here.
   for (const [folder, owner] of Object.entries(folders)) {
-    if (folderClaim(git, rev, folder, workspaceKey(owner)).state === 'other') delete folders[folder];
+    if (folderClaim(git, rev, folder, workspaceKeys(owner)).state === 'other') delete folders[folder];
   }
   const present = sparseFolders(git);
   if (Object.keys(folders).some((name) => !present.includes(name))) setSparseFolders(git, [...present, ...Object.keys(folders)]);
@@ -458,11 +458,11 @@ export function describeArtifacts(ws, domain) {
   const owners = artifactsCloneAt(shared.clone)?.folders || {};
   const present = sparseFolders(git);
   const owner = Object.hasOwn(owners, shared.folder) ? owners[shared.folder] : null;
-  const key = workspaceKey(ws);
+  const keys = workspaceKeys(ws);
   return {
-    shared, problem: null, interrupted: interruptedText(shared.clone), present, owner, hasOrigin: Boolean(key),
+    shared, problem: null, interrupted: interruptedText(shared.clone), present, owner, hasOrigin: keys.length > 0,
     link: linkState(ws, shared, domain),
-    claim: folderClaim(git, latestKnown(git, shared), shared.folder, key),
+    claim: folderClaim(git, latestKnown(git, shared), shared.folder, keys),
     onBranch: git.text(['symbolic-ref', '-q', 'HEAD']) === `refs/heads/${shared.ref}`,
     changes: localChanges(git, { folder: shared.folder }),
     behind: commitsBehind(git, shared),
@@ -484,7 +484,7 @@ export function conflictingEnvironments(ws, shared) {
       let other;
       try { other = softly(() => profileOrganization(dir)); } catch { continue; }
       if (!other.name || !other.artifacts || organizationArtifactsDir(other.name) !== shared.clone) continue;
-      const same = repositoryKey(other.artifacts.repo, ws) === repositoryKey(shared.repo, ws) && other.artifacts.ref === shared.ref;
+      const same = sameRepository(other.artifacts.repo, ws, shared.repo, ws) && other.artifacts.ref === shared.ref;
       if (!same) found.push(`${name} (${maskGitUrl(other.artifacts.repo)}, ${plain(other.artifacts.ref)})`);
     }
   }
