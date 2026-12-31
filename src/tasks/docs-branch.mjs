@@ -182,18 +182,21 @@ export const committedMarkers = (worktree, files) => files.filter((file) => /\.(
 /**
  * The conflicts Git left no markers for (a picture, or a file one side deleted)
  * that nobody has touched since: [{ file, ours, theirs }], where the two say
- * which sides have the file. The folder holds what Git put there, which is no decision.
+ * which sides have the file. The folder holds what Git put there, which is no decision,
+ * and neither is `git add`: for a staged file both sides come from HEAD and `head`.
  */
-function undecidedConflicts(worktree, conflicts) {
-  if (!conflicts.length) return [];
-  const stages = new Map(conflicts.map((file) => [file, {}]));
+function undecidedConflicts(worktree, files, head) {
+  if (!files.length) return [];
+  const blob = (rev, file) => gitText(worktree, ['rev-parse', '-q', '--verify', `${rev}:${file}`]) || undefined;
+  const stages = new Map(files.map((file) => [file, {}]));
   for (const line of lines(worktree, ['ls-files', '-u', '-z'], 'could not list the conflicts')) {
     const [, oid, stage, file] = /^\d+ ([0-9a-f]+) (\d)\t([\s\S]*)$/.exec(line) || [];
     if (stages.has(file)) stages.get(file)[stage] = oid;
   }
+  for (const [file, sides] of stages) if (!Object.keys(sides).length) Object.assign(sides, { 2: blob('HEAD', file), 3: blob(head, file) });
   return [...stages].filter(([file, { 2: ours, 3: theirs }]) => {
     const there = gitText(worktree, ['hash-object', '--', file]);
-    if (!there || there !== (ours || theirs)) return false;
+    if (!there || there !== (ours || theirs) || ours === theirs) return false;
     if (!ours || !theirs) return true;
     return gitText(worktree, ['diff', '--no-ext-diff', '--numstat', ours, theirs])?.startsWith('-\t-') // Git takes it for binary
       || ['unset', 'binary'].includes(lines(worktree, ['check-attr', '-z', 'merge', '--', file], 'could not read the Git attributes')[2]);
@@ -204,18 +207,21 @@ function undecidedConflicts(worktree, conflicts) {
  * A merge that is open in the worktree, or null:
  *   { origin, conflicts, marked, undecided }
  * `origin`: it takes in this session's branch from origin, so --apply finishes it.
+ * `conflicts` has the unmerged files, and the undecided ones somebody staged.
  * `marked` are the files that still hold conflict markers, whether or not
  * somebody staged them; `undecided` comes from undecidedConflicts().
  */
 export function openMerge(worktree, branch) {
   const head = gitText(worktree, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
   if (!head) return null;
-  const conflicts = [...new Set(lines(worktree, ['diff', '--name-only', '--diff-filter=U', '-z'], 'could not list the conflicts'))];
+  const unmerged = lines(worktree, ['diff', '--name-only', '--diff-filter=U', '-z'], 'could not list the conflicts');
   const start = gitText(worktree, ['merge-base', 'HEAD', head]);
   const changed = (rev) => (start ? lines(worktree, ['diff', '--no-ext-diff', '--name-only', '--no-renames', '-z', start, rev, '--'], 'could not read the merge') : []);
   const theirs = new Set(changed(head));
-  const marked = [...new Set([...conflicts, ...changed('HEAD').filter((file) => theirs.has(file))])].filter((file) => hasMarkers(worktree, file, ['HEAD', head]));
-  const undecided = undecidedConflicts(worktree, conflicts.filter((file) => !marked.includes(file)));
+  const both = [...new Set([...unmerged, ...changed('HEAD').filter((file) => theirs.has(file))])];
+  const marked = both.filter((file) => hasMarkers(worktree, file, ['HEAD', head]));
+  const undecided = undecidedConflicts(worktree, both.filter((file) => !marked.includes(file)), head);
+  const conflicts = [...new Set([...unmerged, ...undecided.map(({ file }) => file)])];
   return { origin: isAncestor(worktree, head, `refs/remotes/origin/${branch}`), conflicts, marked, undecided };
 }
 
