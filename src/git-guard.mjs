@@ -56,6 +56,31 @@ export function isWorktreeOf(ws, dir) {
   return at !== null && at === real(dir);
 }
 
+/** What `ref` could mean in the Git directory `common`, in Git's own order: one id or null for each place. Null when `ref` is not a plain name. */
+function refIds(own, common, ref, packed, depth = 0) {
+  if (depth > 5 || !/^[A-Za-z0-9._/@+-]+$/.test(ref) || ref.split('/').some((part) => !part || part.startsWith('.'))) return null;
+  const names = ref === 'HEAD' ? ['HEAD'] : ref.startsWith('refs/') ? [ref] : ['', 'refs/', 'refs/tags/', 'refs/heads/', 'refs/remotes/'].map((prefix) => prefix + ref);
+  return names.map((name) => {
+    const value = text(path.join(name === 'HEAD' ? own : common, name)) ?? packed.get(name) ?? null;
+    const symbolic = /^ref: (refs\/.+)$/.exec(value || '')?.[1];
+    return symbolic ? refIds(own, common, symbolic, packed, depth + 1)?.[0] ?? null : /^[0-9a-f]{40,64}$/.test(value || '') ? value : null;
+  });
+}
+
+/**
+ * The commits these refs name in the checkout at `dir`, read from Git's files: a
+ * value that changes whenever one of them moves. Null when a ref is not found
+ * there (another ref format, or no plain ref name): ask Git then.
+ */
+export function commitsWithoutGit(dir, refs) {
+  const own = gitDirAt(dir);
+  const common = own && commonGitDirAt(dir);
+  if (!common) return null;
+  const packed = new Map((text(path.join(common, 'packed-refs')) || '').split('\n').map((line) => { const [id, name] = line.split(' '); return [name, id]; }));
+  const found = refs.map((ref) => refIds(own, common, ref, packed));
+  return found.every((ids) => ids?.some(Boolean)) ? found : null;
+}
+
 const plain = (p) => p.normalize('NFC').toLowerCase(); // as a file system that ignores case sees it
 
 // The folders of local state, or a link in the place of one. The index holds each path as plain bytes.

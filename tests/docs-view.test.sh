@@ -264,6 +264,32 @@ t 'a session with too many docs gets no ids, the others keep theirs' "" python3 
 import json,sys
 s={x["name"]:"base" in x for w in json.load(open(sys.argv[1]))["workspaces"] if w["name"]=="shop" for x in w["docs"]["sessions"]}
 assert s=={"api-docs":True,"big-docs":False,"old-docs":True}, s' "$MAP"
+# Git is asked only about what moved; the shim logs every call, and is slow once when it is told to
+REAL_GIT=$(command -v git); mkdir -p "$R/shim"
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s/git.log"\nif [[ -n ${SLOW_GIT:-} && $* == *sparse-checkout* ]]; then touch "%s/slow"; sleep 3; fi\nexec "%s" "$@"\n' "$R" "$R" "$REAL_GIT" > "$R/shim/git"; chmod +x "$R/shim/git"
+refresh() { : > "$R/git.log"; PATH="$R/shim:$PATH" G workspaces use shop > "$R/refresh.log" 2>&1; }
+asked() { grep -c 'merge-base' "$R/git.log"; } # how many sessions were computed
+cp "$MAP" "$R/map.before"; refresh; N1=$(asked); cmp -s "$MAP" "$R/map.before"; SAME=$?
+git -C "$W" pack-refs --all; refresh; N2=$(asked)
+printf 'more\n' >> "$N/new.md"; git -C "$S1" commit -qam more; refresh; N3=$(asked)
+printf 'y\n' > "$W/outside2.md"; git -C "$W" add -f outside2.md; git -C "$W" commit -qm unrelated; refresh; N4=$(asked)
+t 'a session is computed again only when its worktree or the branch it started from moved' "$R/git.log" eval "[[ '$N1 $SAME $N2 $N3 $N4' == '0 0 0 1 2' ]]"
+# two commands at once: the first has read the registry and waits for Git when the second changes it
+for w in one two; do mkdir -p "$R/pair-$w/context" "$R/pair-$w/.gojo/profiles/acme"; cp "$W/.gojo/profiles/acme/gojo.json" "$R/pair-$w/.gojo/profiles/acme/"; printf '{"schemaVersion":1,"profile":"acme","context":{"source":"context"}}\n' > "$R/pair-$w/domain.json"; G workspaces add "pair-$w" "$R/pair-$w" > /dev/null 2>&1; done
+in_map() { grep -c '"name": "pair-' "$MAP"; }
+P1=$(in_map); rm -f "$R/slow"; SLOW_GIT=1 PATH="$R/shim:$PATH" G workspaces remove pair-one > "$R/pair.log" 2>&1 & RACE=$!
+for _ in $(seq 100); do [[ -e $R/slow ]] && break; sleep 0.1; done
+G workspaces remove pair-two >> "$R/pair.log" 2>&1; wait "$RACE"
+t 'two registry changes at once: the map ends with neither' "$R/pair.log" eval "[[ -e '$R/slow' && $P1 == 2 && \$(in_map) == 0 ]]"
+# a dot folder is no docs folder, whatever domain.json says
+mkdir -p "$R/dots/.gojo/profiles/acme" "$R/dots/.claude" "$R/dots/docs/.private"; cp "$W/.gojo/profiles/acme/gojo.json" "$R/dots/.gojo/profiles/acme/"; printf 'x\n' > "$R/dots/.claude/x.md"
+dots() { printf '{"schemaVersion":1,"profile":"acme","context":{"source":"%s"},"wiki":{"path":"%s"}}\n' "$1" "$2" > "$R/dots/domain.json"
+  node --input-type=module -e 'const { workspaceDocs } = await import(process.argv[1] + "/src/mcp/artifacts.mjs"); const d = workspaceDocs(process.argv[2]); console.log(d && [d.contextPath, d.wikiPath].join())' "$B" "$R/dots"; }
+{ dots .gojo .claude; dots docs/.private .worktrees; dots docs .git; dots ./docs wiki; } > "$R/dots.txt" 2>&1
+t 'a dot folder is never shown as docs' "$R/dots.txt" eval "[[ \$(cat '$R/dots.txt') == 'null
+null
+docs,
+docs,wiki' ]]"
 git -C "$W" worktree remove --force "$W/.worktrees/docs/big-docs"; git -C "$W" worktree remove --force "$R/big"; rm "$W/.gojo/state/tasks/big-docs.json"
 
 # a session that ends takes its drafts along
