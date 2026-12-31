@@ -165,6 +165,34 @@ G m1 "$H1/shop" artifacts publish > "$R/p7.log" 2>&1 || { say_log "$R/p7.log"; f
 G m1 "$H1/shop" artifacts publish > "$R/p8.log" 2>&1; grep -q 'nothing to publish' "$R/p8.log" && [ "$(at "$ART" shop/notes.tmp)" = theirs ] && ok "the next publish does not take the teammate's file for deleted" || { say_log "$R/p8.log"; fail 'phantom deletion'; }
 rm "$A/notes.tmp"; G m1 "$H1/shop" artifacts publish > "$R/s5.log" 2>&1; [ "$(cat "$A/notes.tmp" 2>/dev/null)" = theirs ] && [ -z "$(git -C "$C1" status --porcelain)" ] && ok 'once it is out of the way, the next publish brings the rest' || { say_log "$R/s5.log"; git -C "$C1" status; fail 'recover'; }
 
+# Files that make place for others: a new spelling, a file that becomes a folder, and back.
+mkdir -p "$R/none"; teammate "$ART" shapes 'echo r > shop/Case.html; echo c > shop/Case2.html; echo f > shop/tofolder; mkdir shop/tofile; echo d > shop/tofile/y'
+G m1 "$H1/shop" autoupdate run; [ -f "$A/tofile/y" ] || fail 'shapes fixture'
+teammate "$ART" reshape 'git mv shop/Case.html shop/case.html; git mv shop/Case2.html shop/case2.html; echo changed > shop/case2.html; git rm -q shop/tofolder shop/tofile/y; mkdir shop/tofolder; echo in > shop/tofolder/y; echo flat > shop/tofile'
+G m1 "$H1/shop" autoupdate run
+[ "$(git -C "$C1" rev-parse HEAD)" = "$(tip "$ART")" ] && [ -z "$(git -C "$C1" status --porcelain)" ] && [ "$(ls "$A" | grep -i '^case' | tr '\n' ' ')" = 'case.html case2.html ' ] && [ "$(cat "$A/case.html" "$A/case2.html" "$A/tofolder/y" "$A/tofile" | tr '\n' ' ')" = 'r changed in flat ' ] && ok 'renames in case only, and files that become folders and back, arrive' || { git -C "$C1" status --short; ls -R "$A"; fail 'reshape'; }
+G m1 "$H1/shop" artifacts publish > "$R/sh.log" 2>&1; grep -q 'nothing to publish' "$R/sh.log" && ok 'and are not published as deletions' || { say_log "$R/sh.log"; fail 'reshape publish'; }
+# When the new file cannot come after all, the removed one is put back.
+teammate "$ART" back 'git rm -q shop/tofolder/y; echo flat2 > shop/tofolder'
+echo 'echo agent > "$R/m1/home/gojo/acme/artifacts/shop/tofolder/mine.txt"' > "$R/hook"
+HOOK=$R/hook HOOK_AT=--numstat G m1 "$H1/shop" autoupdate run
+[ "$(cat "$A/tofolder/y")" = in ] && [ "$(cat "$A/tofolder/mine.txt")" = agent ] && [ "$(git -C "$C1" status --porcelain)" = '?? shop/tofolder/mine.txt' ] && ok 'a move that cannot be finished is taken back' || { git -C "$C1" status --short; ls -R "$A/tofolder"; fail 'undo'; }
+rm "$A/tofolder/mine.txt"; G m1 "$H1/shop" autoupdate run; [ "$(cat "$A/tofolder")" = flat2 ] || fail 'move after the undo'
+# Nothing leads a new file out of the clone: not a local link, not a name in the repository.
+ln -s "$R/none" "$A/out"; echo 'out' >> "$C1/.git/info/exclude"; teammate "$ART" through 'mkdir shop/out; echo x > shop/out/x.html'
+G m1 "$H1/shop" autoupdate run; [ -z "$(ls "$R/none")" ] && [ -L "$A/out" ] && [ "$(git -C "$C1" rev-parse HEAD)" != "$(tip "$ART")" ] && ok 'a new file does not follow a local link' || { ls -la "$A/out" "$R/none"; fail 'written through a link'; }
+rm "$A/out"; G m1 "$H1/shop" autoupdate run; [ -f "$A/out/x.html" ] || fail 'update without the link'
+good=$(tip "$ART"); before=$(git -C "$C1" rev-parse HEAD)
+crafted=$(node -e '
+const { execFileSync } = require("child_process"), dir = process.argv[1];
+const git = (args, input) => execFileSync(process.env.REAL_GIT, ["-C", dir, ...args], { input }).toString().trim();
+const blob = git(["hash-object", "-w", "--stdin"], "evil");
+const tree = (entries) => git(["hash-object", "-t", "tree", "-w", "--literally", "--stdin"], Buffer.concat(entries.flatMap(([mode, name, oid]) => [Buffer.from(`${mode} ${name}\0`), Buffer.from(oid, "hex")])));
+let t = tree([["100644", "evil.html", blob]]); t = tree([["40000", "..", t]]); t = tree([["40000", "..", t]]); t = tree([["40000", "shop", t]]);
+console.log(git(["commit-tree", t, "-p", "main", "-m", "crafted"]));' "$ART") && git -C "$ART" update-ref refs/heads/main "$crafted"
+G m1 "$H1/shop" autoupdate run; [ "$(git -C "$C1" rev-parse origin/main)" = "$crafted" ] && [ "$(git -C "$C1" rev-parse HEAD)" = "$before" ] && [ ! -e "$H1/evil.html" ] && [ ! -e "$C1/evil.html" ] && [ ! -e "$H1/../evil.html" ] && ok 'nor a name with .. in it' || { git -C "$C1" log --oneline -2; fail 'crafted name'; }
+git -C "$ART" update-ref refs/heads/main "$good"; G m1 "$H1/shop" autoupdate run; [ "$(git -C "$C1" status --porcelain)" = '' ] || fail 'state after the crafted commit'
+
 # The lock: a background run does not wait for a publish. Never a prompt.
 teammate "$ART" five 'echo five > shop/five.html'
 on m1 node --input-type=module -e "
@@ -239,6 +267,23 @@ echo ours >> "$A/merge.md"
 G m1 "$H1/shop" artifacts publish > "$R/c3.log" 2>&1
 [ "$(at "$ART" shop/merge.md | tr '\n' ' ')" = 'theirs ours ' ] && [ -z "$(at "$ART" shop/two.html)" ] && [ "$(at "$ART" shop/extra.html)" = extra ] && [ "$(at "$ART" shop/new.html)" = new ] && ok 'the command in the message resolves it, and the next publish goes through' || { say_log "$R/c3.log"; fail 'resolution'; }
 
+# A teammate deletes a file that has changes here: another way out.
+teammate "$ART" gone 'git rm -q shop/extra.html'; echo edit >> "$A/extra.html"
+G m1 "$H1/shop" artifacts publish > "$R/c4.log" 2>&1 && fail 'an edit of a deleted file was published'
+grep -q 'deleted or moved 1 file' "$R/c4.log" && ! grep -q checkout "$R/c4.log" || { say_log "$R/c4.log"; fail 'text for a deleted file'; }
+mv "$A/extra.html" "$A/extra-mine.html"; G m1 "$H1/shop" artifacts publish > "$R/c5.log" 2>&1; [ -n "$(at "$ART" shop/extra-mine.html)" ] && [ -z "$(at "$ART" shop/extra.html)" ] && ok 'a file the team deleted can be published under another name' || { say_log "$R/c5.log"; fail 'modify/delete'; }
+
+# Trouble after the push does not make it a failure; a push nobody can confirm is not called one.
+teammate "$ART" beside 'echo beside > shop/beside.html'; echo after > "$A/after.html"
+echo 'touch "$R/m1/home/gojo/acme/artifacts/.git/index.lock"' > "$R/hook"
+HOOK=$R/hook HOOK_AT=-n G m1 "$H1/shop" artifacts publish > "$R/i1.log" 2>&1; rc=$?; rm -f "$C1/.git/index.lock"
+[ $rc -eq 0 ] && grep -q 'published shop/' "$R/i1.log" && grep -q 'not all here yet' "$R/i1.log" && [ "$(at "$ART" shop/after.html)" = after ] && ok 'when the clone cannot move after the push, the publish still counts' || { say_log "$R/i1.log"; fail 'trouble after the push'; }
+G m1 "$H1/shop" artifacts publish > "$R/i2.log" 2>&1; [ "$(cat "$A/beside.html")" = beside ] && [ -z "$(git -C "$C1" status --porcelain)" ] && ok 'and the next one brings the rest' || { say_log "$R/i2.log"; git -C "$C1" status; fail 'after the trouble'; }
+echo cutoff > "$A/cutoff.html"; echo 'mv "$R/art.git" "$R/art-away.git"' > "$R/hook"
+HOOK=$R/hook HOOK_AT=push G m1 "$H1/shop" artifacts publish > "$R/i3.log" 2>&1; rc=$?; mv "$R/art-away.git" "$ART"
+[ $rc -ne 0 ] && grep -q 'cannot tell whether it arrived' "$R/i3.log" && ! grep -q 'nothing was published' "$R/i3.log" && [ "$(cat "$A/cutoff.html")" = cutoff ] && ok 'a push that was cut off is reported as that' || { say_log "$R/i3.log"; fail 'cut off'; }
+G m1 "$H1/shop" artifacts publish > "$R/i4.log" 2>&1; [ "$(at "$ART" shop/cutoff.html)" = cutoff ] && [ -z "$(git -C "$C1" status --porcelain)" ] || { say_log "$R/i4.log"; fail 'publish after the cut'; }
+
 # Commits made by hand in the clone (or left by something else) are published.
 echo hand > "$A/hand.html"; git -C "$C1" add shop/hand.html && git -C "$C1" commit -qm 'by hand' || fail 'manual commit'
 G m1 "$H1/shop" artifacts publish > "$R/h1.log" 2>&1
@@ -290,6 +335,9 @@ HOOK=$R/hook HOOK_AT=push G m1 "$H1/raceone" artifacts publish > "$R/cr.log" 2>&
 [ $rc -ne 0 ] && grep -q 'belongs to another workspace' "$R/cr.log" && [ "$(at "$ART" fresh/two.html)" = 2 ] && [ -z "$(at "$ART" fresh/one.html)" ] && [ "$(cat "$H1/raceone/artifacts/one.html")" = 1 ] && ok 'a race for one folder ends with one owner and a refusal' || { say_log "$R/cr.log"; say_log "$R/hook.log"; fail 'claim race'; }
 teammate "$ART" 'break the index' 'echo "[1" > .gojo-artifacts.json'
 echo z > "$A/z.html"; refused 'a malformed index stops publishing' 'not valid JSON'
+cp "$C1/.git/gojo-workspaces.json" "$R/owners"; cp "$S" "$R/settings"
+rm "$A/z.html"; sync m1 "$H1/shop" > "$R/mi.log" 2>&1; echo z > "$A/z.html"
+cmp -s "$R/owners" "$C1/.git/gojo-workspaces.json" && cmp -s "$R/settings" "$S" && [ -L "$A" ] && grep -q 'not valid JSON' "$R/mi.log" && ok 'and takes no folder, link or setting from the workspaces here' || { say_log "$R/mi.log"; diff "$R/owners" "$C1/.git/gojo-workspaces.json"; diff "$R/settings" "$S"; fail 'malformed index and sync'; }
 teammate "$ART" 'index of another kind' 'echo "{\"folders\":{\"shop\":{\"x\":1},\"__proto__\":\"y\"}}" > .gojo-artifacts.json'; refused 'an unreadable claim belongs to nobody here' 'claim is unreadable'
 teammate "$ART" repair '"$REAL_GIT" show HEAD~2:.gojo-artifacts.json > .gojo-artifacts.json'; G m1 "$H1/shop" artifacts publish > "$R/x.log" 2>&1 || { say_log "$R/x.log"; fail 'publish after the repair'; }
 

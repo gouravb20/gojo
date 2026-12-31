@@ -11,7 +11,6 @@
 // would do; every other path is taken from origin as it is. On a conflict there
 // is nothing to abort. After the push the clone moves to the new commit, with
 // Git's own check that no file with local changes is overwritten.
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { UserError } from './errors.mjs';
@@ -19,7 +18,7 @@ import { sleep } from './cli/output.mjs';
 import { maskGitUrl, maskTextUrls } from './core/git.mjs';
 import {
   assertDeclaredBranch, claimsWith, CLAIMS_FILE, cloneGit, fetchClone, folderClaim, moveTree, originRef, plain, readClaims, sparseFolders,
-  treeOf, withCloneLock, workspaceKey,
+  treeOf, withCloneLock, withTemporaryIndex, workspaceKey,
 } from './org-artifacts-clone.mjs';
 import { keepFolders, linkState, requireArtifacts } from './org-artifacts.mjs';
 import { credentialFileReason, secretFindings } from './superproject.mjs';
@@ -30,6 +29,7 @@ const LISTED = 10;
 const FILE = /^100/;
 const same = (a, b) => a?.oid === b?.oid && a?.mode === b?.mode;
 const list = (items) => `${items.slice(0, LISTED).map((item) => `\n  - ${plain(item)}`).join('')}${items.length > LISTED ? `\n  - ... and ${items.length - LISTED} more` : ''}`;
+const shellWord = (text) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(text) ? text : `'${text.replace(/'/g, `'\\''`)}'`);
 const files = (n) => `${n} file${n === 1 ? '' : 's'}`;
 
 // ── reading a folder as a map: path -> { mode, oid } ────────────────────────
@@ -57,11 +57,6 @@ function setIndexFolder(git, folder, wanted, index = null) {
     ...[...wanted].filter(([p, entry]) => !same(entry, now.get(p))).map(([p, entry]) => `${entry.mode} ${entry.oid}\t${p}`),
   ];
   if (lines.length) git.must(['update-index', '-z', '--index-info'], 'could not update the artifacts index', { input: `${lines.join('\0')}\0`, index });
-}
-
-function withTemporaryIndex(git, fn) {
-  const index = path.join(git.dir, '.git', `gojo-index-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
-  try { return fn(index); } finally { for (const file of [index, `${index}.lock`]) fs.rmSync(file, { force: true }); }
 }
 
 /** The tree of `rev` (null: empty) with the folder, and optionally the claim index, replaced. */
@@ -187,11 +182,17 @@ function mergeFolder(git, base, ours, theirs) {
   return { merged, conflicts: [...new Set(conflicts)].sort() };
 }
 
-function conflictError(shared, conflicts) {
-  const first = `'${conflicts[0].replace(/'/g, `'\\''`)}'`;
-  return new UserError(`nothing was published: you and a teammate changed the same part of ${files(conflicts.length)}:${list(conflicts)}
-Your files are as you left them. For each one: keep a copy of yours, take the team's version, put your change into it, then publish again. This takes the team's version:
-  git -C ${shared.clone} checkout origin/${shared.ref} -- ${first}`);
+function conflictError(shared, conflicts, theirs) {
+  const gone = conflicts.filter((p) => !theirs.has(p));
+  const changed = conflicts.filter((p) => theirs.has(p));
+  const lines = ['nothing was published, and your files are as you left them.'];
+  if (changed.length) {
+    lines.push(`You and a teammate changed the same part of ${files(changed.length)}:${list(changed)}`,
+      "For each one: keep a copy of yours, take the team's version, put your change into it, then publish again. This takes the team's version:",
+      `  git -C ${shellWord(shared.clone)} checkout origin/${shared.ref} -- ${shellWord(changed[0])}`);
+  }
+  if (gone.length) lines.push(`A teammate deleted or moved ${files(gone.length)} that you changed:${list(gone)}`, 'For each one: delete yours too, or save it under another name, then publish again.');
+  return new UserError(lines.join('\n'));
 }
 
 // ── after the push: moving the clone ────────────────────────────────────────
@@ -234,12 +235,12 @@ function refusal(stderr) {
   return (said.length ? said : lines).slice(0, 4).map(plain).join('; ') || 'no reason given';
 }
 
-/** Commit and push one prepared tree. Returns { sent, raced, reason }; the origin ref is fresh afterwards. */
+/** Push one commit. Returns { sent, raced, reason, unknown }; the origin ref is fresh afterwards, or `unknown` says that it could not be read. */
 function send(git, shared, commit, tip) {
   const push = git.run(['-c', 'push.recurseSubmodules=no', 'push', '-q', '--no-follow-tags', 'origin', `${commit}:refs/heads/${shared.ref}`], { timeout: PUSH_TIMEOUT_MS });
   if (push.status === 0) return { sent: true };
   const reason = refusal(push.error?.message || push.stderr);
-  try { fetchClone(git, shared); } catch (error) { return { sent: false, raced: false, reason: `${reason}; ${error.message}` }; }
+  try { fetchClone(git, shared); } catch (error) { return { sent: false, unknown: true, reason: `${reason}; ${error.message}` }; }
   const now = git.commit(originRef(shared));
   if (now && git.isAncestor(commit, now)) return { sent: true }; // it arrived, only the answer did not
   return { sent: false, reason, raced: now !== tip || /cannot lock ref|failed to update ref|fetch first|non-fast-forward/i.test(push.stderr || '') };
@@ -280,14 +281,16 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
       const from = baseFolder(git, base, tip, folder, staged);
       const theirs = treeFolder(git, tip, folder);
       if (!ours.size && from.size) {
-        throw new UserError(`nothing was published: ${folder}/ is empty here, and publishing that would delete ${files(from.size)} for everyone. To get them back: git -C ${clone} checkout HEAD -- ${folder}`);
+        throw new UserError(`nothing was published: ${folder}/ is empty here, and publishing that would delete ${files(from.size)} for everyone. To get them back: git -C ${shellWord(clone)} checkout HEAD -- ${folder}`);
       }
       const { merged, conflicts } = mergeFolder(git, from, ours, theirs);
-      if (conflicts.length) throw conflictError(shared, conflicts);
+      if (conflicts.length) throw conflictError(shared, conflicts, theirs);
       const changed = [...new Set([...merged.keys(), ...theirs.keys()])].filter((p) => !same(merged.get(p), theirs.get(p)));
       const claimed = claim.state === 'free' && merged.size > 0;
       const finish = (target, commit) => {
-        const complete = advance(git, shared, { head, base, ours, merged, target });
+        // What is published is published: trouble here only means that the clone moves later.
+        let complete = false;
+        try { complete = advance(git, shared, { head, base, ours, merged, target }); } catch { /* incomplete */ }
         keepFolders(clone);
         return { commit, changed: changed.length, claimed, incomplete: !complete, folder, ref: shared.ref };
       };
@@ -301,8 +304,9 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
       const commit = git.must(['commit-tree', tree, ...(tip ? ['-p', tip] : []), '-m', commitMessage(git, shared, message, { base, head, changed: changed.length })], 'could not commit').trim();
       // Before the push: should gojo die right after it, the index already says which versions our files are.
       setIndexFolder(git, folder, ours);
-      const { sent, raced, reason } = send(git, shared, commit, tip);
+      const { sent, raced, reason, unknown } = send(git, shared, commit, tip);
       if (sent) return finish(commit, commit);
+      if (unknown) throw new UserError(`the push to ${maskGitUrl(shared.repo)} was cut off (${reason}), so gojo cannot tell whether it arrived. Your files are as you left them; run gojo artifacts publish again when the server answers: it publishes nothing twice`);
       setIndexFolder(git, folder, staged);
       if (!raced) throw new UserError(`nothing was published: the push to ${maskGitUrl(shared.repo)} failed: ${reason}`);
       last = reason;

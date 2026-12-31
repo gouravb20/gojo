@@ -232,7 +232,7 @@ function fastForward(git, shared) {
   if (git.text(['symbolic-ref', '-q', 'HEAD']) !== `refs/heads/${shared.ref}`) return { reason: `the clone is not on ${shared.ref}` };
   if (head && !git.isAncestor(head, tip)) return { reason: 'the clone has local commits' };
   if (localChanges(git).length) return { reason: 'the clone has local changes' };
-  if (!moveTree(git, treeOf(git, head), treeOf(git, tip))) return { reason: 'a local file is in the way' };
+  if (!moveTree(git, treeOf(git, head), treeOf(git, tip))) return { reason: 'a local file is in the way, or the new files could not be downloaded' };
   git.must(['update-ref', '-m', 'gojo: fast-forward', 'HEAD', tip, head || '0'.repeat(tip.length)], 'could not move the artifacts branch');
   return { updated: Number(git.text(['rev-list', '--count', ...(head ? [`${head}..${tip}`] : [tip])])) || 0 };
 }
@@ -319,18 +319,25 @@ function prepareClone(ws, shared, domain) {
     updated = fastForward(git, shared).updated || 0;
     if (updated) note(`organization artifacts: ${count(updated, 'new commit')} from teammates`);
   }
-  // Wanting a folder is not owning it: one that another repository claimed belongs to no workspace here.
   const rev = latestKnown(git, shared);
   const claim = folderClaim(git, rev, shared.folder, workspaceKey(ws));
+  if (claim.state === 'invalid') {
+    // An index nobody can read says nothing about who owns what: everything stays as it was.
+    const link = linkState(ws, shared, domain);
+    if (link.state !== 'link') return { linked: false, updated, text: claim.text };
+    warn(`organization artifacts: ${claim.text}`);
+    return { linked: true, updated, text: link.text };
+  }
+  // Wanting a folder is not owning it: one that another repository claimed belongs to no workspace here.
   for (const [folder, owner] of Object.entries(folders)) {
-    if (!['mine', 'free'].includes(folderClaim(git, rev, folder, workspaceKey(owner)).state)) delete folders[folder];
+    if (folderClaim(git, rev, folder, workspaceKey(owner)).state === 'other') delete folders[folder];
   }
   const present = sparseFolders(git);
   if (Object.keys(folders).some((name) => !present.includes(name))) setSparseFolders(git, [...present, ...Object.keys(folders)]);
   const before = artifactsCloneAt(shared.clone)?.folders || {};
   writeArtifactsOwners(shared.clone, folders);
   if (conflict) return { linked: false, updated, text: `the folder ${shared.folder} is already used by the workspace at ${conflict}; set another artifacts.folder in domain.json` };
-  if (['other', 'invalid'].includes(claim.state)) return { linked: false, updated, text: claim.text };
+  if (claim.state === 'other') return { linked: false, updated, text: claim.text };
   if (typeof before[shared.folder] === 'string' && !samePlace(before[shared.folder], ws)) note(`${shared.folder}/ was used from ${before[shared.folder]}, another clone of this workspace; commands run in the folder now act on this one`);
   keepFolders(shared.clone);
   // A file (or a link, checked out as a file) with the folder's name is not ours to replace.
