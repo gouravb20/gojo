@@ -195,6 +195,12 @@ denied(bash(ws, 'cp context/one.csv context/uno.csv'), 'only documentation'); de
 free(bash(ws, 'git mv tools/x.py tools/y.py')); free(bash(task, 'git mv src/a.js src/b.js'));
 git(ws, 'worktree', 'add', '-q', '-b', 'docs-later', `${R}/later`); owner.markDocsWorktree(`${R}/later`, { ws, name: 'docs-later' });
 denied(bash(`${R}/later`, 'mv context/one.csv context/uno.csv'), 'only documentation'); free(bash(`${R}/later`, 'mv context/etl/notes.md context/etl/more.md'));
+// gojo docs finish sends documentation only, so a session does not change such a file either.
+const inWorkspace = `is changed in the workspace itself (${ws}), not in a docs session`;
+for (const cwd of [`${R}/later`, ws, API]) for (const file of ['one.csv', 'etl/load.py', 'Makefile', 'repos/shop/web/kept.py']) denied(write(cwd, `${R}/later/context/${file}`), `context/${file} is not documentation`, inWorkspace);
+denied(hook(`${R}/later`, 'Edit', { file_path: `${R}/later/context/one.csv`, old_string: 'x', new_string: 'y' }), inWorkspace);
+for (const command of ['echo 1 >> context/one.csv', "sed -i '' s/a/b/ context/etl/load.py", 'cp context/two.csv context/one.csv']) denied(bash(`${R}/later`, command), inWorkspace);
+denied(write(`${R}/later`, `${R}/later/context/new.csv`), 'holds only documentation'); free(bash(`${R}/later`, 'rm context/one.csv')); free(write(`${R}/later`, `${R}/later/context/etl/notes.md`)); free(write(ws, `${C}/one.csv`));
 git(ws, 'worktree', 'remove', '--force', `${R}/later`); git(ws, 'rm', '-rqf', '--cached', 'context/etl', 'context/mixed', 'context/one.csv', 'context/two.csv', 'context/three.json', 'context/Makefile', 'context/huge.md', 'context/repos');
 for (const gone of ['etl', 'mixed', 'fresh.py', 'one.csv', 'two.csv', 'three.json', 'Makefile', 'huge.md', 'repos']) fs.rmSync(`${C}/${gone}`, { recursive: true });
 ok('tracked files and folders move within the context folder under the same extension; nothing new comes in that way');
@@ -206,6 +212,8 @@ ok('repos.md is not edited by hand');
 // ── a workspace still on docs/ ──────────────────────────────────────────────
 const old = `${R}/old`; put(`${old}/domain.json`, { ...domain, context: undefined }); put(`${old}/docs/tool.py`, 'x'); put(`${old}/docs/repos.md`, 'our list');
 git(old, 'init', '-q', '-b', 'shop'); git(old, 'add', '-A'); git(old, 'commit', '-qm', 'start');
+git(old, 'worktree', 'add', '-q', '-b', 'docs-old', `${R}/old-docs`); owner.markDocsWorktree(`${R}/old-docs`, { ws: old, name: 'docs-old' });
+denied(write(`${R}/old-docs`, `${R}/old-docs/docs/tool.py`), 'docs/tool.py is not documentation', `workspace itself (${old})`); git(old, 'worktree', 'remove', '--force', `${R}/old-docs`);
 free(write(old, `${old}/docs/tool.py`)); free(write(old, `${old}/docs/repos.md`)); free(write(old, `${old}/docs/new.md`)); free(write(old, `${old}/context/x.js`));
 fs.rmSync(`${old}/docs/repos.md`); free(write(old, `${old}/docs/repos.md`));
 put(`${old}/docs/spec.yaml`, 'x'); put(`${old}/docs/data.csv`, 'x'); put(`${old}/docs/long.md`, 'x'.repeat(mib + 10)); put(`${R}/x.pdf`, 'x');
