@@ -12,6 +12,7 @@ import { gojoCheckout } from '../gojo-branch.mjs';
 import { DEFAULT_PROFILE, envProfile, namedProfile } from '../domain/profiles.mjs';
 import { readJson, writeJson } from '../core/files.mjs';
 import { HERE, posixPath } from '../core/env.mjs';
+import { onDiskSpelling } from '../core/paths.mjs';
 import { organizationDir, profileOrganization } from '../domain/organization.mjs';
 import { ensureDomainSchemas } from '../domain/schema-files.mjs';
 import { syncSubmodules } from '../domain/workspace-git.mjs';
@@ -22,19 +23,25 @@ import { promptFirstMcpSelection } from '../mcp/control.mjs';
 import { ensureProfileSshKey } from '../ssh/access.mjs';
 import { scaffoldContext } from '../context-files.mjs';
 import { cloneWorkspaceRepository } from './incoming.mjs';
+import { claimWorkspaceName } from './name-claims.mjs';
 import { syncDomain } from './sync.mjs';
 
 /** Registry rows whose folder exists. One whose folder is gone is in nobody's way (see forgetMissing). */
 const liveEntries = (settings) => workspaceEntries(settings).filter((entry) => fs.existsSync(entry.path));
 
 /** The registry name of the workspace at `dest`: the one asked for, the one it has, else its folder's name. */
-const registryName = (dest, name, settings) => name
+export const registryName = (dest, name, settings) => name
   || workspaceEntries(settings).find((entry) => samePlace(entry.path, dest))?.name || path.basename(dest);
 
 /** Refuse a name that another workspace on this machine already has. `hint` says how to choose another one. */
 export function assertWorkspaceNameFree(name, dest, { settings = readGojoSettings(), hint = 'use a directory with a different name' } = {}) {
   const clash = liveEntries(settings).find((entry) => entry.name === name && !(dest && samePlace(entry.path, dest)));
   if (clash) fail(`a workspace named '${name}' is already registered at ${clash.path}; ${hint}`);
+}
+
+/** Refuse a taken name like assertWorkspaceNameFree, also one that another run is using, and keep it for this run. */
+export function claimName(name, dest, { hint = 'use a directory with a different name' } = {}) {
+  claimWorkspaceName(name, () => assertWorkspaceNameFree(name, dest, { hint }), hint);
 }
 
 /** Refuse a destination inside another workspace, in a place gojo reserves, or with a name another workspace has. */
@@ -70,12 +77,12 @@ export function assertGojoHomeIsNoWorkspace(elsewhere) {
 /** <gojo home>/<organization>/<name>, checked: it can hold a new workspace. `elsewhere` is the command that names a directory. */
 export function organizationWorkspace(organization, name, { hint, elsewhere }) {
   const settings = readGojoSettings();
-  const folder = organizationDir(organization);
+  const folder = onDiskSpelling(organizationDir(organization));
   if (fs.existsSync(domainFile(folder)) || liveEntries(settings).some((entry) => samePlace(entry.path, folder))) {
     fail(`${folder} is a workspace itself, so it cannot be the folder of the organization '${organization}'; it was not changed. Choose the place yourself: ${elsewhere}`);
   }
   if (fs.existsSync(folder) && !fs.statSync(folder).isDirectory()) fail(`${folder} is a file, so it cannot be the folder of the organization '${organization}'; choose the place yourself: ${elsewhere}`);
-  const dest = posixPath(path.join(folder, name));
+  const dest = posixPath(onDiskSpelling(path.join(folder, name)));
   assertWorkspaceDestination(dest, { settings, name, hint });
   return dest;
 }

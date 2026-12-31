@@ -70,4 +70,26 @@ export function realpathLoose(target) {
   }
 }
 
+/**
+ * `target` with the letter case its existing folders have on disk. On a disk that
+ * ignores case, `~/gojo/ACME` opens `~/gojo/acme`; Git and realpath report the
+ * second, so a stored path must be that one. Symbolic links stay as they are, and
+ * where case matters (or nothing exists yet) the path comes back unchanged.
+ */
+export function onDiskSpelling(target) {
+  const full = path.resolve(target);
+  try { if (fs.realpathSync.native(full) === full) return full; } catch { /* not all of it exists */ }
+  const fold = (name) => name.normalize('NFC').toLowerCase();
+  let dir = path.parse(full).root;
+  const parts = full.slice(dir.length).split(path.sep).filter(Boolean);
+  for (const [index, part] of parts.entries()) {
+    const next = path.join(dir, part);
+    try { fs.lstatSync(next); } catch { return path.join(dir, ...parts.slice(index)); }
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch { /* may be entered, not listed */ }
+    dir = names.includes(part) ? next : path.join(dir, names.find((name) => fold(name) === fold(part)) || part);
+  }
+  return dir;
+}
+
 export const AGENT_NAME_RE = /^[A-Za-z0-9._-]+$/;

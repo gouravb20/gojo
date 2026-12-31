@@ -1,8 +1,9 @@
 import path from 'node:path';
 import os from 'node:os';
 import { fail, invocation, note, warn } from '../cli/output.mjs';
-import { assertWorkspaceDestination, detectInitProfile, detectLocalRepos, finishRegistration, initDomain } from '../services/init.mjs';
+import { assertWorkspaceDestination, claimName, detectInitProfile, detectLocalRepos, finishRegistration, initDomain, registryName } from '../services/init.mjs';
 import { posixPath } from '../core/env.mjs';
+import { onDiskSpelling } from '../core/paths.mjs';
 import { currentDirectory, samePlace } from '../core/workspace.mjs';
 import { readGojoSettings } from '../core/settings.mjs';
 import { rawDomain } from '../domain/store.mjs';
@@ -30,10 +31,11 @@ export async function run(opts) {
     if (opts.team) opts.team = branchSegment(opts.team, 'team name'); // deprecated form: never prompts
     return initDomain(opts);
   }
-  const ws = posixPath(path.resolve(opts.workspacePath || currentDirectory() || '.'));
+  const ws = posixPath(onDiskSpelling(opts.workspacePath || currentDirectory() || '.'));
   if (samePlace(ws, os.homedir()) || path.dirname(ws) === ws) fail(`${ws} is too broad to be a workspace; cd into a project folder, or use gojo new`);
   const before = readGojoSettings();
   assertWorkspaceDestination(ws);
+  claimName(registryName(ws, opts.name, before), ws);
   opts.workspacePath = ws;
   invocation.workspaceOverride = ws;
   const domain = rawDomain(ws);

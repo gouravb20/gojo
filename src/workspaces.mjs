@@ -60,7 +60,9 @@ export function findWorkspace(settings, selector) {
 export function registerWorkspace(settings, { name, directory, teamName }, { activate = true } = {}) {
   const resolved = path.resolve(directory);
   const entries = workspaceEntries(settings);
-  const byPath = entries.findIndex((entry) => samePath(entry.path, resolved));
+  // A row may spell the same folder in another letter case: it is this workspace, and takes the new spelling.
+  const byPath = entries.findIndex((entry) => samePath(entry.path, resolved)
+    || (entry.path.toLowerCase() === resolved.toLowerCase() && realOrResolved(entry.path) === realOrResolved(resolved)));
   // Registering a path again without a name keeps the one it has.
   name ||= byPath >= 0 ? entries[byPath].name : path.basename(resolved);
   if (!validName(name)) throw new UserError('workspace name must be one simple path segment');
@@ -74,7 +76,7 @@ export function registerWorkspace(settings, { name, directory, teamName }, { act
   if (byPath >= 0) entries[byPath] = entry;
   else entries.push(entry);
   const next = { ...settings, workspaces: entries };
-  if (activate) next.workspace = resolved;
+  if (activate || (next.workspace && previous.path && samePath(next.workspace, previous.path))) next.workspace = resolved;
   return next;
 }
 

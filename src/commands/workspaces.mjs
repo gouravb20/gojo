@@ -3,6 +3,7 @@ import { gojoSettingsFile, readGojoSettings, updateGojoSettings } from '../core/
 import { activateWorkspace, findWorkspace, registerWorkspace, removeWorkspace, workspaceContaining, workspaceEntries } from '../workspaces.mjs';
 import { fail, note, say } from '../cli/output.mjs';
 import { organizationFolders } from '../core/home.mjs';
+import { onDiskSpelling } from '../core/paths.mjs';
 import { currentDirectory, resolveWorkspace, samePlace, sourceLabel, warnWorkspaceOverride, workspaceDir, workspaceLabel } from '../core/workspace.mjs';
 import { rawDomain } from '../domain/store.mjs';
 import { refreshArtifactsMap } from '../mcp/artifacts.mjs';
@@ -55,7 +56,7 @@ export function run(opts) {
       const name = opts.positionals[1];
       const dir = opts.positionals[2];
       if (!name || !dir) fail('usage: gojo workspaces add <name> <path>');
-      const resolved = path.resolve(dir);
+      const resolved = onDiskSpelling(dir);
       const domain = rawDomain(resolved);
       if (!domain) fail(`${resolved} has no domain.json; only existing workspaces can be registered`);
       updateGojoSettings((current) => registerWorkspace(current, { name, directory: resolved, teamName: domain.teamName }, { activate: false }));
