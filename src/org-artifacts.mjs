@@ -10,7 +10,7 @@ import { maskGitUrl } from './core/git.mjs';
 import { assertNoSymlinkBelow, realpathLoose, safeDomainPath } from './core/paths.mjs';
 import { readGojoSettings } from './core/settings.mjs';
 import { samePlace } from './core/workspace.mjs';
-import { artifactsFolder, isArtifactsLink, organizationArtifacts, organizationNameProblem, profileOrganization } from './domain/organization.mjs';
+import { artifactsFolder, isArtifactsLink, organizationArtifacts, organizationArtifactsDir, organizationNameProblem, profileOrganization } from './domain/organization.mjs';
 import { activeProfileDir, cachedGitProfile, homeProfileDir, isGitProfile, profileDeclaration, workspaceProfilesRoot } from './domain/profiles.mjs';
 import { rawDomain } from './domain/store.mjs';
 import { hooksFile, tryReadSettingsFile } from './hooks/infra.mjs';
@@ -56,7 +56,7 @@ function folderOf(other, ws, shared) {
       const dir = isGitProfile(declaration) ? cachedGitProfile(other, declaration)?.dir : activeProfileDir(other);
       if (!dir) return undefined;
       const organization = profileOrganization(dir);
-      const same = organization.name === shared.organization && organization.artifacts
+      const same = organization.name && organizationArtifactsDir(organization.name) === shared.clone && organization.artifacts
         && repositoryKey(organization.artifacts.repo, other) === repositoryKey(shared.repo, ws);
       return same ? artifactsFolder(raw) : null;
     });
@@ -467,7 +467,7 @@ export function conflictingEnvironments(ws, shared) {
       if (!fs.existsSync(path.join(dir, 'gojo.json'))) continue;
       let other;
       try { other = softly(() => profileOrganization(dir)); } catch { continue; }
-      if (other.name !== shared.organization || !other.artifacts) continue;
+      if (!other.name || !other.artifacts || organizationArtifactsDir(other.name) !== shared.clone) continue;
       const same = repositoryKey(other.artifacts.repo, ws) === repositoryKey(shared.repo, ws) && other.artifacts.ref === shared.ref;
       if (!same) found.push(`${name} (${maskGitUrl(other.artifacts.repo)}, ${plain(other.artifacts.ref)})`);
     }

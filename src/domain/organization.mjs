@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { readJson } from '../core/files.mjs';
 import { workspaceHome } from '../core/home.mjs';
-import { isWithin, realpathLoose, safeDomainPath } from '../core/paths.mjs';
+import { isWithin, onDiskSpelling, realpathLoose, safeDomainPath } from '../core/paths.mjs';
 import { activeProfileDir } from './profiles.mjs';
 import { ORGANIZATION_ARTIFACTS, organizationNameProblem } from './organization-manifest.mjs';
 import { rawDomain } from './store.mjs';
@@ -29,7 +29,11 @@ export function profileOrganization(profileDir) {
 
 export const workspaceOrganization = (ws) => profileOrganization(activeProfileDir(ws));
 
-export const organizationDir = (name) => path.join(workspaceHome(), name);
+/**
+ * As it is spelled on disk: profiles that say `acme` and `ACME` name one folder where
+ * the disk ignores case. So compare organizations by folder, not by name.
+ */
+export const organizationDir = (name) => onDiskSpelling(path.join(workspaceHome(), name));
 
 export const organizationArtifactsDir = (name) => path.join(organizationDir(name), ORGANIZATION_ARTIFACTS);
 

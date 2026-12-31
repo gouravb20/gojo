@@ -95,6 +95,23 @@ sync m1 "$H1/shop" > /dev/null 2>&1; grep -qx /artifacts "$H1/shop/.gitignore" &
 workspace m3 "$H3/acme" git@git.example.com:acme/root.git "$URL"
 sync m3 "$H3/acme" > "$R/d5.log" 2>&1; G m3 "$H3/acme" doctor --offline > "$R/d6.log" 2>&1; grep -q 'is a workspace itself' "$R/d6.log" && [ -d "$H3/acme/artifacts" ] && [ ! -L "$H3/acme/artifacts" ] && ok "an older workspace in the organization's place is reported, and keeps local artifacts" || { say_log "$R/d6.log"; fail 'organization folder is a workspace'; }
 
+# ── acme and ACME: one folder on a disk that ignores case ───────────────────
+mkdir "$R/CaseProbe"
+if [ -d "$R/caseprobe" ]; then
+  ORG=ACME workspace m1 "$H1/caps" git@git.example.com:acme/caps.git "$URL"
+  sync m1 "$H1/caps" > "$R/cs1.log" 2>&1 || { say_log "$R/cs1.log"; fail 'sync of the ACME workspace'; }
+  owners() { json "$C1/.git/gojo-workspaces.json" '.folders'; }
+  one=$(owners); sync m1 "$H1/shop" > "$R/cs2.log" 2>&1; two=$(owners)
+  for list in "$one" "$two"; do [[ $list == *"\"shop\":\"$H1/shop\""* && $list == *"\"caps\":\"$H1/caps\""* ]] || { echo "$one"; echo "$two"; fail 'a workspace was dropped from the clone'; }; done
+  [ "$(cd "$H1/caps/artifacts" && pwd -P)" = "$C1/caps" ] && ok 'profiles that say acme and ACME share one clone, and no workspace is dropped from it' || { say_log "$R/cs1.log"; fail 'ACME link'; }
+  ORG=ACME profile "$H1/shop" "file://$R/another.git" acme-caps
+  G m1 "$H1/shop" doctor --offline > "$R/cs3.log" 2>&1; grep -q 'declare different artifacts repositories.*acme-caps' "$R/cs3.log" && ok 'doctor compares their repositories too' || { say_log "$R/cs3.log"; fail 'doctor ACME'; }
+  rm -r "$H1/shop/.gojo/profiles/acme-caps"
+else
+  ok 'profiles that say acme and ACME share one clone # skipped: this disk tells upper and lower case apart'
+  ok 'doctor compares their repositories too # skipped: this disk tells upper and lower case apart'
+fi
+
 # ── a repository of its own (artifacts.repo), or none: as before ────────────
 bare "$R/own.git"; teammate "$R/own.git" init 'echo own > own.html'
 MAP=$R/m1/state/mcp/artifacts.json; mkdir -p "$(dirname "$MAP")"; echo '{"schemaVersion":1,"workspaces":[]}' > "$MAP"
@@ -128,4 +145,4 @@ mkdir -p "$H1/shop/context" "$H1/shop/.gojo/state"; echo ctx > "$H1/shop/context
 edit "$H1/shop/domain.json" 'd.context={source:"context"}'
 G m1 "$H1/shop" publish > "$R/g1.log" 2>&1; grep -q 'context/a.md' "$R/g1.log" && ! grep -qE '\.gojo/state|report\.html' "$R/g1.log" && ok 'gojo publish takes the context folder, not local state and not what the link leads to' || { say_log "$R/g1.log"; fail 'gojo publish'; }
 
-finish org-artifacts-workspaces 41
+finish org-artifacts-workspaces 43
