@@ -64,8 +64,9 @@ whole team first.
 ## The repository list
 
 `repos.md` is generated from `domain.json`: each repository's path, its
-`description`, its branch and its docs folder. `gojo repo add`,
-`gojo repo remove` and `gojo context update` write it; `gojo sync` doesn't.
+`description`, its branch and its docs folder. `gojo repo add <git-url>`,
+`gojo repo remove <group/repo>` and `gojo context update` write it; `gojo sync`
+doesn't.
 Commit it together with `domain.json`. To change a purpose, edit `description`
 in `domain.json` and run `gojo context update`.
 
@@ -105,7 +106,7 @@ subagent. An agent loads one with `gojo skills show <name>`. The guard approves
 exactly that command without asking the user. A skill with
 `disable-model-invocation: true` is neither listed nor approved. When a team
 skill has the name of a bundled one, the bundled skill is used.
-[SECURITY.md](../../SECURITY.md#threat-model) says what that means for you.
+[SECURITY.md](../../SECURITY.md#threat-model-summary) says what that means for you.
 
 ## Existing workspaces
 

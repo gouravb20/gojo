@@ -27,12 +27,12 @@ gojo publish --origin git@host:team/workspace.git --push     # commit and push t
 - **Allowlisted staging.** Newly staged changes are allowlisted. gojo stages:
   - the domain files, lock and schemas;
   - `.gitignore` and `.gitmodules`;
-  - the local assets the lock hashes;
+  - the shared context folder and the other local assets the lock hashes;
   - the worktree policy;
   - the active workspace profile.
 
   It never stages `.env` files, `domain.local.json`, `.claude/`, worktrees,
-  active task notes, keys or symlinks, and it refuses files over 10 MiB.
+  `.gojo/state/` (task records and notes), keys or symlinks, and it refuses files over 10 MiB.
   A fresh repository's commit contains only those allowlisted files. In an
   existing repository, pre-existing tracked files stay in the published tree
   even outside the allowlist — gojo never adds anything outside it, and their

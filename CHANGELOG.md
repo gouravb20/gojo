@@ -1,8 +1,78 @@
 # Changelog
 
-## [Unreleased]
+## [0.42.0] - unreleased
+
+What a team has to do is in [Upgrading to 0.42](docs/upgrade-0.42.md).
+
+### Breaking
+- `gojo start <name> --repos … --docs` now starts a shared docs session: the docs
+  go to the workspace repository and are sent as one pull request. What it did
+  before, docs on a local `gojo` branch that stays on this machine, is
+  `gojo start <name> --repos … --docs --local`. Local docs tasks that are already
+  open resume and finish as before.
+- New workspaces go to `<gojo home>/<organization>/<workspace>`, for example
+  `~/gojo/acme/shop`. Before, it was `~/gojo/shop`. The organization is
+  `organization` in the profile's `gojo.json`, else the profile's name, so a
+  workspace on the bundled profile goes to `~/gojo/base/<workspace>`. Existing
+  workspaces stay where they are and keep working. Scripts that `cd` into a new
+  clone need the new path, or a directory of their own:
+  `gojo clone <git-url> <dir>`.
 
 ### Added
+
+Organizations and artifacts
+- `gojo clone --name NAME` gives a clone another folder name than the team's, for
+  a second clone or for two teams with the same name. `gojo workspaces` shows the
+  organization of each workspace. See [layout](docs/reference/layout.md).
+- One artifacts repository for a whole organization. When the profile declares
+  `artifacts`, `gojo sync` clones it once per organization, checks out only the
+  folders of this machine's workspaces and makes `artifacts/` a link to the
+  workspace's folder. A folder that has files is never replaced. Not on Windows in
+  this release: there, artifacts stay local. See
+  [artifacts](docs/reference/artifacts.md).
+- `gojo artifacts publish [-m MESSAGE]` pushes the workspace's folder, and only
+  that, to the organization's repository. It refuses secrets, large files, links
+  and conflicts, and never forces a push. `gojo artifacts path` prints the folder,
+  and `gojo artifacts browse <folder>` checks out another workspace's folder to
+  read.
+- `artifacts.folder` and `artifacts.maxFileMiB` in `domain.json`. gojo 0.41.0
+  rejects a `domain.json` that has them, so upgrade the whole team first.
+- The gateway also serves an organization's artifacts at
+  `/profile/<organization>/artifacts/`.
+
+Docs and shared context
+- `gojo docs <group/repo>[,…]` writes docs about product repositories: Claude
+  opens in the read-only code with a docs folder of the workspace repository
+  attached. `gojo docs finish` shows what would be sent, `--apply` opens one pull
+  request, and `--cleanup` removes the worktrees after the merge. `--scratch` adds
+  a throwaway copy of the code for tools that build it or write next to it.
+  See [docs sessions](docs/reference/docs.md).
+- `gojo docs view` opens the docs in the gateway console: shared context, docs per
+  repository, wiki, and the drafts of open docs sessions.
+- New workspaces keep their reviewed docs in `context/`, with a first set of files.
+  A workspace that uses `docs/` keeps it.
+- `gojo context` lists the layers of context for the current directory,
+  `gojo context check` validates the shared folder, and `gojo context update`
+  writes `repos.md`, the list of repositories, from `domain.json`. A profile can
+  have a `context/` folder for the whole organization. See
+  [shared context](docs/reference/context.md).
+- `context.reviewers` in `domain.json`: who is asked to review a docs pull
+  request. gojo 0.41.0 rejects it, so upgrade the whole team first.
+- A session start tells the agent which shared docs apply where it is. It also
+  lists the team's skills from `.gojo/skills/`, now also in main clones, task
+  worktrees and subagents.
+
+Guard
+- A doc that an agent writes into product code is refused with the path to use
+  instead: the docs folder of the open session, or the `gojo docs` command that
+  starts one.
+- The shared context folder accepts only Markdown, Mermaid, SVG and PNG, within
+  size limits, and the organization's artifacts only writes to the workspace's own
+  folder. `gojo skills show <name>` for a team skill needs no approval. See
+  [Shared folders in the guard](docs/reference/agents.md#shared-folders-in-the-guard)
+  for what the guard doesn't see.
+
+Profiles and the gateway
 - One Git repository can hold several profiles, one folder each. `path` in
   `domain.json` `profile` now names the folder for a Git source; before, it was
   ignored and the profile had to be at the repository's top level. The lock
@@ -18,6 +88,14 @@
   turns this on for a gateway that is already running.
 
 ### Changed
+- Task records and notes are in `.gojo/state/`. Before, they were in
+  `.gojo/context/`. gojo still reads them there and writes only to the new place;
+  an older gojo doesn't see tasks that this one started. The worktree policy's
+  `context_root` is `.gojo/state/active` when it is not set.
+- A change in the shared docs folder no longer makes `domain.lock.json` out of
+  date, so a merged docs pull request needs no `gojo sync --update-lock`.
+- The background refresh at session start also fetches the organization's
+  artifacts.
 - `/artifacts/` is now the list of workspaces, not one workspace's folder. An
   address without a workspace name redirects to the default workspace when it
   has that path. `gojo artifacts url` and `open` use the page of the workspace

@@ -64,8 +64,9 @@ routes) it is required for the manifest too. With the gateway stopped, use
 `gojo mcp manifest` or the file itself; `gojo mcp status` prints both.
 
 **Artifacts on the same gateway.** The gateway serves the `artifacts/` folder
-of every registered workspace (the clone of its `artifacts.repo` submodule, or
-a local folder) read-only at
+of every registered workspace (its folder in the organization's repository, the
+clone of its own `artifacts.repo`, or a local folder; see
+[artifacts.md](artifacts.md)) read-only at
 `http://127.0.0.1:3100/artifacts/<workspace>/` (your `GOJO_MCP_PORT`), on the
 same port and behind the same token as the MCP routes. `<workspace>` is the
 name `gojo workspaces list` shows, and `/artifacts/` lists the workspaces that
@@ -90,7 +91,8 @@ gojo artifacts open     # sign a browser in and open them
   so `gojo workspaces add`, `use` and `remove`, `gojo clone` and `gojo new` take
   effect without a restart. A folder created later appears by itself. A
   workspace without a folder, or with one that is deleted or a symlink, answers
-  404 and does not affect the others. `artifacts.path` set to the workspace
+  404 and does not affect the others. The link gojo makes to the organization's
+  artifacts is the one link it follows. `artifacts.path` set to the workspace
   itself (`"."`) is not served. A workspace that is not registered is served
   while it is the one you ran `gojo mcp up` or `gojo artifacts up` in.
 - **Addresses without a workspace name** (`/artifacts/<path>`, from gojo 0.41.0
@@ -99,6 +101,10 @@ gojo artifacts open     # sign a browser in and open them
   first folder in the path wins. `/artifacts/` itself is now always the list,
   also when the workspace has an `index.html`.
 
+- **By organization.** `/profile/<organization>/artifacts/` lists the folders of the
+  organization's artifacts repository that are checked out on this machine, and
+  `/profile/<organization>/artifacts/<folder>/` serves one, also a folder you added
+  with `gojo artifacts browse`. The checks and the sandbox are the same.
 - **Mounted at runtime.** The mount changes without a restart: the gateway
   takes `POST /__control/artifacts` (Bearer token only). `gojo artifacts up`
   mounts the folders on a running gateway and keeps its MCP routes. With no
