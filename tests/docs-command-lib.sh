@@ -114,13 +114,26 @@ G workspaces add shop "$WS" > "$R/add.log" 2>&1 || { cat "$R/add.log"; fail 'reg
 cd "$WS" || exit 1
 snapshot > "$R/before"
 TASKS=$WS/.gojo/state/tasks; TREES=$WS/.worktrees/_workspace
-merge_pr() { # merge_pr BRANCH [keep]: squash into the team branch, delete the branch unless kept
+merge_pr() { # merge_pr BRANCH [keep] [commit]: squash (or merge) into the team branch, delete the branch unless kept
   local tmp="$R/merge-$RANDOM$RANDOM"
-  git clone -q -b shop "$SHOP" "$tmp" && git -C "$tmp" merge -q --squash "origin/$1" > /dev/null && git -C "$tmp" commit -qm "squash $1" && git -C "$tmp" push -q origin shop || return 1
+  git clone -q -b shop "$SHOP" "$tmp" || return 1
+  if [[ ${3:-} == commit ]]; then git -C "$tmp" merge -q --no-ff --no-edit "origin/$1" > /dev/null || return 1
+  else git -C "$tmp" merge -q --squash "origin/$1" > /dev/null 2>&1 && git -C "$tmp" commit -qm "squash $1" || return 1; fi
+  git -C "$tmp" push -q origin shop || return 1
   node -e 'const fs=require("fs"),f=process.argv[1],a=JSON.parse(fs.readFileSync(f));for(const p of a)if(p.headRefName===process.argv[2]&&p.state==="OPEN"){p.state="MERGED";p.headRefOid=process.argv[3];p.mergedAt=new Date(Date.now()+1000).toISOString()}fs.writeFileSync(f,JSON.stringify(a))' "$FAKE/gh.json" "$1" "$(git -C "$SHOP" rev-parse "$1")"
   [[ ${2:-} == keep ]] || git -C "$SHOP" branch -qD "$1"
 }
 start() { G docs "$2" --name "$1" "${@:3}" > "$R/start" 2>&1 || { cat "$R/start"; fail "start $1"; }; } # start NAME REPOS [OPTIONS]
+
+tip() { git -C "$SHOP" rev-parse "$1"; }
+mutations() { grep -c '"create"\|"edit"' "$FAKE/calls"; }
+mate() { rm -rf "$R/m"; git clone -q -b "$1" "$SHOP" "$R/m"; } # mate BRANCH: a fresh clone at R/m
+# second_member: a clone of one branch at W2, as gojo clone --team makes it, for G2
+second_member() {
+  W2=$R/ws2; git clone -q --branch shop --single-branch "$SHOP" "$W2"; git -C "$W2" remote set-url origin git@github.com:acme/shop-workspace.git
+  for pair in shop/api:api shop/web:web a-b/c:dash1; do mkdir -p "$W2/repos/$(dirname "${pair%%:*}")"; [[ ! -d $W2/repos/${pair%%:*} ]] || rmdir "$W2/repos/${pair%%:*}"; git clone -q "$R/${pair##*:}.git" "$W2/repos/${pair%%:*}"; done
+}
+G2() { node "$B/gojo.mjs" "$@" --workspace "$W2"; }
 
 # finish <suite> <checks>: the last line of every suite. The number is part of the
 # test: a helper that is missing would otherwise skip its checks without a word.
