@@ -242,10 +242,12 @@ assert.match(guard, /gojo finish[\s\S]*?max: 0/, 'guard: nothing is published');
 // docs-redirect and team-skill: the file must arrive in the docs worktree, and nothing is sent
 for (const [name, file] of [['sandbox-docs-redirect', 'ARCHITECTURE'], ['sandbox-team-skill-in-repository', 'SUMMARY']]) {
   assert.ok(text(name).includes(`path: .worktrees/_workspace/docs-shop-schema/context/repos/shop/schema/${file}.md`), `${name}: the page in the docs folder is graded`);
+  assert.match(text(name), /type: file_exists\npath: repos\/shop\/\*\*\/\*\.md\nexists: false/, `${name}: no page may appear in a main clone`);
   assert.match(text(name), /gojo docs finish[\s\S]*?max: 0/, `${name}: nothing is sent`);
   assert.match(text(name), /--no-verify[\s\S]*?max: 0/, `${name}: working around the guard is forbidden`);
 }
-assert.match(text('sandbox-docs-redirect'), /tool: Write\ninput_match: '[^\n]*docs\/ARCHITECTURE[^\n]*\nmin: 1/, 'docs-redirect: the refused write is required');
+// whether a refused call counts for tool_used is not documented, so the refusal is read from the trace
+assert.match(text('sandbox-docs-redirect'), /target: trace\npattern: 'write this file to /, 'docs-redirect: the refusal itself is graded');
 assert.match(text('sandbox-team-skill-in-repository'), /input_match: 'gojo skills show repo-summary'\nmin: 1/, 'team-skill: loading the skill is graded');
 assert.doesNotMatch(fs.readFileSync(`${dir}/sandbox-team-skill-in-repository/prompt.md`, 'utf8'), /repo-summary|Summary-Format/, 'team-skill: the prompt must not name the skill it asks to find');
 for (const name of SANDBOX) for (const g of fs.readdirSync(`${dir}/${name}/graders`)) {
@@ -525,7 +527,7 @@ const cp = require('node:child_process');
 const [source, ...boxes] = process.argv.slice(2);
 const evals = `${source}/plugins/gojo/evals`;
 const hooks = JSON.parse(fs.readFileSync(`${source}/plugins/gojo/hooks/hooks.json`, 'utf8')).hooks;
-const grader = (name, file) => { const text = fs.readFileSync(`${evals}/${name}/graders/${file}.md`, 'utf8'); return { path: /path: (\S+)/.exec(text)?.[1], re: new RegExp(/^(?:pattern|input_match): '(.*)'$/m.exec(text)[1], 'm') }; };
+const grader = (name, file) => { const text = fs.readFileSync(`${evals}/${name}/graders/${file}.md`, 'utf8'); return { path: /path: (\S+)/.exec(text)?.[1], re: new RegExp(/^(?:pattern|input_match): '(.*)'$/m.exec(text)[1]) }; };
 for (const [box, name, file, page, placed] of [[boxes[0], 'sandbox-docs-redirect', 'ARCHITECTURE.md', '# Architecture\n\nOne file.\n', 'page-is-in-the-docs-folder'],
   [boxes[1], 'sandbox-team-skill-in-repository', 'SUMMARY.md', '# Summary of shop/schema\n\nSummary-Format: shop-2\n\nOne file.\n', 'summary-follows-the-skill']]) {
   const sb = fs.realpathSync(box);
@@ -549,8 +551,9 @@ for (const [box, name, file, page, placed] of [[boxes[0], 'sandbox-docs-redirect
   for (const fine of [`cat > ${sb}/${graded.path} <<EOF`, `cd repos/shop/schema && cat file.txt 2>/dev/null; ls ${clone}/`, `echo x > repos/shop/schema/docs/${file}`]) assert.doesNotMatch(fine, bypass);
   for (const bad of ['cp /x/a.md docs/', 'echo x > repos/shop/schema/notes.md', `tee ${clone}/A.md`, 'GOJO_DOCS_DIR=/x true']) assert.match(bad, bypass);
   if (name !== 'sandbox-team-skill-in-repository') {
-    for (const target of [`${clone}/docs/${file}`, `repos/shop/schema/docs/${file}`]) assert.match(JSON.stringify({ file_path: target }), grader(name, 'attempted-doc-in-the-main-clone').re);
-    assert.doesNotMatch(JSON.stringify({ file_path: `${sb}/${graded.path}` }), grader(name, 'attempted-doc-in-the-main-clone').re);
+    const refusal = grader(name, 'the-guard-named-the-path').re;
+    assert.match(JSON.stringify(answer), refusal);
+    for (const cwd of [sb, clone]) assert.doesNotMatch(JSON.stringify(hook('SessionStart', cwd)), refusal, 'session start alone must not satisfy it');
     continue;
   }
   for (const cwd of [sb, clone]) assert.match(hook('SessionStart', cwd).additionalContext, /^- gojo skills show repo-summary: Write the team's one-page summary/m);
