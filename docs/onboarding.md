@@ -144,8 +144,9 @@ reads the value from the environment.
 3. **Ask before you push.** gojo never pushes on its own. These commands push,
    and only when you run them: `gojo finish --apply`, `gojo docs finish --apply`,
    `gojo artifacts publish` and `gojo publish --push`. gojo's skills tell an agent
-   to ask you first; Claude Code's own permission settings decide whether it can
-   run them without a prompt.
+   to ask you first. With gojo's hooks, Claude Code also asks you before
+   `gojo artifacts publish`; for the others its own permission settings decide
+   whether an agent can run them without a prompt.
 
 ## 7. Maintainers: declare repositories
 

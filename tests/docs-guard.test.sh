@@ -272,7 +272,7 @@ free(hook(shop, 'Read', { file_path: `${shared}/platform/index.html` })); free(b
 ok('other folders, the top of the clone, .git and links out of the own folder are refused; reading is fine');
 for (const [cwd, command] of [[`${shared}/shop`, 'git commit -am x'], [`${shop}/artifacts`, 'git add .'], [shop, 'cd artifacts && git push'], [shop, 'git -C artifacts commit -m x'], [shop, 'git -C ~/gojo/acme/artifacts push --force'], [shared, 'git reset --hard'], [shop, 'git -c user.name=t -C artifacts commit -m x'], [shop, `git --no-pager -C ${shared} push`], [shop, 'git -C . -c a=b -C artifacts add .'], [R, `git -C ${shared} checkout -b x`]]) denied(bash(cwd, command), 'artifacts clone', 'gojo artifacts publish');
 free(bash(`${shared}/shop`, 'git status && git log --oneline && git diff')); free(bash(shop, 'git add domain.json')); free(bash(shop, 'git -c user.name=t commit -m artifacts -C HEAD'));
-denied(bash(ws, 'git -c user.name=t -C repos/shop/api commit -m x'), 'read-only main clone'); free(bash(shop, 'gojo artifacts publish'));
+denied(bash(ws, 'git -c user.name=t -C repos/shop/api commit -m x'), 'read-only main clone');
 ok('Git writes in the clone are refused, wherever they start; gojo artifacts publish is the way');
 denied(write(shared, `${shared}/shop/a.html`), 'Work from the workspace'); denied(bash(shared, 'touch shop/a.html'), 'Work from the workspace');
 denied(write(R, `${shared}/README.md`), 'gojo artifacts publish'); free(write(R, `${shared}/shop/a.html`)); free(bash(R, `touch ${shared}/shop/a.html`));
@@ -284,6 +284,47 @@ assert.ok(!fs.existsSync(`${R}/git.log`));
 put(`${shared}/.git/gojo-workspaces.json`, { folders: { shop: 7, platform: null } }); denied(write(shop, 'artifacts/a.html'), 'gojo sync');
 put(`${shared}/.git/gojo-workspaces.json`, '{'); free(write(shop, 'artifacts/a.html'));
 ok('these checks start no process; a damaged ownership record names no owner');
+
+// ── gojo artifacts publish asks the user ────────────────────────────────────
+owner.writeArtifactsOwners(shared, { shop, platform });
+const setProfile = (dir, organization, repo) => {
+  put(`${dir}/.gojo/profiles/acme/gojo.json`, { schemaVersion: 1, name: 'acme', version: '1', organization, artifacts: { repo, ref: 'main' } });
+  put(`${dir}/domain.json`, { ...JSON.parse(fs.readFileSync(`${dir}/domain.json`, 'utf8')), profile: 'acme' });
+};
+for (const dir of [shop, platform]) setProfile(dir, 'acme', 'https://git.example.com/acme/artifacts.git');
+const asks = (d, ...parts) => { assert.equal(d.decision, 'ask', JSON.stringify(d)); for (const p of parts) assert.ok(d.reason.includes(p), `${p}\nnot in: ${d.reason}`); };
+const toShop = [`${shared}/shop/`, 'git.example.com/acme/artifacts.git (main)', 'repository of acme', 'Confirm only if'];
+const { commandWords, findCommand } = await import(`${ROOT}/src/commands/registry.mjs`);
+const names = commandWords().filter((word) => findCommand(word).name === 'artifacts'); assert.ok(names.includes('artifacts'));
+for (const name of names) asks(bash(shop, `gojo ${name} publish`), ...toShop);
+for (const command of ['gojo artifacts publish -m "Load test (v2)"', 'gojo artifacts publish --json', 'gojo artifacts -m x publish', 'gojo artifacts --json publish', `gojo artifacts --workspace ${shop} publish`, `gojo artifacts publish --workspace ${shop} -m x`,
+  `node ${ROOT}/gojo.mjs artifacts publish`, '/opt/tools/bin/gojo artifacts publish', '"/opt/my tools/gojo" artifacts "publish"', 'npx -y @scope/gojo@1.2.3 artifacts publish',
+  'gojo sync && gojo artifacts publish', 'ls; gojo artifacts publish | tail -3', 'cd artifacts && gojo artifacts publish', 'gojo artifacts status\ngojo artifacts publish > log 2>&1', 'if true; then gojo artifacts publish; fi',
+  'env A=1 gojo artifacts publish', 'A=1 timeout 60 gojo artifacts publish', 'bash -lc "gojo artifacts publish"', 'echo "$(gojo artifacts publish)"', 'eval "gojo artifacts publish"',
+  // The word after -m is the message, whatever it looks like.
+  'gojo artifacts publish -m --help', 'gojo artifacts publish -m -h', 'gojo artifacts publish --message --dry-run', 'gojo artifacts publish $FLAG --help']) asks(bash(shop, command), ...toShop);
+asks(hook(shop, 'Monitor', { command: 'gojo artifacts publish' }), ...toShop);
+for (const cwd of [`${shop}/artifacts`, `${shared}/shop`]) asks(bash(cwd, 'gojo artifacts publish'), ...toShop);
+ok('gojo artifacts publish asks the user, in every form of the command, and names the folder and the repository');
+for (const command of ['gojo artifacts publish --help', 'gojo artifacts publish -h', 'gojo artifacts --help publish', 'gojo artifacts publish -m x --help', 'gojo artifacts publish --dry-run', 'gojo help artifacts publish', 'gojo artifacts', 'gojo artifacts status', 'gojo artifacts status --json',
+  'gojo artifacts path', 'gojo artifacts browse publish', 'gojo artifacts --ref main browse publish', 'gojo publish', 'git log --grep "gojo artifacts publish"', 'grep -rn "gojo artifacts publish" docs', '# gojo artifacts publish', 'gojo docs finish docs-x --apply']) free(bash(shop, command), command);
+ok('help, a dry run, the other subcommands and a mention of the command do not ask; nor does gojo docs finish --apply');
+for (const command of [`cd ${platform} && gojo artifacts publish`, `gojo artifacts publish --workspace ${platform}`, 'gojo artifacts publish --workspace ../platform', 'cd ~/gojo/acme/platform; gojo artifacts publish']) { d = bash(shop, command); asks(d, `${shared}/platform/`); assert.ok(!d.reason.includes(`${shared}/shop/`)); }
+asks(bash(shop, 'gojo artifacts publish', { GOJO_WORKSPACE: platform }), `${shared}/platform/`);
+asks(bash(shop, `gojo artifacts publish && cd ${platform} && gojo artifacts publish`), `${shared}/shop/`, `${shared}/platform/`);
+asks(bash(R, `cd ${shop} && gojo artifacts publish`), ...toShop); asks(bash(R, 'gojo artifacts publish'), 'everyone who can read');
+for (const command of ['cd "$X" && gojo artifacts publish', `(cd ${platform} && ls); gojo artifacts publish`, `GOJO_WORKSPACE=${platform} gojo artifacts publish`, 'gojo artifacts publish --workspace "$X"', 'cd - && gojo artifacts publish']) {
+  d = bash(shop, command); asks(d, "organization's artifacts repository"); assert.ok(!d.reason.includes(shared), d.reason);
+}
+asks(bash(ws, 'gojo artifacts publish'), "organization's artifacts repository");
+ok('the question names the workspace the command is for, or none when the command line does not say');
+denied(bash(shop, `gojo artifacts publish; echo x > ${shared}/platform/a.html`), ...mineOnly); denied(bash(shop, 'cd artifacts && git push; gojo artifacts publish'), 'artifacts clone');
+denied(bash(R, `gojo artifacts publish; touch ${shared}/README.md`), 'artifacts clone');
+asks(bash(shop, 'rm -rf src && gojo artifacts publish'), 'destructive command', ...toShop);
+const guards = (destructive) => put(`${shop}/domain.json`, { ...JSON.parse(fs.readFileSync(`${shop}/domain.json`, 'utf8')), guards: { destructive } });
+guards('deny'); denied(bash(shop, 'gojo artifacts publish && rm -rf src'), 'destructive command'); asks(bash(shop, 'gojo artifacts publish'), ...toShop);
+guards('off'); asks(bash(shop, 'rm -rf src; gojo artifacts publish'), ...toShop);
+ok('a refusal by another rule wins over the question, and guards.destructive does not switch it off');
 
 // ── what a session is told ──────────────────────────────────────────────────
 const text = (event, cwd, env = {}) => { const r = G(cwd, ['hook', event], { env, input: JSON.stringify({ hook_event_name: 'x', cwd }) }); return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : ''; };
