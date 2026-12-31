@@ -1,6 +1,6 @@
 #!/bin/bash
 # gojo docs, part 2: scratch worktrees and what is harvested from them, a start that
-# meets another run or is killed, damaged records.
+# meets another run or is killed, records that are damaged or came with a pull.
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/docs-command-lib.sh" || exit 1
 
@@ -75,4 +75,10 @@ G docs list --json > "$R/d.json" 2> "$R/err" && js "$R/d.json" 'return j.length>
 G status --json > "$R/d.json" 2> "$R/err" && js "$R/d.json" 'return j.tasks.invalid===1||j.tasks.active.length>3' && ok 'and so does gojo status' || { cat "$R/err"; fail 'damaged record in status'; }
 rm "$TASKS/bad1.json" "$TASKS/bad2.json"
 
-finish docs-command-scratch 30
+# 6. Records that came with a pull
+for n in docs-a-b-c pulled; do echo '{"schema":1,"id":"'$n'","slug":"'$n'","branch":"'$n'","status":"active","repos":[]}' > "$TASKS/$n.json"; git -C "$WS" add -f "$TASKS/$n.json"; done; cksum "$TASKS"/{docs-a-b-c,pulled}.json > "$R/pulled"
+refuses "pulled.json is in the workspace's Git.*git rm -r --cached .gojo/state" G docs a-b/c --name pulled && refuses "pulled.json is in the workspace's Git" G start pulled --repos shop/web && [[ ! -e $TREES/pulled && -z $(git -C "$WS" branch --list pulled)$(git -C "$WS/repos/shop/web" branch --list pulled) ]] && ok 'gojo does not write its own record over one that is in Git, and creates nothing' || fail 'wrote over a pulled record'
+G docs a-b/c --json > "$R/n.json" 2> "$R/err" && js "$R/n.json" 'return j.id==="docs-a-b-c-3"' && G docs a-b/c --json > "$R/n.json" 2> "$R/err" && js "$R/n.json" 'return j.id==="docs-a-b-c-3"' && cksum "$TASKS"/{docs-a-b-c,pulled}.json | diff "$R/pulled" - && ok 'an automatic name steps past it, and that session is found again' || { cat "$R/err"; fail 'name of a pulled record'; }
+git -C "$WS" rm -rq --cached .gojo/state
+
+finish docs-command-scratch 32

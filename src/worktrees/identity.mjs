@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import { markerPath } from './lifecycle.mjs';
 import { readJson } from '../core/files.mjs';
 import { AGENT_NAME_RE, realpathLoose, safeDomainPath } from '../core/paths.mjs';
-import { gitText } from '../core/git.mjs';
+import { guardedGitText } from '../git-guard.mjs';
 import { spawnSync } from 'node:child_process';
 import { docsWorktreeAt } from '../workspace-owner.mjs';
 import { openDocsSessions, WORKSPACE_REF } from '../docs-sessions.mjs';
@@ -82,6 +82,9 @@ export function findWorktreeMarker(gitCommonDir, dir) {
   }
   return null;
 }
+
+// The folder is wherever the user stands, also one that a pull brought.
+const gitText = (dir, args) => guardedGitText(dir, args)?.trim() ?? null;
 
 export function worktreeIdentity(ws, domain, dir = process.cwd()) {
   const top = gitText(dir, ['rev-parse', '--show-toplevel']);

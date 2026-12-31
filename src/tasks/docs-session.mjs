@@ -64,7 +64,8 @@ function freeName(ws, domain, refs, taken) {
   const base = sessionName(refs);
   for (let n = 1; n < 1000; n++) {
     const name = n === 1 ? base : `${base}-${n}`;
-    if (!existingTaskRecordFile(ws, name) && !taken(name)) return name;
+    // A record that is in Git is not read, but its place is taken all the same.
+    if (!existingTaskRecordFile(ws, name) && !fs.existsSync(taskRecordFile(ws, name)) && !taken(name)) return name;
   }
   return fail(`no free session name like ${base}; pass --name`);
 }
