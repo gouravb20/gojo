@@ -10,7 +10,9 @@
 #     no external URL; the JS: no eval(/new Function, no source map, no build
 #     path; the app sources: no dangerouslySetInnerHTML/innerHTML/eval;
 #   - size budget: JS <= 90 KiB gzip and 300 KiB raw, CSS <= 12 KiB gzip,
-#     the whole mcp/console/ <= 450 KiB raw;
+#     mcp/console/ without the workers <= 450 KiB raw; the two Web Workers of the
+#     Docs view (markdown, mermaid) are files of their own, each with its own budget,
+#     that the page loads only when it needs them;
 #   - npm pack ships mcp/console/ and nothing from ui/.
 set -euo pipefail
 # Never the user's real gateway (default port 3100): a port of our own, no inherited gateway URL.
@@ -108,16 +110,23 @@ const mismatched = listed.filter((rel) => {
   return info.files[rel].sha256 !== sha256(data) || info.files[rel].bytes !== data.length;
 });
 t('every shipped file matches its sha256 and byte count', mismatched.length === 0, mismatched);
-const js = listed.filter((f) => /^assets\/[A-Za-z0-9_-]+-[A-Za-z0-9]+\.js$/.test(f));
+const allJs = listed.filter((f) => /^assets\/[A-Za-z0-9_-]+-[A-Za-z0-9]+\.js$/.test(f));
+// [name, raw KiB, gzip KiB]: fixed here on purpose, apart from ui/build.mjs
+const WORKERS = [['markdown', 90, 30], ['mermaid', 3072, 1100]];
+const workers = WORKERS.map(([name]) => allJs.filter((f) => f.startsWith(`assets/${name}-`)));
+const js = allJs.filter((f) => !workers.flat().includes(f));
 const css = listed.filter((f) => /^assets\/[A-Za-z0-9_-]+-[A-Za-z0-9]+\.css$/.test(f));
 t('one content-hashed JS and one content-hashed CSS asset', js.length === 1 && css.length === 1, { js, css });
 t('THIRD-PARTY-LICENSES.txt ships React\'s MIT notice',
   exists(path.join(OUT, 'THIRD-PARTY-LICENSES.txt'))
   && /react\b[^\n]*MIT/i.test(fs.readFileSync(path.join(OUT, 'THIRD-PARTY-LICENSES.txt'), 'utf8')));
+t('one content-hashed file per Docs view worker', workers.every((found) => found.length === 1), allJs);
+t('THIRD-PARTY-LICENSES.txt has marked and mermaid', ['marked', 'mermaid'].every((name) =>
+  new RegExp(`\\b${name} \\d+\\.\\d+\\.\\d+`).test(fs.readFileSync(path.join(OUT, 'THIRD-PARTY-LICENSES.txt'), 'utf8'))));
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'ui', 'package.json'), 'utf8'));
 const dev = pkg.devDependencies || {};
 t('build-info versions are the exact pinned ui devDependencies',
-  ['react', 'react-dom', 'esbuild'].every((k) => info.versions[k] && info.versions[k] === dev[k]), { versions: info.versions, dev });
+  ['react', 'react-dom', 'marked', 'mermaid', 'esbuild'].every((k) => info.versions[k] && info.versions[k] === dev[k]), { versions: info.versions, dev });
 const lock = JSON.parse(read('ui/package-lock.json').toString('utf8'));
 const resolved = Object.values(lock.packages || {}).map((p) => p && p.resolved).filter(Boolean);
 t('ui/package-lock.json resolves every package from the public npm registry (CI cannot reach a private mirror)',
@@ -159,6 +168,18 @@ t('the CSS has no @import and no external URL', !/@import/i.test(cssText) && !/h
 t('the JS calls only same-origin API paths (no absolute fetch target)',
   !/fetch\(\s*["'`]https?:/.test(jsText));
 
+// ── the Docs view's workers ─────────────────────────────────────────────────
+for (const [i, [name, raw, gzip]] of WORKERS.entries()) {
+  const file = workers[i][0];
+  const data = file ? fs.readFileSync(path.join(OUT, file)) : Buffer.alloc(0);
+  const text = data.toString('utf8');
+  t(`${name} worker: named in the page's JS, not in index.html (loaded on demand)`, !!file && jsText.includes(`/_console/${file}`) && !html.includes(file));
+  t(`${name} worker: no eval(, new Function, importScripts, source map or build-machine path`,
+    !!file && !/\beval\s*\(|\bnew\s+Function\b|\bimportScripts\b|sourceMappingURL|\/(?:Users|home)\/[A-Za-z]/.test(text) && !text.includes(`${root}/ui`));
+  const gz = zlib.gzipSync(data).length;
+  t(`${name} worker <= ${raw} KiB raw and ${gzip} KiB gzipped (${(data.length / KiB).toFixed(1)} / ${(gz / KiB).toFixed(1)} KiB)`, data.length <= raw * KiB && gz <= gzip * KiB);
+}
+
 // ── app sources (the bundle itself contains react-dom's own handling of the
 //    prop name, so the dangerouslySetInnerHTML rule is enforced on ui/src) ──
 const srcFiles = inputs.filter((f) => f.startsWith('ui/src/') && /\.(?:jsx?|mjs|html)$/.test(f));
@@ -177,18 +198,18 @@ t('ui/src/index.html (the template) has no inline script', (() => {
 const jsRaw = Buffer.byteLength(jsText);
 const jsGz = zlib.gzipSync(Buffer.from(jsText)).length;
 const cssGz = zlib.gzipSync(Buffer.from(cssText)).length;
-const total = listOut().reduce((sum, f) => sum + fs.statSync(path.join(OUT, f)).size, 0);
+const total = listOut().filter((f) => !workers.flat().includes(f)).reduce((sum, f) => sum + fs.statSync(path.join(OUT, f)).size, 0);
 t(`JS <= 300 KiB raw (${(jsRaw / KiB).toFixed(1)} KiB)`, jsRaw <= 300 * KiB);
 t(`JS <= 90 KiB gzipped (${(jsGz / KiB).toFixed(1)} KiB)`, jsGz <= 90 * KiB);
 t(`CSS <= 12 KiB gzipped (${(cssGz / KiB).toFixed(1)} KiB)`, cssGz <= 12 * KiB);
-t(`all of mcp/console/ <= 450 KiB raw (${(total / KiB).toFixed(1)} KiB)`, total <= 450 * KiB);
+t(`mcp/console/ without the workers <= 450 KiB raw (${(total / KiB).toFixed(1)} KiB)`, total <= 450 * KiB);
 
 // ── what npm ships ──────────────────────────────────────────────────────────
 let packed = [];
 try { packed = JSON.parse(fs.readFileSync(packFile, 'utf8'))[0].files.map((f) => f.path); } catch (e) { t('npm pack --json parses', false, String(e)); }
 const wanted = ['mcp/console/index.html', 'mcp/console/build-info.json', 'mcp/console/THIRD-PARTY-LICENSES.txt',
-  ...js.map((f) => `mcp/console/${f}`), ...css.map((f) => `mcp/console/${f}`)];
-t('npm pack ships index.html, build-info.json, the license file and both assets',
+  ...allJs.map((f) => `mcp/console/${f}`), ...css.map((f) => `mcp/console/${f}`)];
+t('npm pack ships index.html, build-info.json, the license file and every asset',
   wanted.every((f) => packed.includes(f)), wanted.filter((f) => !packed.includes(f)));
 t('npm pack ships nothing from ui/ and no node_modules',
   !packed.some((f) => f.startsWith('ui/') || f.includes('node_modules/')), packed.filter((f) => f.startsWith('ui/') || f.includes('node_modules/')));

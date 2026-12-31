@@ -4,6 +4,7 @@ import { CONSOLE_OPEN, RESTART } from './commands.js';
 import { useLocation } from './hooks.js';
 import { href, parseRoute } from './router.js';
 import { ErrorNote, Loading, Terminal } from './ui.jsx';
+import { DocsPage } from './pages/docs.jsx';
 import { McpPage } from './pages/mcp.jsx';
 import { OverviewPage } from './pages/overview.jsx';
 import { ProfilesPage } from './pages/profiles.jsx';
@@ -13,6 +14,7 @@ const NAV = [
   { page: 'overview', label: 'Overview', to: href.overview() },
   { page: 'mcp', label: 'MCP servers', to: href.mcp() },
   { page: 'profiles', label: 'Environments', to: href.profiles() },
+  { page: 'docs', label: 'Docs', to: href.docs() },
 ];
 
 /**
@@ -36,12 +38,13 @@ export function ReadOnlyBanner({ reason }) {
 export function Shell({ session, route, onLogout, loggingOut, readOnly = null, children }) {
   const gateway = (session && session.gateway) || {};
   const bridge = !session || !session.features || session.features.bridge !== false;
+  const docs = Boolean(session && session.features && session.features.docs);
   return (
     <div className="app">
       <header className="topbar">
         <a className="brand" href={href.overview()}>gojo <span>console</span></a>
         <nav aria-label="Console">
-          {NAV.map((item) => (
+          {NAV.filter((item) => item.page !== 'docs' || docs).map((item) => (
             <a key={item.page} href={item.to} aria-current={route.page === item.page ? 'page' : undefined}>{item.label}</a>
           ))}
         </nav>
@@ -56,7 +59,8 @@ export function Shell({ session, route, onLogout, loggingOut, readOnly = null, c
           <Terminal lines={[RESTART]} />
         </div>
       ) : null}
-      <ReadOnlyBanner reason={readOnly} />
+      {/* the Docs view has nothing to change, so nothing to be read-only about */}
+      <ReadOnlyBanner reason={route.page === 'docs' ? null : readOnly} />
       <main>{children}</main>
     </div>
   );
@@ -86,6 +90,7 @@ function Page({ route, client, session, canWrite }) {
   if (route.page === 'overview') return <OverviewPage client={client} session={session} />;
   if (route.page === 'mcp') return <McpPage client={client} session={session} canWrite={canWrite} focus={route.server || null} />;
   if (route.page === 'profiles') return <ProfilesPage client={client} />;
+  if (route.page === 'docs') return <DocsPage client={client} route={route} />;
   if (route.page === 'workspace') return <WorkspacePage key={route.name} client={client} name={route.name} canWrite={canWrite} />;
   return <NotFound />;
 }
@@ -133,7 +138,7 @@ export function App({ csrf = null, onForgetCsrf = () => {} }) {
   }, [client]);
 
   useEffect(() => {
-    const titles = { overview: 'Overview', mcp: 'MCP servers', profiles: 'Environments', workspace: route.name };
+    const titles = { overview: 'Overview', mcp: 'MCP servers', profiles: 'Environments', docs: 'Docs', workspace: route.name };
     document.title = `${titles[route.page] || 'gojo'} · gojo console`;
   }, [route.page, route.name]);
 

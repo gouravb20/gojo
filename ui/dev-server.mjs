@@ -63,6 +63,9 @@ const SECURITY_HEADERS = {
   'Cross-Origin-Resource-Policy': 'same-origin',
   'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
 };
+// like the gateway: the Docs view's workers may request nothing, a docs file is sandboxed
+const WORKER_CSP = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+const DOCS_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.html': 'text/html; charset=utf-8' };
 
 function send(res, status, body, headers = {}) {
@@ -101,6 +104,7 @@ function asset(res, name) {
   return send(res, 200, fs.readFileSync(path.join(dir, match)), {
     'Content-Type': TYPES[path.extname(match)] || 'application/octet-stream',
     'Cache-Control': 'public, max-age=31536000, immutable',
+    ...(/^(?:markdown|mermaid)-[A-Za-z0-9]+\.js$/.test(match) ? { 'Content-Security-Policy': WORKER_CSP } : {}),
   });
 }
 
@@ -127,6 +131,24 @@ function jobView(job) {
   return doc;
 }
 
+/** The Docs view: workspace shop from the fixtures; every text is the same sample page. */
+function docs(res, parts) {
+  if (!parts.length) return send(res, 200, fixture('docs'));
+  const tree = fixture('docs-shop');
+  if (parts[0] === 'platform') return send(res, 200, { ...tree, workspace: { name: 'platform' }, context: { path: 'context', files: [] }, wiki: { path: 'wiki', files: [] }, drafts: [] });
+  if (parts[0] !== 'shop') return error(res, 404, 'not_found', 'no workspace with docs has that name');
+  if (parts.length === 1) return send(res, 200, tree);
+  const headers = (type) => ({ 'Content-Type': type, 'Content-Security-Policy': DOCS_CSP });
+  const [files, rest] = parts[1] === 'draft'
+    ? [(tree.drafts.find((d) => d.session === parts[2]) || { files: [] }).files, parts.slice(3)]
+    : [['context', 'wiki'].includes(parts[1]) ? tree[parts[1]].files : [], parts.slice(2)];
+  const file = files.find((f) => f.path === rest.join('/'));
+  if (!file) return error(res, 404, 'not_found', 'no such document');
+  if (file.path.endsWith('.svg')) return send(res, 200, '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="teal"/></svg>', headers('image/svg+xml'));
+  if (file.path.endsWith('.mmd')) return send(res, 200, 'flowchart LR\n  a --> b\n', headers('text/plain; charset=utf-8'));
+  return send(res, 200, fs.readFileSync(path.join(FIXTURES, 'docs-page.md'), 'utf8'), headers('text/plain; charset=utf-8'));
+}
+
 async function api(req, res, route, host) {
   if (state.signedOut) return error(res, 401, 'unauthorized', 'no valid console session; run gojo console open');
   let parts;
@@ -136,6 +158,7 @@ async function api(req, res, route, host) {
   if (req.method === 'GET') {
     if (route === '/session') return send(res, 200, session);
     if (route === '/overview') return send(res, 200, state.overview);
+    if (parts[0] === 'docs') return docs(res, parts.slice(1));
     if (parts[0] === 'workspaces' && parts.length === 2) {
       const ws = state.workspaces[parts[1]];
       return ws ? send(res, 200, ws) : error(res, 404, 'not_found', `no workspace named ${parts[1]}`);

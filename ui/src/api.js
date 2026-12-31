@@ -32,8 +32,8 @@ export function createClient(options = {}) {
   let csrf = typeof options.csrf === 'string' && options.csrf ? options.csrf : null;
   let session = null;
 
-  async function request(method, url, body) {
-    const headers = { Accept: 'application/json' };
+  async function request(method, url, body, as = 'json') {
+    const headers = { Accept: as === 'text' ? 'text/plain' : 'application/json' };
     const init = { method, headers, credentials: 'same-origin', cache: 'no-store' };
     if (method !== 'GET') {
       headers['Content-Type'] = 'application/json';
@@ -49,6 +49,7 @@ export function createClient(options = {}) {
     }
     let data = null;
     const text = await res.text();
+    if (res.ok && as === 'text') return text;
     if (text) {
       try { data = JSON.parse(text); } catch { data = null; }
     }
@@ -94,6 +95,10 @@ export function createClient(options = {}) {
     overview: () => request('GET', `${API_BASE}/overview`),
     workspace: (name) => request('GET', `${API_BASE}/workspaces/${enc(name)}`),
     catalog: () => request('GET', '/mcp'),
+    // The Docs view (read-only). A document comes as plain text; the page never renders HTML from it.
+    docs: () => request('GET', `${API_BASE}/docs`),
+    docsTree: (ws) => request('GET', `${API_BASE}/docs/${enc(ws)}`),
+    document: (file) => request('GET', `${API_BASE}${file}`, undefined, 'text'),
     job: (id) => request('GET', `${API_BASE}/jobs/${enc(id)}`),
     runDoctor: (ws) => post(`/workspaces/${enc(ws)}/doctor`, {}),
     setClient: (ws, server, client, enabled) =>

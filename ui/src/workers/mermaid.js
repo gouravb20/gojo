@@ -1,0 +1,21 @@
+// Web Worker: a Mermaid source in, an SVG string out. The sources are written by
+// teammates and agents, so they are drawn away from the page: Mermaid 13 needs no DOM,
+// this worker's own policy allows no request at all, and the page only ever shows the
+// result as an image, where links, scripts and external references do nothing.
+import mermaid from 'mermaid';
+
+// The integrator's settings: a diagram's own directives cannot change securityLevel.
+mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' });
+
+export async function draw(id, text, dark) {
+  const { svg, width, height } = await mermaid.render(id, text, { config: { theme: dark ? 'dark' : 'default' } });
+  return { svg, width, height };
+}
+
+if (typeof self !== 'undefined' && typeof document === 'undefined') {
+  self.onmessage = async ({ data }) => {
+    try { self.postMessage({ id: data.id, ...await draw(`diagram-${data.id}`, data.text, data.dark) }); } catch (error) {
+      self.postMessage({ id: data.id, error: String((error && error.message) || error) });
+    }
+  };
+}

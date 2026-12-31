@@ -10,8 +10,8 @@ export const DOCS_KIND = 'docs';
 
 /**
  * Every docs session whose worktree exists:
- *   { id, branch, worktree, scratch, repos: [{ ref, docs, code }] }
- * with absolute paths. `docs` is the folder for the docs about that repository;
+ *   { id, branch, baseRef, worktree, scratch, repos: [{ ref, docs, code }] }
+ * with absolute paths. `baseRef` is the branch it started from (origin/main), or null. `docs` is the folder for the docs about that repository;
  * `code` is where its code is read: the main clone, or the scratch worktree.
  */
 export function openDocsSessions(ws) {
@@ -26,7 +26,7 @@ export function openDocsSessions(ws) {
     if (!fs.existsSync(worktree)) continue;
     const repos = record.docsRepos.filter((r) => typeof r?.ref === 'string' && typeof r.docs === 'string' && typeof r.code === 'string')
       .map((r) => ({ ref: r.ref, docs: path.join(worktree, r.docs), code: path.resolve(ws, r.code) }));
-    found.push({ id: record.id, branch: record.branch, worktree, scratch: record.scratch === true, repos });
+    found.push({ id: record.id, branch: record.branch, baseRef: typeof home.baseRef === 'string' ? home.baseRef : null, worktree, scratch: record.scratch === true, repos });
   }
   return found;
 }
