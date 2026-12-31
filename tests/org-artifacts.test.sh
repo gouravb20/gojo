@@ -75,7 +75,7 @@ at() { "$REAL_GIT" -C "$1" show "main:$2" 2>/dev/null; }          # a file in a 
 tip() { "$REAL_GIT" -C "$1" rev-parse -q --verify main 2>/dev/null; }
 # teammate <bare> <message> <shell commands>: a commit pushed by plain Git, without gojo.
 teammate() {
-  local d; d=$(mktemp -d "$R/mate.XXXXXX") || exit 1
+  local d="$R/mate.$((MATES = ${MATES:-0} + 1)).$RANDOM$RANDOM"; mkdir "$d" || exit 1
   "$REAL_GIT" clone -q "$1" "$d/c" 2>/dev/null
   (cd "$d/c" && eval "$3" && "$REAL_GIT" add -A && "$REAL_GIT" commit -qm "$2" && "$REAL_GIT" push -q origin HEAD:main) || { echo "not ok - teammate: $2" >&2; exit 1; }
 }

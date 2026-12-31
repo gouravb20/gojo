@@ -49,6 +49,9 @@ about a repository there means the shared docs of that repository
   review and diff in Git. No images of diagrams.
 - Never put secrets, credentials, customer data or raw query rows in any of
   these folders; they are shared through Git.
+- If `artifacts/` is a link, it leads to this workspace's folder in a clone the
+  organization shares. Share it with `gojo artifacts publish -m "<what>"`. That is
+  outward-facing: ask the user first. Never commit or push in that clone.
 - `artifacts/`, `wiki/` and `tasks/` can be their own repositories (submodules):
   writing a file does not publish it. Say where the file is and let the user
   commit and push, or use `gojo worktree create artifacts <task>` for a branch.
