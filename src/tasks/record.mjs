@@ -9,7 +9,7 @@ import path from 'node:path';
 import { readJsonStrict, withFileLock, writeJson } from '../core/files.mjs';
 import { existingTaskRecordFile, taskRecordFiles, taskRecordsDir } from '../domain/local-state.mjs';
 import { SHARED_FOLDERS, normalizeRepo, repositoryEntries } from '../domain/load.mjs';
-import { fail } from '../cli/output.mjs';
+import { fail, softly } from '../cli/output.mjs';
 
 /** A work item gojo can link to: ADO-123, AB#123 (Azure Boards), owner/repo#123 or #123 (a GitHub issue). */
 export const TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._#/\\-]{0,79}$/;
@@ -53,9 +53,10 @@ export function writeTaskRecord(ws, record) {
  * Hold the per-task apply lock for the whole of fn: two concurrent
  * `gojo finish --apply` runs must not both decide to create the same PR. It is
  * a different lock from the record write lock, which checkpoints take inside it.
+ * Resuming a docs session takes it too: both write back the whole record.
  */
-export function withTaskApplyLock(ws, idOrSlug, fn) {
-  return withFileLock(`${taskRecordFile(ws, idOrSlug)}.apply`, fn);
+export function withTaskApplyLock(ws, idOrSlug, fn, opts) {
+  return withFileLock(`${taskRecordFile(ws, idOrSlug)}.apply`, fn, opts);
 }
 
 /**
@@ -89,7 +90,8 @@ export function listTaskRecords(ws, { strict = true } = {}) {
   const found = [];
   for (const file of taskRecordFiles(ws)) {
     try {
-      found.push(validateTaskRecord(readJsonStrict(file, null), file));
+      // softly: fail() would end the process here, also for a caller that skips damaged files.
+      found.push(softly(() => validateTaskRecord(readJsonStrict(file, null), file)));
     } catch (e) {
       if (strict) throw e;
     }

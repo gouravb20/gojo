@@ -171,7 +171,8 @@ function inspectRepository(ws, domain, record, ref, docs) {
     if (row.aheadBase === null) row.problems.push('the task record has no usable base commit or base branch; cannot tell whether there is work to ship');
     else row.warnings.push(`the task record has no base commit; counted against origin/${base}`);
   }
-  const originTip = gitText(destination, ['rev-parse', '--verify', `refs/remotes/origin/${record.branch}`]);
+  // A docs session that never pushed has nothing on origin: a branch of that name there is somebody else's.
+  const originTip = docs && !docs.pushed ? null : gitText(destination, ['rev-parse', '--verify', `refs/remotes/origin/${record.branch}`]);
   row.originBranchExists = Boolean(originTip);
   if (originTip) {
     const pair = gitText(destination, ['rev-list', '--left-right', '--count', `origin/${record.branch}...HEAD`]);
@@ -230,7 +231,10 @@ function planActions(row) {
   const unpushed = row.unpushed || row.toCommit;
   if (row.toCommit) row.actions.push({ type: 'commit', detail: `commit ${row.toCommit} changed file(s)` });
   else if (row.dirty) row.actions.push({ type: 'commit', detail: 'review and commit the worktree changes' });
-  if (row.behindOrigin) {
+  if (row.behindOrigin && row.docs) {
+    row.actions.push({ type: 'merge', detail: `merge ${row.behindOrigin} commit(s) from origin/${row.branch}` });
+    if (unpushed) row.actions.push({ type: 'push', command: `git -C ${shellQuote(row.path)} push -u origin ${shellQuote(row.branch)}` });
+  } else if (row.behindOrigin) {
     row.problems.push(`origin/${row.branch} is ${row.behindOrigin} commit(s) ahead; reconcile before pushing`);
     row.actions.push({ type: 'reconcile', detail: `review/fast-forward origin/${row.branch}; local and remote histories must not diverge` });
   } else if (unpushed) row.actions.push({ type: 'push', command: `git -C ${shellQuote(row.path)} push -u origin ${shellQuote(row.branch)}` });
@@ -249,7 +253,7 @@ function planActions(row) {
   row.mergedPr = !row.toCommit && selected?.state === 'merged' && selected.headRefOid && row.head && selected.headRefOid === row.head
     ? { provider: row.provider.kind, id: selected.id, url: selected.url, head: row.head }
     : null;
-  if (row.mergedPr) row.actions = row.actions.filter((action) => action.type !== 'push');
+  if (row.mergedPr) row.actions = row.actions.filter((action) => !['push', 'merge'].includes(action.type));
   const open = selected?.state === 'open' ? selected : null;
   const merged = selected?.state === 'merged' ? selected : null;
   const closed = selected?.state === 'closed' ? selected : null;
@@ -270,13 +274,13 @@ function planActions(row) {
   if (hasWork && !baseBranch(row.baseRef)) row.problems.push('the task record has no usable base branch; restore baseRef before finishing');
   if (open) {
     row.actions.push({ type: unpushed ? 'update-pr' : 'review-pr', url: open.url, detail: unpushed ? 'push to update the existing PR' : 'no new commits to publish' });
-    if (!unpushed && changed(open)) row.problems.push('the open PR tip differs from local HEAD; reconcile before finishing');
+    if (!unpushed && changed(open) && !(row.docs && row.behindOrigin)) row.problems.push('the open PR tip differs from local HEAD; reconcile before finishing');
   } else if (merged && !changed(merged) && (merged.headRefOid || !row.aheadBase)) {
     row.status = 'merged';
     if (!row.problems.length) row.actions.push({ type: 'cleanup', url: merged.url, detail: 'the PR is merged; remove this worktree with gojo finish --cleanup' });
   } else if (closed && !changed(closed)) {
     row.actions.push({ type: 'review-pr', url: closed.url, detail: 'the existing PR is closed; review it before creating another' });
-  } else if (hasWork && !row.behindOrigin) {
+  } else if (hasWork && (!row.behindOrigin || row.docs)) {
     if (row.provider.kind === 'other') row.actions.push({ type: 'manual-pr', detail: 'open the PR with this Git host' });
     else if (['none', 'found'].includes(row.prStatus) && row.tool.available) row.actions.push({ type: 'create-pr', provider: row.provider.kind });
   }
@@ -290,7 +294,8 @@ function planActions(row) {
 /**
  * Build the complete dry-run document. Throws only for an invalid task/request.
  * `docs` describes a docs session's files (finish-docs-session.mjs): how many
- * --apply would commit, and the summary its pull request shows.
+ * --apply would commit, the summary its pull request shows, whether it has
+ * `pushed` its branch before, and the commit it sent last (`sentHead`).
  */
 export function buildFinishPlan(opts, { run = spawnSync, docs = null } = {}) {
   const ws = opts.workspacePath || workspaceDir();
@@ -333,8 +338,12 @@ export function buildFinishPlan(opts, { run = spawnSync, docs = null } = {}) {
     if (row.trusted) {
       const savedPr = saved.pr ? normalizePr(row.provider, saved.pr) : null;
       const result = pullRequests(row.provider, record.branch, row.path, savedPr, run);
+      // Pull requests for a branch this session never pushed are not its own: the name was used before, or by somebody else.
+      if (docs && !docs.pushed) { result.pullRequests = []; if (result.status === 'found') result.status = 'none'; }
       for (const pr of result.pullRequests) {
         if (savedPr && pr.id === savedPr.id) {
+          // Teammates may add commits before the merge. Everything this session sent was in the pull request, so its merge covers that.
+          if (pr.state === 'merged' && pr.headRefOid && docs?.sentHead && docs.sentHead === row.head) pr.headRefOid = row.head;
           if (pr.body === null) pr.body = savedPr.body || (typeof saved.prBody === 'string' ? saved.prBody : null);
           if (pr.draft === null) pr.draft = savedPr.draft;
           if (!pr.createdAt) pr.createdAt = savedPr.createdAt;
