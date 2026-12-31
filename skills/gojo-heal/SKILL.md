@@ -90,7 +90,8 @@ to adding a new rule beside it.
 | Workspace skills | the source in `.gojo/skills/`, never the generated `.claude/skills/` copy |
 | Workspace agents and commands | the shared source (usually `.gojo/claude/`); `.claude/` only when it has no source |
 | `CLAUDE.md`, `AGENTS.md` | only outside the `gojo:begin` / `gojo:end` markers |
-| `docs/`, `wiki/` | directly |
+| Curated files in `context/` (`docs/` in an older workspace), `wiki/` | directly |
+| `context/repos.md` | never: it is generated. Propose the `description` in `domain.json` to the user instead |
 | Guidance inside a repository | a task worktree and a normal PR (`gojo-task-start`), never `repos/` |
 | A skill that ships with gojo or another plugin | do not edit the installed copy; offer the user the text for an issue in its own project |
 

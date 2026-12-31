@@ -102,6 +102,6 @@ export function healQuestion(ws, session, changedAt = 0) {
     if (started === null) mark(session, 'started');
     const changed = markedAt(session, 'edited') !== null || (started !== null && changedAt > started);
     if (!changed || mark(session, 'asked') !== true) return null;
-    return `Heal check (gojo asks once per session). If anything here showed that this workspace's skills, agents, commands or docs are wrong, missing or misleading - including a correction from the user that other people would need too - use the gojo heal skill to leave a proposal in ${path.join(dir, 'proposals')}, now or later in this session. Do not change the guidance itself. Otherwise just finish; there is no need to mention this check.`;
+    return `Heal check (gojo asks once per session). If anything here showed that this workspace's skills, agents, commands or docs are wrong, missing or misleading - including a correction from the user that other people would need too - use the gojo heal skill to leave a proposal in ${path.join(dir, 'proposals')}, now or later in this session. Do not change the guidance itself, and never target the generated repos.md. Otherwise just finish; there is no need to mention this check.`;
   } catch { return null; }
 }

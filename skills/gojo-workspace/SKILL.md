@@ -24,6 +24,7 @@ skill does not apply here. If the command is unknown, the CLI is older than
   - `main`: a **read-only main clone** under `repos/<group>/<repo>`. Never edit,
     commit or run git writes here (a hook blocks it). Go to a task worktree.
   - `worktree`: a task worktree (`.worktrees/...`). This is where code changes.
+  - `docs`: the worktree of a docs session (`gojo docs`). Only its docs change.
 - `lock.ok: false` means the checked-out repositories drifted from
   `domain.lock.json`. Report it; do not run `gojo sync --update-lock` yourself.
 - `mcp.missing` lists connectors the workspace needs but this machine lacks:
@@ -38,7 +39,8 @@ skill does not apply here. If the command is unknown, the CLI is older than
 |---|---|
 | Code changes | a task worktree: `gojo worktree create <group> <repo> <task>` |
 | Notes for the current task | the worktree's notes dir (`gojo worktree context-path <group> <repo> <task>`) and `gojo task note <id> "..."` |
-| Agent context (architecture, repo map, procedures) | `docs/` |
+| Reviewed docs (architecture, decisions, procedures) | `context/`, or `docs/` in an older workspace; `gojo context` prints the paths |
+| Docs about one repository | `context/repos/<group>/<repo>/`, in a docs session: `gojo docs <group/repo>` |
 | Markdown written for people | `wiki/` |
 | HTML or rendered output | `artifacts/` |
 | Diagrams | Mermaid in Markdown |
@@ -50,6 +52,8 @@ skill does not apply here. If the command is unknown, the CLI is older than
 - Never edit `domain.lock.json` by hand. Never read `~/.gojo.json`, print
   credentials or run `gojo env --export`.
 - Do not start or stop the MCP gateway unless asked.
+- The team's own skills are listed at session start, in every directory of the
+  workspace. Load one with `gojo skills show <name>` when its description fits.
 - Ask before `gojo sync --update-lock`, `gojo repo update`, `gojo publish --apply`
   or anything that pushes.
 

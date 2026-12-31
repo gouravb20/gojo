@@ -45,16 +45,20 @@ export function lockIdentityProblems(ws, domain, lock) {
     const onlyFiles = lock.profile?.name === activeProfileName(ws) && lock.profile?.commit === activeProfileInfo(ws).commit;
     problems.push(`profile assets changed${onlyFiles ? ` in ${activeProfileDir(ws)} (untracked, non-ignored files there count too)` : ''} (run gojo sync --update-lock)`);
   }
-  const actualAssets = domainAssetLocks(ws, domain);
-  if (JSON.stringify(lock.assets || []) !== JSON.stringify(actualAssets)) {
+  // The shared context folder is recorded but not compared: it is documentation the
+  // team changes in every docs pull request, and nothing that runs depends on it.
+  const pinned = (assets) => assets.filter((item) => item?.target !== 'context');
+  const lockedAssets = pinned(lock.assets || []);
+  const actualAssets = pinned(domainAssetLocks(ws, domain));
+  if (JSON.stringify(lockedAssets) !== JSON.stringify(actualAssets)) {
     // Name what changed: the hash covers untracked, non-ignored files too, so a
     // folder nobody edited in Git can still be the cause.
     const key = (item) => `${item.path}\0${item.target}`;
-    const locked = new Map((lock.assets || []).map((item) => [key(item), item.sha256]));
+    const locked = new Map(lockedAssets.map((item) => [key(item), item.sha256]));
     const current = new Map(actualAssets.map((item) => [key(item), item.sha256]));
     const changed = [...new Set([...locked.keys(), ...current.keys()])]
       .filter((k) => locked.get(k) !== current.get(k)).map((k) => k.split('\0')[0]);
-    problems.push(`local context/skill/hook/MCP sources changed${changed.length ? `: ${changed.join(', ')} (untracked, non-ignored files there count too)` : ''} (run gojo sync --update-lock)`);
+    problems.push(`local skill, hook or Claude sources changed${changed.length ? `: ${changed.join(', ')} (untracked, non-ignored files there count too)` : ''} (run gojo sync --update-lock)`);
   }
   return problems;
 }

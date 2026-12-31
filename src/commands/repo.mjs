@@ -1,5 +1,6 @@
 // Add or remove a declared repository without hand-editing domain.json. The
-// command only rewrites the manifest; `gojo sync` clones and locks it.
+// command only rewrites the manifest, and the list of repositories in the shared
+// context generated from it; `gojo sync` clones and locks the repository.
 import path from 'node:path';
 import fs from 'node:fs';
 import { workspaceDir } from '../core/workspace.mjs';
@@ -13,6 +14,7 @@ import { acquireFollowLock, followedItems, quietGitlinks, runFollowUpdate, updat
 import { cfg } from '../core/env.mjs';
 import { remoteLocation, resolveRemoteRef } from '../services/adoption.mjs';
 import { updateDomain } from '../host/domain-config.mjs';
+import { refreshReposFile } from '../context-files.mjs';
 import { domainFile } from '../domain/store.mjs';
 import { spawnSync } from 'node:child_process';
 import { workspaceIsGitRoot } from '../domain/workspace-git.mjs';
@@ -167,6 +169,7 @@ export async function run(opts) {
       return current;
     });
     say(`declared ${pathRel} → ${maskGitUrl(target)} (${ref})`);
+    refreshReposFile(ws);
     note(`${ref} is the branch the clone follows, tasks start from and pull requests target; to change it, edit ref in domain.json`);
     note(domain.repositories.submodules === false
       ? 'next: gojo sync --update-lock   (clones it and pins the commit in domain.lock.json; this workspace keeps repositories as inventory-only gitlinks)'
@@ -195,6 +198,7 @@ export async function run(opts) {
       return current;
     });
     say(`removed ${pathRel} from ${domainFile(ws)}`);
+    refreshReposFile(ws);
     if (fs.existsSync(dest)) note(`clone: left on disk at ${dest}; delete it yourself if you want the space back`);
     if (fs.existsSync(path.join(dest, '.git')) && hasDocs(dest)) warn(`${pathRel} has team docs on its local gojo branch and they exist nowhere else; copy gojo-docs/ before deleting the clone`);
     if (workspaceIsGitRoot(ws) && (gitText(ws, ['ls-files', '--stage', '--', slashTrim(pathRel)]) || '').startsWith('160000 ')) {

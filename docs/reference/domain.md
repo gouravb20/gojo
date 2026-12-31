@@ -167,11 +167,14 @@ local files. The same applies to the tasks repository (see [Legacy tasks](tasks.
 
 ### Documentation conventions
 
-- Use `docs/` for architecture invariants, service/repository maps, operating
-  procedures, durable decisions, and other curated agent context.
+- Use the shared context folder (`context.source`: `context/`, or `docs/` in a
+  workspace from before 0.42.0) for architecture invariants, operating procedures,
+  durable decisions, and other curated agent context. Docs about one repository are
+  in `<folder>/repos/<group>/<repo>/`. If you write your own `.gitignore` rule for
+  the clones, anchor it (`/repos/`): `repos/` also hides that folder.
 - Use `wiki/` for Markdown prose written for people: guides, runbooks, notes.
 - Use `artifacts/` for rendered or HTML outputs; agents save generated reports
-  and pages there, not in `wiki/` or `docs/`.
+  and pages there, not in `wiki/` or the context folder.
 - **Prefer Mermaid for diagrams.** Embed Mermaid source in Markdown so diagrams
   are reviewable, diffable, and editable through Git.
 

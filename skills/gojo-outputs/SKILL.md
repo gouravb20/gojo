@@ -1,6 +1,6 @@
 ---
 name: gojo-outputs
-description: Where an agent writes reports, pages and documents in a gojo workspace - HTML to artifacts/, Markdown for people to wiki/, agent context to docs/, diagrams in Mermaid. Use whenever you are about to write a report, page, doc, runbook or diagram into a gojo workspace. Applies only inside a gojo workspace.
+description: Where an agent writes reports, pages and documents in a gojo workspace - HTML to artifacts/, Markdown for people to wiki/, reviewed docs and agent context to context/, diagrams in Mermaid. Use whenever you are about to write a report, page, doc, runbook or diagram into a gojo workspace. Applies only inside a gojo workspace.
 metadata:
   gojo-scope: workspace
   min-gojo: "0.11.0"
@@ -14,15 +14,32 @@ Works only inside a gojo workspace (`gojo status --json` succeeds).
 |---|---|
 | HTML, a rendered page, a generated report, anything not Markdown | `artifacts/` |
 | Markdown written for people: guides, runbooks, meeting notes | `wiki/` (Markdown only) |
-| Context for agents: architecture invariants, repo/service map, procedures, decisions | `docs/` |
+| Reviewed docs for agents and people: architecture, decisions, procedures, glossary | `context/` (a workspace from before 0.42.0 may still use `docs/`) |
+| Docs about one repository | `context/repos/<group>/<repo>/`, in a docs session: `gojo docs <group/repo>` |
 | Notes about the task you are on | the task (`gojo task note <id> ...`) and the worktree notes dir |
 | Code | a task worktree, never `repos/...` |
 
 The real folder names come from `domain.json` (`wiki.path`, `artifacts.path`,
 `context.source`); the managed block in `CLAUDE.md` states them.
 
+## Docs about a repository
+
+`repos/` is read-only. A skill or a request that says "write `docs/ARCHITECTURE.md`"
+about a repository there means the shared docs of that repository
+(needs gojo 0.42.0+):
+
+1. `gojo status` names an open docs session. If there is none for the repository,
+   start one: `gojo docs <group/repo> --no-open` prints the folder to write in.
+2. Write the file there, without a leading `docs/`: `docs/ARCHITECTURE.md` becomes
+   `<folder>/ARCHITECTURE.md`. If gojo refuses a write, use the path in its answer.
+3. Do not commit or push. `gojo docs finish <group/repo>` shows what would be sent;
+   `--apply`, after the user confirms, opens one pull request.
+
 ## Rules
 
+- `context/` holds documentation only: Markdown, Mermaid, SVG and PNG, up to 1 MiB
+  per file. Code goes to its repository, data and HTML to `artifacts/`. Its
+  `repos.md` is generated (`gojo context update`). `gojo context` prints the paths.
 - `wiki/` is Markdown-only. HTML there makes `gojo doctor` warn. Move it to `artifacts/`.
 - HTML in `artifacts/` must be self-contained: CSS in `<style>`, scripts in
   `<script>`, images as `data:` URLs. The gateway serves it sandboxed, so CSS,

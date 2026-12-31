@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { findWorkspace } from '../agent.mjs';
 import { bundledSkill, bundledSkillNames, findBundledSkill, skillKind } from '../host/skills.mjs';
+import { teamSkill, teamSkillLines } from '../team-skills.mjs';
 
 /**
  * Whether the plugin this hook runs from hides its skills. Hooks that gojo
@@ -29,18 +30,25 @@ export function skillListing(pluginRoot = process.env.CLAUDE_PLUGIN_ROOT) {
 }
 
 /** SubagentStart: a subagent does not inherit what SessionStart said, so it gets the list itself. */
-export function subagentSkills() {
-  const lines = skillListing();
+export function subagentSkills(ws) {
+  const lines = [...skillListing(), ...teamSkillLines(ws)];
   return lines.length ? { hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext: lines.join('\n') } } : null;
 }
 
 /**
- * Let Claude run `gojo skills show <bundled skill>` without asking the user, the
- * way it loads any other skill: the command only prints text that ships with
- * gojo. Only inside a workspace, and only when that is the whole command.
+ * Let Claude run `gojo skills show <name>` without asking the user, the way it
+ * loads any other skill: the command only prints text, either of a skill that
+ * ships with gojo or of a team skill in this workspace (a regular file, see
+ * team-skills.mjs). Skills are instructions, so src/trust.mjs lists them for
+ * information only, and Claude Code loads the same files at the workspace root.
+ * Only inside a workspace, and only when that is the whole command.
  */
 export function approveSkillShow(tool, command, cwd) {
-  const name = tool === 'Bash' ? /^gojo skills show ([\w:-]+)$/.exec(String(command ?? ''))?.[1] : null;
-  if (!name || !findBundledSkill(name) || !findWorkspace(cwd)) return null;
-  return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'prints a skill that ships with gojo' } };
+  const name = tool === 'Bash' ? /^gojo skills show ([\w:.-]+)$/.exec(String(command ?? ''))?.[1] : null;
+  const info = name ? findWorkspace(cwd) : null;
+  if (!info) return null;
+  const bundled = findBundledSkill(name);
+  const team = bundled ? null : teamSkill(info.ws, name);
+  if (!bundled && (!team || team.hidden)) return null;
+  return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: bundled ? 'prints a skill that ships with gojo' : 'prints a team skill of this workspace' } };
 }
