@@ -139,33 +139,95 @@ export function lostDocs(ws, record, pr) {
 
 // ── what a teammate added ───────────────────────────────────────────────────
 
-const MARKERS = /^(?:<{7}|>{7})(?: |$)/m;
+const MARKER = /^(?:<{7}|>{7})(?: |\r?$)/;
+
+/** Conflict markers in a text: { open, fenced } counts those outside and inside a code fence. */
+function markersIn(text) {
+  const found = { open: 0, fenced: 0 };
+  let fence = null;
+  for (const line of String(text || '').split('\n')) {
+    if (MARKER.test(line)) found[fence ? 'fenced' : 'open'] += 1;
+    const [, mark, rest] = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line) || [];
+    if (!mark) continue;
+    if (!fence) fence = mark;
+    else if (mark[0] === fence[0] && mark.length >= fence.length && !rest.trim()) fence = null;
+  }
+  return found;
+}
+const textOf = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
+
+/** Whether a file still has the markers of a conflict. A doc may show some in a code fence, if it did so before. */
+function hasMarkers(worktree, file, before) {
+  const now = markersIn(textOf(path.join(worktree, file)));
+  if (now.open || !now.fenced) return Boolean(now.open);
+  return now.fenced > Math.max(...before.map((rev) => markersIn(gitText(worktree, ['cat-file', 'blob', `${rev}:${file}`])).fenced));
+}
+
+/** Files somebody committed with the markers of a conflict in them. */
+export const committedMarkers = (worktree, files) => files.filter((file) => /\.(?:md|markdown|mmd|mermaid)$/i.test(file) && markersIn(textOf(path.join(worktree, file))).open > 1);
+
+/**
+ * The conflicts Git left no markers for (a picture, or a file one side deleted)
+ * that nobody has touched since: [{ file, ours, theirs }], where the two say
+ * which sides have the file. The folder holds what Git put there, which is no decision.
+ */
+function undecidedConflicts(worktree, conflicts) {
+  if (!conflicts.length) return [];
+  const stages = new Map(conflicts.map((file) => [file, {}]));
+  for (const line of lines(worktree, ['ls-files', '-u', '-z'], 'could not list the conflicts')) {
+    const [, oid, stage, file] = /^\d+ ([0-9a-f]+) (\d)\t([\s\S]*)$/.exec(line) || [];
+    if (stages.has(file)) stages.get(file)[stage] = oid;
+  }
+  return [...stages].filter(([file, { 2: ours, 3: theirs }]) => {
+    const there = gitText(worktree, ['hash-object', '--', file]);
+    if (!there || there !== (ours || theirs)) return false;
+    if (!ours || !theirs) return true;
+    return gitText(worktree, ['diff', '--no-ext-diff', '--numstat', ours, theirs])?.startsWith('-\t-') // Git takes it for binary
+      || ['unset', 'binary'].includes(lines(worktree, ['check-attr', '-z', 'merge', '--', file], 'could not read the Git attributes')[2]);
+  }).map(([file, { 2: ours, 3: theirs }]) => ({ file, ours: Boolean(ours), theirs: Boolean(theirs) }));
+}
 
 /**
  * A merge that is open in the worktree, or null:
- *   { origin, conflicts, marked }
+ *   { origin, conflicts, marked, undecided }
  * `origin`: it takes in this session's branch from origin, so --apply finishes it.
- * `marked` are the conflicted files that still hold conflict markers.
+ * `marked` are the files that still hold conflict markers, whether or not
+ * somebody staged them; `undecided` comes from undecidedConflicts().
  */
 export function openMerge(worktree, branch) {
   const head = gitText(worktree, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
   if (!head) return null;
   const conflicts = [...new Set(lines(worktree, ['diff', '--name-only', '--diff-filter=U', '-z'], 'could not list the conflicts'))];
-  const marked = conflicts.filter((file) => { try { return MARKERS.test(fs.readFileSync(path.join(worktree, file), 'utf8')); } catch { return false; } });
-  return { origin: isAncestor(worktree, head, `refs/remotes/origin/${branch}`), conflicts, marked };
+  const start = gitText(worktree, ['merge-base', 'HEAD', head]);
+  const changed = (rev) => (start ? lines(worktree, ['diff', '--no-ext-diff', '--name-only', '--no-renames', '-z', start, rev, '--'], 'could not read the merge') : []);
+  const theirs = new Set(changed(head));
+  const marked = [...new Set([...conflicts, ...changed('HEAD').filter((file) => theirs.has(file))])].filter((file) => hasMarkers(worktree, file, ['HEAD', head]));
+  const undecided = undecidedConflicts(worktree, conflicts.filter((file) => !marked.includes(file)));
+  return { origin: isAncestor(worktree, head, `refs/remotes/origin/${branch}`), conflicts, marked, undecided };
 }
 
-/** Conflicts Git left no markers for: a picture, or a file one side deleted. Nothing in them shows whether somebody decided. */
+/** Conflicted files without markers: resolved ones, and those that never had any. */
 export const unmarked = (merge) => (merge?.conflicts || []).filter((file) => !merge.marked.includes(file));
 
-export const mergeHelp = (merge, worktree, command) => {
-  const plain = unmarked(merge);
-  return [
-    ...(merge.marked.length ? [`edit ${some(merge.marked)} in ${worktree}: keep the text that is right and remove the lines with <<<<<<<, ======= and >>>>>>>`] : []),
-    ...(plain.length ? [`${some(plain)}: Git could not combine both versions; put the file there as it should be, or delete it`] : []),
-    `then run ${command} again: it finishes the merge and sends the docs`,
-  ].join('; ');
+const choice = ({ file, ours, theirs }, worktree, branch) => {
+  if (ours && theirs) return `${shown(file)}: Git could not combine both versions, and the folder has this session's; for theirs run git -C ${shellQuote(worktree)} show ${shellQuote(`origin/${branch}:${file}`)} > ${shellQuote(path.join(worktree, file))}`;
+  return ours ? `${shown(file)}: changed here and deleted on origin; delete it to accept that`
+    : `${shown(file)}: deleted here and changed on origin, and the folder has their version; delete it to keep it deleted`;
 };
+
+export const mergeHelp = (merge, worktree, branch, command) => [
+  ...(merge.marked.length ? [`edit ${some(merge.marked)} in ${worktree}: keep the text that is right and remove the lines with <<<<<<<, ======= and >>>>>>>`] : []),
+  ...merge.undecided.slice(0, 5).map((conflict) => choice(conflict, worktree, branch)),
+  ...(merge.undecided.length > 5 ? [`${merge.undecided.length - 5} more file(s) like these`] : []),
+  `then run ${command} again: it finishes the merge and sends the docs`,
+  ...(merge.undecided.length ? [`an agent asks the user which version is right before it does any of this; only when the user wants the files as they are in the folder now, add -y (${some(merge.undecided.map(({ file }) => file))})`] : []),
+].join('; ');
+
+/** Files that this session and the team branch changed in ways Git cannot combine. Needs Git 2.38; an older one finds none. */
+export function teamConflicts(worktree, record) {
+  const r = git(worktree, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', 'HEAD', `refs/remotes/origin/${teamOf(record)}`]);
+  return r.status === 1 ? [...new Set((r.stdout || '').split('\0').slice(1).filter(Boolean))] : [];
+}
 
 /** Merge origin/<branch> into the session, never the other way round and never by force. Returns the number of commits taken in. */
 export function mergeOrigin(worktree, branch, command) {
@@ -177,7 +239,7 @@ export function mergeOrigin(worktree, branch, command) {
   if (r.status === 0) return count;
   const merge = openMerge(worktree, branch);
   if (!merge?.conflicts.length) fail(`could not merge origin/${branch}: ${maskTextUrls((r.stderr || r.stdout || '').trim()).slice(-400)}; your docs are committed and nothing was pushed`);
-  return fail(`origin/${branch} has ${count} commit(s) of somebody else that conflict with this session's docs. Your docs are committed, nothing was pushed, and the merge is open. Next: ${mergeHelp(merge, worktree, command)}`);
+  return fail(`origin/${branch} has ${count} commit(s) of somebody else that conflict with this session's docs. Your docs are committed, nothing was pushed, and the merge is open. Next: ${mergeHelp(merge, worktree, branch, command)}`);
 }
 
 /** Commit an open merge of origin/<branch> whose conflicts are resolved. */

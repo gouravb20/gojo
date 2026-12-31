@@ -19,7 +19,7 @@ import { homeOf, isOpenSession, sessionDomain, sessionRefs, sessionWorktree, sta
 import { applyFinishPlan } from './finish-apply.mjs';
 import { cleanupFinishedTask, providerAttestation, whyKept } from './finish-cleanup.mjs';
 import { baseBranch, buildFinishPlan } from './finish-plan.mjs';
-import { concludeMerge, lookAtOrigin, lostDocs, mergeHelp, mergeOrigin, openMerge, originSaid, ownsPullRequest, renameBranch, settleRename, strayCommits, unmarked } from './docs-branch.mjs';
+import { committedMarkers, concludeMerge, lookAtOrigin, lostDocs, mergeHelp, mergeOrigin, openMerge, originSaid, ownsPullRequest, renameBranch, settleRename, strayCommits, teamConflicts, unmarked } from './docs-branch.mjs';
 import { applyHarvest, excludePatterns, planHarvest, toCopy, unsentDocs } from './harvest.mjs';
 import { readTaskRecord, withTaskApplyLock, writeTaskRecord } from './record.mjs';
 
@@ -37,12 +37,13 @@ const read = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { r
  *   files    [{ status: A|M|D, path }], committed and uncommitted together
  *   pending  paths that are not committed yet
  *   problems why they cannot be sent
- *   broken   links between the docs that lead nowhere; worth a word, no reason to stop
+ *   warnings worth a word, no reason to stop: links between the docs that lead nowhere
  *   ignored  docs in the context folder that .gitignore keeps out of every commit
+ * `asIs`: the user wants files both sides changed as they are in the folder now (-y).
  * A README.md gojo wrote and nobody edited is a file like any other, unless
  * there is nothing else: then `starters` names them and there is nothing to send.
  */
-function sessionChanges(domain, record, worktree, origin) {
+function sessionChanges(domain, record, worktree, origin, asIs) {
   const own = sessionDomain(domain, worktree);
   const source = contextSource(own);
   const inside = (file) => file.startsWith(`${source}/`);
@@ -67,7 +68,10 @@ function sessionChanges(domain, record, worktree, origin) {
 
   const problems = [];
   if (merge && !merge.origin) problems.push(`somebody started a merge in ${worktree}; whoever did finishes it there with git commit, or stops it with git merge --abort`);
-  else if (merge?.marked.length) problems.push(`the merge with origin/${record.branch} is not resolved: ${mergeHelp(merge, worktree, applyCommand(record))}`);
+  else if (merge) {
+    if (asIs) merge.undecided = [];
+    if (merge.marked.length || merge.undecided.length) problems.push(`the merge with origin/${record.branch} is not resolved: ${mergeHelp(merge, worktree, record.branch, applyCommand(record))}`);
+  }
   // A file outside that is the same on origin was sent by somebody else, who may.
   const theirs = merge ? 'MERGE_HEAD' : origin.pushed && origin.tip;
   const ours = theirs && new Set(fields(worktree, ['diff', '--no-ext-diff', '--name-only', '-z', '--no-renames', theirs, '--'], 'could not compare with origin'));
@@ -77,10 +81,18 @@ function sessionChanges(domain, record, worktree, origin) {
     problems.push(`only files in ${source}/ can be sent, but these changed too: ${outside.slice(0, 5).map(shown).join(', ')}${outside.length > 5 ? ` and ${outside.length - 5} more` : ''}; undo them in ${worktree}`);
   }
   const present = files.filter((f) => f.status !== 'D' && inside(f.path)).map((f) => f.path);
-  const broken = [];
+  const warnings = [];
+  // What is the same on origin was sent already, by a teammate or before a rule was new: stopping here protects nothing.
+  const sentAlready = (file) => Boolean(theirs) && !ours.has(file) && !status.some((s) => s.code === '??' && s.path === file);
+  const below = (place) => present.filter((file) => file === place || file.startsWith(`${place}/`));
   for (const found of present.length ? contextProblems(worktree, own, { only: present }) : []) {
-    (found.problem.startsWith('broken link: ') ? broken : problems).push(`${shown(found.path)}: ${found.problem}`);
+    const text = `${shown(found.path)}: ${found.problem}`;
+    if (found.problem.startsWith('broken link: ')) warnings.push(text);
+    else if (below(found.path).length && below(found.path).every(sentAlready)) warnings.push(`${text}; it is on origin/${record.branch} already, so this does not stop you`);
+    else problems.push(text);
   }
+  const markers = merge ? [] : committedMarkers(worktree, present.filter((file) => !sentAlready(file)));
+  if (markers.length) problems.push(`${few(markers)}: the lines with <<<<<<< and >>>>>>> of a conflict are still there; keep the text that is right and remove them`);
   if (!merge) problems.push(...strayCommits(worktree, record, origin, source));
 
   const starters = new Map(record.docsRepos.map((r) => [`${r.docs}/README.md`, starterReadme(r.ref)]));
@@ -93,11 +105,11 @@ function sessionChanges(domain, record, worktree, origin) {
     (group || others).files.push({ status: file.status, path: group ? file.path.slice(group.folder.length + 1) : file.path });
   }
   const ignored = fields(worktree, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', source], 'could not list ignored files').filter(isContextFile);
-  return { source, files, pending: onlyStarters ? [] : status.map((s) => s.path), starters: onlyStarters ? untouched : [], problems, groups: [...groups, others], ignored, broken, merge };
+  return { source, files, pending: onlyStarters ? [] : status.map((s) => s.path), starters: onlyStarters ? untouched : [], problems, groups: [...groups, others], ignored, warnings, merge };
 }
 
 const NO_HARVEST = { files: [], problems: [], warnings: [] };
-const NO_CHANGES = { source: null, files: [], pending: [], starters: [], problems: [], groups: [], ignored: [], broken: [], merge: null };
+const NO_CHANGES = { source: null, files: [], pending: [], starters: [], problems: [], groups: [], ignored: [], warnings: [], merge: null };
 const applyCommand = (record) => `gojo docs finish ${shellQuote(record.id)} --apply`;
 const few = (list) => `${list.slice(0, 5).map(shown).join(', ')}${list.length > 5 ? ` and ${list.length - 5} more` : ''}`;
 
@@ -107,7 +119,7 @@ function build(opts, ws, id, origin) {
   const worktree = sessionWorktree(ws, record);
   const domain = loadDomain(ws);
   const live = fs.existsSync(path.join(worktree, '.git')) && isOpenSession(record);
-  const changes = live ? sessionChanges(domain, record, worktree, origin) : NO_CHANGES;
+  const changes = live ? sessionChanges(domain, record, worktree, origin, Boolean(opts.yes)) : NO_CHANGES;
   const exclude = excludePatterns(opts.exclude);
   const harvest = live ? planHarvest(ws, record, exclude) : NO_HARVEST;
   // --exclude names an ignored doc by its place in the repository's docs folder, or by its whole path.
@@ -120,8 +132,13 @@ function build(opts, ws, id, origin) {
   const [row] = plan.repositories;
   // Cleanup sends nothing: whether the merged or empty session may go is decided by its commits and files, not by what could be sent.
   if (!opts.cleanup) row.problems.push(...changes.problems, ...harvest.problems);
-  row.warnings.push(...harvest.warnings, ...changes.broken);
-  for (const file of unmarked(changes.merge)) row.warnings.push(`${shown(file)} was changed on both sides; the version in the folder now is the one that is sent (git show origin/${record.branch}:${shown(file)} has the other)`);
+  row.warnings.push(...harvest.warnings, ...changes.warnings);
+  const undecided = new Set(changes.merge?.undecided.map(({ file }) => file));
+  for (const file of unmarked(changes.merge).filter((name) => !undecided.has(name))) row.warnings.push(`${shown(file)} was changed on both sides; the version in the folder now is the one that is sent (git show origin/${record.branch}:${shown(file)} has the other)`);
+  if (!opts.cleanup && row.trusted && !changes.merge && row.aheadBase && row.status !== 'merged') {
+    const both = teamConflicts(worktree, record);
+    if (both.length) row.warnings.push(`${baseBranch(row.baseRef)} on origin changed ${few(both)} too, so the pull request has a conflict; a person has to merge origin/${baseBranch(row.baseRef)} into ${record.branch}`);
+  }
   if (origin.state === 'unknown') (opts.cleanup ? row.warnings : row.problems).push(origin.reason);
   for (const action of origin.foreign ? row.actions : []) if (action.type === 'push') action.command = `git -C ${shellQuote(worktree)} push -u origin ${shellQuote(origin.next)}`;
   if (!opts.cleanup && row.actions.some((action) => action.type === 'manual-pr')) {
@@ -167,7 +184,7 @@ function printPlan({ record, changes, plan, row }) {
   }
   note(`workspace repository: ${row.provider.kind === 'other' ? 'a Git host gojo cannot open pull requests on' : `${row.provider.kind} (${row.provider.repository})`}, pull request into ${baseBranch(row.baseRef)}`);
   if (plan.docs.branch.taken && !plan.docs.nothingToSend) note(`branch ${record.branch} on origin was pushed by somebody else; this session will use ${plan.docs.branch.next}`);
-  if (changes.merge?.origin && !changes.merge.marked.length) note(`a merge with origin/${record.branch} is open; --apply finishes it`);
+  if (changes.merge?.origin && !changes.merge.marked.length && !changes.merge.undecided.length) note(`a merge with origin/${record.branch} is open; --apply finishes it`);
   if (row.behindOrigin && row.status !== 'merged') note(`origin/${record.branch} has ${row.behindOrigin} commit(s) of somebody else; --apply merges them first`);
   if (row.pr) note(`pull request: ${row.pr.url || row.pr.id} (${row.pr.state})`);
   for (const problem of plan.problems) note(`BLOCKED: ${maskTextUrls(problem)}`);

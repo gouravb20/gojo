@@ -29,7 +29,23 @@ echo 2 > "$L/late2.md"; G docs finish late --apply > "$R/p" 2>&1; mv "$R/bin/gh-
 # A picture changed on both sides has no conflict markers
 start pic a-b/c; PI=$TREES/pic/context/repos/a-b/c; printf 'PNG\0one' > "$PI/d.png"; echo d > "$PI/d.md"; G docs finish pic --apply > "$R/p" 2>&1 || { cat "$R/p"; fail 'pic start'; }
 mate pic; printf 'PNG\0theirs' > "$R/m/context/repos/a-b/c/d.png"; commit "$R/m" pic; git -C "$R/m" push -q; printf 'PNG\0ours' > "$PI/d.png"
-refuses 'd.png: Git could not combine both versions' env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=merge.ff GIT_CONFIG_VALUE_0=only node "$B/gojo.mjs" docs finish pic --apply && G docs finish pic > "$R/p" 2>&1 && grep -q 'd.png was changed on both sides; the version in the folder now is the one that is sent' "$R/p" && G docs finish pic --apply > "$R/p" 2>&1 && grep -q 'd.png was changed on both sides' "$R/p" && ok 'a conflict without markers is named until it is sent, also with merge.ff=only' || { cat "$R/out" "$R/p"; fail 'picture conflict'; }
+refuses 'd.png: Git could not combine both versions.*asks the user.*add -y' env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=merge.ff GIT_CONFIG_VALUE_0=only node "$B/gojo.mjs" docs finish pic --apply && theirs=$(tip pic) && refuses 'is not resolved: context/repos/a-b/c/d.png' G docs finish pic --apply && refuses 'is not resolved: context/repos/a-b/c/d.png' G docs finish pic && [[ $(tip pic) == "$theirs" ]] && ok 'a picture both sides changed stops every --apply until somebody decides, also with merge.ff=only' || { cat "$R/out"; fail 'picture conflict'; }
+G docs finish pic --apply -y > "$R/p" 2>&1 && grep -q 'd.png was changed on both sides; the version in the folder now is the one that is sent' "$R/p" && git -C "$SHOP" show pic:context/repos/a-b/c/d.png | cmp -s - "$PI/d.png" && ok '-y sends the version in the folder and says so' || { cat "$R/p"; fail 'picture as it is'; }
+echo k > "$PI/gone.md"; G docs finish pic --apply > "$R/p" 2>&1; mate pic; printf 'PNG\0theirs2' > "$R/m/context/repos/a-b/c/d.png"; rm "$R/m/context/repos/a-b/c/gone.md"; commit "$R/m" again; git -C "$R/m" push -q; printf 'PNG\0ours2' > "$PI/d.png"; echo k2 > "$PI/gone.md"
+refuses 'gone.md: changed here and deleted on origin; delete it to accept that' G docs finish pic --apply && take=$(sed -n 's/.*for theirs run \(git -C .* show .* > [^;]*\);.*/\1/p' "$R/out" | head -1) && [[ -n $take ]] && eval "$take" && refuses 'is not resolved: context/repos/a-b/c/gone.md' G docs finish pic --apply && rm "$PI/gone.md" && G docs finish pic --apply > "$R/p" 2>&1 && [[ $(git -C "$SHOP" show pic:context/repos/a-b/c/d.png | tr '\0' _) == PNG_theirs2 ]] && ! git -C "$SHOP" cat-file -e pic:context/repos/a-b/c/gone.md 2> /dev/null && ok 'the command it prints takes their picture; a file deleted there goes when it is deleted here' || { cat "$R/out" "$R/p"; fail 'their picture'; }
+# Conflict markers in a file somebody staged, and in a doc that shows some
+fence=$(printf 'How a conflict looks:\n```\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> other\n```\n')
+start mark a-b/c; MA=$TREES/mark/context/repos/a-b/c; echo one > "$MA/s.md"; printf '%s\nend\n' "$fence" > "$MA/show.md"; G docs finish mark --apply > "$R/p" 2>&1 || { cat "$R/p"; fail 'mark start'; }
+mate mark; echo THEIRS > "$R/m/context/repos/a-b/c/s.md"; printf 'their title\n\n%s\nend\n' "$fence" > "$R/m/context/repos/a-b/c/show.md"; commit "$R/m" theirs; git -C "$R/m" push -q; theirs=$(tip mark); echo OURS > "$MA/s.md"; printf '%s\nend\nour end\n' "$fence" > "$MA/show.md"
+refuses 'edit context/repos/a-b/c/s.md in' G docs finish mark --apply && git -C "$TREES/mark" add -A && refuses 'is not resolved: edit context/repos/a-b/c/s.md in' G docs finish mark --apply && refuses 'is not resolved: edit context/repos/a-b/c/s.md in' G docs finish mark --apply -y && [[ $(tip mark) == "$theirs" ]] && ok 'conflict markers are found in a file that somebody staged' || { cat "$R/out"; fail 'staged markers'; }
+git -C "$TREES/mark" commit -qm 'by hand'; refuses 'context/repos/a-b/c/s.md: the lines with <<<<<<<' G docs finish mark --apply && [[ $(tip mark) == "$theirs" ]] && echo BOTH > "$MA/s.md" && G docs finish mark --apply > "$R/p" 2>&1 && git -C "$SHOP" show mark:context/repos/a-b/c/show.md | grep -q '^>>>>>>> other' && ok 'and in one that somebody committed; a doc that shows them in a code fence is sent' || { cat "$R/out" "$R/p"; fail 'committed markers'; }
+# A teammate's file of another type in the context folder
+mate mark; echo '{}' > "$R/m/context/repos/a-b/c/data.json"; commit "$R/m" data; git -C "$R/m" push -q; echo two > "$MA/two.md"
+G docs finish mark --apply > "$R/p" 2>&1 && grep -q 'warning: context/repos/a-b/c/data.json: .*it is on origin/mark already' "$R/p" && git -C "$SHOP" cat-file -e mark:context/repos/a-b/c/two.md && echo '{"a":1}' > "$MA/data.json" && refuses 'data.json' G docs finish mark --apply && ok "a teammate's file of another type is a warning, until this session changes it" || { cat "$R/p" "$R/out"; fail 'file of another type'; }
+git -C "$TREES/mark" checkout -q -- .
+# The team branch changed the same doc
+mate shop; mkdir -p "$R/m/context/repos/a-b/c"; echo team > "$R/m/context/repos/a-b/c/s.md"; commit "$R/m" team; git -C "$R/m" push -q
+G docs finish mark > "$R/p" 2>&1 && grep -q 'shop on origin changed context/repos/a-b/c/s.md too, so the pull request has a conflict' "$R/p" && ok 'the plan says when the team branch changed the same doc' || { cat "$R/p"; fail 'conflict with the team branch'; }
 
 # A second member
 second_member
@@ -68,4 +84,4 @@ real=$(command -v git); printf '#!/bin/sh\ncase " $* " in *" push "*) [ -e "$FAK
 refuses 'somebody pushed to hook while the docs were being sent' G docs finish hook --apply && ok 'a push that came first is still named as that' || { cat "$R/out"; fail 'raced push'; }
 rm "$R/bin/git"; hash -r
 
-finish docs-command-team 21
+finish docs-command-team 27
