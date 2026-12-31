@@ -1,0 +1,131 @@
+#!/bin/bash
+# The organization's artifacts repository, part 3: claims, links gojo makes or
+# leaves alone, browse, status, open, doctor, workspaces with a repository of
+# their own, servers without partial clones.
+set -uo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/org-artifacts-lib.sh" || exit 1
+
+start_shop; start_platform
+workspace m2 "$H2/shop" "$SHOP_HTTPS" "$URL"
+sync m2 "$H2/shop" > "$R/start.log" 2>&1 || { say_log "$R/start.log"; fail 'start: sync shop on the second machine'; }
+
+# ── claims ──────────────────────────────────────────────────────────────────
+workspace m2 "$H2/other" git@git.example.com:acme/other-space.git "$URL" '{"folder":"platform"}'
+sync m2 "$H2/other" > "$R/o1.log" 2>&1 || { say_log "$R/o1.log"; fail 'sync with a taken folder'; }
+[ ! -L "$H2/other/artifacts" ] && [ -d "$H2/other/artifacts" ] && grep -q 'belongs to another workspace' "$R/o1.log" && ok 'a folder another repository claimed is not linked; artifacts stay local' || { say_log "$R/o1.log"; fail 'taken folder'; }
+G m2 "$H2/other" doctor --offline > "$R/o2.log" 2>&1 && fail 'doctor passed with a taken folder'; grep -q 'platform/ belongs to another workspace' "$R/o2.log" && [ "$(json "$C2/.git/gojo-workspaces.json" .folders.platform)" = undefined ] && ok 'doctor reports the claim, and the folder is not recorded as its own' || { say_log "$R/o2.log"; fail 'doctor claim'; }
+t=$(tip "$ART"); G m2 "$H2/other" artifacts publish > "$R/o3.log" 2>&1 && fail 'published into a claimed folder'; [ "$(tip "$ART")" = "$t" ] && grep -q 'nothing was published' "$R/o3.log" && ok 'and publish refuses' || { say_log "$R/o3.log"; fail 'publish into a claimed folder'; }
+# Two people claim one folder at the same moment: one wins, the other is refused.
+workspace m1 "$H1/raceone" git@git.example.com:acme/one.git "$URL" '{"folder":"fresh"}'; workspace m2 "$H2/racetwo" git@git.example.com:acme/two.git "$URL" '{"folder":"fresh"}'
+sync m1 "$H1/raceone" > /dev/null 2>&1; sync m2 "$H2/racetwo" > /dev/null 2>&1; [ -L "$H1/raceone/artifacts" ] && [ -L "$H2/racetwo/artifacts" ] || fail 'race fixture'
+echo 1 > "$H1/raceone/artifacts/one.html"; echo 2 > "$H2/racetwo/artifacts/two.html"
+{ declare -f on G; echo "G m2 '$H2/racetwo' artifacts publish"; } > "$R/hook"
+HOOK=$R/hook HOOK_AT=push G m1 "$H1/raceone" artifacts publish > "$R/cr.log" 2>&1; rc=$?
+[ $rc -ne 0 ] && grep -q 'belongs to another workspace' "$R/cr.log" && [ "$(at "$ART" fresh/two.html)" = 2 ] && [ -z "$(at "$ART" fresh/one.html)" ] && [ "$(cat "$H1/raceone/artifacts/one.html")" = 1 ] && ok 'a race for one folder ends with one owner and a refusal' || { say_log "$R/cr.log"; say_log "$R/hook.log"; fail 'claim race'; }
+teammate "$ART" 'break the index' 'echo "[1" > .gojo-artifacts.json'
+echo z > "$A/z.html"; refused 'a malformed index stops publishing' 'not valid JSON'
+cp "$C1/.git/gojo-workspaces.json" "$R/owners"; cp "$S" "$R/settings"
+rm "$A/z.html"; sync m1 "$H1/shop" > "$R/mi.log" 2>&1; echo z > "$A/z.html"
+cmp -s "$R/owners" "$C1/.git/gojo-workspaces.json" && cmp -s "$R/settings" "$S" && [ -L "$A" ] && grep -q 'not valid JSON' "$R/mi.log" && ok 'and takes no folder, link or setting from the workspaces here' || { say_log "$R/mi.log"; diff "$R/owners" "$C1/.git/gojo-workspaces.json"; diff "$R/settings" "$S"; fail 'malformed index and sync'; }
+teammate "$ART" 'index of another kind' 'echo "{\"folders\":{\"shop\":{\"x\":1},\"__proto__\":\"y\"}}" > .gojo-artifacts.json'; refused 'an unreadable claim belongs to nobody here' 'claim is unreadable'
+teammate "$ART" repair '"$REAL_GIT" show HEAD~2:.gojo-artifacts.json > .gojo-artifacts.json'; G m1 "$H1/shop" artifacts publish > "$R/x.log" 2>&1 || { say_log "$R/x.log"; fail 'publish after the repair'; }
+
+cat > "$R/keys.mjs" <<'JS'
+import assert from 'node:assert/strict';
+const { repositoryKey: key, plain } = await import(`${process.argv[2]}/src/org-artifacts-clone.mjs`);
+const same = (...urls) => urls.forEach((url) => assert.equal(key(url), key(urls[0]), url));
+same('git@git.example.com:Acme/Shop.git', 'ssh://git@git.example.com:2222/acme/shop', 'https://git.example.com/acme/shop.git', 'https://user:pw@git.example.com/acme/shop/');
+same('git@ssh.dev.azure.com:v3/acme/proj%20one/shop', 'https://acme@dev.azure.com/acme/proj%20one/_git/shop', 'https://acme.visualstudio.com/DefaultCollection/proj%20one/_git/shop');
+assert.notEqual(key('git@git.example.com:acme/shop.git'), key('git@git.example.org:acme/shop.git'));
+for (const bad of [null, 7, '', '--upload-pack=x', 'ext::sh -c x', {}]) assert.equal(key(bad), null, String(bad));
+assert.ok(!key('https://user:pw@git.example.com/acme/shop').includes('pw'));
+assert.ok(!/[\x00-\x1f]/.test(plain('a\x1b[31m\nb')));
+JS
+on m1 node "$R/keys.mjs" "$SOURCE" && ok 'the addresses of one repository compare equal, whatever their form' || fail 'repository keys'
+
+# ── links gojo makes and leaves alone ───────────────────────────────────────
+OLD="$R/m1/old place/legacy"
+workspace m1 "$OLD" git@git.example.com:acme/legacy.git "$URL"
+sync m1 "$OLD" > "$R/l1.log" 2>&1
+[ "$(readlink "$OLD/artifacts")" = ../../home/gojo/acme/artifacts/legacy ] && [ "$(cd "$OLD/artifacts" && pwd -P)" = "$C1/legacy" ] && ok 'a workspace somewhere else gets a relative link that leads there' || { say_log "$R/l1.log"; fail 'legacy link'; }
+leaves() { # <name> <label> <pattern> <shell to prepare artifacts>
+  local ws=$H1/$1; workspace m1 "$ws" "git@git.example.com:acme/$1.git" "$URL"; (cd "$ws" && eval "$4") || fail "prepare $1"
+  ls -lR "$ws/artifacts" > "$R/ls1" 2>&1; sync m1 "$ws" > "$R/l2.log" 2>&1; ls -lR "$ws/artifacts" > "$R/ls2" 2>&1
+  cmp -s "$R/ls1" "$R/ls2" && grep -Eq "$3" "$R/l2.log" && ok "$2" || { say_log "$R/l2.log"; diff "$R/ls1" "$R/ls2"; fail "$2"; }
+}
+leaves full 'local files in artifacts/ are never replaced; sync says what to do' 'has local files' 'mkdir artifacts; echo x > artifacts/mine.html'
+"$REAL_GIT" init -q "$R/sub"; git -C "$R/sub" commit -q --allow-empty -m x
+leaves submod 'nor is a submodule' 'tracked by the workspace repository' "git submodule --quiet add '$R/sub' artifacts"
+leaves foreign "nor is somebody else's link" 'link gojo did not make' 'mkdir elsewhere; echo x > elsewhere/f; ln -s elsewhere artifacts'
+
+# Another folder name: the old link goes, its files stay in the clone.
+edit "$OLD/domain.json" 'd.artifacts={folder:"legacy-two"}'
+echo l > "$C1/legacy/l.html"
+sync m1 "$OLD" > "$R/l4.log" 2>&1 || { say_log "$R/l4.log"; fail 'sync after a rename'; }
+L=$(json "$OLD/.claude/settings.local.json" .permissions.additionalDirectories)
+[ "$(cd "$OLD/artifacts" && pwd -P)" = "$C1/legacy-two" ] && [ -f "$C1/legacy/l.html" ] && [ "$L" = "[\"$C1/legacy-two\"]" ] && ok 'after artifacts.folder changes, sync moves the link and the working folder, and keeps the old files' || { say_log "$R/l4.log"; echo "$L"; fail 'rename'; }
+rm "$C1/legacy/l.html"
+# The clone is gone: sync makes it again.
+mv "$C2" "$R/c2-gone"; sync m2 "$H2/shop" > "$R/l5.log" 2>&1 || { say_log "$R/l5.log"; fail 'sync without the clone'; }
+[ "$(cat "$H2/shop/artifacts/more.html" 2>/dev/null)" = more ] && ok 'a clone that is gone is made again' || { say_log "$R/l5.log"; fail 'clone again'; }
+
+# ── browse ──────────────────────────────────────────────────────────────────
+G m2 "$H2/shop" artifacts browse platform > "$R/w1.log" 2>&1; [ "$(cat "$C2/platform/plan.html" 2>/dev/null)" = p ] && ok "browse adds another workspace's folder" || { say_log "$R/w1.log"; fail 'browse'; }
+sync m2 "$H2/shop" > /dev/null 2>&1; [ -f "$C2/platform/plan.html" ] && ok 'a sync keeps it' || fail 'browsed folder dropped by sync'
+G m2 "$H2/shop" artifacts browse nothere > "$R/w2.log" 2>&1 && fail 'browse of an unknown folder'; grep -q 'have no folder nothere' "$R/w2.log" && ok 'browse only adds a folder that exists' || { say_log "$R/w2.log"; fail 'browse unknown'; }
+G m2 "$H2/shop" artifacts browse ../x > "$R/w3.log" 2>&1 && fail 'browse of a path'; grep -q 'the folder' "$R/w3.log" && ok 'browse refuses a path' || { say_log "$R/w3.log"; fail 'browse path'; }
+G m2 "$H2/shop" artifacts browse shop --remove > "$R/w4.log" 2>&1 && fail 'removed the own folder'; [ -f "$C2/shop/more.html" ] && grep -q 'it stays' "$R/w4.log" && ok "--remove refuses the workspace's own folder" || { say_log "$R/w4.log"; fail 'own folder removed'; }
+echo l > "$C2/platform/local.html"; G m2 "$H2/shop" artifacts browse platform --remove > "$R/w5.log" 2>&1 && fail 'removed local files'; [ -f "$C2/platform/local.html" ] && grep -q 'local.html' "$R/w5.log" && ok '--remove refuses a folder with local changes' || { say_log "$R/w5.log"; fail 'remove with changes'; }
+rm "$C2/platform/local.html"; G m2 "$H2/shop" artifacts browse platform --remove > "$R/w6.log" 2>&1; [ ! -e "$C2/platform" ] && [ -f "$C2/shop/more.html" ] && ok '--remove takes it out again' || { say_log "$R/w6.log"; fail 'remove'; }
+G m1 "$H1/shop" artifacts browse platform --remove > "$R/w7.log" 2>&1 && fail "removed another workspace's folder"; grep -q 'it stays' "$R/w7.log" && [ -d "$C1/platform" ] && ok '--remove refuses the folder of another workspace on this machine' || { say_log "$R/w7.log"; fail 'remove of a neighbour'; }
+
+# ── status, show, doctor ────────────────────────────────────────────────────
+G m1 "$H1/shop" artifacts status > "$R/t1.log" 2>&1; grep -q 'nothing to publish' "$R/t1.log" && grep -q "artifacts -> $C1/shop" "$R/t1.log" && ok 'artifacts status describes the shared folder' || { say_log "$R/t1.log"; fail 'status'; }
+G m1 "$H1/shop" artifacts show > "$R/t2.log" 2>&1; grep -q 'the artifacts of acme' "$R/t2.log" && ok 'and so does show' || { say_log "$R/t2.log"; fail 'show'; }
+G m1 "$H1/shop" doctor --offline > "$R/d1.log" 2>&1 || { say_log "$R/d1.log"; fail 'doctor on a healthy workspace'; }
+grep -q "artifacts: artifacts -> $C1/shop" "$R/d1.log" && ok 'doctor finds nothing wrong' || { say_log "$R/d1.log"; fail 'doctor'; }
+profile "$H1/shop" "file://$R/another.git" acme-qa
+G m1 "$H1/shop" doctor --offline > "$R/d2.log" 2>&1 && fail 'doctor passed with two repositories'; grep -q 'environments of acme declare different artifacts repositories' "$R/d2.log" && ok 'two environments of one organization with different repositories fail doctor' || { say_log "$R/d2.log"; fail 'doctor environments'; }
+rm -r "$H1/shop/.gojo/profiles/acme-qa"
+rm "$A"; G m1 "$H1/shop" doctor --offline > "$R/d3.log" 2>&1 && fail 'doctor passed without the link'; grep -q 'not linked' "$R/d3.log" && ok 'a missing link fails doctor' || { say_log "$R/d3.log"; fail 'doctor link'; }
+sync m1 "$H1/shop" > /dev/null 2>&1; [ -L "$A" ] && ok 'and sync makes it again' || fail 'relink'
+grep -vx '/artifacts' "$H1/shop/.gitignore" > "$R/gi" && cp "$R/gi" "$H1/shop/.gitignore"
+G m1 "$H1/shop" doctor --offline > "$R/d4.log" 2>&1; rc=$?; [ $rc -eq 0 ] && grep -q '.gitignore has no line /artifacts, though Git ignores' "$R/d4.log" && ok 'a missing .gitignore line is a warning while Git ignores the path anyway' || { say_log "$R/d4.log"; fail 'gitignore row'; }
+sync m1 "$H1/shop" > /dev/null 2>&1; grep -qx /artifacts "$H1/shop/.gitignore" && ok 'and sync writes it' || fail 'gitignore line'
+workspace m3 "$H3/acme" git@git.example.com:acme/root.git "$URL"
+sync m3 "$H3/acme" > "$R/d5.log" 2>&1; G m3 "$H3/acme" doctor --offline > "$R/d6.log" 2>&1; grep -q 'is a workspace itself' "$R/d6.log" && [ -d "$H3/acme/artifacts" ] && [ ! -L "$H3/acme/artifacts" ] && ok "an older workspace in the organization's place is reported, and keeps local artifacts" || { say_log "$R/d6.log"; fail 'organization folder is a workspace'; }
+
+# ── a repository of its own (artifacts.repo), or none: as before ────────────
+bare "$R/own.git"; teammate "$R/own.git" init 'echo own > own.html'
+MAP=$R/m1/state/mcp/artifacts.json; mkdir -p "$(dirname "$MAP")"; echo '{"schemaVersion":1,"workspaces":[]}' > "$MAP"
+G m1 "$H1/platform" artifacts set "$R/own.git" > "$R/n1.log" 2>&1 || { say_log "$R/n1.log"; fail 'set on a linked workspace'; }
+grep -q "$H1/platform/artifacts" "$MAP" && ok "the gateway's list of folders follows when the link goes" || { cat "$MAP"; fail 'map not refreshed'; }
+sync m1 "$H1/platform" > "$R/n2.log" 2>&1 || { say_log "$R/n2.log"; fail 'sync with artifacts.repo'; }
+[ ! -L "$H1/platform/artifacts" ] && [ "$(cat "$H1/platform/artifacts/own.html")" = own ] && [ -f "$C1/platform/plan.html" ] && git -C "$H1/platform" ls-files -s artifacts | grep -q '^160000' && ok 'artifacts.repo opts out: a submodule of the workspace, and the shared files stay' || { say_log "$R/n2.log"; fail 'opt-out'; }
+! grep -qxE '/artifacts/?' "$H1/platform/.gitignore" && ! grep -qxE '/artifacts/?' "$H1/platform/.git/info/exclude" && ok 'its submodule is not ignored' || { cat "$H1/platform/.gitignore"; fail 'stale ignore'; }
+P=$H1/platform/.claude/settings.local.json
+{ [ ! -e "$P" ] || ! grep -q "$C1/platform" "$P"; } && ok "the shared folder is no longer one of Claude's working folders" || { cat "$P"; fail 'stale working folder'; }
+G m1 "$H1/platform" artifacts publish > "$R/n3.log" 2>&1 && fail 'publish with artifacts.repo'; grep -q 'its own artifacts repository' "$R/n3.log" && ok 'gojo artifacts publish is for the organization repository only' || { say_log "$R/n3.log"; fail 'publish text'; }
+workspace m1 "$H1/plain" '' "$URL"; edit "$H1/plain/.gojo/profiles/acme/gojo.json" 'delete d.artifacts;delete d.organization'
+sync m1 "$H1/plain" > "$R/n4.log" 2>&1; [ -d "$H1/plain/artifacts" ] && [ ! -L "$H1/plain/artifacts" ] && ! grep -qx /artifacts "$H1/plain/.gitignore" && [ "$(G m1 "$H1/plain" artifacts path)" = "$H1/plain/artifacts" ] && ok 'without a declared repository artifacts stay a local folder' || { say_log "$R/n4.log"; fail 'local only'; }
+
+# ── a server without partial clones; gojo publish; Windows ──────────────────
+export ORG=beta
+bare "$R/nofilter.git" false; teammate "$R/nofilter.git" init 'mkdir -p shop other; echo x > shop/x.html; echo y > other/y.html'
+workspace m3 "$H3/beta/shop" "$SHOP_SSH" "file://$R/nofilter.git"
+sync m3 "$H3/beta/shop" > "$R/f1.log" 2>&1; echo z > "$H3/beta/shop/artifacts/z.html"
+G m3 "$H3/beta/shop" artifacts publish > "$R/f2.log" 2>&1; [ "$(at "$R/nofilter.git" shop/z.html)" = z ] && [ -L "$H3/beta/shop/artifacts" ] && [ ! -e "$H3/beta/artifacts/other" ] && ok 'a server that does not support filters works too' || { say_log "$R/f1.log"; say_log "$R/f2.log"; fail 'no filter'; }
+workspace m3 "$H3/beta/win" git@git.example.com:acme/win.git "file://$R/nofilter.git"
+on m3 node --input-type=module -e "
+Object.defineProperty(process, 'platform', { value: 'win32' });
+const { syncOrganizationArtifacts } = await import(process.argv[1] + '/src/org-artifacts.mjs');
+const { loadDomain } = await import(process.argv[1] + '/src/domain/load.mjs');
+await syncOrganizationArtifacts(process.argv[2], loadDomain(process.argv[2]));
+" "$SOURCE" "$H3/beta/win" > "$R/win.log" 2>&1
+[ -d "$H3/beta/win/artifacts" ] && [ ! -L "$H3/beta/win/artifacts" ] && grep -q 'not available on Windows yet' "$R/win.log" && ok 'on Windows nothing is linked yet: local artifacts, and gojo says so' || { say_log "$R/win.log"; fail 'windows'; }
+unset ORG
+mkdir -p "$H1/shop/context" "$H1/shop/.gojo/state"; echo ctx > "$H1/shop/context/a.md"; echo '{}' > "$H1/shop/.gojo/state/x.json"
+edit "$H1/shop/domain.json" 'd.context={source:"context"}'
+G m1 "$H1/shop" publish > "$R/g1.log" 2>&1; grep -q 'context/a.md' "$R/g1.log" && ! grep -qE '\.gojo/state|report\.html' "$R/g1.log" && ok 'gojo publish takes the context folder, not local state and not what the link leads to' || { say_log "$R/g1.log"; fail 'gojo publish'; }
+
+finish org-artifacts-workspaces 41

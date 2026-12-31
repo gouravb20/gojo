@@ -1,13 +1,14 @@
 import path from 'node:path';
 import { workspaceDir } from '../core/workspace.mjs';
 import { loadDomain, normalizeRepo } from '../domain/load.mjs';
-import { fail, note, say, warn } from '../cli/output.mjs';
+import { fail, note, say, softly, warn } from '../cli/output.mjs';
 import { assertGitSource, gitRefProblem, maskGitUrl } from '../core/git.mjs';
 import { sharedUntrackedText } from '../domain/workspace-git.mjs';
 import { safeDomainPath } from '../core/paths.mjs';
 import { artifactsPath, isArtifactsLink, organizationArtifacts } from '../domain/organization.mjs';
 import { countLocalFiles, isAdoptableFolder } from '../adopt.mjs';
 import { probeAdoptionRemote, resolveRemoteRef } from './adoption.mjs';
+import { rawDomain } from '../domain/store.mjs';
 import { updateDomain } from '../host/domain-config.mjs';
 import { hasUserContent } from '../local-stores.mjs';
 import { UserError } from '../errors.mjs';
@@ -114,7 +115,8 @@ export async function cmdWikiOrArtifacts(kind, opts) {
 /** What gojo artifacts show and status say about the organization's repository; [] when the workspace does not use one. */
 async function organizationLines(ws, domain) {
   const { describeArtifacts } = await import('../org-artifacts.mjs');
-  const facts = describeArtifacts(ws, domain);
+  let facts;
+  try { facts = describeArtifacts(ws, domain); } catch (error) { return [error.message]; }
   if (!facts) return [];
   const { shared } = facts;
   const lines = [`repository: ${maskGitUrl(shared.repo)} (${shared.ref}), the artifacts of ${shared.organization || 'the organization'}`];
@@ -225,6 +227,26 @@ async function artifactsDown(ws) {
   note('gojo artifacts up serves them again');
 }
 
+/** domain.json as it is, or null: status and open work in a workspace whose file gojo sync would refuse. */
+function declaredDomain(ws) {
+  try { return softly(() => rawDomain(ws)); } catch { return null; }
+}
+
+/**
+ * Where the gateway serves a linked folder under its organization's name, or
+ * null when artifacts/ is not that link. `served` is false for a running
+ * gateway that is too old for it (info: what the gateway says about itself).
+ */
+async function organizationAddresses(ws, info) {
+  const domain = declaredDomain(ws);
+  let shared = null;
+  try { shared = softly(() => (isArtifactsLink(ws, domain) ? organizationArtifacts(ws, domain) : null)); } catch { /* the lines above say what is wrong */ }
+  if (!shared) return null;
+  const { organizationArtifactsUrl } = await import('../mcp/control.mjs');
+  const { organization, folder } = shared;
+  return { organization, folder: organizationArtifactsUrl(organization, folder), all: organizationArtifactsUrl(organization), served: !info || info.features?.artifacts_organizations === true };
+}
+
 /** gojo artifacts status: folder, this machine's choice, live mount, gateway, URL, auth. Read-only; exits 0. */
 async function artifactsStatus(ws) {
   const { artifactsOnlyGateway, artifactsStatusText, gatewayArtifactsUrl, gatewayAuth, gatewayControl, gwInfo, gwRunning, REQUIRE_TOKEN_ENV, workspaceArtifactsUrl } = await import('../mcp/control.mjs');
@@ -238,13 +260,15 @@ async function artifactsStatus(ws) {
   const auth = gatewayAuth();
   say(`artifacts: ${artifactsStatusText(ws, { running, info })}`);
   note(`folder:     ${dir ? `${path.relative(ws, dir) || '.'}/ (${dir})` : 'none'}`);
-  for (const line of await organizationLines(ws, loadDomain(ws))) note(`shared:     ${line}`);
+  for (const line of await organizationLines(ws, declaredDomain(ws))) note(`shared:     ${line}`);
   note(`preference: ${pref === 'default' ? 'default (served whenever a gateway with MCP routes runs)' : pref} (${featuresFile()})`);
   const routes = Array.isArray(info?.servers) ? info.servers.length : 0;
   note(`gateway:    ${!running ? 'stopped' : !info ? 'running (did not answer with this client-auth setting; gojo mcp restart)'
     : artifactsOnlyGateway(info) ? 'running for artifacts and the console only' : `running with ${routes} MCP route${routes === 1 ? '' : 's'}`}`);
   note(`mounted:    ${running && info ? (info.artifacts ? 'yes' : 'no') : 'no'}`);
   note(`url:        ${workspaceArtifactsUrl(ws, info)}`);
+  const shared = await organizationAddresses(ws, info);
+  if (shared) note(`shared url: ${shared.served ? `${shared.folder} (all of ${shared.organization} on this machine: ${shared.all})` : 'not served by the running gateway, which is older; gojo mcp restart changes that'}`);
   const names = servableArtifacts(ws).map((row) => row.name);
   note(`workspaces: ${names.length ? `${names.join(', ')} (all listed at ${gatewayArtifactsUrl()})` : 'none has an artifacts folder'}`);
   note(`auth:       ${auth.error ? auth.error : auth.required ? 'Bearer token or a signed-in browser (gojo artifacts open)' : `OFF (${REQUIRE_TOKEN_ENV}=0)`}`);
@@ -318,4 +342,6 @@ async function artifactsAccess(ws, sub) {
     return;
   }
   say(`opened ${url}`);
+  const shared = await organizationAddresses(ws, info);
+  if (shared?.served) note(`the same folder is at ${shared.folder}; all of ${shared.organization} on this machine: ${shared.all}`);
 }
