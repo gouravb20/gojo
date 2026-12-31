@@ -8,9 +8,15 @@ const extension = (path) => (/\.[a-z]+$/.exec(path.toLowerCase()) || [''])[0];
 export const isImage = (path) => ['.svg', '.png'].includes(extension(path));
 export const isDiagram = (path) => ['.mmd', '.mermaid'].includes(extension(path));
 
-/** Every document of a workspace, merged ones first: [{ area, session, path, size, state? }]. */
+/**
+ * Every document of a workspace, merged ones first: [{ area, session, path, size, state?,
+ * deletedIn }]; `deletedIn` names the docs sessions that delete a merged document.
+ */
 export function documents(tree) {
-  const rows = (files, area, session = null) => ((files || []).map((file) => ({ ...file, area, session })));
+  const gone = (file) => file.state === 'deleted';
+  const deletedIn = (path) => (tree.drafts || []).filter((d) => d.files.some((file) => gone(file) && file.path === path)).map((d) => d.session);
+  const rows = (files, area, session = null) => (files || []).filter((file) => !gone(file))
+    .map((file) => ({ ...file, area, session, deletedIn: area === 'context' ? deletedIn(file.path) : [] }));
   return [
     ...rows(tree.context && tree.context.files, 'context'),
     ...(tree.drafts || []).flatMap((draft) => rows(draft.files, 'draft', draft.session)),

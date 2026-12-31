@@ -161,11 +161,11 @@ printf 'odd\n' > "$D/a b#c%.md"
 head -c 1048576 /dev/zero | tr '\0' 'a' > "$D/limit.md"; head -c 1048577 /dev/zero | tr '\0' 'a' > "$D/large.md"
 printf '# Home\n' > "$W/wiki/Home.md"
 printf '*\n' > "$W/.gitignore"; git -C "$W" add -f .gitignore context wiki domain.json; git -C "$W" commit -qm docs
-docs_session() { # ID GROUP/REPO: the record gojo docs writes, and the session's worktree
-  git -C "$W" worktree add -q -b "docs/$1" "$W/.worktrees/docs/$1" || return 1
+docs_session() { # ID GROUP/REPO [BASE]: the record gojo docs writes, and the session's worktree
+  git -C "$W" worktree add -q -b "docs/$1" "$W/.worktrees/docs/$1" "${3:-main}" || return 1
   mkdir -p "$W/.gojo/state/tasks"
-  printf '{"schemaVersion":1,"id":"%s","kind":"docs","status":"active","branch":"docs/%s","repos":[{"ref":"_workspace/repository","path":".worktrees/docs/%s"}],"docsRepos":[{"ref":"%s","docs":"context/repos/%s","code":"repos/%s"}]}\n' \
-    "$1" "$1" "$1" "$2" "$2" "$2" > "$W/.gojo/state/tasks/$1.json"
+  printf '{"schemaVersion":1,"id":"%s","kind":"docs","status":"active","branch":"docs/%s","repos":[{"ref":"_workspace/repository","path":".worktrees/docs/%s","baseRef":"%s"}],"docsRepos":[{"ref":"%s","docs":"context/repos/%s","code":"repos/%s"}]}\n' \
+    "$1" "$1" "$1" "${3:-main}" "$2" "$2" "$2" > "$W/.gojo/state/tasks/$1.json"
 }
 t 'fixture: two docs sessions' "" eval "docs_session api-docs shop/api && docs_session old-docs shop/web"
 N="$W/.worktrees/docs/api-docs/context/repos/shop/api"
@@ -228,6 +228,43 @@ done
 C -D "$R/h.txt" -o /dev/null -H 'Accept: text/html' "$URL/"
 t "the console's own policy is what it was" "$R/h.txt" eval "grep -Fq \"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'\" '$R/h.txt'"
 t 'the log names no document, workspace or session' "" eval "! grep -Eq 'api-docs|workspace\.md|docs/shop|flow\.mmd' '$R/state/mcp/logs/custom-mcps.log'"
+
+# what a session changed is measured from where it started, not from what the workspace has now
+drafts() { C "$V/shop" | python3 -I -c 'import json,sys; print(*[d["session"]+":"+f["path"].replace("repos/shop/","")+":"+f["state"] for d in json.load(sys.stdin)["drafts"] for f in d["files"]])'; }
+OWN='api-docs:api/new.md:new api-docs:api/README.md:changed'; OLD='old-docs:web/README.md:changed'
+printf '# Flow, newer\n' > "$D/repos/shop/api/flow.md"; printf '# Later\n' > "$D/repos/shop/api/later.md"
+git -C "$W" add -f context; git -C "$W" commit -qm 'newer docs'
+drafts > "$R/drafts.txt"
+t 'newer docs in the workspace: a file the session did not touch is no draft' "$R/drafts.txt" eval "[[ \$(cat '$R/drafts.txt') == '$OWN $OLD' ]]"
+G workspaces use shop > /dev/null 2>&1; drafts > "$R/drafts.txt"
+t '... and neither after the map is written again' "$R/drafts.txt" eval "[[ \$(cat '$R/drafts.txt') == '$OWN $OLD' ]]"
+t 'the map has blob ids for the docs of the own repositories only' "$MAP" python3 -I -c '
+import json,sys
+s={x["name"]:sorted(x["base"]) for w in json.load(open(sys.argv[1]))["workspaces"] if w["name"]=="shop" for x in w["docs"]["sessions"]}
+assert s=={"api-docs":["repos/shop/api/README.md","repos/shop/api/flow.md","repos/shop/api/flow.mmd"],"old-docs":["repos/shop/web/README.md"]}, s' "$MAP"
+rm "$N/flow.mmd"; drafts > "$R/drafts.txt"
+t 'a file the session deleted is marked deleted' "$R/drafts.txt" eval "[[ \$(cat '$R/drafts.txt') == '$OWN api-docs:api/flow.mmd:deleted $OLD' ]]"
+printf '# Flow\r\n' > "$N/flow.md"; drafts > "$R/drafts.txt"
+t 'other line ends alone are no change' "$R/drafts.txt" eval "[[ \$(cat '$R/drafts.txt') == '$OWN api-docs:api/flow.mmd:deleted $OLD' ]]"
+printf '# Flow\n' > "$N/flow.md"
+cp "$MAP" "$R/map.good"; python3 -I -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+for w in d["workspaces"]:
+  for s in (w.get("docs") or {}).get("sessions",[]): s.pop("base",None)
+json.dump(d,open(sys.argv[1],"w"))' "$MAP"; drafts > "$R/drafts.txt"
+t 'without the ids the workspace is what drafts are compared with' "$R/drafts.txt" eval "[[ \$(cat '$R/drafts.txt') == 'api-docs:api/flow.md:changed $OWN $OLD' ]]"
+cp "$R/map.good" "$MAP"
+S1="$W/.worktrees/docs/api-docs"; git -C "$S1" checkout -q -- context/workspace.md; git -C "$S1" add -f context/repos/shop/api/README.md context/repos/shop/api/new.md; git -C "$S1" commit -qam mine
+git -C "$S1" merge -q -m 'take in main' main > "$R/merge.log" 2>&1; printf '# Flow, newest\n' > "$D/repos/shop/api/flow.md"; git -C "$W" commit -qam newest
+G workspaces use shop > /dev/null 2>&1; drafts > "$R/drafts.txt"
+t 'after the session took in the team branch it is measured from there' "$R/drafts.txt" eval "[[ -f '$N/later.md' && \$(cat '$R/drafts.txt') == '$OWN api-docs:api/flow.mmd:deleted $OLD' ]]"
+git -C "$W" worktree add -q -b big "$R/big" main; mkdir -p "$R/big/context/repos/shop/big"; for i in $(seq 1001); do printf '%s\n' "$i" > "$R/big/context/repos/shop/big/$i.md"; done
+git -C "$R/big" add -f context; git -C "$R/big" commit -qm big; docs_session big-docs shop/big big; G workspaces use shop > /dev/null 2>&1
+t 'a session with too many docs gets no ids, the others keep theirs' "" python3 -I -c '
+import json,sys
+s={x["name"]:"base" in x for w in json.load(open(sys.argv[1]))["workspaces"] if w["name"]=="shop" for x in w["docs"]["sessions"]}
+assert s=={"api-docs":True,"big-docs":False,"old-docs":True}, s' "$MAP"
+git -C "$W" worktree remove --force "$W/.worktrees/docs/big-docs"; git -C "$W" worktree remove --force "$R/big"; rm "$W/.gojo/state/tasks/big-docs.json"
 
 # a session that ends takes its drafts along
 sed 's/"active"/"merged"/' "$W/.gojo/state/tasks/old-docs.json" > "$R/rec.json" && cp "$R/rec.json" "$W/.gojo/state/tasks/old-docs.json"; G workspaces use shop > /dev/null 2>&1

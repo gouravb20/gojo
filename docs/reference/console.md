@@ -108,12 +108,16 @@ shows, for each registered workspace on this machine that has any:
 
 A document is read from disk when you open it; the list is read when the page
 loads, so reload the page to see new files. While a docs session is open
-(`gojo docs`), each file under its repositories' docs that differs from the
-workspace's own is listed too, marked "draft, not merged" with the session's
-name, next to the workspace's version. After the workspace took in newer docs,
-that includes files the session has not touched but still has in the older
-version, until the session's branch is updated. A file the session deletes is
-not marked. The drafts leave the view when the session is merged or its
+(`gojo docs`), each file it adds or changes under its repositories' docs is
+listed too, marked "draft, not merged" with the session's name, next to the
+workspace's version. A file it deletes is marked "deleted in draft". Changes
+are measured from the commit where the session's branch left the team branch,
+so newer docs in the workspace are not taken for drafts. For a session with
+more than 1000 docs (or very many over all sessions), or when that commit is
+unknown, every file that differs
+from the workspace's own counts, and deletions are not marked. When you merge
+the team branch into a session by hand, `gojo docs view` updates what it is
+measured from. The drafts leave the view when the session is merged or its
 worktree is removed.
 
 Listed and served are only Markdown (`.md`, `.markdown`), Mermaid (`.mmd`,
@@ -567,7 +571,7 @@ Base path `/_console/api/v1`. JSON in and out, `Cache-Control: no-store`.
 | `GET /jobs/<id>` | | `{schema, job: {id, workspace, kind: "refresh", state, started_at, finished_at, steps: [{name, state, exit, lines, truncated}], doctor}}`; steps are `sync`, `clients`, `doctor` |
 
 | `GET /docs` | | `{schema, workspaces: [{name}]}`; the workspaces that have a docs folder now |
-| `GET /docs/<workspace>` | | `{schema, workspace: {name}, truncated, context: {path, files: [{path, size}]}, wiki: {path, files}, drafts: [{session, files: [{path, size, state}]}]}`; the first `path` is the folder relative to the workspace, a file's is relative to that folder; `state` is `new` or `changed` |
+| `GET /docs/<workspace>` | | `{schema, workspace: {name}, truncated, context: {path, files: [{path, size}]}, wiki: {path, files}, drafts: [{session, files: [{path, size, state}]}]}`; the first `path` is the folder relative to the workspace, a file's is relative to that folder; `state` is `new`, `changed` or `deleted` (then there is no such draft to read) |
 | `GET /docs/<workspace>/context/<path>`, `.../wiki/<path>`, `.../draft/<session>/<path>` | | the file: `text/plain` for Markdown and Mermaid, `image/svg+xml` or `image/png`; `404 not_found` for anything not servable, `413 too_large` above the limit |
 
 `enabled_pref` is `enabled` or `disabled` after `gojo artifacts up` or

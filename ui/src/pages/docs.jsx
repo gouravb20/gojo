@@ -10,6 +10,8 @@ import { Badge, Empty, ErrorNote, Loading, Terminal } from '../ui.jsx';
 import { askWorker } from '../workers.js';
 
 export const DRAFT = 'draft, not merged';
+const DELETED = 'deleted in draft';
+const Note = ({ text, sessions }) => <span className="draft-note"> <Badge tone="warn">{text}</Badge> {sessions.join(', ')}</span>;
 
 /** [{ name, path, doc }] as folders: { folders: Map name -> node, docs: [entry] }. */
 function nest(entries) {
@@ -41,7 +43,8 @@ function Folder({ node, workspace, current, open = 0 }) {
       {node.docs.map(({ name, doc }) => (
         <li key={`${doc.area}:${doc.session || ''}:${doc.path}`}>
           <a href={docHref(workspace, doc)} aria-current={doc === current ? 'page' : undefined}>
-            {name}{doc.session ? <span className="draft-note"> <Badge tone="warn">{DRAFT}</Badge> {doc.session}</span> : null}
+            {name}{doc.session ? <Note text={DRAFT} sessions={[doc.session]} /> : null}
+            {doc.deletedIn.length ? <Note text={DELETED} sessions={doc.deletedIn} /> : null}
           </a>
         </li>
       ))}
@@ -83,6 +86,7 @@ export function VersionNote({ docs, doc, workspace }) {
       </p>
     );
   }
+  if (doc.deletedIn.length) return <p className="alert alert-warn"><strong>{DELETED}</strong> · docs session {doc.deletedIn.join(', ')}</p>;
   const drafts = docs.filter((other) => other.session && doc.area === 'context' && other.path === doc.path);
   if (!drafts.length) return null;
   return (

@@ -63,6 +63,11 @@
           "path": "repos/shop/api/README.md",
           "size": 950,
           "state": "changed"
+        },
+        {
+          "path": "repos/shop/api/overview.md",
+          "size": 0,
+          "state": "deleted"
         }
       ]
     }

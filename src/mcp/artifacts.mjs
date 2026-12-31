@@ -132,14 +132,44 @@ function realFolder(root, value, label) {
 
 const posix = (p) => p.split(path.sep).join('/');
 
+// Blob ids in the map, which an engine reads only up to 1 MiB: one session's, and all sessions' together.
+const BASE_FILES_MAX = 1000;
+const BASE_BYTES_MAX = 512 * 1024;
+const DOCS_FILE_RE = /\.(?:md|markdown|mmd|mermaid|svg|png)$/i;
+
+/**
+ * What a docs session started from: { path below the context folder: blob id } of
+ * the docs about its own repositories, at the merge base of its worktree and the
+ * branch it started from. Null when that is unknown or too long to list: the Docs
+ * view then compares with the workspace's files alone.
+ */
+function sessionBase(session, source, folders, room) {
+  const ref = session.baseRef;
+  if (!ref || ref.startsWith('-') || !folders.length) return null;
+  const commit = gitText(session.worktree, ['merge-base', 'HEAD', ref]);
+  if (!commit) return null;
+  const listed = gitText(session.worktree, ['ls-tree', '-r', '-z', commit, '--', ...folders.map((folder) => `${source}/${folder}`)]);
+  if (listed === null) return null;
+  const base = {};
+  for (const row of listed.split('\0')) {
+    const [, id, file] = /^100(?:644|755) blob ([0-9a-f]{40,64})\t(.+)$/s.exec(row) || [];
+    if (id && DOCS_FILE_RE.test(file)) base[file.slice(source.length + 1)] = id;
+  }
+  const size = Buffer.byteLength(JSON.stringify(base, null, 10));
+  if (Object.keys(base).length > BASE_FILES_MAX || size > room.bytes) return null;
+  room.bytes -= size;
+  return base;
+}
+
 /**
  * Where the Docs view finds a workspace's docs, or null when its domain.json is
  * unusable: absolute real paths of the context folder and the wiki (each may be
  * null, and need not exist yet), and one entry per open docs session with the
- * folders its repositories' docs go to. `contextPath` and `wikiPath` are the
+ * folders its repositories' docs go to and, in `base`, what was in them when it
+ * started (sessionBase(); `room` is what is left for that in the map). `contextPath` and `wikiPath` are the
  * same folders relative to the workspace: links between docs are resolved there.
  */
-export function workspaceDocs(ws) {
+export function workspaceDocs(ws, room = { bytes: BASE_BYTES_MAX }) {
   return quietly(() => {
     const domain = rawDomain(ws);
     if (!domain) return null;
@@ -156,7 +186,8 @@ export function workspaceDocs(ws) {
       if (!folder) continue;
       const folders = session.repos.map((repo) => posix(path.relative(path.resolve(session.worktree, source), repo.docs)))
         .filter((rel) => rel && !rel.startsWith('..') && !path.isAbsolute(rel));
-      sessions.push({ name: String(session.id), context: folder, folders });
+      const started = quietly(() => sessionBase(session, posix(path.relative(worktree, folder)), folders, room));
+      sessions.push({ name: String(session.id), context: folder, folders, ...(started ? { base: started } : {}) });
     }
     if (!context && !wikiDir) return null;
     return {
@@ -195,8 +226,9 @@ export function writeArtifactsMap(ws = null) {
   const file = artifactsMapFile();
   const rows = machineWorkspaces(readGojoSettings(), ws);
   const organizations = artifactsOrganizations(rows.map((row) => row.path));
+  const room = { bytes: BASE_BYTES_MAX };
   for (const row of rows) {
-    const docs = workspaceDocs(row.path);
+    const docs = workspaceDocs(row.path, room);
     if (docs) row.docs = docs;
   }
   // A workspace without a usable artifacts path stays out, unless it has docs to show.

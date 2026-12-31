@@ -3085,13 +3085,20 @@ _ARTIFACTS_WORKSPACE_RE = re.compile(r"(?!\.)[A-Za-z0-9._-]{1,255}")
 _ORGANIZATION_PATH_RE = re.compile(r"/profile/([A-Za-z0-9][A-Za-z0-9._-]{0,99})/artifacts(?=/|$)")
 
 
+class DocsSession(NamedTuple):
+    """An open docs session: its context folder, the folders of its repositories' docs, and what it started from."""
+    root: str
+    folders: tuple[str, ...]
+    base: dict[str, str] | None   # path -> Git blob id; None: not known
+
+
 class WorkspaceDocs(NamedTuple):
     """Where one workspace's docs are; "" when it has no such folder."""
     context: str
     wiki: str
     context_path: str   # the same folders relative to the workspace, for links between docs
     wiki_path: str
-    sessions: dict[str, tuple[str, tuple[str, ...]]]   # open docs session -> (its context folder, its repositories' folders)
+    sessions: dict[str, DocsSession]
 
 
 class ArtifactsMap(NamedTuple):
@@ -3139,7 +3146,9 @@ def _map_docs(value) -> WorkspaceDocs | None:
         name, root = (row.get("name"), _map_folder(row.get("context"))) if isinstance(row, dict) else (None, "")
         if isinstance(name, str) and _ARTIFACTS_WORKSPACE_RE.fullmatch(name) and root and name not in sessions:
             folders = row.get("folders") if isinstance(row.get("folders"), list) else [""]   # not said: all of it
-            sessions[name] = (root, tuple(f for f in folders if isinstance(f, str)))
+            base = row.get("base")
+            sessions[name] = DocsSession(root, tuple(f for f in folders if isinstance(f, str)),
+                                         {k: v for k, v in base.items() if isinstance(v, str)} if isinstance(base, dict) else None)
     return WorkspaceDocs(context, wiki, shown("contextPath", context), shown("wikiPath", wiki), sessions)
 
 
@@ -3285,8 +3294,22 @@ def _docs_read(root: str, parts: list[str]) -> bytes | None:
     return body
 
 
-def _docs_differs(draft: str, merged: str, file: dict) -> str | None:
-    """"new" or "changed" for a file of a docs session, None when the workspace has the same one."""
+def _is_blob(body: bytes, blob: str) -> bool:
+    """Whether Git stores `body` as `blob`, also when the checkout turned its line ends into CRLF."""
+    algorithm = hashlib.sha256 if len(blob) == 64 else hashlib.sha1
+    return any(algorithm(b"blob %d\0" % len(data) + data).hexdigest() == blob for data in (body, body.replace(b"\r\n", b"\n")))
+
+
+def _docs_differs(draft: str, merged: str, file: dict, blob: str | None) -> str | None:
+    """"new" or "changed" for a file of a docs session; None when the session did not touch it
+    (it still is `blob`, what the session started from) or the workspace has the same one."""
+    if blob:
+        try:
+            body = _docs_read(draft, file["path"].split("/"))
+            if body is not None and _is_blob(body, blob):
+                return None
+        except _BodyError:
+            pass
     parts = file["path"].split("/")
     opened = _artifact_open(parts, merged, False) if merged and not artifact_dir_problem(merged) else None
     if opened is None:
@@ -3300,25 +3323,41 @@ def _docs_differs(draft: str, merged: str, file: dict) -> str | None:
         return None   # both have the same size and neither can be shown
 
 
+def _docs_deleted(docs: WorkspaceDocs, session: DocsSession) -> list[dict]:
+    """The workspace's documents that a docs session started with and deleted."""
+    def there(root: str, path: str) -> bool:
+        parts = _artifact_parts("/" + path, "")
+        opened = _artifact_open(parts, root, False) if parts and _docs_type(parts[-1]) else None
+        if opened:
+            os.close(opened[0])
+        return bool(opened)
+
+    if not session.base or artifact_dir_problem(session.root) or not docs.context or artifact_dir_problem(docs.context):
+        return []
+    return [{"path": path, "size": 0, "state": "deleted"} for path in sorted(session.base)
+            if there(docs.context, path) and not there(session.root, path)]
+
+
 def docs_document(name: str, docs: WorkspaceDocs) -> dict:
     """One workspace's docs: context files, wiki files, and the drafts of its open docs
-    sessions (only files that differ from the workspace's own). No absolute path."""
+    sessions (only what a session changed). No absolute path."""
     context, cut = _docs_files(docs.context, DOCS_MAX_FILES)
     wiki, more = _docs_files(docs.wiki, DOCS_MAX_FILES - len(context))
     room, truncated, drafts = DOCS_MAX_FILES - len(context) - len(wiki), cut or more, []
-    for session, (root, folders) in sorted(docs.sessions.items()):
+    for session, own in sorted(docs.sessions.items()):
         files: dict[str, dict] = {}
-        for folder in folders:
-            listed, cut = _docs_files(root, DOCS_MAX_FILES, folder)
+        for folder in own.folders:
+            listed, cut = _docs_files(own.root, DOCS_MAX_FILES, folder)
             truncated = truncated or cut
             for file in listed:
-                state = _docs_differs(root, docs.context, file) if file["path"] not in files else None
+                state = _docs_differs(own.root, docs.context, file, (own.base or {}).get(file["path"])) \
+                    if file["path"] not in files else None
                 if state and room > 0:
                     files[file["path"]] = {**file, "state": state}
                     room -= 1
                 elif state:
                     truncated = True
-        drafts.append({"session": session, "files": list(files.values())})
+        drafts.append({"session": session, "files": [*files.values(), *_docs_deleted(docs, own)[:room]]})
     return {"schema": 1, "workspace": {"name": name}, "truncated": truncated,
             "context": {"path": docs.context_path, "files": context},
             "wiki": {"path": docs.wiki_path, "files": wiki}, "drafts": drafts}
@@ -4335,7 +4374,7 @@ class Handler(BaseHTTPRequestHandler):
         area, rest = parts[1], parts[2:]
         root = {"context": docs.context, "wiki": docs.wiki}.get(area, "")
         if area == "draft" and rest:
-            root, rest = docs.sessions.get(rest[0], ("", ()))[0], rest[1:]
+            root, rest = docs.sessions[rest[0]].root if rest[0] in docs.sessions else "", rest[1:]
         try:
             path = _artifact_parts("/" + "/".join(rest), "") if root else None
             body = _docs_read(root, path) if path else None

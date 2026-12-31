@@ -1012,7 +1012,7 @@ test('fixtures docs*.json match GET /docs and /docs/<ws>', () => {
   }
   for (const d of docsShop.drafts) {
     keys(d, ['session', 'files'], 'draft');
-    for (const f of d.files) { keys(f, ['path', 'size', 'state'], f.path); assert.ok(['new', 'changed'].includes(f.state)); }
+    for (const f of d.files) { keys(f, ['path', 'size', 'state'], f.path); assert.ok(['new', 'changed', 'deleted'].includes(f.state)); }
   }
 });
 
@@ -1115,6 +1115,16 @@ test('docs tree: groups, drafts marked with their session next to the merged doc
   assert.ok(merged > 0 && draft > merged && !out.slice(merged + 5, draft).includes('href='), 'the draft follows its merged version');
   assert.ok(/<details open=""><summary>api<\/summary>/.test(out) && /<details><summary>web<\/summary>/.test(out), 'open where the current document is');
   assert.ok(out.startsWith('<nav class="docs-tree" aria-label="Documents">'));
+});
+
+test('docs: a document that a session deletes is marked, and stays the merged one', () => {
+  const docs = documents(docsShop);
+  const doc = findDocument(docs, { area: 'context', path: 'repos/shop/api/overview.md' });
+  assert.deepEqual([doc.deletedIn, findDocument(docs, { ...DRAFT_DOC, path: doc.path })], [['api-docs'], null]);
+  const out = html(<DocsTree docs={docs} workspace="shop" current={null} />);
+  assert.equal(count(out, 'deleted in draft'), 1);
+  assert.match(out, /overview\.md<span class="draft-note"> <span class="badge badge-warn">deleted in draft<\/span> api-docs<\/span><\/a>/);
+  assert.ok(html(<VersionNote docs={docs} doc={doc} workspace="shop" />).includes('<strong>deleted in draft</strong> · docs session api-docs'));
 });
 
 test('docs page: version notes, workspace picker, nothing to show', () => {
