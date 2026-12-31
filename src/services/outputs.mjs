@@ -143,6 +143,7 @@ async function artifactsPublish(ws, opts) {
   }
   if (r.commit) say(`published ${r.folder}/: ${r.changed} file${r.changed === 1 ? '' : 's'} changed, commit ${r.commit.slice(0, 12)} on ${r.ref}${r.claimed ? '; the folder is now claimed for this workspace' : ''}`);
   else say(`nothing to publish: ${r.folder}/ is the same as on ${r.ref}`);
+  if (r.rewritten) note(`${r.ref} was rewritten in the repository (force-pushed); files that were taken out of it are not published again, and are removed here too`);
   if (r.incomplete) note('teammates\' newer files are not all here yet: a local file is in the way, or a download failed. Yours are safe; the next gojo artifacts publish brings the rest');
   refreshArtifactsMap();
 }

@@ -65,6 +65,27 @@ G m1 "$H1/shop" artifacts publish > "$R/c4.log" 2>&1 && fail 'an edit of a delet
 grep -q 'deleted or moved 1 file' "$R/c4.log" && ! grep -q checkout "$R/c4.log" || { say_log "$R/c4.log"; fail 'text for a deleted file'; }
 mv "$A/extra.html" "$A/extra-mine.html"; G m1 "$H1/shop" artifacts publish > "$R/c5.log" 2>&1; [ -n "$(at "$ART" shop/extra-mine.html)" ] && [ -z "$(at "$ART" shop/extra.html)" ] && ok 'a file the team deleted can be published under another name' || { say_log "$R/c5.log"; fail 'modify/delete'; }
 
+# ── the branch was rewritten: something was taken out of its history ────────
+rewrite() { "$REAL_GIT" -C "$ART" update-ref refs/heads/main "$1"; }   # what a force push does
+UPD() { G m1 "$H1/shop" autoupdate run; }
+good=$(tip "$ART"); teammate "$ART" oops 'echo names > shop/customers.csv'; UPD; [ -f "$A/customers.csv" ] || fail 'purge fixture'
+rewrite "$good"; teammate "$ART" onward 'echo on > shop/onward.html'; echo page > "$A/page.html"
+G m1 "$H1/shop" artifacts publish > "$R/v1.log" 2>&1
+[ -z "$(at "$ART" shop/customers.csv)" ] && [ "$(at "$ART" shop/page.html)" = page ] && [ ! -e "$A/customers.csv" ] && [ "$(cat "$A/onward.html")" = on ] && grep -q 'main was rewritten' "$R/v1.log" && ok 'a file purged by a force push is not published again, and goes here too' || { say_log "$R/v1.log"; git -C "$ART" show --stat main; fail 'purged file'; }
+G m1 "$H1/shop" artifacts publish > "$R/v2.log" 2>&1; ! grep -q rewritten "$R/v2.log" && [ "$(git -C "$C1" rev-parse HEAD)" = "$(tip "$ART")" ] && ok 'that is said once' || { say_log "$R/v2.log"; fail 'still rewritten'; }
+good=$(tip "$ART"); teammate "$ART" oops2 'echo names > shop/customers.csv; echo changed >> shop/page.html'; UPD
+rewrite "$good"; UPD; [ ! -e "$A/customers.csv" ] && [ "$(cat "$A/page.html")" = page ] && [ "$(git -C "$C1" rev-parse HEAD)" = "$good" ] && [ -z "$(git -C "$C1" status --porcelain)" ] && ok 'a background update follows a rewritten branch' || { git -C "$C1" status --short; git -C "$C1" log --oneline -3; fail 'update after a rewrite'; }
+teammate "$ART" oops3 'echo names > shop/customers.csv'; UPD; echo more >> "$A/customers.csv"; rewrite "$good"
+refused 'a purged file that was changed here is a conflict that names it' '^  - shop/customers.csv'
+[ "$(tail -1 "$A/customers.csv")" = more ] || fail 'the changed file was touched'; rm "$A/customers.csv"
+G m1 "$H1/shop" artifacts publish > "$R/v3.log" 2>&1; grep -q 'nothing to publish' "$R/v3.log" && [ -z "$(git -C "$C1" status --porcelain)" ] || { say_log "$R/v3.log"; fail 'after the purge conflict'; }
+# This workspace published the file itself, while another one keeps the clone from moving.
+echo ours > "$H1/platform/artifacts/plan.html"; teammate "$ART" plan 'echo theirs > platform/plan.html'; good=$(tip "$ART")
+echo names > "$A/customers.csv"; G m1 "$H1/shop" artifacts publish > "$R/v4.log" 2>&1; grep -q 'not all here yet' "$R/v4.log" && [ -n "$(at "$ART" shop/customers.csv)" ] || { say_log "$R/v4.log"; fail 'the clone was not held back'; }
+rewrite "$good"; echo page2 > "$A/page.html"; G m1 "$H1/shop" artifacts publish > "$R/v5.log" 2>&1
+[ -z "$(at "$ART" shop/customers.csv)" ] && [ "$(at "$ART" shop/page.html)" = page2 ] && [ ! -e "$A/customers.csv" ] && [ "$(cat "$H1/platform/artifacts/plan.html")" = ours ] && ok 'also when this workspace published it and the clone could not move since' || { say_log "$R/v5.log"; git -C "$ART" show --stat main; fail 'purge of an own file'; }
+git -C "$C1" show origin/main:platform/plan.html > "$H1/platform/artifacts/plan.html"; G m1 "$H1/platform" artifacts publish > "$R/v6.log" 2>&1; [ "$(git -C "$C1" rev-parse HEAD)" = "$(tip "$ART")" ] && [ -z "$(git -C "$C1" status --porcelain)" ] || { say_log "$R/v6.log"; git -C "$C1" status --short; fail 'after the rewrites'; }
+
 # Trouble after the push does not make it a failure; a push nobody can confirm is not called one.
 teammate "$ART" beside 'echo beside > shop/beside.html'; echo after > "$A/after.html"
 echo 'touch "$R/m1/home/gojo/acme/artifacts/.git/index.lock"' > "$R/hook"
@@ -83,7 +104,7 @@ G m1 "$H1/shop" artifacts publish > "$R/h1.log" 2>&1
 # gojo is killed right after the push: the next run finds everything published.
 echo cut > "$A/cut.html"
 echo 'kill -9 $(ps -o ppid= -p $PPID) $PPID' > "$R/hook"   # gojo, and the git it was starting
-HOOK=$R/hook HOOK_AT=update-ref G m1 "$H1/shop" artifacts publish > "$R/k1.log" 2>&1
+HOOK=$R/hook HOOK_AT='gojo artifacts publish' G m1 "$H1/shop" artifacts publish > "$R/k1.log" 2>&1
 [ "$(at "$ART" shop/cut.html)" = cut ] && [ "$(git -C "$C1" rev-parse HEAD)" != "$(tip "$ART")" ] || { say_log "$R/k1.log"; say_log "$R/hook.log"; fail 'the interruption did not happen after the push'; }
 G m1 "$H1/shop" artifacts publish > "$R/k2.log" 2>&1; grep -q 'nothing to publish' "$R/k2.log" && [ "$(git -C "$C1" rev-parse HEAD)" = "$(tip "$ART")" ] && [ -z "$(git -C "$C1" status --porcelain)" ] && ok 'an interrupted publish is completed by the next one' || { say_log "$R/k2.log"; git -C "$C1" status; fail 'interrupted publish'; }
 
@@ -111,7 +132,6 @@ G m1 "$H1/shop" artifacts publish > "$R/x.log" 2>&1 || { say_log "$R/x.log"; fai
 # Killed, or no room, while files arrive: the part that is here must never be
 # taken for an edit, because the next publish would send it to everyone.
 lines() { wc -l < "$1" 2>/dev/null | tr -d ' '; }
-UPD() { G m1 "$H1/shop" autoupdate run; }
 all_quiet() { [ -z "$(git -C "$C1" status --porcelain)" ] && [ ! -e "$C1/.git/gojo-moving.json" ] && [ "$(git -C "$C1" rev-parse HEAD)" = "$(tip "$ART")" ]; }
 UPD; all_quiet || { git -C "$C1" status --short; fail 'before the interruptions'; }
 
@@ -175,7 +195,7 @@ G m1 "$H1/shop" artifacts publish > "$R/w15.log" 2>&1; [ "$(at "$ART" shop/Title
 # The branch has moved, only the record is still there.
 teammate "$ART" moved 'echo moved > shop/moved.html; echo z3 > shop/z3.html; git rm -q shop/z4.html'
 echo 'cp "$R/m1/home/gojo/acme/artifacts/.git/gojo-moving.json" "$R/record.json"' > "$R/hook"
-HOOK=$R/hook HOOK_AT=update-ref UPD; [ -s "$R/record.json" ] && all_quiet || fail 'no record during the update'
+HOOK=$R/hook HOOK_AT='gojo: fast-forward' UPD; [ -s "$R/record.json" ] && all_quiet || fail 'no record during the update'
 cp "$R/record.json" "$C1/.git/gojo-moving.json"
 G m1 "$H1/shop" artifacts publish > "$R/w16.log" 2>&1; grep -q 'nothing to publish' "$R/w16.log" && [ "$(cat "$A/moved.html" "$A/z3.html" | tr '\n' ' ')" = 'moved z3 ' ] && [ ! -e "$A/z4.html" ] && all_quiet && ok 'an update that was complete except for its record stays' || { say_log "$R/w16.log"; git -C "$C1" status --short; fail 'record after the branch'; }
 
@@ -195,4 +215,4 @@ NODE_OPTIONS="--import=file://$R/nolink.mjs" UPD; [ "$(cat "$A/linkless.html")" 
 teammate "$ART" linkless2 'echo theirs > shop/taken.html'; echo "echo mine > '$A/taken.html'" > "$R/hook"
 NODE_OPTIONS="--import=file://$R/nolink.mjs" HOOK=$R/hook HOOK_AT=--numstat UPD; [ "$(cat "$A/taken.html")" = mine ] && ok 'and do not take the place of a local one there' || fail 'overwritten without hard links'
 
-finish org-artifacts-publish 46
+finish org-artifacts-publish 51

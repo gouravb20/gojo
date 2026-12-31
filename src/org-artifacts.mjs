@@ -16,7 +16,7 @@ import { rawDomain } from './domain/store.mjs';
 import { hooksFile, tryReadSettingsFile } from './hooks/infra.mjs';
 import {
   clonedArtifacts, cloneGit, cloneProblem, createClone, fetchClone, folderClaim, latestKnown, localChanges, originRef, plain, repositoryKey,
-  sparseFolders, topFolders, treeOf, withCloneLock, workspaceKey, assertDeclaredBranch,
+  branchRewritten, movedToTip, publishedCommit, sparseFolders, topFolders, treeOf, withCloneLock, workspaceKey, assertDeclaredBranch,
 } from './org-artifacts-clone.mjs';
 import { finishInterrupted, interruptedText, moveTree, setSparseFolders, waitForGit } from './org-artifacts-move.mjs';
 import { artifactsCloneAt, writeArtifactsOwners } from './workspace-owner.mjs';
@@ -223,22 +223,27 @@ function localArtifacts(shared) {
 
 /**
  * Move the clone to what was fetched, only when nothing local is in the way:
- * { updated } or { reason }. A file that is written between the check and the
+ * { updated, rewritten } or { reason }. A file that is written between the check and the
  * move is not overwritten either (see moveTree), an ignored one included.
  */
 function fastForward(git, shared) {
   const tip = git.commit(originRef(shared));
   const head = git.commit('HEAD');
-  if (!tip || tip === head) return { updated: 0 };
+  const rewritten = branchRewritten(git, shared);
+  if (!tip || (tip === head && !rewritten)) return { updated: 0 };
   if (git.text(['symbolic-ref', '-q', 'HEAD']) !== `refs/heads/${shared.ref}`) return { reason: `the clone is not on ${shared.ref}` };
-  if (head && !git.isAncestor(head, tip)) return { reason: 'the clone has local commits' };
+  // A commit of the old line of a rewritten branch is not a local one.
+  if (head && !git.isAncestor(head, tip) && !git.isAncestor(head, publishedCommit(git, shared))) return { reason: 'the clone has local commits' };
   if (localChanges(git).length) return { reason: 'the clone has local changes' };
   const locked = waitForGit(git.dir);
   if (locked) return { reason: locked };
   const settle = () => git.run(['update-ref', '-m', 'gojo: fast-forward', 'HEAD', tip, head || '0'.repeat(tip.length)]).status === 0;
   if (!moveTree(git, treeOf(git, head), treeOf(git, tip), settle)) return { reason: 'a local file is in the way, or the new files could not be downloaded' };
-  return { updated: Number(git.text(['rev-list', '--count', ...(head ? [`${head}..${tip}`] : [tip])])) || 0 };
+  movedToTip(git, shared, tip);
+  return { updated: Number(git.text(['rev-list', '--count', ...(head ? [`${head}..${tip}`] : [tip])])) || 0, rewritten };
 }
+
+export const rewrittenText = (shared) => `${shared.ref} was rewritten in the repository (force-pushed); files that were taken out of it are removed here too`;
 
 /** Git removes a folder whose last file is gone; a link must not lead nowhere because of that. */
 export function keepFolders(clone) {
@@ -319,7 +324,9 @@ function prepareClone(ws, shared, domain) {
       assertDeclaredBranch(git, shared);
     } catch (error) { warn(`organization artifacts: ${error.message}`); }
     chooseBranch(git, shared);
-    updated = fastForward(git, shared).updated || 0;
+    const result = fastForward(git, shared);
+    updated = result.updated || 0;
+    if (result.rewritten) note(`organization artifacts: ${rewrittenText(shared)}`);
     if (updated) note(`organization artifacts: ${count(updated, 'new commit')} from teammates`);
   }
   const rev = latestKnown(git, shared);
@@ -365,7 +372,7 @@ export async function updateOrganizationArtifacts(ws) {
       fetchClone(git, shared);
       const result = fastForward(git, shared);
       keepFolders(shared.clone);
-      return { clone: shared.clone, updated: result.updated || 0, ...(result.reason ? { reason: result.reason } : {}) };
+      return { clone: shared.clone, updated: result.updated || 0, ...(result.rewritten ? { rewritten: true } : {}), ...(result.reason ? { reason: result.reason } : {}) };
     }, { wait: false }) || { clone: shared.clone, updated: 0, reason: 'another gojo is using the clone' };
   } catch (error) { return { updated: 0, reason: error.message }; }
 }

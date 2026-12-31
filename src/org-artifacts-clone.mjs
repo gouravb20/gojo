@@ -202,6 +202,7 @@ export function createClone(ws, shared) {
     if (tip) {
       git.must(['update-ref', `refs/heads/${shared.ref}`, tip], 'could not create the branch');
       git.must(['checkout', '-q', shared.ref, '--'], 'could not check out the artifacts');
+      recordPublished(git, shared);
     }
     fs.renameSync(tmp, shared.clone); // replaces an empty folder, never one with files
   } catch (error) {
@@ -211,9 +212,38 @@ export function createClone(ws, shared) {
   }
 }
 
+/**
+ * What the team ever published, as far as this clone has seen it: normally the
+ * newest commit of the branch. After a force push the newest commit no longer
+ * says so, because files that came from the old line look like local ones. Then
+ * this is a commit of gojo's own with both lines as parents, until the clone has
+ * moved to the new line (movedToTip). A ref per branch: a profile may choose another.
+ */
+const publishedRef = (shared) => `refs/gojo/published/${shared.ref}`;
+export const publishedCommit = (git, shared) => git.commit(publishedRef(shared)) || git.commit(originRef(shared));
+export const movedToTip = (git, shared, tip) => { git.run(['update-ref', publishedRef(shared), tip]); }; // without it more is remembered than needed, which is safe
+
+/** Whether somebody rewrote the branch and files of the old line may still be here. */
+export function branchRewritten(git, shared) {
+  const tip = git.commit(originRef(shared));
+  return Boolean(tip) && publishedCommit(git, shared) !== tip;
+}
+
+export function recordPublished(git, shared) {
+  const tip = git.commit(originRef(shared));
+  const seen = git.commit(publishedRef(shared));
+  if (!tip || seen === tip || (seen && git.isAncestor(tip, seen))) return;
+  const failed = 'could not record what was published';
+  const next = !seen || git.isAncestor(seen, tip) ? tip
+    : git.must(['-c', 'user.name=gojo', '-c', 'user.email=gojo@localhost', 'commit-tree', `${tip}^{tree}`, '-p', seen, '-p', tip, '-m', 'gojo: the branch was rewritten'], failed).trim();
+  git.must(['update-ref', publishedRef(shared), next], failed);
+}
+
 export function fetchClone(git, shared, { timeout = FETCH_TIMEOUT_MS } = {}) {
+  recordPublished(git, shared); // a push that worked moved the origin ref too
   const r = git.run(['fetch', '-q', '--no-tags', '--no-recurse-submodules', '--prune', 'origin'], { timeout });
   if (r.status !== 0) throw new UserError(`could not fetch ${maskGitUrl(shared.repo)}: ${r.error?.code === 'ETIMEDOUT' ? 'timed out' : gitDiagnostic(r.error?.message || r.stderr, maskTextUrls)}`);
+  recordPublished(git, shared);
   // Read the claims now, so that later reads of them need no network.
   git.run(['cat-file', '-e', `${originRef(shared)}:${CLAIMS_FILE}`]);
 }

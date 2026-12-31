@@ -17,7 +17,7 @@ import { UserError } from './errors.mjs';
 import { sleep } from './cli/output.mjs';
 import { maskGitUrl, maskTextUrls } from './core/git.mjs';
 import {
-  assertDeclaredBranch, claimsWith, CLAIMS_FILE, cloneGit, fetchClone, folderClaim, listed as list, originRef, plain, readClaims, sparseFolders,
+  assertDeclaredBranch, branchRewritten, claimsWith, CLAIMS_FILE, cloneGit, fetchClone, folderClaim, listed as list, movedToTip, originRef, plain, publishedCommit, readClaims, recordPublished, sparseFolders,
   treeOf, withCloneLock, withTemporaryIndex, workspaceKey,
 } from './org-artifacts-clone.mjs';
 import { finishInterrupted, moveTree } from './org-artifacts-move.mjs';
@@ -119,11 +119,11 @@ function assertPublishable(git, added, maxFileMiB, checked) {
 
 // ── base: the version our files come from ───────────────────────────────────
 
-/** Every version of each file in the folder that the team published since `base`. */
-function publishedVersions(git, base, tip, folder) {
+/** Every version of each file in the folder that the team published since `base`, on a line that was rewritten since too. */
+function publishedVersions(git, base, published, folder) {
   const versions = new Map();
-  if (!tip) return versions;
-  const tokens = git.must(['log', '-m', '--raw', '--no-abbrev', '--no-renames', '--format=', '-z', base ? `${base}..${tip}` : tip, '--', folder], 'could not read the history of the artifacts').split('\0');
+  if (!published) return versions;
+  const tokens = git.must(['log', '-m', '--raw', '--no-abbrev', '--no-renames', '--format=', '-z', base ? `${base}..${published}` : published, '--', folder], 'could not read the history of the artifacts').split('\0');
   for (let i = 0; i < tokens.length - 1; i++) {
     const m = /^\s*:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) \w+$/.exec(tokens[i]);
     if (!m) continue;
@@ -139,9 +139,9 @@ function publishedVersions(git, base, tip, folder) {
  * older than our files. The index knows better: an entry there that the team
  * published is the version the file on disk was made from.
  */
-function baseFolder(git, base, tip, folder, staged) {
+function baseFolder(git, base, published, folder, staged) {
   const entries = treeFolder(git, base, folder);
-  const versions = publishedVersions(git, base, tip, folder);
+  const versions = publishedVersions(git, base, published, folder);
   for (const [p, entry] of staged) if (versions.get(p)?.has(entry.oid)) entries.set(p, entry);
   return entries;
 }
@@ -202,17 +202,19 @@ function conflictError(shared, conflicts, theirs) {
  * step is not made as a whole and the clone stays where it is, and the
  * index still tells the next publish which versions our files come from.
  */
-function advance(git, shared, { head, base, ours, merged, target }) {
+function advance(git, shared, { head, base, published, ours, merged, target }) {
   if (!target) return true;
   const { folder } = shared;
   const mine = treeWith(git, base, folder, ours);
   const both = treeWith(git, base, folder, merged);
-  return moveTree(git, mine, both) && moveTree(git, both, treeOf(git, target), () => {
+  const moved = moveTree(git, mine, both) && moveTree(git, both, treeOf(git, target), () => {
     // Commits someone made here by hand are now one published commit (this folder) and
     // uncommitted changes (other folders). Keep them reachable.
-    if (head && !git.isAncestor(head, target)) git.run(['update-ref', `refs/gojo/replaced/${head.slice(0, 12)}`, head]);
+    if (head && !git.isAncestor(head, target) && !git.isAncestor(head, published)) git.run(['update-ref', `refs/gojo/replaced/${head.slice(0, 12)}`, head]);
     return git.run(['update-ref', '-m', 'gojo artifacts publish', 'HEAD', target, head || '0'.repeat(40)]).status === 0;
   });
+  if (moved) movedToTip(git, shared, target);
+  return moved;
 }
 
 // ── publish ─────────────────────────────────────────────────────────────────
@@ -248,8 +250,9 @@ function send(git, shared, commit, tip) {
 
 /**
  * Publish this workspace's folder. Returns { commit, changed, claimed,
- * incomplete, folder, ref }: commit null when there was nothing to publish,
- * incomplete when the clone could not move to the newest commit. Throws
+ * incomplete, rewritten, folder, ref }: commit null when there was nothing to
+ * publish, incomplete when the clone could not move to the newest commit,
+ * rewritten when somebody force-pushed the branch since the last time. Throws
  * UserError; then nothing was published and every local file is as it was.
  */
 export function publishArtifacts(ws, domain, { message = '' } = {}) {
@@ -277,11 +280,14 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
     for (let attempt = 0; attempt <= RETRIES; attempt++) {
       const tip = git.commit(originRef(shared));
       const head = git.commit('HEAD');
-      const base = (tip && head && git.text(['merge-base', head, tip])) || null;
+      // Not the tip: after a force push that line does not say which files here came from the team.
+      const published = publishedCommit(git, shared);
+      const rewritten = branchRewritten(git, shared);
+      const base = (published && head && git.text(['merge-base', head, published])) || null;
       // Read again on every attempt: another workspace may have claimed the folder just now.
       const claim = folderClaim(git, originRef(shared), folder, key);
       if (['other', 'invalid'].includes(claim.state)) throw new UserError(`nothing was published: ${claim.text}`);
-      const from = baseFolder(git, base, tip, folder, staged);
+      const from = baseFolder(git, base, published, folder, staged);
       const theirs = treeFolder(git, tip, folder);
       if (!ours.size && from.size) {
         throw new UserError(`nothing was published: ${folder}/ is empty here, and publishing that would delete ${files(from.size)} for everyone. To get them back: git -C ${shellWord(clone)} checkout HEAD -- ${folder}`);
@@ -293,9 +299,12 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
       const finish = (target, commit) => {
         // What is published is published: trouble here only means that the clone moves later.
         let complete = false;
-        try { complete = advance(git, shared, { head, base, ours, merged, target }); } catch { /* incomplete */ }
+        try {
+          recordPublished(git, shared);
+          complete = advance(git, shared, { head, base, published, ours, merged, target });
+        } catch { /* incomplete */ }
         keepFolders(clone);
-        return { commit, changed: changed.length, claimed, incomplete: !complete, folder, ref: shared.ref };
+        return { commit, changed: changed.length, claimed, incomplete: !complete, rewritten, folder, ref: shared.ref };
       };
       if (!changed.length && !claimed) {
         setIndexFolder(git, folder, ours);
