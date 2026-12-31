@@ -348,5 +348,79 @@ assert.equal(docs(['finish', 'shop/api'], { cleanup: true }), true);
 assert.equal(docs(['shop/api']), true);
 JS
 
+# The environments below run nothing, so none of these clones has anything to accept.
+# ── 19. an organization or workspace folder in another letter case ─────────
+mkws tools '{"schemaVersion":1,"name":"team","organization":"ACME",'"$PLAIN"'}' '{"repositories":{"root":"repos","items":[{"path":"repos/shop/api","repo":"'"$(url api)"'","ref":"main"}],"submodules":false}}'
+reset
+run 'the first workspace of acme' case1.log G clone "$(url platform)" "${FAST[@]}"
+run 'a workspace of ACME' case2.log G clone "$(url tools)" "${FAST[@]}"
+if [[ -e "$R/CWD" ]]; then
+  [[ $(registered tools) == "$H/acme/tools" && $(ls "$H") == acme ]] && ok 'an organization in another letter case gets the folder that is there, and its spelling' || { cat "$R/config/settings.json"; fail 'organization in another case'; }
+  ! grep -rFq "$H/ACME" "$R/state" "$R/config" "$H/acme/tools" && ok 'no trust record, setting or lock has the other spelling' || { grep -rF "$H/ACME" "$R/state" "$R/config" "$H/acme/tools" | head -5; fail 'the other spelling was stored'; }
+  grep -Fq 'trust mode: source' "$R/case2.log" && ok 'and it follows its branch like any other clone' || { cat "$R/case2.log"; fail 'trust mode in another case'; }
+  in_dir "$H/acme/tools/repos/shop/api" worktree whoami --json > "$R/case-who.json" 2> "$R/case-who.err" || { cat "$R/case-who.err"; fail 'whoami in another case'; }
+  grep -Fq 'shop/api' "$R/case-who.json" && ok 'its main clones know where they are' || { cat "$R/case-who.json"; fail 'whoami in another case'; }
+  run 'start a task there' case-start.log in_dir "$H/acme/tools" start T-1 --repos shop/api
+  in_dir "$H/acme/tools" finish T-1 --json > "$R/case-finish.json" 2> "$R/case-finish.err"
+  grep -Fq '"repositories"' "$R/case-finish.json" && ! grep -Fq 'recorded worktree' "$R/case-finish.json" && ok 'and gojo finish finds the worktree gojo start made' || { cat "$R/case-finish.json" "$R/case-finish.err"; fail 'finish in another case'; }
+
+  mkdir -p "$H/acme/Hand" "$H/acme/Fresh" "$R/cwd/Typed"
+  run 'a hand-made workspace folder' case3.log G clone "$(url platform)" --name hand "${FAST[@]}"
+  [[ $(registered hand) == "$H/acme/Hand" && $(ls "$H/acme" | grep -i hand) == Hand && -z $(registered Hand) ]] && ok 'an empty folder made by hand keeps its spelling, and the workspace the name you gave' || { cat "$R/config/settings.json"; fail 'hand-made folder'; }
+  run 'gojo new in a hand-made folder' case4.log G new fresh --env-from "$R/envs/acme" "${NEW[@]}"
+  [[ $(registered fresh) == "$H/acme/Fresh" ]] && ok 'gojo new does the same' || { cat "$R/config/settings.json"; fail 'gojo new in another case'; }
+  run 'a typed directory' case5.log G clone "$(url solo)" "$R/CWD/typed" --name typed "${FAST[@]}"
+  [[ $(registered typed) == "$R/cwd/Typed" ]] && ok 'and so does a directory typed in another letter case' || { cat "$R/config/settings.json"; fail 'typed directory'; }
+  refuse 'a reserved place in another case' "uses 'artifacts', a name gojo reserves" G clone "$(url other)" "$H/ACME/artifacts" --name x "${FAST[@]}"
+  ok 'a reserved place is reserved in every spelling'
+else
+  echo '# skipped: letter-case tests need a disk that ignores case (the macOS default); this one tells acme from ACME'
+  [[ $(registered tools) == "$H/ACME/tools" && $(registered platform) == "$H/acme/platform" ]] && ok 'on a disk where case matters, acme and ACME are two folders' || { cat "$R/config/settings.json"; fail 'case-sensitive disk'; }
+fi
+
+# ── 20. two runs that want one workspace name ───────────────────────────────
+reset
+G clone "$(url platform)" --name same "${FAST[@]}" > "$R/name-1.log" 2>&1 < /dev/null & one=$!
+G clone "$(url other)" --name same "${FAST[@]}" > "$R/name-2.log" 2>&1 < /dev/null & two=$!
+wait "$one"; a=$?; wait "$two"; b=$?
+[[ $((a == 0)) -ne $((b == 0)) ]] || { cat "$R"/name-*.log; fail "one name, two organizations: $a $b"; }
+found=("$H"/*/same); [[ ${#found[@]} == 1 && $(registered same) == "${found[0]}" ]] && ok 'of two clones with one name in two organizations, one wins and the other leaves no workspace behind' || { cat "$R"/name-*.log; ls -d "$H"/*/*; fail 'the loser left a workspace'; }
+no_incoming 'two clones with one name'
+
+reset; rm -f "$R/slow.pid"
+node "$B/gojo.mjs" clone "$(url slow)" --name busy "${FAST[@]}" > "$R/slow.log" 2>&1 < /dev/null & held=$!
+for _ in $(seq 100); do [[ -s "$R/slow.pid" ]] && break; sleep 0.1; done
+[[ -s "$R/slow.pid" ]] || { cat "$R/slow.log"; kill "$held" 2> /dev/null; fail 'the slow clone did not start'; }
+: > "$R/git.log"
+refuse 'a name another clone is using' "another gojo (process $held) is making a workspace named 'busy'" G clone "$(url other)" --name busy "${FAST[@]}"
+! grep -q '^clone' "$R/git.log" && [[ ! -e "$H/globex" ]] && ok 'a name that a running clone uses is refused before anything is fetched' || fail 'a used name was cloned'
+refuse 'gojo new with that name' "is making a workspace named 'busy'" G new busy "${NEW[@]}"
+refuse 'a directory with that name' "is making a workspace named 'busy'" G clone "$(url other)" "$R/cwd/busy" "${FAST[@]}"
+[[ ! -e "$H/base/busy" && ! -e "$R/cwd/busy" ]] && ok 'gojo new and a clone to a directory refuse it too, and write nothing' || fail 'a used name was written'
+run 'another name meanwhile' busy.log G clone "$(url platform)" "${FAST[@]}"
+kill -KILL "$held"; wait "$held" 2> /dev/null; kill "$(cat "$R/slow.pid")" 2> /dev/null
+run 'the name after a killed clone' busy2.log G clone "$(url other)" --name busy "${FAST[@]}"
+[[ $(registered busy) == "$H/globex/busy" && ! -e "$R/state/workspace-names.json" ]] && ok 'a clone that was killed keeps no name' || { cat "$R/state/workspace-names.json"; fail 'a dead claim'; }
+
+# ── 21. doctor before the first sync of this gojo ───────────────────────────
+reset; mkold "$H/legacy"
+run 'register the old workspace' doc1.log G workspaces add legacy "$H/legacy"
+run 'sync the old workspace' doc2.log G sync --workspace "$H/legacy" "${FAST[@]:1}"
+unignore() { # unignore RULE: take a line out of both ignore files of the old workspace
+  local file
+  for file in .gitignore .git/info/exclude; do
+    grep -Fxq "$1" "$H/legacy/$file" || fail "no line $1 in $file"
+    grep -Fxv "$1" "$H/legacy/$file" > "$R/ignore"; cp "$R/ignore" "$H/legacy/$file"
+  done
+}
+unignore /.gojo/state/
+before=$(cat "$H/legacy/.gitignore" "$H/legacy/.git/info/exclude")
+G doctor --offline --workspace "$H/legacy" > "$R/doc3.log" 2>&1; rc=$?
+[[ $rc == 0 && $(cat "$H/legacy/.gitignore" "$H/legacy/.git/info/exclude") == "$before" ]] && grep -Eq 'WARN .gitignore has no line /.gojo/state/ yet.*run gojo sync' "$R/doc3.log" \
+  && ok 'a workspace that this gojo has not synced yet passes doctor, with a warning that names gojo sync' || { cat "$R/doc3.log"; fail "doctor before the first sync: $rc"; }
+unignore /.claude/
+G doctor --offline --workspace "$H/legacy" > "$R/doc4.log" 2>&1; rc=$?
+[[ $rc != 0 ]] && grep -Fq 'FAIL .gitignore contains /.claude/' "$R/doc4.log" && ok 'a line that every gojo writes is still required' || { cat "$R/doc4.log"; fail 'a missing old rule passed'; }
+
 cd "$R"
 printf 'PASS: %s layout tests\n' "$pass"
