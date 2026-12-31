@@ -95,8 +95,11 @@ function imagesOf(dir, repo, doc, text) {
   for (const link of linkedImages(text)) {
     const source = path.posix.join(path.posix.dirname(doc.source), link);
     const target = path.posix.join(path.posix.dirname(doc.target), link);
-    if (source.startsWith('../') || !fs.lstatSync(path.join(dir, source), { throwIfNoEntry: false })?.isFile()) continue; // no such file: a broken link
-    if (!isContextFile(source)) found.left.push({ source, why: `only ${CONTEXT_EXTENSIONS.filter((e) => IMAGE.test(e)).join(' and ')} images may be shared` });
+    if (source.startsWith('../') || !fs.existsSync(path.join(dir, source))) continue; // no such file: a broken link
+    let real = true;
+    try { softly(() => assertNoSymlinkBelow(dir, path.join(dir, source), 'image')); } catch { real = false; }
+    if (!real) found.left.push({ source, why: 'it is behind a symbolic link' });
+    else if (!isContextFile(source)) found.left.push({ source, why: `only ${CONTEXT_EXTENSIONS.filter((e) => IMAGE.test(e)).join(' and ')} images may be shared` });
     else if (!target.startsWith(`${repo.docs}/`)) found.left.push({ source, why: 'the link leads out of the docs folder' });
     else found.files.push({ source, target });
   }

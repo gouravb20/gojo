@@ -102,8 +102,11 @@ export function openMerge(worktree, branch) {
   return { origin: isAncestor(worktree, head, `refs/remotes/origin/${branch}`), conflicts, marked };
 }
 
+/** Conflicts Git left no markers for: a picture, or a file one side deleted. Nothing in them shows whether somebody decided. */
+export const unmarked = (merge) => (merge?.conflicts || []).filter((file) => !merge.marked.includes(file));
+
 export const mergeHelp = (merge, worktree, command) => {
-  const plain = merge.conflicts.filter((file) => !merge.marked.includes(file));
+  const plain = unmarked(merge);
   return [
     ...(merge.marked.length ? [`edit ${some(merge.marked)} in ${worktree}: keep the text that is right and remove the lines with <<<<<<<, ======= and >>>>>>>`] : []),
     ...(plain.length ? [`${some(plain)}: Git could not combine both versions; put the file there as it should be, or delete it`] : []),
@@ -117,7 +120,7 @@ export function mergeOrigin(worktree, branch, command) {
   const count = Number(gitText(worktree, ['rev-list', '--count', `HEAD..${from}`]) || 0);
   if (!count) return 0;
   // An ignored file is somebody's file too: Git would overwrite it without a word.
-  const r = git(worktree, ['merge', '--no-edit', '--no-overwrite-ignore', '-m', `Merge origin/${branch}`, from]);
+  const r = git(worktree, ['merge', '--ff', '--no-edit', '--no-overwrite-ignore', '-m', `Merge origin/${branch}`, from]);
   if (r.status === 0) return count;
   const merge = openMerge(worktree, branch);
   if (!merge?.conflicts.length) fail(`could not merge origin/${branch}: ${maskTextUrls((r.stderr || r.stdout || '').trim()).slice(-400)}; your docs are committed and nothing was pushed`);
@@ -158,7 +161,8 @@ export function strayCommits(worktree, record, origin, source) {
     if (bad.length) stray.push({ commit, files: bad });
   }
   if (!stray.length) return [];
-  const start = origin.pushed && hasCommit(worktree, origin.tip) ? origin.tip : gitText(worktree, ['merge-base', 'HEAD', known[0]]);
+  // Where the two parted, not the tip of origin: from there a teammate's newer files would look deleted.
+  const start = gitText(worktree, ['merge-base', 'HEAD', origin.pushed && hasCommit(worktree, origin.tip) ? origin.tip : known[0]]);
   return [...stray.slice(0, 5).map(({ commit, files }) => `commit ${commit.slice(0, 12)} touches ${some(files)}, which may not be sent; pushing it would publish that file even if a later commit removed it`),
     ...(stray.length > 5 ? [`${stray.length - 5} more commit(s) do the same`] : []),
     `to keep the docs and drop those commits, run yourself: git -C ${shellQuote(worktree)} reset --soft ${start?.slice(0, 12)}; --apply then commits the docs again`];

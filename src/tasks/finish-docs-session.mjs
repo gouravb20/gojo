@@ -19,7 +19,7 @@ import { homeOf, isOpenSession, sessionDomain, sessionRefs, sessionWorktree, sta
 import { applyFinishPlan } from './finish-apply.mjs';
 import { cleanupFinishedTask, providerAttestation, whyKept } from './finish-cleanup.mjs';
 import { baseBranch, buildFinishPlan } from './finish-plan.mjs';
-import { concludeMerge, lookAtOrigin, mergeHelp, mergeOrigin, openMerge, renameBranch, settleRename, strayCommits } from './docs-branch.mjs';
+import { concludeMerge, lookAtOrigin, mergeHelp, mergeOrigin, openMerge, renameBranch, settleRename, strayCommits, unmarked } from './docs-branch.mjs';
 import { applyHarvest, excludePatterns, planHarvest, toCopy, unsentDocs } from './harvest.mjs';
 import { readTaskRecord, withTaskApplyLock, writeTaskRecord } from './record.mjs';
 
@@ -121,6 +121,7 @@ function build(opts, ws, id, origin) {
   // Cleanup sends nothing: whether the merged or empty session may go is decided by its commits and files, not by what could be sent.
   if (!opts.cleanup) row.problems.push(...changes.problems, ...harvest.problems);
   row.warnings.push(...harvest.warnings, ...changes.broken);
+  for (const file of unmarked(changes.merge)) row.warnings.push(`${shown(file)} was changed on both sides; the version in the folder now is the one that is sent (git show origin/${record.branch}:${shown(file)} has the other)`);
   if (origin.state === 'unknown') (opts.cleanup ? row.warnings : row.problems).push(`could not ask origin about branch ${record.branch}, so its state is unknown: ${origin.reason}`);
   for (const action of origin.foreign ? row.actions : []) if (action.type === 'push') action.command = `git -C ${shellQuote(worktree)} push -u origin ${shellQuote(origin.next)}`;
   if (!opts.cleanup && row.actions.some((action) => action.type === 'manual-pr')) {
@@ -212,6 +213,7 @@ function apply(opts, ws, id) {
     origin = { ...origin, state: 'absent', tip: null, foreign: false, next: null };
   }
   const concluded = Boolean(state.changes.merge);
+  const chosen = state.plan.warnings.filter((warning) => warning.includes('was changed on both sides')); // gone once the merge is committed
   const committed = concluded ? 0 : state.changes.pending.length;
   if (concluded) concludeMerge(worktree, state.changes.source);
   else if (committed) commit(state);
@@ -225,6 +227,7 @@ function apply(opts, ws, id) {
     if (/\[rejected\]|\[remote rejected\]|fetch first|non-fast-forward/.test(e.message)) fail(`somebody pushed to ${state.record.branch} while the docs were being sent. The docs are committed; run ${applyCommand(record)} again, which takes in what they pushed (${maskTextUrls(e.message).split('\n').find((line) => /rejected/.test(line))?.trim() || 'push rejected'})`);
     throw e;
   }
+  applied.warnings.unshift(...chosen);
   // What was in the pull request when it is merged, also when somebody adds to it until then.
   const home = homeOf(state.record);
   if (home.sentHead !== state.row.head) {

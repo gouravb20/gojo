@@ -225,6 +225,21 @@ function matchingPrs(row) {
   });
 }
 
+/**
+ * Whether the merged pull request of a docs session holds HEAD although its last
+ * commit is another one: a teammate added commits before the merge. True only
+ * when HEAD is what this session sent last, before the merge. A push after the
+ * merge is in no pull request, and leaves HEAD as the tip of the branch on origin.
+ */
+function mergeCovers(row, saved, pr, sentHead) {
+  if (pr.state !== 'merged' || !pr.headRefOid || !sentHead || sentHead !== row.head || pr.headRefOid === row.head) return false;
+  if (row.originBranchExists && row.aheadOrigin === 0 && row.behindOrigin === 0) return false;
+  const [pushed, merged] = [Date.parse(saved.finish?.pushedAt), Date.parse(pr.mergedAt)];
+  if (!(merged >= pushed)) return false;
+  if (gitText(row.path, ['rev-parse', '--verify', '-q', `${pr.headRefOid}^{commit}`]) === null) return true;
+  return gitText(row.path, ['merge-base', sentHead, pr.headRefOid]) === sentHead;
+}
+
 function planActions(row) {
   if (!row.trusted) return;
   // Docs that --apply commits first count as unpushed work.
@@ -342,8 +357,7 @@ export function buildFinishPlan(opts, { run = spawnSync, docs = null } = {}) {
       if (docs && !docs.pushed) { result.pullRequests = []; if (result.status === 'found') result.status = 'none'; }
       for (const pr of result.pullRequests) {
         if (savedPr && pr.id === savedPr.id) {
-          // Teammates may add commits before the merge. Everything this session sent was in the pull request, so its merge covers that.
-          if (pr.state === 'merged' && pr.headRefOid && docs?.sentHead && docs.sentHead === row.head) pr.headRefOid = row.head;
+          if (docs && mergeCovers(row, saved, pr, docs.sentHead)) pr.headRefOid = row.head;
           if (pr.body === null) pr.body = savedPr.body || (typeof saved.prBody === 'string' ? saved.prBody : null);
           if (pr.draft === null) pr.draft = savedPr.draft;
           if (!pr.createdAt) pr.createdAt = savedPr.createdAt;

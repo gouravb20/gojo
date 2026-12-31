@@ -120,7 +120,7 @@ TASKS=$WS/.gojo/state/tasks; TREES=$WS/.worktrees/_workspace
 merge_pr() { # merge_pr BRANCH [keep]: squash into the team branch, delete the branch unless kept
   local tmp="$R/merge-$RANDOM$RANDOM"
   git clone -q -b shop "$SHOP" "$tmp" && git -C "$tmp" merge -q --squash "origin/$1" > /dev/null && git -C "$tmp" commit -qm "squash $1" && git -C "$tmp" push -q origin shop || return 1
-  node -e 'const fs=require("fs"),f=process.argv[1],a=JSON.parse(fs.readFileSync(f));for(const p of a)if(p.headRefName===process.argv[2]&&p.state==="OPEN"){p.state="MERGED";p.headRefOid=process.argv[3];p.mergedAt="2026-02-02T00:00:00Z"}fs.writeFileSync(f,JSON.stringify(a))' "$FAKE/gh.json" "$1" "$(git -C "$SHOP" rev-parse "$1")"
+  node -e 'const fs=require("fs"),f=process.argv[1],a=JSON.parse(fs.readFileSync(f));for(const p of a)if(p.headRefName===process.argv[2]&&p.state==="OPEN"){p.state="MERGED";p.headRefOid=process.argv[3];p.mergedAt=new Date(Date.now()+1000).toISOString()}fs.writeFileSync(f,JSON.stringify(a))' "$FAKE/gh.json" "$1" "$(git -C "$SHOP" rev-parse "$1")"
   [[ ${2:-} == keep ]] || git -C "$SHOP" branch -qD "$1"
 }
 
@@ -303,6 +303,17 @@ printf 'one\nBOTH\n' > "$P/a.md"; G docs finish pair --apply > "$R/p" 2>&1 && [[
 mate pair; echo last > "$R/m/context/repos/a-b/c/last.md"; commit "$R/m" last; git -C "$R/m" push -q; merge_pr pair
 G docs finish pair --cleanup > "$R/p" 2>&1 && [[ ! -e $TREES/pair && -z $(git -C "$WS" branch --list pair) ]] && ok 'a commit a teammate added right before the merge does not stop the cleanup' || { cat "$R/p"; fail 'cleanup after teammate'; }
 
+# Merged with a teammate's commit before the last push: that push is in no merge
+start late a-b/c; L=$TREES/late/context/repos/a-b/c; echo 1 > "$L/late1.md"; G docs finish late --apply > "$R/p" 2>&1 || { cat "$R/p"; fail 'late start'; }
+mv "$R/bin/gh" "$R/bin/gh-real"; printf '#!/bin/sh\n"%s/bin/gh-real" "$@"; rc=$?\n[ "$2" = view ] && [ ! -e "$FAKE/merged" ] && { touch "$FAKE/merged"; bash "$FAKE/merge-late"; }\nexit $rc\n' "$R" > "$R/bin/gh"; chmod +x "$R/bin/gh"
+{ declare -f merge_pr; echo "R='$R' SHOP='$SHOP' FAKE='$FAKE'; exec > /dev/null 2>&1; git clone -q -b late \"\$SHOP\" \"\$R/lm\"; echo t > \"\$R/lm/context/repos/a-b/c/t.md\"; git -C \"\$R/lm\" add -A; git -C \"\$R/lm\" commit -qm t; git -C \"\$R/lm\" push -q; merge_pr late; sleep 1.2"; } > "$FAKE/merge-late"
+echo 2 > "$L/late2.md"; G docs finish late --apply > "$R/p" 2>&1; mv "$R/bin/gh-real" "$R/bin/gh"
+[[ -e $FAKE/merged ]] && js "$FAKE/gh.json" 'return j.find((x)=>x.headRefName==="late").state==="MERGED"' && git -C "$SHOP" cat-file -e late:context/repos/a-b/c/late2.md && ! G docs finish late --cleanup > "$R/p" 2>&1 && [[ -f $L/late2.md ]] && ok 'docs pushed after the merge are not taken for merged' || { cat "$R/p"; fail 'late push cleaned up'; }
+# A picture changed on both sides has no conflict markers
+start pic a-b/c; PI=$TREES/pic/context/repos/a-b/c; printf 'PNG\0one' > "$PI/d.png"; echo d > "$PI/d.md"; G docs finish pic --apply > "$R/p" 2>&1 || { cat "$R/p"; fail 'pic start'; }
+mate pic; printf 'PNG\0theirs' > "$R/m/context/repos/a-b/c/d.png"; commit "$R/m" pic; git -C "$R/m" push -q; printf 'PNG\0ours' > "$PI/d.png"
+refuses 'd.png: Git could not combine both versions' env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=merge.ff GIT_CONFIG_VALUE_0=only node "$B/gojo.mjs" docs finish pic --apply && G docs finish pic > "$R/p" 2>&1 && grep -q 'd.png was changed on both sides; the version in the folder now is the one that is sent' "$R/p" && G docs finish pic --apply > "$R/p" 2>&1 && grep -q 'd.png was changed on both sides' "$R/p" && ok 'a conflict without markers is named until it is sent, also with merge.ff=only' || { cat "$R/out" "$R/p"; fail 'picture conflict'; }
+
 # A second member, with the clone gojo clone --team makes: one branch only
 W2=$R/ws2; git clone -q --branch shop --single-branch "$SHOP" "$W2"; git -C "$W2" remote set-url origin git@github.com:acme/shop-workspace.git
 for pair in shop/api:api shop/web:web a-b/c:dash1; do mkdir -p "$W2/repos/$(dirname "${pair%%:*}")"; [[ ! -d $W2/repos/${pair%%:*} ]] || rmdir "$W2/repos/${pair%%:*}"; git clone -q "$R/${pair##*:}.git" "$W2/repos/${pair%%:*}"; done
@@ -323,6 +334,10 @@ start hist a-b/c; HI=$TREES/hist; echo k=v > "$HI/oops.env"; echo k=v > "$HI/con
 refuses "commit $bad touches context/oops.env, oops.env" G docs finish hist --apply && ! git -C "$SHOP" show-ref -q hist && ok 'a file outside the rules is not pushed because a later commit removed it' || { cat "$R/out"; fail 'stray commit pushed'; }
 fix=$(sed -n 's/.*run yourself: \(git .*\); --apply then.*/\1/p' "$R/out" | head -1); [[ -n $fix ]] && eval "$fix" && G docs finish hist --apply > "$R/p" 2>&1 && [[ $(git -C "$SHOP" log --format= --name-only shop..hist | sort -u | grep -v '^$' | tr '\n' ' ') == 'context/repos/a-b/c/d.md ' ]] && ok 'the step it names sends the docs without those commits' || { cat "$R/p"; fail 'stray fix'; }
 
+start hist2 a-b/c; HI=$TREES/hist2; echo d > "$HI/context/repos/a-b/c/d2.md"; G docs finish hist2 --apply > "$R/p" 2>&1 || { cat "$R/p"; fail 'hist2'; }
+mate hist2; echo fix > "$R/m/context/repos/a-b/c/fix2.md"; commit "$R/m" fix; git -C "$R/m" push -q; echo k > "$HI/oops.env"; echo e > "$HI/context/repos/a-b/c/e2.md"; commit "$HI" oops; git -C "$HI" rm -q oops.env; git -C "$HI" commit -qm undo
+refuses 'touches oops.env' G docs finish hist2 --apply; fix=$(sed -n 's/.*run yourself: \(git .*\); --apply then.*/\1/p' "$R/out" | head -1); [[ -n $fix ]] && eval "$fix" && G docs finish hist2 --apply > "$R/p" 2>&1 && git -C "$SHOP" cat-file -e hist2:context/repos/a-b/c/fix2.md && git -C "$SHOP" cat-file -e hist2:context/repos/a-b/c/e2.md && ok 'and it keeps what a teammate pushed in the meantime' || { cat "$R/p"; fail 'stray fix reverted a teammate'; }
+
 # 16. Starting scratch while --apply runs
 start race shop/web; echo r > "$TREES/race/context/repos/shop/web/r.md"; mv "$R/bin/gh" "$R/bin/gh-real"
 printf '#!/bin/sh\n[ "$2" = create ] && { touch "$FAKE/creating"; sleep 3; }\nexec "%s/bin/gh-real" "$@"\n' "$R" > "$R/bin/gh"; chmod +x "$R/bin/gh"
@@ -333,9 +348,9 @@ G docs shop/web --name race --scratch > "$R/s" 2>&1; rc=$?; wait $job; mv "$R/bi
 
 # 17. Links in generated docs
 start links shop/api --scratch; LS=$WS/.worktrees/shop/api/links-scratch; LD=$TREES/links/context/repos/shop/api; mkdir -p "$LS/docs/img" "$LS/assets"
-echo '<svg/>' > "$LS/docs/img/a.svg"; echo png > "$LS/docs/img/b c.png"; echo jpg > "$LS/docs/img/d.jpg"; echo '<svg/>' > "$LS/assets/up.svg"
-printf '# Sys\n[app](../app.js) [gone](gone.md)\n![a](img/a.svg) ![b](<img/b c.png>)\n<img src="img/d.jpg"> ![up](../assets/up.svg)\n' > "$LS/docs/SYS.md"; printf '# Top\n![a](docs/img/a.svg)\n' > "$LS/TOP.md"
-G docs finish links --json > "$R/l.json" 2> /dev/null; js "$R/l.json" 'const t=j.docs.harvest.filter((h)=>h.state==="copy").map((h)=>h.target.replace("context/repos/shop/api/","")).sort();const w=j.warnings.join("\n");return j.ok&&t.join()==="SYS.md,TOP.md,docs/img/a.svg,img/a.svg,img/b c.png"&&/docs\/SYS.md shows docs\/img\/d.jpg, which is not copied: only/.test(w)&&/assets\/up.svg, which is not copied: the link leads out/.test(w)' && ok 'images a harvested doc shows come along; the plan names the ones that cannot' || fail 'harvested images'
+echo '<svg/>' > "$LS/docs/img/a.svg"; echo png > "$LS/docs/img/b c.png"; echo jpg > "$LS/docs/img/d.jpg"; echo '<svg/>' > "$LS/assets/up.svg"; mkdir "$R/private"; echo secret > "$R/private/s.png"; ln -s "$R/private" "$LS/docs/linked"
+printf '# Sys\n[app](../app.js) [gone](gone.md)\n![a](img/a.svg) ![b](<img/b c.png>)\n<img src="img/d.jpg"> ![up](../assets/up.svg) ![s](linked/s.png)\n' > "$LS/docs/SYS.md"; printf '# Top\n![a](docs/img/a.svg)\n' > "$LS/TOP.md"
+G docs finish links --json > "$R/l.json" 2> /dev/null; js "$R/l.json" 'const t=j.docs.harvest.filter((h)=>h.state==="copy").map((h)=>h.target.replace("context/repos/shop/api/","")).sort();const w=j.warnings.join("\n");return j.ok&&t.join()==="SYS.md,TOP.md,docs/img/a.svg,img/a.svg,img/b c.png"&&/docs\/SYS.md shows docs\/img\/d.jpg, which is not copied: only/.test(w)&&/assets\/up.svg, which is not copied: the link leads out/.test(w)&&/linked\/s.png, which is not copied: it is behind a symbolic link/.test(w)' && ok 'images a harvested doc shows come along; the plan names the ones that cannot' || fail 'harvested images'
 G docs finish links --apply > "$R/l" 2>&1 && grep -q 'broken link: gone.md' "$R/l" && [[ -f "$LD/img/b c.png" ]] && git -C "$SHOP" cat-file -e "links:context/repos/shop/api/docs/img/a.svg" && ok 'a broken link is a warning and does not stop --apply' || { cat "$R/l"; fail 'broken link blocks'; }
 
 # 18. A start that is killed half-way
@@ -348,7 +363,9 @@ kill_at 2 G docs shop/web --name cut --scratch && G docs shop/web --name cut > "
 # 19. Damaged records, and one read per hook call
 echo '{"schema":1,"kind":"docs","id":"bad1","branch":"b","status":"active","repos":{},"docsRepos":[]}' > "$TASKS/bad1.json"
 echo '{"schema":1,"kind":"docs","id":"bad2","branch":"b","status":"active","repos":[{"ref":"_workspace/repository","path":".worktrees/x"}],"docsRepos":[null]}' > "$TASKS/bad2.json"
-G docs list --json > "$R/d.json" 2> "$R/err" && js "$R/d.json" 'return j.length>3&&!j.some((s)=>/^bad/.test(s.name))' && G status --json > "$R/d.json" 2> "$R/err" && printf '{"cwd":"%s","tool_name":"Write","tool_input":{"file_path":"%s/wiki/a.md","content":"x"}}' "$WS" "$WS" | G hook pre-tool-use > "$R/hook" 2>&1 && ! grep -q 'deny' "$R/hook" && ok 'a damaged docs record is skipped' || { cat "$R/err" "$R/hook"; fail 'damaged record'; }
+printf '{"cwd":"%s","tool_name":"Write","tool_input":{"file_path":"%s/wiki/a.md","content":"x"}}' "$WS" "$WS" | G hook pre-tool-use > "$R/hook" 2>&1; ! grep -q 'deny' "$R/hook" && ok 'a damaged docs record does not block other writes' || { cat "$R/hook"; fail 'damaged record blocks writes'; }
+G docs list --json > "$R/d.json" 2> "$R/err" && js "$R/d.json" 'return j.length>3&&!j.some((s)=>/^bad/.test(s.name))' && ok 'gojo docs list skips it' || { cat "$R/err"; fail 'damaged record in list'; }
+G status --json > "$R/d.json" 2> "$R/err" && js "$R/d.json" 'return j.tasks.invalid===1||j.tasks.active.length>3' && ok 'and so does gojo status' || { cat "$R/err"; fail 'damaged record in status'; }
 rm "$TASKS/bad1.json" "$TASKS/bad2.json"
 node --input-type=module - "$B" "$WS" <<'JS' && ok 'readDocsSessionsOnce reads the records once' || fail 'one read'
 import fs from 'node:fs';
