@@ -130,6 +130,8 @@ refuses 'never sent.*build/pipeline.md' G docs finish ign --cleanup && refuses '
 G docs finish ign --cleanup --exclude 'build/*' --exclude 'context/*.local.md' > "$R/ig" 2>&1 && [[ ! -e $TREES/ign ]] && ok '--exclude drops them; .DS_Store never keeps a worktree' || { cat "$R/ig"; fail 'ignored exclude'; }
 start ign2 a-b/c; IG=$TREES/ign2/context/repos/a-b/c; echo ok > "$IG/ok.md"; mkdir "$IG/build"; echo lost > "$IG/build/x.md"
 G docs finish ign2 --apply > "$R/ig" 2>&1 && merge_pr ign2 && refuses 'never sent.*build/x.md' G docs finish ign2 --cleanup && [[ -f $IG/build/x.md ]] && rm "$IG/build/x.md" && G docs finish ign2 --cleanup > "$R/ig" 2>&1 && [[ ! -e $TREES/ign2 ]] && ok 'the same after the merge' || { cat "$R/ig" "$R/out"; fail 'ignored after merge'; }
+start ign3 a-b/c; IG=$TREES/ign3/context/repos/a-b/c; echo ok > "$IG/ok3.md"; mkdir "$IG/build"; G docs finish ign3 --apply > "$R/ig" 2>&1; echo lost > "$IG/build/x.md"
+refuses 'open docs session ign3; .*gojo docs finish ign3 --cleanup' G worktree remove _workspace repository ign3 && [[ -f $IG/build/x.md && -n $(git -C "$WS" branch --list ign3) ]] && G worktree remove _workspace repository ign3 --force > "$R/ig" 2>&1 && [[ ! -e $TREES/ign3 ]] && ! grep -q 'it was merged' "$R/ig" && ok 'gojo worktree remove leaves an open docs session alone without --force' || { cat "$R/ig" "$R/out"; fail 'worktree remove of a session'; }
 
 # 13. Azure DevOps, another host, and a workspace nobody published
 git -C "$WS" remote set-url origin git@ssh.dev.azure.com:v3/acme/Shop/shop-workspace; git config --global "url.$SHOP.insteadOf" git@ssh.dev.azure.com:v3/acme/Shop/shop-workspace
@@ -150,4 +152,4 @@ PY
 commit "$R/old-seed" init; git clone -q --bare "$R/old-seed" "$R/old.git"; git clone -q "$R/old.git" "$R/old"; mkdir -p "$R/old/repos/shop"; git clone -q "$R/api.git" "$R/old/repos/shop/api"; git -C "$R/old" switch -qc side
 G docs shop/api --json --workspace "$R/old" > "$R/old.json" 2> "$R/err" && js "$R/old.json" 'return j.repos[0].base==="trunk"&&j.docsRepos[0].docs==="docs/repos/shop/api"' && [[ -f $R/old/.worktrees/_workspace/docs-shop-api/docs/repos/shop/api/README.md ]] && ok 'without teamName the default branch of origin is the team branch, and docs/ stays the context folder' || { cat "$R/err"; fail 'old workspace'; }
 
-finish docs-command 65
+finish docs-command 66
