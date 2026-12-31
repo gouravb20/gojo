@@ -67,8 +67,9 @@ Guard
   instead: the docs folder of the open session, or the `gojo docs` command that
   starts one.
 - The shared context folder accepts only Markdown, Mermaid, SVG and PNG, within
-  size limits, and the organization's artifacts only writes to the workspace's own
-  folder. `gojo skills show <name>` for a team skill needs no approval. See
+  size limits. In a workspace that keeps `docs/` this holds only below
+  `docs/repos/` and in docs sessions. The organization's artifacts accept only
+  writes to the workspace's own folder. `gojo skills show <name>` for a team skill needs no approval. See
   [Shared folders in the guard](docs/reference/agents.md#shared-folders-in-the-guard)
   for what the guard doesn't see.
 

@@ -76,7 +76,8 @@ the move. A clone that stops before the move leaves nothing behind.
 If the organization's folder is on another disk than the gojo home, gojo can't
 move the clone there and asks you to pass the directory.
 
-A name can be registered only once on a machine. For a second clone, or when
+A name can be registered only once on a machine, and while one gojo makes a
+workspace, another can't use the same name. For a second clone, or when
 two organizations both have a `shop`, choose another name:
 
     gojo clone git@git.example.com:acme/shop.git --name shop-review
