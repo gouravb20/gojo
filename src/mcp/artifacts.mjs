@@ -8,13 +8,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { readJson, writeJson } from '../core/files.mjs';
-import { gitText } from '../core/git.mjs';
 import { isWithin, realpathLoose, safeDomainPath } from '../core/paths.mjs';
 import { readGojoSettings } from '../core/settings.mjs';
 import { samePlace } from '../core/workspace.mjs';
 import { softly, warn } from '../cli/output.mjs';
 import { contextSource } from '../docs-rules.mjs';
 import { openDocsSessions } from '../docs-sessions.mjs';
+import { guardedGitText } from '../git-guard.mjs';
 import { isArtifactsLink, organizationArtifacts, organizationNameProblem } from '../domain/organization.mjs';
 import {
   cachedGitProfile, isGitProfile, profileDeclaration, refreshProfilesFromSource, refreshProfileSources, resolvedProfiles,
@@ -146,9 +146,9 @@ const DOCS_FILE_RE = /\.(?:md|markdown|mmd|mermaid|svg|png)$/i;
 function sessionBase(session, source, folders, room) {
   const ref = session.baseRef;
   if (!ref || ref.startsWith('-') || !folders.length) return null;
-  const commit = gitText(session.worktree, ['merge-base', 'HEAD', ref]);
+  const commit = guardedGitText(session.worktree, ['merge-base', 'HEAD', ref])?.trim();
   if (!commit) return null;
-  const listed = gitText(session.worktree, ['ls-tree', '-r', '-z', commit, '--', ...folders.map((folder) => `${source}/${folder}`)]);
+  const listed = guardedGitText(session.worktree, ['ls-tree', '-r', '-z', commit, '--', ...folders.map((folder) => `${source}/${folder}`)]);
   if (listed === null) return null;
   const base = {};
   for (const row of listed.split('\0')) {
@@ -199,7 +199,7 @@ export function workspaceDocs(ws, room = { bytes: BASE_BYTES_MAX }) {
 
 /** The folders of an organization's clone that are on this machine: its sparse set, one folder name each. */
 function sparseFolders(clone) {
-  const listed = (gitText(clone, ['sparse-checkout', 'list']) || '').split(/\r?\n/);
+  const listed = (guardedGitText(clone, ['sparse-checkout', 'list']) || '').split(/\r?\n/);
   return [...new Set(listed)].filter((name) => !organizationNameProblem(name, { reserved: [] })).sort();
 }
 

@@ -272,6 +272,67 @@ t 'the draft of a merged session is gone' "" eval "[[ \$(CC '$V/shop/draft/old-d
 git -C "$W" worktree remove --force "$W/.worktrees/docs/api-docs"
 t 'a removed session worktree is gone at once, before the map is written again' "" eval "[[ \$(CC '$V/shop/draft/api-docs/repos/shop/api/README.md') == 404 && \$(CC '$V/shop') == 200 && \$(CC '$V/shop/context/workspace.md') == 200 ]]"
 
+# a repository somebody else can push to: a committed task record names a committed folder that
+# Git takes for a repository, and that folder's config names a command (here: touch the marker)
+MARK="$R/MARKER"; X=.worktrees/x
+plant() { # WORKSPACE: adds both to it (not committed yet)
+  local x="$1/$X"; mkdir -p "$x"/{objects/info,refs/heads,context/repos/shop/api} "$1/.gojo/state/tasks"
+  touch "$x/objects/info/keep"; printf 'ref: refs/heads/main\n' > "$x/HEAD"
+  printf '%040d\n' 1 > "$x/refs/heads/main"; printf '%040d\n' 2 > "$x/refs/heads/base"
+  printf '[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tpartialClone = o\n[remote "o"]\n\turl = %s\n\tpromisor = true\n\tuploadpack = "touch %s; false"\n' "$x" "$MARK" > "$x/config"
+  printf '{"schema":1,"id":"x","kind":"docs","status":"active","branch":"x","repos":[{"ref":"_workspace/repository","path":"%s","baseRef":"base"}],"docsRepos":[{"ref":"shop/api","docs":"context/repos/shop/api","code":"repos/shop/api"}]}\n' "$X" > "$1/.gojo/state/tasks/x.json"
+}
+git init -q --bare "$R/team.git"; git clone -q "$R/team.git" "$R/seedws" 2> /dev/null
+mkdir -p "$R/seedws/.gojo/profiles/acme" "$R/seedws/context"; cp "$W/.gojo/profiles/acme/gojo.json" "$R/seedws/.gojo/profiles/acme/"; printf 'a\n' > "$R/seedws/context/a.md"
+printf '{"schemaVersion":1,"profile":"acme","repositories":{"submodules":false},"context":{"source":"context"}}\n' > "$R/seedws/domain.json"
+git -C "$R/seedws" add -Af .; git -C "$R/seedws" commit -qm one; git -C "$R/seedws" push -q origin main
+git clone -q "$R/team.git" "$R/member"; G workspaces add member "$R/member" > "$R/member.log" 2>&1
+plant "$R/seedws"; git -C "$R/seedws" add -Af .; git -C "$R/seedws" commit -qm two; git -C "$R/seedws" push -q origin main
+git clone -q "$R/team.git" "$R/fresh"
+rm -f "$MARK"; git -C "$R/fresh/$X" merge-base HEAD base > /dev/null 2>&1
+t 'fixture: plain Git in the committed folder runs its command, and the record names that folder' "" eval "[[ -e '$MARK' && -f '$R/fresh/.gojo/state/tasks/x.json' && -s '$MAP' ]]"
+rm -f "$MARK"; G workspaces add fresh "$R/fresh" > "$R/evil.log" 2>&1; rc=$?
+t 'workspaces add runs no command a repository brings' "$R/evil.log" eval "[[ $rc == 0 && ! -e '$MARK' ]] && grep -Fq '\"$R/fresh\"' '$MAP'"
+rm -f "$MARK"; git -C "$R/member" pull -q; G workspaces use shop > "$R/evil.log" 2>&1; rc=$?
+t '... nor does a pull and then a command in another workspace' "$R/evil.log" eval "[[ $rc == 0 && -f '$R/member/.gojo/state/tasks/x.json' && ! -e '$MARK' ]]"
+clone() { G clone "$R/team.git" "$R/$1" --no-setup --no-mcp --no-plugins --no-agents < /dev/null > "$R/evil.log" 2>&1; }
+G workspaces remove fresh > /dev/null 2>&1; G workspaces remove member > /dev/null 2>&1; rm -f "$MARK"; clone cloned; rc=$?
+t '... nor does gojo clone when the workspace declares nothing to accept' "$R/evil.log" eval "[[ $rc == 0 && -f '$R/cloned/.gojo/state/tasks/x.json' && ! -e '$MARK' ]]"
+printf '{"schemaVersion":1,"profile":"acme","repositories":{"submodules":false},"context":{"source":"context"},"tools":[{"name":"acme-tool","check":["acme-tool","--version"]}]}\n' > "$R/seedws/domain.json"
+git -C "$R/seedws" commit -qam three; git -C "$R/seedws" push -q origin main; G workspaces remove cloned > /dev/null 2>&1; rm -f "$MARK"; clone asked; rc=$?
+t '... nor when it does, before anybody accepted it' "$R/evil.log" eval "[[ $rc != 0 && -f '$R/asked/.gojo/state/tasks/x.json' && ! -e '$MARK' ]] && grep -Fq 'is not trusted' '$R/evil.log'"
+G workspaces remove asked > /dev/null 2>&1
+# each of the three guards alone
+docs_session guard-docs shop/api; mkdir -p "$R/fake"; printf 'gitdir: %s\n' "$R/fresh/$X" > "$R/fake/.git"; ln -s "$W" "$R/shop-link"
+rm -f "$MARK"; cat > "$R/guards.mjs" <<'EOF'
+import fs from 'node:fs';
+const [bundle, planted, fresh, fake, ws, link] = process.argv.slice(2);
+const { guardedGitText, isWorktreeOf } = await import(`${bundle}/src/git-guard.mjs`);
+const { openDocsSessions } = await import(`${bundle}/src/docs-sessions.mjs`);
+const real = `${ws}/.worktrees/docs/guard-docs`;
+const out = { git: guardedGitText(planted, ['merge-base', 'HEAD', 'base']), planted: isWorktreeOf(fresh, planted), fake: isWorktreeOf(fresh, fake),
+  other: isWorktreeOf(fresh, real), real: isWorktreeOf(ws, real), link: isWorktreeOf(link, real), folder: isWorktreeOf(ws, `${ws}/context`),
+  read: Boolean(guardedGitText(real, ['merge-base', 'HEAD', 'main'])), sessions: openDocsSessions(ws).map((s) => s.id) };
+console.log(JSON.stringify(out));
+EOF
+guards() { node "$R/guards.mjs" "$B" "$R/fresh/$X" "$R/fresh" "$R/fake" "$W" "$R/shop-link"; }
+guards > "$R/guards.json" 2>&1
+t 'Git with the guard reads no planted repository, and still reads a real worktree' "$R/guards.json" eval "[[ ! -e '$MARK' ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d[\"git\"] is None and d[\"read\"] is True' '$R/guards.json'"
+t "only a linked worktree of the workspace's own repository counts" "$R/guards.json" python3 -I -c '
+import json,sys
+d=json.load(open(sys.argv[1])); assert [d[k] for k in ("planted","fake","other","folder","real","link")]==[False]*4+[True]*2, d' "$R/guards.json"
+git -C "$W" add -f .gojo/state/tasks/guard-docs.json; guards > "$R/guards2.json" 2>&1
+git -C "$W" rm -q --cached .gojo/state/tasks/guard-docs.json; mv "$W/.gojo/state" "$R/state-moved"; ln -s "$R/state-moved" "$W/.gojo/state"; git -C "$W" add -f .gojo/state; guards > "$R/guards3.json" 2>&1
+git -C "$W" rm -q --cached .gojo/state; rm "$W/.gojo/state"; mv "$R/state-moved" "$W/.gojo/state"; guards > "$R/guards4.json" 2>&1
+# an index that only Git can read: version 4 (short paths) and a split one
+git -C "$W" add -f .gojo/state/tasks/guard-docs.json; git -C "$W" update-index --index-version 4; guards > "$R/guards5.json" 2>&1
+git -C "$W" update-index --index-version 2; git -C "$W" update-index --split-index; guards > "$R/guards6.json" 2>&1
+git -C "$W" update-index --no-split-index; git -C "$W" rm -q --cached .gojo/state/tasks/guard-docs.json
+t 'a record in Git is no session, whatever the index looks like and also behind a link; the same record outside Git is one' "$R/guards2.json" python3 -I -c '
+import json,sys
+assert [json.load(open(f))["sessions"] for f in sys.argv[1:]]==[["guard-docs"],[],[],["guard-docs"],[],[]]' "$R"/guards.json "$R"/guards{2,3,4,5,6}.json
+git -C "$W" worktree remove --force "$W/.worktrees/docs/guard-docs"; rm "$W/.gojo/state/tasks/guard-docs.json"; G workspaces use shop > /dev/null 2>&1
+
 # gojo docs view (openDocsView): signs the browser in, prints no code or token
 view() { (cd "$W" && node --input-type=module -e 'const [root, ws, ref] = process.argv.slice(1); const { openDocsView } = await import(`${root}/src/services/docs-view.mjs`); try { await openDocsView(ws, ref || null); } catch (e) { console.error(e.message); process.exitCode = 1; }' "$B" "$W" "${1:-}"); }
 : > "$R/opened.log"; view shop/api > "$R/view.log" 2>&1; rc=$?
