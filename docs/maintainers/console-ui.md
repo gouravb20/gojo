@@ -18,13 +18,14 @@ script to the root `package.json`.
 
 | Path | What |
 |---|---|
-| `ui/package.json`, `ui/package-lock.json` | private package; `devDependencies` pinned to exact versions (`esbuild`, `react`, `react-dom`) |
+| `ui/package.json`, `ui/package-lock.json` | private package; `devDependencies` pinned to exact versions (`esbuild`, `react`, `react-dom`, `marked`, `mermaid`) |
 | `ui/.npmrc` | `registry=https://registry.npmjs.org/` |
 | `ui/src/` | plain JSX and one CSS file; a hash router; no TypeScript, router or UI library |
+| `ui/src/workers/` | the two Web Workers of the Docs view: `markdown.js` (marked) and `mermaid.js` (Mermaid) |
 | `ui/build.mjs` | the build (esbuild API) |
-| `ui/test/run.mjs`, `ui/test/tests.jsx`, `ui/test/fixtures/*.json` | render tests against API fixtures, no browser |
+| `ui/test/run.mjs`, `ui/test/tests.jsx`, `ui/test/fixtures/` | render tests against API fixtures, no browser |
 | `ui/dev-server.mjs` | local preview with the fixtures as the API (Node standard library only) |
-| `mcp/console/` | generated: `index.html`, `assets/main-<hash>.js`, `assets/main-<hash>.css`, `THIRD-PARTY-LICENSES.txt`, `build-info.json` |
+| `mcp/console/` | generated: `index.html`, `assets/main-<hash>.js`, `assets/main-<hash>.css`, `assets/markdown-<hash>.js`, `assets/mermaid-<hash>.js`, `THIRD-PARTY-LICENSES.txt`, `build-info.json` |
 
 `.gitattributes` marks `mcp/console/**` as `-text` (no line-ending conversion,
 the hashes are byte for byte) and `ui/**` as `eol=lf` (the source digest reads
@@ -74,7 +75,7 @@ lockfile.
 The build also refuses when an installed version differs from the exact pin
 in `ui/package.json` (run `npm ci --prefix ui`).
 
-## Upgrading React or esbuild
+## Upgrading a dependency
 
 1. Change the exact version in `ui/package.json`.
 2. `npm install --prefix ui`, then check the lockfile's `resolved` URLs.
@@ -102,12 +103,14 @@ bundle (the build fails if one has none).
   |---|---|
   | JS | 300 KiB raw, 90 KiB gzip |
   | CSS | 12 KiB gzip |
-  | All of `mcp/console/` | 450 KiB raw |
+  | `mcp/console/` without the workers | 450 KiB raw |
+  | Markdown worker | 90 KiB raw, 30 KiB gzip |
+  | Mermaid worker | 3 MiB raw, 1100 KiB gzip |
 
 - **`build-info.json`.** `{schema: 1, sourceDigest, files, versions}`.
   `files` maps every shipped file except `build-info.json` itself (paths
   relative to `mcp/console/`) to `{sha256, bytes}`. `versions` is
-  `{esbuild, react, react-dom}`.
+  `{esbuild, marked, mermaid, react, react-dom}`.
 - **`sourceDigest`.** The inputs are `ui/build.mjs`, `ui/package.json`,
   `ui/package-lock.json` and every regular file under `ui/src/` (names that
   start with `.` skipped), as repo-relative POSIX paths sorted bytewise. Each
@@ -127,6 +130,33 @@ bundled JS for `eval(` and `new Function` only, because React's own bundle
 contains `dangerouslySetInnerHTML` and `innerHTML`. It also checks that `index.html` has no inline script or style,
 no `on...=` attribute and no external URL. The gateway's CSP allows scripts
 and styles from its own origin only.
+
+## The Docs view: Markdown and Mermaid
+
+Agents and teammates write the files the Docs view shows, so the page treats
+them as untrusted:
+
+- **Markdown** is parsed by marked's lexer in `workers/markdown.js`, which
+  returns tokens, never HTML. `markdown.jsx` turns the tokens into React
+  elements. Raw HTML is shown as text (a `<br>` is a line break, a comment is
+  dropped). Links go through `resolveLink()` in `doc-paths.js`: another
+  document, or an `http`, `https` or `mailto` address in a new tab; anything
+  else is text. Only images among the docs are loaded.
+- **Mermaid** runs in `workers/mermaid.js` with `securityLevel: 'strict'`.
+  Mermaid 13 needs no DOM, so it never touches the page. The page shows the
+  SVG as an image (`<img src="data:image/svg+xml,...">`), where scripts, links
+  and outside references do nothing. That is also why the styles Mermaid puts
+  on its SVG need no change to the console's Content Security Policy.
+- **Workers** start when a document first needs one, do one job at a time and
+  are ended after 15 seconds without an answer (`workers.js`). The gateway
+  serves both with a policy of their own, `default-src 'none'`, so they cannot
+  send a request. It knows them by name (`CONSOLE_WORKER_RE` in
+  `mcp/engine.py`): a new worker needs a name there, in `WORKERS` in
+  `ui/build.mjs` and in `tests/console-ui.test.sh`.
+
+Mermaid is about 0.9 MB of the compressed npm package. When you upgrade it,
+check that it still needs no DOM and no `new Function` (the suites fail
+otherwise), and look at a few diagrams in both color schemes.
 
 ## What the gateway does with the bundle
 

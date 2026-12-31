@@ -160,6 +160,18 @@ ok('gojo context check exits 1 and has a JSON form');
 for (const gone of ['BAD.md', 'run.sh', 'big.svg', 'link.md', 'repos/shop/gone', 'repos/shop/web', '.DS_Store', 'empty']) fs.rmSync(`${C}/${gone}`, { recursive: true });
 assert.deepEqual(markdownLinks('[a]( b.md ) [x](y.md \'t\')\n[^1]: note'), ['b.md', 'y.md']);
 
+// On docs/ the check agrees with the guard: other files are fine, except in the docs about repositories.
+put(`${old}/docs/data.json`, '{}'); put(`${old}/docs/tool.py`, 'x'); put(`${old}/docs/long.md`, 'x'.repeat(1024 * 1024 + 1)); fs.symlinkSync('map.md', `${old}/docs/link.md`); G(old, ['context', 'update']);
+assert.equal(G(old, ['context', 'check']).status, 0, G(old, ['context', 'check']).stderr);
+put(`${old}/docs/repos/shop/api/run.js`, 'x'); put(`${old}/docs/repos/shop/api/long.md`, 'x'.repeat(1024 * 1024 + 1));
+const oldDomain = JSON.parse(read(`${old}/domain.json`));
+assert.deepEqual(contextProblems(old, oldDomain).map((p) => p.path), ['docs/repos/shop/api/long.md', 'docs/repos/shop/api/run.js']);
+git(old, 'add', '-A', 'docs', 'domain.json'); git(old, 'commit', '-qm', 'start');
+const oldDocs = `${old}/.worktrees/_workspace/docs-shop-api`; git(old, 'worktree', 'add', '-q', '-b', 'docs-shop-api', oldDocs); owner.markDocsWorktree(oldDocs, { ws: old, name: 'docs-shop-api' });
+assert.deepEqual(contextProblems(oldDocs, oldDomain).map((p) => p.path), ['docs/data.json', 'docs/link.md', 'docs/long.md', 'docs/repos/shop/api/long.md', 'docs/repos/shop/api/run.js', 'docs/tool.py']);
+git(old, 'worktree', 'remove', '--force', oldDocs); for (const gone of ['data.json', 'tool.py', 'long.md', 'link.md', 'repos/shop/api']) fs.rmSync(`${old}/docs/${gone}`, { recursive: true });
+ok('on docs/ the check fails for nothing the guard allows; in a docs session it judges all of docs/');
+
 // ── gojo context and session start, by place ────────────────────────────────
 r = G(ws, ['context', '--json']); assert.equal(r.status, 0, r.stderr);
 let layers = JSON.parse(r.stdout).layers;

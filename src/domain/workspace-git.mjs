@@ -430,7 +430,8 @@ export function ignoredRepositorySubmodules(domain) {
 export function ensureDomainIgnores(ws, domain = null) {
   const rules = domainIgnoreRules(domain, ws);
   const stale = [
-    ...SHARED_FOLDERS.filter((key) => domain?.[key]?.repo).map((key) => slashPath(domain[key].path)),
+    // With and without the final slash: the second line hid the link to an organization's artifacts.
+    ...SHARED_FOLDERS.filter((key) => domain?.[key]?.repo).map((key) => slashPath(domain[key].path)).flatMap((rule) => [rule, rule.replace(/\/$/, '')]),
     ...(domain && domain.repositories?.submodules !== false
       ? repositoryEntries(domain).map(normalizeRepo).filter((r) => r.repo).map((r) => slashPath(r.path)) : []),
   ];

@@ -24,6 +24,7 @@ import { syncAgentFiles } from '../agent-files.mjs';
 import { offerGojoPlugin } from '../plugins/gojo-install.mjs';
 import { mcpUp } from '../mcp/control.mjs';
 import { refreshArtifactsMap } from '../mcp/artifacts.mjs';
+import { repairArtifactsLink, syncOrganizationArtifacts } from '../org-artifacts.mjs';
 import { installForPlatform, mergeTools } from '../core/tools.mjs';
 export function syncDomainApmPackages(domain, ws = workspaceDir()) {
   const packages = (domain.skills || []).filter((item) => item.source === 'apm');
@@ -40,6 +41,8 @@ export function syncDomainApmPackages(domain, ws = workspaceDir()) {
 export async function syncDomain(opts = {}) {
   refreshProfilesFromSource(Boolean(opts.updateLock));
   const ws = opts.workspacePath || workspaceDir();
+  // A link to a folder this workspace no longer uses would make loadDomain refuse it.
+  repairArtifactsLink(ws);
   const domain = loadDomain(ws);
   // A locally scaffolded workspace is still a Git workspace. Ordinary sync
   // repairs a missing repository; new/resume have already selected branches.
@@ -112,6 +115,8 @@ export async function syncDomain(opts = {}) {
     registerDeclaredRepositories(ws, domain, { commit: Boolean(opts.commit), pins: updateLock ? null : previous?.repositories });
   }
   for (const key of SHARED_FOLDERS) reconcileSharedFolder(ws, domain, key, { deferSubmoduleRegistration: Boolean(opts.deferSubmoduleRegistration), commit: Boolean(opts.commit) });
+  await syncOrganizationArtifacts(ws, domain, { agents: !opts.noAgents });
+  refreshArtifactsMap(); // a running gateway serves the link from now on, whatever happens in the steps below
   const nonMarkdown = wikiNonMarkdownFiles(ws, domain);
   if (nonMarkdown.length) {
     warn(`${domain.wiki.path}/ has ${nonMarkdown.length} non-Markdown file(s); the wiki is Markdown-only, put HTML in ${domain.artifacts.path}/ (gojo doctor lists them)`);

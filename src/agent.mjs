@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { artifactsDenial, artifactsGitDenial, docsWorktreeOf, writeDenial } from './guard-places.mjs';
+import { artifactsDenial, artifactsGitDenial, checkoutOfGitDir, docsWorktreeOf, gitMoveDenial, scratchPushDenial, writeDenial } from './guard-places.mjs';
 import { real, within } from './real-path.mjs';
 import { ownerAt } from './workspace-owner.mjs';
 import { DESTRUCTIVE_DEFAULT, DESTRUCTIVE_MODES, destructiveReason } from './destructive.mjs';
@@ -499,7 +499,8 @@ function operands(args, withValue = []) {
  * The paths a simple command obviously writes: [{ target, removes, kind, sources }],
  * where `removes` marks rm/mv operands (removing a directory that holds main clones
  * is a write into them) and kind is 'write', 'mkdir' or 'remove'. `sources` are the
- * operands cp and mv put at the target. Empty when the command is not one it knows.
+ * operands cp and mv put at the target; `moves` tells mv from cp. Empty when the
+ * command is not one it knows.
  */
 export function writeTargets(words, redirects) {
   const found = [];
@@ -522,7 +523,7 @@ export function writeTargets(words, redirects) {
     const moves = name === 'mv';
     const sources = dirs.length || plain.length < 2 ? plain : plain.slice(0, -1);
     if (moves) add(sources, { removes: true, kind: 'remove' });
-    if (dirs.length) add(dirs, { sources }); else if (plain.length > 1) add([plain[plain.length - 1]], { removes: moves, sources });
+    if (dirs.length) add(dirs, { sources, moves }); else if (plain.length > 1) add([plain[plain.length - 1]], { removes: moves, sources, moves });
   } else if (name === 'touch' || name === 'mkdir') {
     add(operands(rest, ['-m', '--mode', '-r', '-d', '-t']).plain, name === 'mkdir' ? { kind: 'mkdir' } : {});
   } else if (name === 'sed' || name === 'gsed') {
@@ -546,9 +547,9 @@ export function writeTargets(words, redirects) {
 
 /**
  * The files one write target of a shell command stands for, as writeDenial takes
- * them: [{ target, kind, bytes, from }]. `cp a.md docs/` writes docs/a.md.
+ * them: [{ target, kind, bytes, from, moved }]. `cp a.md docs/` writes docs/a.md.
  */
-function writtenPlaces(dir, { target, kind, sources }) {
+function writtenPlaces(dir, { target, kind, sources, moves = false }) {
   const abs = path.resolve(dir, expandHome(target));
   if (!sources) return [{ target: real(abs), kind }];
   const stat = (file) => { try { return fs.statSync(file); } catch { return null; } };
@@ -559,9 +560,51 @@ function writtenPlaces(dir, { target, kind, sources }) {
     // Of a glob only a plain extension says what is written (*.js, not src/*).
     if (/[*?[]/.test(path.basename(source)) && !/\.\w+$/.test(source)) return { target: real(abs), kind: 'mkdir' };
     const to = real(into ? path.join(abs, path.basename(from)) : abs);
-    return found?.isDirectory() ? { target: to, kind: 'tree', from } : { target: to, kind: 'write', bytes: found?.size ?? null };
+    const moved = moves ? from : null;
+    return found?.isDirectory() ? { target: to, kind: 'tree', from, moved } : { target: to, kind: 'write', bytes: found?.size ?? null, moved };
   });
   return places.length ? places : [{ target: real(abs), kind: into ? 'mkdir' : kind }];
+}
+
+/**
+ * Every place a Git command works in, as [{ at, denied }] with `denied` the reason
+ * why the allowlist refuses it there (null when it does not). `tokens` are the words
+ * after `git`, `dir` the shell's directory. A leading -C is judged with every option
+ * that follows; the places other global options name are judged by the subcommand.
+ */
+function gitPlaces(tokens, dir, guardDenial) {
+  let where = dir;
+  let i = 0;
+  const cd = () => { where = path.resolve(where, expandHome(tokens[i + 1])); i += 2; };
+  while (tokens[i] === '-C' && tokens[i + 1]) cd();
+  const places = [{ at: where, denied: tokens.length > i ? guardDenial(tokens.slice(i)) : null }];
+  const named = { '--git-dir': null, '--work-tree': null };
+  while (tokens[i]?.startsWith('-')) {
+    if (tokens[i] === '-C' && tokens[i + 1]) { cd(); continue; }
+    const [, option, value] = /^(--git-dir|--work-tree)(?:=(.*))?$/s.exec(tokens[i]) || [];
+    if (option) named[option] = value ?? tokens[i + 1] ?? null;
+    i += GIT_VALUE_OPTIONS.has(tokens[i]) ? 2 : 1;
+  }
+  const command = tokens.slice(i);
+  if (!command.length) return { places, command };
+  const denied = guardDenial(command);
+  places.push({ at: where, denied });
+  // Git reads both relative to the last -C.
+  if (named['--git-dir']) places.push({ at: checkoutOfGitDir(path.resolve(where, expandHome(named['--git-dir']))), denied });
+  if (named['--work-tree']) places.push({ at: path.resolve(where, expandHome(named['--work-tree'])), denied });
+  return { places, command };
+}
+
+/** Why a Git command may not run at one of its places, or null. */
+function gitDenial(info, { at, denied }, command, shown) {
+  if (info && command[0] === 'push') { const scratch = scratchPushDenial(info, at); if (scratch) return scratch; }
+  if (!denied) return null;
+  const shared = artifactsGitDenial(at, shown, denied);
+  if (shared || !info) return shared;
+  const docs = docsWorktreeOf(real(at));
+  if (docs) return `${docs.root} is the worktree of docs session ${docs.name}: git ${shown.join(' ')} is not allowed there (${denied}). gojo docs finish ${docs.name} shows what would be sent; with --apply, after the user confirms, it takes in what teammates pushed to the session's branch on origin, commits, pushes and opens the pull request.`;
+  const clone = mainCloneOf(info, at);
+  return clone && `${clone.group}/${clone.repo} is a read-only main clone: git ${shown.join(' ')} is not allowed (${denied}). ${createHint(clone)}`;
 }
 
 /** True when removing `abs` would remove the repositories root or part of it. */
@@ -633,24 +676,17 @@ function shellWrites(text, { info, cwd, guardDenial }) {
     }
     if (!tokens.length || tokens[0] === 'cd' || path.basename(tokens[0]) !== 'git') continue;
     tokens = tokens.slice(1);
-    let where = dir;
-    while (tokens[0] === '-C' && tokens[1]) { where = path.resolve(where, expandHome(tokens[1])); tokens = tokens.slice(2); }
-    if (!tokens.length) continue;
-    // A -C after other global options (git -c a=b -C dir commit) still says where Git works.
-    for (let i = 0; tokens[i]?.startsWith('-'); i++) {
-      if (tokens[i] === '-C' && tokens[i + 1]) where = path.resolve(where, expandHome(tokens[++i]));
-      else if (GIT_VALUE_OPTIONS.has(tokens[i])) i++;
+    const { places, command } = gitPlaces(tokens, dir, guardDenial);
+    while (tokens[0] === '-C' && tokens[1]) tokens = tokens.slice(2);
+    for (const place of places) {
+      const reason = gitDenial(info, place, command, tokens);
+      if (reason) return deny(reason);
     }
-    const denied = guardDenial(tokens);
-    if (!denied) continue;
-    const shared = artifactsGitDenial(where, tokens, denied);
-    if (shared) return deny(shared);
-    if (!info) continue;
-    const docs = docsWorktreeOf(real(where));
-    if (docs) return deny(`${docs.root} is the worktree of docs session ${docs.name}: git ${tokens.join(' ')} is not allowed there (${denied}). gojo docs finish ${docs.name} shows what would be sent; with --apply, after the user confirms, it commits, pushes and opens the pull request.`);
-    const clone = mainCloneOf(info, where);
-    if (!clone) continue;
-    return deny(`${clone.group}/${clone.repo} is a read-only main clone: git ${tokens.join(' ')} is not allowed (${denied}). ${createHint(clone)}`);
+    if (info && command[0] === 'mv') {
+      const { plain } = operands(command.slice(1));
+      const moved = plain.length > 1 ? writtenPlaces(places[1].at, { target: plain.at(-1), kind: 'write', sources: plain.slice(0, -1), moves: true }) : [];
+      for (const place of moved) { const reason = gitMoveDenial(info, place); if (reason) return deny(reason); }
+    }
   }
   return null;
 }

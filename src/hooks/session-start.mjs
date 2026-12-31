@@ -53,7 +53,7 @@ function worktreeAtStop(ws, cwd) {
   const id = worktreeIdentity(ws, loadDomain(ws), cwd);
   if (id?.kind !== 'worktree' || !id.managed) return { changedAt: 0, reminder: null };
   // The scratch copy of a docs session is thrown away: nobody keeps notes about it.
-  if (scratchAt(ws, real(id.path))) return { changedAt: 0, reminder: null };
+  if (scratchAt({ ws }, real(id.path))) return { changedAt: 0, reminder: null };
   const committed = Number(gitText(id.path, ['log', '-1', '--format=%ct'])) * 1000 || 0;
   // Not gitText: it trims, which would eat the first status column.
   const changes = (spawnSync('git', ['-C', id.path, 'status', '--porcelain'], { encoding: 'utf8' }).stdout || '').split('\n').filter(Boolean);

@@ -101,7 +101,8 @@ try {
     format: 'cjs',
     target: 'node20',
     jsx: 'automatic',
-    define: { 'process.env.NODE_ENV': '"development"' },
+    define: { 'process.env.NODE_ENV': '"development"', WORKER_URLS: '{"markdown":"/markdown.js","mermaid":"/mermaid.js"}' },
+    loader: { '.md': 'text' },
     outfile,
     logLevel: 'warning',
   });

@@ -84,5 +84,8 @@ export function isArtifactsLink(ws, raw = rawDomain(ws)) {
  */
 export function artifactsPath(ws, raw = rawDomain(ws)) {
   const value = String(raw?.artifacts?.path || 'artifacts');
-  return isArtifactsLink(ws, raw) ? path.join(path.resolve(ws), value) : safeDomainPath(ws, value, 'artifacts.path');
+  if (isArtifactsLink(ws, raw)) return path.join(path.resolve(ws), value);
+  // A link that an older artifacts.folder made leads to the wrong folder until sync repairs it.
+  const link = (() => { try { return fs.lstatSync(path.resolve(ws, value)).isSymbolicLink(); } catch { return false; } })();
+  return safeDomainPath(ws, value, link ? 'artifacts.path (run gojo sync if gojo made this link)' : 'artifacts.path');
 }

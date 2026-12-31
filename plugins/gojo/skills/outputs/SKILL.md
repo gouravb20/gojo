@@ -39,8 +39,9 @@ about a repository there means the shared docs of that repository
 ## Rules
 
 - `context/` holds documentation only: Markdown, Mermaid, SVG and PNG, up to 1 MiB
-  per file. Code goes to its repository, data and HTML to `artifacts/`. Its
-  `repos.md` is generated (`gojo context update`). `gojo context` prints the paths.
+  per file. Code goes to its repository, data and HTML to `artifacts/`. In a
+  workspace that still uses `docs/`, this holds for `docs/repos/`. The
+  `repos.md` in it is generated (`gojo context update`). `gojo context` prints the paths.
 - `wiki/` is Markdown-only. HTML there makes `gojo doctor` warn. Move it to `artifacts/`.
 - HTML in `artifacts/` must be self-contained: CSS in `<style>`, scripts in
   `<script>`, images as `data:` URLs. The gateway serves it sandboxed, so CSS,
@@ -49,6 +50,9 @@ about a repository there means the shared docs of that repository
   review and diff in Git. No images of diagrams.
 - Never put secrets, credentials, customer data or raw query rows in any of
   these folders; they are shared through Git.
+- If `artifacts/` is a link, it leads to this workspace's folder in a clone the
+  organization shares. Share it with `gojo artifacts publish -m "<what>"`. That is
+  outward-facing: ask the user first. Never commit or push in that clone.
 - `artifacts/`, `wiki/` and `tasks/` can be their own repositories (submodules):
   writing a file does not publish it. Say where the file is and let the user
   commit and push, or use `gojo worktree create artifacts <task>` for a branch.

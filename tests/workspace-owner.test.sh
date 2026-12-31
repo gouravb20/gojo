@@ -130,7 +130,7 @@ ok('older task records and notes are read, and written only in .gojo/state');
 
 put(`${ws}/.gojo/state/tasks/docs-shop-api.json`, { schema: 1, kind: 'docs', id: 'docs-shop-api', slug: 'docs-shop-api', branch: 'docs-shop-api', status: 'active',
   repos: [{ ref: WORKSPACE_REF, path: '.worktrees/_workspace/docs-shop-api' }], docsRepos: [{ ref: 'shop/api', docs: 'context/repos/shop/api', code: 'repos/shop/api' }] });
-assert.deepEqual(openDocsSessions(ws), [{ id: 'docs-shop-api', branch: 'docs-shop-api', worktree: docs, scratch: false,
+assert.deepEqual(openDocsSessions(ws), [{ id: 'docs-shop-api', branch: 'docs-shop-api', baseRef: null, worktree: docs, scratch: false,
   repos: [{ ref: 'shop/api', docs: `${docs}/context/repos/shop/api`, code: `${ws}/repos/shop/api` }] }]);
 ok('open docs sessions are read from their records');
 assert.deepEqual(['docs/A.md', './docs/x/B.md', 'docs', 'README.md', 'src/docs/C.md'].map(rules.redirectedDoc), ['A.md', 'x/B.md', 'docs', 'README.md', 'src/docs/C.md']);

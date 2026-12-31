@@ -538,8 +538,10 @@ Usage:
 When the environment declares an artifacts repository for its
 organization, artifacts/ leads to this workspace's folder in one shared clone.
 publish commits that folder alone and pushes it (never by force) after looking
-for secrets and large files; teammates' commits arrive on their own. browse
-also downloads another workspace's folder to read, path prints yours.
+for secrets and large files. That shares it with everyone who can read the
+repository, so an agent asks the user first. Teammates' commits arrive on their
+own. browse also downloads another workspace's folder to read; path prints
+yours.
 Without a repository, artifacts stay local to this machine and may be lost.
 The MCP gateway serves the artifacts folder of every registered workspace,
 read-only, at /artifacts/<workspace>/ on its own port; /artifacts/ lists

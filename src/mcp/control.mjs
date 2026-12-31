@@ -611,6 +611,10 @@ export function workingNode24(candidates = MAC_NODE24_CANDIDATES, { run = spawnS
 export const ARTIFACTS_URL_PATH = '/artifacts/';
 export const gatewayArtifactsUrl = (name = null) => `${gatewayBase()}${ARTIFACTS_URL_PATH}${name ? `${name}/` : ''}`;
 
+/** Where a gateway serves an organization's shared artifacts clone: its folder list, or one folder. */
+export const organizationArtifactsUrl = (organization, folder = null) =>
+  `${gatewayBase()}/profile/${organization}/artifacts/${folder ? `${folder}/` : ''}`;
+
 /** Whether a running gateway can serve every workspace's artifacts (an older one mounts a single folder). */
 export const servesArtifactsMap = (info) => info?.features?.artifacts_map === true;
 
@@ -728,6 +732,9 @@ export function consoleLaunchArgs() {
   // launchGateway) keeps it out of the engine's argv, which ps shows to everyone.
   // Never --console-bridge-json: an engine without the file flag runs without a bridge.
   if (engineSupports('--console-bridge-file')) args.push('--console-bridge-file', consoleBridgeFile());
+  // Where every workspace's docs are, for the Docs view: the artifacts map file, passed on
+  // its own because the view stays when this machine turns artifacts off.
+  if (engineSupports('--docs-map')) args.push('--docs-map', artifactsMapFile());
   return args;
 }
 
