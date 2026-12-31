@@ -51,6 +51,7 @@ export PATH="$R/bin:$PATH"
 : > "$R/git.log"
 
 G() { node "$B/gojo.mjs" "$@"; }
+in_dir() { local dir=$1; shift; (cd "$dir" && G "$@"); }
 FAST=(--no-setup --no-mcp --no-plugins --no-agents)
 pass=0
 ok() { pass=$((pass+1)); echo "ok $pass - $1"; }
@@ -115,6 +116,38 @@ G workspaces list > "$R/list.log" 2>&1
 grep -F "$H/acme/shop" "$R/list.log" | grep -Fq '(organization acme)' && ok 'workspaces list names the organization of a nested workspace' || { cat "$R/list.log"; fail 'workspaces list'; }
 
 [[ ! -e "$R/scaffolded" ]] && ok 'a clone brings its own context: none is written into it' || { cat "$R/scaffolded"; fail 'clone scaffolded a context'; }
+
+# What an older gojo stored when the path was typed in another letter case: the same rows, under that spelling.
+IGNORES_CASE=; [[ -e "$R/CWD" ]] && IGNORES_CASE=1
+respell() { # respell FROM TO: rename the workspace paths in the registry and in both trust files
+  node -e '
+    const fs = require("fs"); const [from, to, settings, ...stores] = process.argv.slice(1);
+    const put = (file, doc) => fs.writeFileSync(file, JSON.stringify(doc, null, 2) + "\n");
+    const at = (dir) => (dir.startsWith(from) ? to + dir.slice(from.length) : dir);
+    const s = JSON.parse(fs.readFileSync(settings, "utf8")); s.workspace = at(s.workspace);
+    for (const row of s.workspaces) row.path = at(row.path);
+    put(settings, s);
+    for (const file of stores) {
+      const doc = JSON.parse(fs.readFileSync(file, "utf8"));
+      doc.workspaces = Object.fromEntries(Object.entries(doc.workspaces).map(([dir, row]) => [at(dir), row]));
+      put(file, doc);
+    }' "$1" "$2" "$R/config/settings.json" "$R/state/trust.json" "$R/state/trust-mode.json"
+}
+if [[ -n $IGNORES_CASE ]]; then
+  mkdir "$R/keep" && cp "$R/config/settings.json" "$R/state/trust.json" "$R/state/trust-mode.json" "$R/keep/"
+  respell "$H/acme/" "$H/ACME/"
+  grep -Fq "$H/ACME/shop\": {" "$R/state/trust.json" && [[ $(registered shop) == "$H/ACME/shop" ]] || fail 'the older spelling was not set up'
+  in_dir "$H/acme/shop" trust --show > "$R/old-case.log" 2>&1
+  grep -Fq 'trust mode: source' "$R/old-case.log" && grep -Fq "$H/acme/shop" "$R/old-case.log" && ! grep -Eq 'no trust record|not trusted' "$R/old-case.log" && ok 'trust and its mode, stored by an older gojo in another letter case, still count' || { cat "$R/old-case.log"; fail 'old trust record'; }
+  run 'sync a workspace stored in another letter case' old-case2.log in_dir "$H/acme/shop" sync --no-mcp --no-plugins --no-agents
+  G workspaces list > "$R/old-case3.log" 2>&1
+  [[ $(grep -c "$H/ACME/shop.*\[default\]" "$R/old-case3.log") == 1 && $(grep -c '^  \* ' "$R/old-case3.log") == 1 ]] && grep -Fq 'effective: shop (default)' "$R/old-case3.log" && ok 'and so does its registry row, with its name and as the default' || { cat "$R/old-case3.log"; fail 'old registry row'; }
+  run 'register it again' old-case4.log G workspaces add shop "$H/acme/shop"
+  [[ $(registered shop) == "$H/acme/shop" && $(default_ws) == "$H/acme/shop" && $(grep -c '"path"' "$R/config/settings.json") == 2 ]] && ok 'registering it again corrects the row instead of adding one' || { cat "$R/config/settings.json"; fail 'row not corrected'; }
+  in_dir "$H/acme/shop" trust --revoke > "$R/old-case5.log" 2>&1
+  ! grep -Fiq "$H/acme/shop\": {" "$R/state/trust.json" && ok 'revoking trust removes the record in either spelling' || { cat "$R/old-case5.log" "$R/state/trust.json"; fail 'a revoked record stayed'; }
+  cp "$R/keep/settings.json" "$R/config/"; cp "$R/keep/trust.json" "$R/keep/trust-mode.json" "$R/state/"
+fi
 
 # ── 2. fallback to the profile's name ───────────────────────────────────────
 run 'clone without an organization' c2.log G clone "$(url solo)" --trust "${FAST[@]}"
@@ -214,7 +247,6 @@ refuse 'a directory in .incoming' 'where gojo clone keeps unfinished clones' G c
 
 # ── 9. an organization folder is not a workspace ────────────────────────────
 INIT=(init --trust --no-mcp --no-plugins --no-agents)
-in_dir() { local dir=$1; shift; (cd "$dir" && G "$@"); }
 refuse 'init in an organization folder' "is the folder of the organization 'acme'" in_dir "$H/acme" "${INIT[@]}"
 [[ ! -e "$H/acme/domain.json" && ! -e "$H/acme/.gojo" ]] && ok 'gojo init refuses to run in an organization folder' || fail 'init wrote into the organization folder'
 mkdir -p "$H/globex/artifacts/.git" "$H/globex/artifacts/shop" "$H/.incoming/x"
@@ -354,7 +386,7 @@ mkws tools '{"schemaVersion":1,"name":"team","organization":"ACME",'"$PLAIN"'}' 
 reset
 run 'the first workspace of acme' case1.log G clone "$(url platform)" "${FAST[@]}"
 run 'a workspace of ACME' case2.log G clone "$(url tools)" "${FAST[@]}"
-if [[ -e "$R/CWD" ]]; then
+if [[ -n $IGNORES_CASE ]]; then
   [[ $(registered tools) == "$H/acme/tools" && $(ls "$H") == acme ]] && ok 'an organization in another letter case gets the folder that is there, and its spelling' || { cat "$R/config/settings.json"; fail 'organization in another case'; }
   ! grep -rFq "$H/ACME" "$R/state" "$R/config" "$H/acme/tools" && ok 'no trust record, setting or lock has the other spelling' || { grep -rF "$H/ACME" "$R/state" "$R/config" "$H/acme/tools" | head -5; fail 'the other spelling was stored'; }
   grep -Fq 'trust mode: source' "$R/case2.log" && ok 'and it follows its branch like any other clone' || { cat "$R/case2.log"; fail 'trust mode in another case'; }
@@ -363,6 +395,45 @@ if [[ -e "$R/CWD" ]]; then
   run 'start a task there' case-start.log in_dir "$H/acme/tools" start T-1 --repos shop/api
   in_dir "$H/acme/tools" finish T-1 --json > "$R/case-finish.json" 2> "$R/case-finish.err"
   grep -Fq '"repositories"' "$R/case-finish.json" && ! grep -Fq 'recorded worktree' "$R/case-finish.json" && ok 'and gojo finish finds the worktree gojo start made' || { cat "$R/case-finish.json" "$R/case-finish.err"; fail 'finish in another case'; }
+
+  # The same workspace, however it is named: the option, the environment, and a registry row from an older gojo.
+  finds() { # finds LABEL TASK cmd...: start a task and a docs session through cmd, then finish must know both worktrees
+    local label=$1 task=$2; shift 2
+    run "$label: start" finds.log "$@" start "$task" --repos shop/api
+    "$@" finish "$task" --json > "$R/finds.json" 2> "$R/finds.err"
+    grep -Fq '"repositories"' "$R/finds.json" && ! grep -Fq 'recorded worktree' "$R/finds.json" || { cat "$R/finds.json" "$R/finds.err"; fail "$label: finish"; }
+    run "$label: docs" finds.log "$@" docs shop/api --name "docs-$task" --no-open
+    run "$label: docs finish" finds.log "$@" docs finish "docs-$task"
+    ! grep -Fq "$H/ACME" "$R/finds.log" && ! grep -rFq "$H/ACME" "$H/acme/tools/.gojo/state" && ok "$label" || { cat "$R/finds.log"; fail "$label: the typed spelling was kept"; }
+  }
+  with_option() { G "$@" --workspace "$H/ACME/Tools"; }
+  with_env() { GOJO_WORKSPACE="$H/ACME/Tools" G "$@"; }
+  finds '--workspace in another letter case names the same workspace, for tasks and docs' T-2 with_option
+  finds 'and so does GOJO_WORKSPACE' T-3 with_env
+  cp "$R/config/settings.json" "$R/keep/"
+  node -e 'const fs=require("fs");const [f,a,b]=process.argv.slice(1);fs.writeFileSync(f,fs.readFileSync(f,"utf8").split(a).join(b))' "$R/config/settings.json" "$H/acme/tools" "$H/ACME/tools"
+  [[ $(registered tools) == "$H/ACME/tools" ]] || fail 'the older row was not set up'
+  finds 'and the current folder, when an older gojo registered it in another letter case' T-4 in_dir "$H/acme/tools"
+  # A worktree that an older gojo made there: Git and the ownership marker have the typed path.
+  node -e '
+    const fs = require("fs"), path = require("path"), crypto = require("crypto"); const [git, from, to] = process.argv.slice(1);
+    const markers = path.join(git, "gojo-worktrees"); let made = 0;
+    for (const name of fs.readdirSync(markers)) {
+      const marker = JSON.parse(fs.readFileSync(path.join(markers, name), "utf8"));
+      if (path.basename(marker.path) !== "T-4") continue;
+      marker.path = marker.path.replace(from, to); fs.rmSync(path.join(markers, name)); made += 1;
+      const digest = crypto.createHash("sha256").update(marker.path).digest("hex").slice(0, 24);
+      fs.writeFileSync(path.join(markers, digest + ".json"), JSON.stringify(marker));
+    }
+    const link = path.join(git, "worktrees", "T-4", "gitdir"); fs.writeFileSync(link, fs.readFileSync(link, "utf8").replace(from, to));
+    process.exit(made === 1 ? 0 : 1);
+  ' "$H/acme/tools/repos/shop/api/.git" "$H/acme/tools" "$H/ACME/tools" || fail 'the older worktree was not set up'
+  git -C "$H/acme/tools/repos/shop/api" worktree list | grep -Fq "$H/ACME/tools/" || fail 'Git does not have the typed path'
+  in_dir "$H/acme/tools" finish T-4 --json > "$R/finds.json" 2>&1
+  ! grep -Fq 'recorded worktree' "$R/finds.json" || { cat "$R/finds.json"; fail 'finish of an older worktree'; }
+  run 'remove an older worktree' old-wt.log in_dir "$H/acme/tools" worktree remove shop api T-4
+  [[ ! -e "$H/acme/tools/.worktrees/shop/api/T-4" ]] && ok 'a worktree that an older gojo recorded as typed can be finished and removed' || { cat "$R/old-wt.log"; fail 'older worktree'; }
+  cp "$R/keep/settings.json" "$R/config/"
 
   mkdir -p "$H/acme/Hand" "$H/acme/Fresh" "$R/cwd/Typed"
   run 'a hand-made workspace folder' case3.log G clone "$(url platform)" --name hand "${FAST[@]}"
