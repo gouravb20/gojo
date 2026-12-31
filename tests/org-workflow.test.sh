@@ -116,6 +116,9 @@ git -C "$R/remote/shop.git" branch -qD docs-shop-api
 on ben git -C "$WB" pull -q --ff-only origin shop > "$R/pull" 2>&1 && [[ -f $WB/context/repos/shop/api/ARCHITECTURE.md ]] && ok 'the other person has the docs after a pull' || fail 'pull' "$R/pull"
 
 # 4. Shared artifacts ----------------------------------------------------------
+(cd "$WA" && G ann trust --show) > "$R/show" 2>&1 && grep -q '^artifacts repository (content, never run; not part of trust): https://github.com/acme/artifacts.git @ main, folder shop/$' "$R/show" \
+  && (cd "$WA" && G ann trust --show --json) > "$R/show.json" 2> /dev/null && node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(j.status==="trusted"&&j.artifacts.folder==="shop"&&j.artifacts.ref==="main"?0:1)' "$R/show.json" \
+  && ok 'the trust summary names the shared repository for information' || fail 'trust summary' "$R/show"
 [[ $(hook ann "$WA" Write "{\"file_path\":\"$WA/artifacts/reports/week.html\",\"content\":\"x\"}") == none* ]] && ok 'an agent may write in artifacts/' || fail 'artifacts write'
 [[ $(hook ann "$WA" Bash "{\"command\":\"git -C $R/ann/home/gojo/acme/artifacts commit -am x\"}") == deny* ]] && ok 'but may not commit in the shared clone' || fail 'artifacts commit'
 mkdir -p "$WA/artifacts/reports"; echo '<h1>Week</h1>' > "$WA/artifacts/reports/week.html"

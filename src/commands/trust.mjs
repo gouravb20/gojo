@@ -4,6 +4,8 @@ import { fail, warn } from '../cli/output.mjs';
 import { workspaceDir } from '../core/workspace.mjs';
 import { canPrompt, collectTrustSurface, compareTrust, describe, notRecordedMessage, readTrust, recordDocument, recordedMessage, recordTrust, revokedMessage, revokeDocument, revokeTrust, showDocument, TrustError, unknownMessage } from '../trust.mjs';
 import { stateDir, VERSION } from '../core/env.mjs';
+import { maskGitUrl } from '../core/git.mjs';
+import { organizationArtifacts } from '../domain/organization.mjs';
 import { rawDomain } from '../domain/store.mjs';
 import { enableSourceMode, ensureTrustPluginPreparation, trustContext } from '../services/trust-gate.mjs';
 import { readTrustMode, writeTrustMode } from '../trust-source.mjs';
@@ -13,6 +15,12 @@ const realpath = (p) => { try { return fs.realpathSync(p); } catch { return path
 function modeLine(mode) {
   if (mode.mode !== 'source') return `trust mode: strict${mode.problem ? ` (${mode.problem})` : ''}`;
   return `trust mode: source (changes that match ${mode.branch} on ${mode.origin} are accepted without asking)`;
+}
+
+/** The organization's artifacts repository, for information: it is content that gojo never runs, so it is not part of what is trusted. */
+function sharedArtifacts(ws) {
+  const shared = organizationArtifacts(ws);
+  return shared && { repo: maskGitUrl(shared.repo), ref: shared.ref, folder: shared.folder };
 }
 
 export async function run(opts) {
@@ -40,9 +48,11 @@ export async function run(opts) {
   const store = readTrust({ stateDir: stateDir() });
   const comparison = compareTrust(surface, store);
   if (opts.show) {
-    if (opts.json) process.stdout.write(`${JSON.stringify({ ...showDocument(surface, comparison), mode: mode.mode, ...(mode.mode === 'source' ? { origin: mode.origin, branch: mode.branch } : {}) }, null, 2)}\n`);
+    const artifacts = sharedArtifacts(ws);
+    if (opts.json) process.stdout.write(`${JSON.stringify({ ...showDocument(surface, comparison), mode: mode.mode, ...(mode.mode === 'source' ? { origin: mode.origin, branch: mode.branch } : {}), ...(artifacts ? { artifacts } : {}) }, null, 2)}\n`);
     else {
       for (const line of describe(surface, comparison)) process.stdout.write(`${line}\n`);
+      if (artifacts) process.stdout.write(`artifacts repository (content, never run; not part of trust): ${artifacts.repo} @ ${artifacts.ref}${artifacts.folder ? `, folder ${artifacts.folder}/` : ''}\n`);
       process.stdout.write(`${modeLine(mode)}\n`);
     }
     return;

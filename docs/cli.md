@@ -23,8 +23,10 @@ Internal:
 
 Asks for the team name first (--team skips the question): the team is the
 shared branch and, unless you give a directory, the workspace directory, so
-<gojo home>/<team> is cloned and only that branch is fetched. Without a
-terminal the repository name and the repository's own branch are used
+<gojo home>/<organization>/<team> is cloned (--name gives the folder another
+name) and only that branch is fetched. The organization comes from the team's
+environment; one that names none uses its own name. Without a terminal
+the repository name and the repository's own branch are used
 (unless --team is passed). The gojo home is ~/gojo; change it with
 gojo settings set defaultGojoHome. Registers the workspace, runs the first
 sync and reports the environment it detected there. For an SSH URL it first
@@ -80,8 +82,9 @@ Usage:
            [--no-plugins] [--no-mcp] [--no-agents] [--trust] [--strict]
   gojo new --resume [--path DIR]
 
-Creates ~/gojo/<name> (default ~/gojo/gojo, or --path), copies an
-environment in (--env-from) or selects one (--profile), installs gojo's
+Creates <gojo home>/<organization>/<name> (without a name the team's, else
+gojo; --path chooses the place), copies an environment in (--env-from) or
+selects one (--profile), installs gojo's
 skills, registers the workspace and runs the first sync. It becomes the
 default when it is the first one or with --default. Asks for the wiki and
 artifacts repositories when interactive. --no-mcp, --no-plugins and
