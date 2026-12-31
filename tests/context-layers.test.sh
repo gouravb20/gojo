@@ -203,15 +203,20 @@ const first = relock();
 const pin = (lock) => lock.assets.find((a) => a.target === 'context');
 assert.deepEqual(first.assets.map((a) => [a.path, a.target]), [['context', 'context'], ['team/hooks', 'hooks'], ['team/skills', 'skills']]);
 assert.match(pin(first).sha256, /^[0-9a-f]{64}$/); assert.deepEqual(drift(), []);
+const frozen = () => G(pinned, ['sync', '--frozen', '--no-plugins']);
+r = frozen(); assert.equal(r.status, 0, r.stderr);
 put(`${pinned}/context/workspace.md`, '# Two\n'); put(`${pinned}/context/repos/shop/api/ARCHITECTURE.md`, '# API\n');
 assert.deepEqual(drift(), []);
+r = frozen(); assert.equal(r.status, 0, r.stderr); assert.equal(JSON.parse(G(pinned, ['status', '--json']).stdout).lock.ok, true);
 r = G(pinned, ['start', 'T-1', '--repos', 'shop/api']); assert.equal(r.status, 0, r.stderr); assert.ok(fs.existsSync(`${pinned}/.worktrees/shop/api/T-1/README.md`));
 r = G(pinned, ['worktree', 'create', 'shop', 'api', 'T-2']); assert.equal(r.status, 0, r.stderr);
-ok('a changed context folder does not make the lock stale: gojo start and gojo worktree create go on');
-for (const [file, folder] of [['team/skills/explore/SKILL.md', 'team/skills'], ['team/hooks/check.sh', 'team/hooks']]) {
+ok('a changed context folder does not make the lock stale: sync --frozen, status, gojo start and gojo worktree create go on');
+// A changed hook is refused even earlier: the user has to trust it again.
+for (const [file, folder, refusal] of [['team/skills/explore/SKILL.md', 'team/skills', /domain lock is stale:[\s\S]*sources changed: team\/skills/], ['team/hooks/check.sh', 'team/hooks', /is not trusted/]]) {
   const before = read(`${pinned}/${file}`); put(`${pinned}/${file}`, `${before}# changed\n`);
   assert.equal(drift().length, 1); assert.ok(drift()[0].startsWith(`local skill, hook or Claude sources changed: ${folder} (`), drift()[0]);
   r = G(pinned, ['start', 'T-3', '--repos', 'shop/api']); assert.equal(r.status, 1); assert.match(r.stderr, /stale lock/); assert.ok(!fs.existsSync(`${pinned}/.worktrees/shop/api/T-3`));
+  r = frozen(); assert.equal(r.status, 1); assert.match(r.stderr, refusal);
   put(`${pinned}/${file}`, before); assert.deepEqual(drift(), []);
 }
 ok('a changed skill or hook still does');
