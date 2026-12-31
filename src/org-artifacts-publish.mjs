@@ -75,12 +75,25 @@ const storeBlob = (git, content) => git.must(['hash-object', '-w', '--stdin'], '
 
 const tooLarge = (names, maxFileMiB) => new UserError(`nothing was published: ${names.length === 1 ? 'a file is' : `${names.length} files are`} larger than ${maxFileMiB} MiB (artifacts.maxFileMiB in domain.json):${list(names)}`);
 
+/**
+ * Refuse what gojo cannot check. A Git filter (Git LFS is one) stores something
+ * else than the file, so a secret or a huge file would pass unseen. Asked of the
+ * files on disk, and before Git reads them: that is when a filter runs.
+ */
+function assertPlainFiles(git, names, maxFileMiB) {
+  if (!names.length) return;
+  const large = names.filter((rel) => { try { return fs.lstatSync(path.join(git.dir, rel)).size > maxFileMiB * 1024 * 1024; } catch { return false; } });
+  if (large.length) throw tooLarge(large, maxFileMiB);
+  const values = git.must(['check-attr', '-z', '--stdin', 'filter'], 'could not read the attributes of the files', { input: names.map((name) => `${name}\0`).join('') }).split('\0');
+  const filtered = [];
+  for (let i = 0; i + 2 < values.length; i += 3) if (!['unspecified', 'unset'].includes(values[i + 2])) filtered.push(`${values[i]} (filter=${values[i + 2]})`);
+  if (filtered.length) throw new UserError(`nothing was published: Git stores something else than these files, because .gitattributes gives them a filter, so gojo cannot check what would be shared. Git LFS is not supported for artifacts. Take the filter out of .gitattributes, or move the files out:${list(filtered)}`);
+}
+
 function snapshot(git, shared) {
   const { folder, maxFileMiB } = shared;
-  // Refuse a huge new file before Git copies it into the clone.
-  const listed = git.must(['ls-files', '-z', '--others', '--exclude-standard', '--', folder], 'could not list the files to publish').split('\0').filter(Boolean);
-  const large = listed.filter((rel) => { try { return fs.lstatSync(path.join(git.dir, rel)).size > maxFileMiB * 1024 * 1024; } catch { return false; } });
-  if (large.length) throw tooLarge(large, maxFileMiB);
+  const listed = git.must(['ls-files', '-z', '--others', '--modified', '--exclude-standard', '--', folder], 'could not list the files to publish').split('\0').filter(Boolean);
+  assertPlainFiles(git, [...new Set(listed)].filter((rel) => fs.lstatSync(path.join(git.dir, rel), { throwIfNoEntry: false })), maxFileMiB);
   return withTemporaryIndex(git, (index) => {
     // A copy of the real index: what is staged there for other folders stays there and is never read here.
     try { fs.copyFileSync(path.join(git.dir, '.git', 'index'), index); } catch { /* nothing was ever checked out */ }
@@ -90,6 +103,7 @@ function snapshot(git, shared) {
       if (r.status === 0) {
         const files = indexFolder(git, folder, index);
         const tracked = indexFolder(git, folder);
+        assertPlainFiles(git, [...files.keys()].filter((p) => !same(files.get(p), tracked.get(p))), maxFileMiB); // what came since the list was made
         // Git reads café from the disk in one spelling; a file that the team spells the other way is that file, not a second one.
         for (const [name, twin] of accentTwins(git, [...files.keys()].filter((p) => !tracked.has(p)))) { files.set(twin, files.get(name)); files.delete(name); }
         return files;

@@ -172,6 +172,11 @@ head -c 1100000 /dev/zero > "$A/big.bin"; refused 'a file over artifacts.maxFile
 git -C "$C1" add shop/big.bin; refused 'also when it is staged' 'larger than 1 MiB'; git -C "$C1" rm -q --cached shop/big.bin; rm "$A/big.bin"
 mv "$C1/shop" "$R/kept"; mkdir "$C1/shop"; refused 'an empty folder does not delete what the team has' 'would delete'
 rmdir "$C1/shop"; mv "$R/kept" "$C1/shop"; [ "$(git -C "$C1" status --porcelain)" = '?? shop/fine.html' ] || { git -C "$C1" status --porcelain; fail 'state after refusals'; }
+# A filter (as Git LFS is) shows the checks something else than the file.
+on m1 git config --global filter.hide.clean "sh -c 'cat > /dev/null; echo pointer'"; on m1 git config --global filter.hide.smudge cat
+teammate "$ART" attributes 'echo "*.hid filter=hide" > shop/.gitattributes'; mv "$A/fine.html" "$R/fine.html"; G m1 "$H1/shop" autoupdate run; mv "$R/fine.html" "$A/fine.html"; [ -f "$A/.gitattributes" ] || fail 'attributes did not arrive'
+echo "$token" > "$A/token.hid"; refused 'a file that a Git filter replaces is refused, and the filter is named' '^  - shop/token.hid .filter=hide.'; rm "$A/token.hid"
+teammate "$ART" no-attributes 'git rm -q shop/.gitattributes'; mv "$A/fine.html" "$R/fine.html"; G m1 "$H1/shop" autoupdate run; mv "$R/fine.html" "$A/fine.html"
 printf '#!/bin/sh\necho "policy: main is protected" >&2\nexit 1\n' > "$ART/hooks/pre-receive"; chmod +x "$ART/hooks/pre-receive"
 refused "a server's refusal is shown and not retried" 'main is protected'; rm "$ART/hooks/pre-receive"
 git -C "$H1/shop" remote remove origin; refused 'a workspace without an origin cannot claim' 'no origin'; git -C "$H1/shop" remote add origin "$SHOP_SSH"
@@ -264,4 +269,4 @@ NODE_OPTIONS="--import=file://$R/nolink.mjs" UPD; [ "$(cat "$A/linkless.html")" 
 teammate "$ART" linkless2 'echo theirs > shop/taken.html'; echo "echo mine > '$A/taken.html'" > "$R/hook"
 NODE_OPTIONS="--import=file://$R/nolink.mjs" HOOK=$R/hook HOOK_AT=--numstat UPD; [ "$(cat "$A/taken.html")" = mine ] && ok 'and do not take the place of a local one there' || fail 'overwritten without hard links'
 
-finish org-artifacts-publish 68
+finish org-artifacts-publish 69
