@@ -18,6 +18,7 @@ import { fail, invocation } from '../cli/output.mjs';
 import { approveSkillShow, skillListing, subagentSkills } from './skill-listing.mjs';
 import { teamSkillLines } from '../team-skills.mjs';
 import { docsSessionLines, docsSessionsAt, scratchAt } from '../docs-redirect.mjs';
+import { clonedArtifacts } from '../org-artifacts-clone.mjs';
 import { real } from '../real-path.mjs';
 import { HOOK_GUARDED_TOOLS, guardCategory, hookErrorLog, logHookError, readAllStdin, recordGuardBlock } from './infra.mjs';
 
@@ -79,7 +80,7 @@ export async function agentHook(event, input) {
     const args = input.tool_input || {};
     // Monitor runs a shell command just like Bash, so it gets the same guard.
     const decision = tool === 'Bash' || tool === 'Monitor'
-      ? agent.decideBash({ command: args.command, cwd, secrets: secretsFile(), guardDenial })
+      ? agent.decideBash({ command: args.command, cwd, secrets: secretsFile(), guardDenial, sharedArtifacts: clonedArtifacts })
       : agent.decideFileTool({ tool, input: args, cwd, secrets: secretsFile() });
     if (decision && !decision.ask) countGuardBlock(tool, args, cwd, decision);
     else noteEdit(tool === 'Read' ? null : input.session_id, args, cwd);
