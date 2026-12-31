@@ -55,6 +55,13 @@ at that path, wherever it is. `--branch NAME`, `--default` and
 it is the first workspace or you pass `--default`, and shared content it would
 run (checks, plugins, hooks, MCP routes) still asks for trust first.
 
+**The first clone of a new team workspace.** When the repository doesn't have them
+yet, the first sync writes files that belong in the workspace repository:
+`CLAUDE.md`, `domain.schema.json`, `domain.lock.schema.json`, `domain.lock.json`
+and rules in `.gitignore`. `git status` shows them. One person commits them once
+and brings them to the team branch. The clone is on that person's user branch, so
+this takes a pull request or a merge. After that, a clone starts clean.
+
 When the URL is an SSH remote, `gojo clone` prepares SSH before it fetches
 anything (see [SSH keys and host keys](ssh.md)). A host key ssh has not
 seen yet is shown with its fingerprint and offered for `~/.ssh/known_hosts`

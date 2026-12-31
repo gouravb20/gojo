@@ -45,7 +45,8 @@ Docs and shared context
   opens in the read-only code with a docs folder of the workspace repository
   attached. `gojo docs finish` shows what would be sent, `--apply` opens one pull
   request, and `--cleanup` removes the worktrees after the merge. `--scratch` adds
-  a throwaway copy of the code for tools that build it or write next to it.
+  a throwaway copy of the code for tools that build it or write next to it. The
+  team branch, named like the team, must be on the workspace repository's `origin`.
   See [docs sessions](docs/reference/docs.md).
 - `gojo docs view` opens the docs in the gateway console: shared context, docs per
   repository, wiki, and the drafts of open docs sessions.
@@ -67,9 +68,15 @@ Guard
   instead: the docs folder of the open session, or the `gojo docs` command that
   starts one.
 - The shared context folder accepts only Markdown, Mermaid, SVG and PNG, within
-  size limits. In a workspace that keeps `docs/` this holds only below
-  `docs/repos/` and in docs sessions. The organization's artifacts accept only
-  writes to the workspace's own folder. `gojo skills show <name>` for a team skill needs no approval. See
+  size limits. In a workspace whose `context.source` is `docs`, the default for
+  existing ones, this holds only below `docs/repos/` and in docs sessions. With
+  any other source it holds for the whole folder: files of other types that Git
+  already tracks stay editable and may move within the folder, new ones are
+  refused. Copying in a folder with more than 2,000 files is refused too.
+- `git push` from the scratch copy of a docs session is refused.
+  `gojo docs finish` sends the docs.
+- The organization's artifacts accept only writes to the workspace's own folder.
+- `gojo skills show <name>` for a team skill needs no approval. See
   [Shared folders in the guard](docs/reference/agents.md#shared-folders-in-the-guard)
   for what the guard doesn't see.
 

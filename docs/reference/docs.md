@@ -28,7 +28,11 @@ there are several repositories. The name is also the branch.
 
 A session needs three things: the workspace is a Git repository with an
 `origin`, the team branch is on `origin`, and the product repositories are
-cloned.
+cloned. The team branch has the name of the team: with `"teamName": "shop"` in
+`domain.json`, the workspace repository needs a branch `shop` on `origin`. The
+session starts from it and the pull request goes back to it. Without that branch
+gojo stops with `the workspace repository has no branch shop on origin`. A
+workspace without `teamName` uses the default branch of `origin`.
 
 gojo makes a worktree of the workspace repository in
 `.worktrees/_workspace/<name>/`, on a new branch from the freshly fetched team
@@ -79,9 +83,11 @@ Nobody commits in the docs worktree by hand. `gojo docs finish --apply` does it.
 Some tools have to build the code or write files next to it. `--scratch` adds a
 throwaway worktree of the product repository, on a branch `<name>-scratch` that
 starts from the repository's declared branch. The session opens there. gojo never
-pushes the scratch branch, sets it up so that a plain `git push` fails, and the
-guard refuses an agent's `git push` there. You can add `--scratch` to a session
-that is already open.
+pushes the scratch branch. The guard refuses every `git push` an agent runs from
+it, whatever the remote or branch, and gojo sets the branch up so that a plain
+`git push` fails for you too. The docs go out with `gojo docs finish`, and a code
+change goes through a task. You can add `--scratch` to a session that is already
+open.
 
 Markdown and Mermaid files that a tool wrote in the scratch copy are picked up by
 `gojo docs finish`. It takes files that are new or changed compared with the

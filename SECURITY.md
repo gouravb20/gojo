@@ -201,7 +201,8 @@ Each write below carries one of these labels:
   context folder of the session's worktree and refuses Git writes there; doc files
   written into the product code are refused with the path to use instead. In the
   shared context folder it allows only Markdown, Mermaid, SVG and PNG, within the
-  size limits (in a workspace that still uses `docs/`, only below `docs/repos/`).
+  size limits; files of other types that Git already tracks stay editable. In a
+  workspace whose `context.source` is `docs`, this holds only below `docs/repos/`.
   In the organization's artifacts clone it allows only the folder of
   the session's own workspace, and refuses writes to other folders, to the top of
   the clone and to `.git`, and Git writes. It checks the file tools and what it can

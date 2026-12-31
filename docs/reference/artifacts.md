@@ -136,6 +136,6 @@ what happens to files you already have, are in
 The gateway serves the artifacts of every registered workspace read-only at
 `/artifacts/<workspace>/`, linked folders included. The organization's folders on
 this machine are also at `/profile/<organization>/artifacts/<folder>/`;
-`gojo artifacts status` prints both addresses. Pages are
+`gojo artifacts status` prints both, the second as `shared url:`. Pages are
 sandboxed, so an HTML artifact has to be self-contained. See
 [Artifacts on the same gateway](mcp.md#host-mcp-management).

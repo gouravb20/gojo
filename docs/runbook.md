@@ -359,7 +359,8 @@ not force-remove worktrees.
 
 ### Docs sessions
 
-`gojo docs <group/repo>` makes a worktree of the workspace repository in
+`gojo docs <group/repo>` makes a worktree of the workspace repository, from the
+team branch on its `origin` (the branch with the team's name), in
 `.worktrees/_workspace/<session>/` and opens Claude in the repository's read-only
 code. `gojo docs finish` shows the plan, `--apply` pushes the session's branch and
 opens one pull request, and `--cleanup` removes the worktrees after the merge.
