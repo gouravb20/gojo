@@ -238,17 +238,20 @@ function matchingPrs(row) {
 
 /**
  * Whether the merged pull request of a docs session holds HEAD although its last
- * commit is another one: a teammate added commits before the merge. True only
+ * commit is another one: a teammate added commits before the merge. Asked only
  * when HEAD is what this session sent last, before the merge. A push after the
  * merge is in no pull request, and leaves HEAD as the tip of the branch on origin.
+ * `lostDocs` then looks for proof: a teammate may also have rewritten the branch,
+ * and nothing but this clone may hold the docs that were dropped.
  */
-function mergeCovers(row, saved, pr, sentHead) {
+function mergeCovers(row, saved, pr, { sentHead, lostDocs }) {
   if (pr.state !== 'merged' || !pr.headRefOid || !sentHead || sentHead !== row.head || pr.headRefOid === row.head) return false;
   if (row.originBranchExists && row.aheadOrigin === 0 && row.behindOrigin === 0) return false;
   const [pushed, merged] = [Date.parse(saved.finish?.pushedAt), Date.parse(pr.mergedAt)];
   if (!(merged >= pushed)) return false;
-  if (gitText(row.path, ['rev-parse', '--verify', '-q', `${pr.headRefOid}^{commit}`]) === null) return true;
-  return gitText(row.path, ['merge-base', sentHead, pr.headRefOid]) === sentHead;
+  const lost = lostDocs(pr);
+  if (lost) row.warnings.push(lost);
+  return !lost;
 }
 
 function planActions(row) {
@@ -324,7 +327,8 @@ function planActions(row) {
  * `docs` describes a docs session's files (finish-docs-session.mjs): how many
  * --apply would commit, the summary its pull request shows, whether the branch
  * on origin is the one it `pushed`, which pull requests of that name are its own
- * (`ownsPr`), and the commit it sent last (`sentHead`).
+ * (`ownsPr`), the commit it sent last (`sentHead`), and what a merged pull
+ * request that ends at another commit is missing of it (`lostDocs`).
  */
 export function buildFinishPlan(opts, { run = spawnSync, docs = null } = {}) {
   const ws = opts.workspacePath || workspaceDir();
@@ -374,7 +378,7 @@ export function buildFinishPlan(opts, { run = spawnSync, docs = null } = {}) {
       }
       for (const pr of result.pullRequests) {
         if (savedPr && pr.id === savedPr.id) {
-          if (docs && mergeCovers(row, saved, pr, docs.sentHead)) pr.headRefOid = row.head;
+          if (docs && mergeCovers(row, saved, pr, docs)) pr.headRefOid = row.head;
           if (pr.body === null) pr.body = savedPr.body || (typeof saved.prBody === 'string' ? saved.prBody : null);
           if (pr.draft === null) pr.draft = savedPr.draft;
           if (!pr.createdAt) pr.createdAt = savedPr.createdAt;

@@ -111,6 +111,29 @@ export function settleRename(ws, record) {
   followBranch(ws, record, there);
 }
 
+/**
+ * What the team branch is missing of this session's docs although the pull
+ * request was merged, as a sentence, or null when there is proof that nothing is:
+ * the merged commit contains HEAD, or every file the session changed is the same
+ * on the team branch. A merged commit that cannot be had proves nothing.
+ */
+export function lostDocs(ws, record, pr) {
+  const worktree = sessionWorktree(ws, record);
+  for (const ref of [pr.headRefOid, ...(pr.provider === 'github' ? [`refs/pull/${pr.id}/head`] : [])]) {
+    if (hasCommit(worktree, pr.headRefOid)) break;
+    spawnSync('git', ['-C', worktree, 'fetch', '-q', '--no-recurse-submodules', '--no-tags', '--no-write-fetch-head', 'origin', ref], { encoding: 'utf8', timeout: 120000 });
+  }
+  if (hasCommit(worktree, pr.headRefOid) && isAncestor(worktree, 'HEAD', pr.headRefOid)) return null;
+  const merged = `pull request ${pr.id} was merged without this session's last commit`;
+  const team = `refs/remotes/origin/${teamOf(record)}`;
+  const start = gitText(worktree, ['merge-base', team, 'HEAD']);
+  if (!start) return `${merged}, and the docs could not be compared with ${teamOf(record)}`;
+  const changed = (from, to) => lines(worktree, ['diff', '--no-ext-diff', '--name-only', '--no-renames', '-z', from, to, '--'], 'could not compare the docs with the team branch');
+  const differs = new Set(changed('HEAD', team));
+  const lost = changed(start, 'HEAD').filter((file) => differs.has(file));
+  return lost.length ? `${merged}, and on ${teamOf(record)} these files are missing or different: ${some(lost)}` : null;
+}
+
 // ── what a teammate added ───────────────────────────────────────────────────
 
 const MARKERS = /^(?:<{7}|>{7})(?: |$)/m;

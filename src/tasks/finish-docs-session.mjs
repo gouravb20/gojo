@@ -19,7 +19,7 @@ import { homeOf, isOpenSession, sessionDomain, sessionRefs, sessionWorktree, sta
 import { applyFinishPlan } from './finish-apply.mjs';
 import { cleanupFinishedTask, providerAttestation, whyKept } from './finish-cleanup.mjs';
 import { baseBranch, buildFinishPlan } from './finish-plan.mjs';
-import { concludeMerge, lookAtOrigin, mergeHelp, mergeOrigin, openMerge, ownsPullRequest, renameBranch, settleRename, strayCommits, unmarked } from './docs-branch.mjs';
+import { concludeMerge, lookAtOrigin, lostDocs, mergeHelp, mergeOrigin, openMerge, ownsPullRequest, renameBranch, settleRename, strayCommits, unmarked } from './docs-branch.mjs';
 import { applyHarvest, excludePatterns, planHarvest, toCopy, unsentDocs } from './harvest.mjs';
 import { readTaskRecord, withTaskApplyLock, writeTaskRecord } from './record.mjs';
 
@@ -116,7 +116,7 @@ function build(opts, ws, id, origin) {
   for (const glob of live ? exclude.unused() : []) harvest.problems.push(`--exclude ${JSON.stringify(glob)} matches no doc that is new or changed in a scratch worktree and no ignored doc in the docs folders`);
   // What --apply is going to copy counts as work to send. Cleanup sends nothing: there, unsent files only keep the scratch worktree.
   const copies = opts.cleanup ? 0 : toCopy(harvest).length;
-  const plan = buildFinishPlan({ ...opts, workspacePath: ws, positionals: [id] }, { docs: { pending: changes.pending.length + copies, summary: changes.groups, pushed: origin.pushed, ownsPr: ownsPullRequest(ws, record, origin), sentHead: homeOf(record).sentHead || null } });
+  const plan = buildFinishPlan({ ...opts, workspacePath: ws, positionals: [id] }, { docs: { pending: changes.pending.length + copies, summary: changes.groups, pushed: origin.pushed, ownsPr: ownsPullRequest(ws, record, origin), sentHead: homeOf(record).sentHead || null, lostDocs: (pr) => lostDocs(ws, record, pr) } });
   const [row] = plan.repositories;
   // Cleanup sends nothing: whether the merged or empty session may go is decided by its commits and files, not by what could be sent.
   if (!opts.cleanup) row.problems.push(...changes.problems, ...harvest.problems);

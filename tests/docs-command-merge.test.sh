@@ -17,7 +17,7 @@ for way in squash commit; do for after in deleted kept reused; do
   [[ $after != kept ]] || { mate "$n"; echo fix > "$R/m/context/repos/a-b/c/fix-$n.md"; commit "$R/m" fix; git -C "$R/m" push -q; }
   merge_pr "$n" "$keep" "$way" || fail "merge $n"
   [[ $after != reused ]] || { bob "$n"; theirs=$(tip "$n"); }
-  G docs finish "$n" > "$R/p" 2>&1 && grep -q 'the pull request is merged; remove the worktree' "$R/p" && ! grep -q 'somebody else' "$R/p" && G docs finish "$n" --json 2> /dev/null > "$R/p.json" && js "$R/p.json" 'const r=j.repositories[0];return r.pullRequests.length===1&&r.pr.id===r.recordedPr.number' || { cat "$R/p"; fail "plan of $n"; }
+  G docs finish "$n" > "$R/p" 2>&1 && grep -q 'the pull request is merged; remove the worktree' "$R/p" && ! grep -q 'somebody else' "$R/p" && G docs finish "$n" --json 2> "$R/err" > "$R/p.json" && js "$R/p.json" 'const r=j.repositories[0];return r.pullRequests.length===1&&r.pr.id===r.recordedPr.number' || { cat "$R/p" "$R/err"; fail "plan of $n"; }
   G docs finish "$n" --apply > "$R/p" 2>&1 && prs "return of('$n').length===$([[ $after == reused ]] && echo 2 || echo 1)" || { cat "$R/p"; fail "nothing new to send in $n"; }
   # One more doc goes to a branch and a pull request of the session's own.
   echo more > "$TREES/$n/context/repos/a-b/c/more-$n.md"; G docs finish "$n" --apply > "$R/p" 2>&1 || { cat "$R/p"; fail "more docs in $n"; }
@@ -51,4 +51,20 @@ mv "$R/gh.away" "$R/bin/gh"
 rm -rf "$TREES/who"; git -C "$WS" worktree prune; git -C "$WS" branch -qD who
 G docs a-b/c --name who > "$R/p" 2>&1 && grep -q "somebody else's now" "$R/p" && [[ -f $TREES/who/context/repos/a-b/c/who.md && ! -e $TREES/who/context/repos/shop/api/bob-who.md ]] && ok "a session whose folder was deleted does not come back on a teammate's branch" || { cat "$R/p"; fail 'restored from a foreign branch'; }
 
-finish docs-command-merge 12
+# 4. A teammate rewrote the branch before the merge
+rewrite() { # rewrite NAME [KEEP]: force-push the branch without this session's commit, with its doc only when KEEP is given
+  mate "$1"; cp "$R/m/context/repos/a-b/c/$1.md" "$R/kept.md"; git -C "$R/m" reset -q --hard origin/shop; mkdir -p "$R/m/context/repos/a-b/c"; echo mate > "$R/m/context/repos/a-b/c/mate-$1.md"
+  [[ -z ${2:-} ]] || cp "$R/kept.md" "$R/m/context/repos/a-b/c/$1.md"; commit "$R/m" rewritten; git -C "$R/m" push -qf; }
+for gone in '' gone; do
+  n=lost$gone; send "$n"; rewrite "$n"; merge_pr "$n"; [[ -z $gone ]] || git -C "$SHOP" gc -q --prune=now # nobody can show the merged commit any more
+  G docs finish "$n" > "$R/p" 2>&1; grep -q "merged without this session's last commit, and on shop these files are missing or different: context/repos/a-b/c/$n.md" "$R/p" && ! grep -q 'remove the worktree with' "$R/p" && ! G docs finish "$n" --cleanup > "$R/p" 2>&1 && grep -q "missing or different: context/repos/a-b/c/$n.md" "$R/p" && [[ -f $TREES/$n/context/repos/a-b/c/$n.md && -n $(git -C "$WS" branch --list "$n") ]] && ok "docs that were dropped before the merge keep the worktree${gone:+, also when the merged commit cannot be had}" || { cat "$R/p"; fail "dropped docs in $n"; }
+done
+G docs finish lost --apply > "$R/p" 2>&1 && git -C "$SHOP" cat-file -e lost:context/repos/a-b/c/lost.md && prs "return of('lost').length===2" && ok 'and --apply sends them in a new pull request' || { cat "$R/p"; fail 'dropped docs again'; }
+for gone in '' gone; do
+  n=same$gone; send "$n"; rewrite "$n" keep; merge_pr "$n"; [[ -z $gone ]] || git -C "$SHOP" gc -q --prune=now
+  G docs finish "$n" --cleanup > "$R/p" 2>&1 && [[ ! -e $TREES/$n ]] || { cat "$R/p"; fail "rewritten with the docs in $n"; }
+done; ok 'a rewritten branch that holds the same docs is cleaned up'
+send added; mate added; echo fix > "$R/m/context/repos/a-b/c/fix-added.md"; commit "$R/m" fix; git -C "$R/m" push -q; merge_pr added; mate shop; echo later > "$R/m/context/repos/a-b/c/added.md"; commit "$R/m" later; git -C "$R/m" push -q
+G docs finish added --cleanup > "$R/p" 2>&1 && [[ ! -e $TREES/added ]] && ok 'a merged commit that contains the docs is proof, also when the team changed them afterwards' || { cat "$R/p"; fail 'fetched merge'; }
+
+finish docs-command-merge 17
