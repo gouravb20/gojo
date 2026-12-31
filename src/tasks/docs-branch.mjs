@@ -6,8 +6,11 @@ import path from 'node:path';
 import { shellQuote } from '../agent.mjs';
 import { fail } from '../cli/output.mjs';
 import { gitText, maskTextUrls } from '../core/git.mjs';
+import { readSecrets } from '../core/secrets.mjs';
 import { isContextFile } from '../docs-rules.mjs';
 import { WORKSPACE_REF } from '../docs-sessions.mjs';
+import { maskSecrets } from '../superproject.mjs';
+import { redactString } from '../trust.mjs';
 import { adoptDocsWorktree, originBranches, refreshBranches } from '../worktrees/workspace-repository.mjs';
 import { homeOf, sessionWorktree } from './docs-session.mjs';
 import { baseBranch, branchPullRequests } from './finish-plan.mjs';
@@ -185,6 +188,15 @@ export function concludeMerge(worktree, source) {
   }
 }
 
+/** What Git and the host said when they did not take a push: no control characters, no credentials, and not without end. */
+export function originSaid(stderr) {
+  const said = String(stderr || '').replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.)/g, '')
+    .split(/[\r\n]+/).map((line) => line.replace(/[\0-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, ' ').trimEnd())
+    .filter((line) => line.replace(/^remote:\s*/, '') && !line.startsWith('error: failed to push some refs'));
+  const text = maskSecrets(redactString(maskTextUrls(said.slice(0, 40).join('\n')), Object.values(readSecrets())));
+  return text.length > 3000 || said.length > 40 ? `${text.slice(0, 3000)}\n...` : text;
+}
+
 // ── what would be pushed ────────────────────────────────────────────────────
 
 /** What is on origin already, as revision arguments: judging it again protects nothing. */
@@ -211,9 +223,12 @@ export function strayCommits(worktree, record, origin, source) {
     if (bad.length) stray.push({ commit, files: bad });
   }
   if (!stray.length) return [];
+  // With a merge in between, a reset would turn everything the merge brought into changes of this session.
+  const merges = (gitText(worktree, ['rev-list', '--merges', 'HEAD', ...known.map((commit) => `^${commit}`), '--']) || '').split('\n').filter(Boolean);
   // Where the two parted, not the tip of origin: from there a teammate's newer files would look deleted.
   const start = gitText(worktree, ['merge-base', 'HEAD', origin.pushed && hasCommit(worktree, origin.tip) ? origin.tip : known[0]]);
   return [...stray.slice(0, 5).map(({ commit, files }) => `commit ${commit.slice(0, 12)} touches ${some(files)}, which may not be sent; pushing it would publish that file even if a later commit removed it`),
     ...(stray.length > 5 ? [`${stray.length - 5} more commit(s) do the same`] : []),
-    `to keep the docs and drop those commits, run yourself: git -C ${shellQuote(worktree)} reset --soft ${start?.slice(0, 12)}; --apply then commits the docs again`];
+    merges.length ? `no single step drops only those commits, because the session also holds a merge that is not on origin (${merges.slice(0, 3).map((commit) => commit.slice(0, 12)).join(', ')}): a person has to rebuild branch ${record.branch} without them`
+      : `to keep the docs and drop those commits, run yourself: git -C ${shellQuote(worktree)} reset --soft ${start?.slice(0, 12)}; --apply then commits the docs again`];
 }

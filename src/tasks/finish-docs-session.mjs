@@ -19,7 +19,7 @@ import { homeOf, isOpenSession, sessionDomain, sessionRefs, sessionWorktree, sta
 import { applyFinishPlan } from './finish-apply.mjs';
 import { cleanupFinishedTask, providerAttestation, whyKept } from './finish-cleanup.mjs';
 import { baseBranch, buildFinishPlan } from './finish-plan.mjs';
-import { concludeMerge, lookAtOrigin, lostDocs, mergeHelp, mergeOrigin, openMerge, ownsPullRequest, renameBranch, settleRename, strayCommits, unmarked } from './docs-branch.mjs';
+import { concludeMerge, lookAtOrigin, lostDocs, mergeHelp, mergeOrigin, openMerge, originSaid, ownsPullRequest, renameBranch, settleRename, strayCommits, unmarked } from './docs-branch.mjs';
 import { applyHarvest, excludePatterns, planHarvest, toCopy, unsentDocs } from './harvest.mjs';
 import { readTaskRecord, withTaskApplyLock, writeTaskRecord } from './record.mjs';
 
@@ -224,10 +224,18 @@ function apply(opts, ws, id) {
   if (state.changes.pending.length) fail(`more files changed while the docs were being sent (${few(state.changes.pending)}); the others are committed, nothing was pushed; run this again`);
   if (!state.plan.ok) refuse(state.plan, 'the docs are committed, but nothing was pushed');
   let applied;
-  try { applied = applyFinishPlan(state.plan, state.record, ws); }
+  let unsent = null; // what a failed git push printed
+  const run = (tool, args, options) => {
+    const r = spawnSync(tool, args, options);
+    if (tool === 'git' && args.includes('push') && (r.error || r.status !== 0)) unsent = r.stderr || r.error?.message || `exit ${r.status}`;
+    return r;
+  };
+  try { applied = applyFinishPlan(state.plan, state.record, ws, { run }); }
   catch (e) {
-    if (/\[rejected\]|\[remote rejected\]|fetch first|non-fast-forward/.test(e.message)) fail(`somebody pushed to ${state.record.branch} while the docs were being sent. The docs are committed; run ${applyCommand(record)} again, which takes in what they pushed (${maskTextUrls(e.message).split('\n').find((line) => /rejected/.test(line))?.trim() || 'push rejected'})`);
-    throw e;
+    if (unsent === null) throw e;
+    if (/\[rejected\].*\((?:fetch first|non-fast-forward)\)/.test(unsent)) fail(`somebody pushed to ${state.record.branch} while the docs were being sent. The docs are committed; run ${applyCommand(record)} again, which takes in what they pushed`);
+    // A hook, a branch rule, a found secret, no network: running this again changes none of it.
+    fail(`the docs are committed, but branch ${state.record.branch} could not be pushed. Running this again does not help before the reason is settled:\n${originSaid(unsent)}`);
   }
   applied.warnings.unshift(...chosen);
   // What was in the pull request when it is merged, also when somebody adds to it until then.

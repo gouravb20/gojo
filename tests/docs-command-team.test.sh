@@ -54,4 +54,18 @@ start hist2 a-b/c; HI=$TREES/hist2; echo d > "$HI/context/repos/a-b/c/d2.md"; G 
 mate hist2; echo fix > "$R/m/context/repos/a-b/c/fix2.md"; commit "$R/m" fix; git -C "$R/m" push -q; echo k > "$HI/oops.env"; echo e > "$HI/context/repos/a-b/c/e2.md"; commit "$HI" oops; git -C "$HI" rm -q oops.env; git -C "$HI" commit -qm undo
 refuses 'touches oops.env' G docs finish hist2 --apply; fix=$(sed -n 's/.*run yourself: \(git .*\); --apply then.*/\1/p' "$R/out" | head -1); [[ -n $fix ]] && eval "$fix" && G docs finish hist2 --apply > "$R/p" 2>&1 && git -C "$SHOP" cat-file -e hist2:context/repos/a-b/c/fix2.md && git -C "$SHOP" cat-file -e hist2:context/repos/a-b/c/e2.md && ok 'and it keeps what a teammate pushed in the meantime' || { cat "$R/p"; fail 'stray fix reverted a teammate'; }
 
-finish docs-command-team 18
+start mix a-b/c; MI=$TREES/mix; echo a > "$MI/context/repos/a-b/c/mix.md"; G docs finish mix --apply > "$R/p" 2>&1 || { cat "$R/p"; fail 'mix'; }
+mate shop; echo team > "$R/m/context/TEAM.md"; commit "$R/m" team; git -C "$R/m" push -q; git -C "$MI" fetch -q origin shop:refs/remotes/origin/shop; git -C "$MI" merge -q --no-edit origin/shop > /dev/null
+echo k > "$MI/oops.env"; commit "$MI" oops; bad=$(git -C "$MI" rev-parse --short=12 HEAD); git -C "$MI" rm -q oops.env; git -C "$MI" commit -qm undo
+refuses "commit $bad touches oops.env" G docs finish mix --apply && grep -q 'a person has to rebuild branch mix' "$R/out" && ! grep -q 'reset' "$R/out" && ok 'after a merge by hand no reset is advised: it would take the work of the team for this session' || { cat "$R/out"; fail 'stray commit after a merge'; }
+
+# 3. Origin does not take the push
+start hook a-b/c; echo h > "$TREES/hook/context/repos/a-b/c/h.md"
+printf '#!/bin/sh\nprintf "\\033[31mpolicy: no push on Fridays\\033[0m\\007\\n" >&2\necho "see https://ann:hunter2pass@git.example.com/rules or use token=abcdef123456789" >&2\nexit 1\n' > "$SHOP/hooks/pre-receive"; chmod +x "$SHOP/hooks/pre-receive"
+refuses 'could not be pushed' G docs finish hook --apply && grep -q 'policy: no push on Fridays' "$R/out" && grep -q 'pre-receive hook declined' "$R/out" && ! grep -q 'somebody pushed\|hunter2pass\|abcdef123456789' "$R/out" && ! LC_ALL=C grep -q "$(printf '[\033\007]')" "$R/out" && ok 'what a hook on origin says is shown, without control characters and credentials' || { cat -v "$R/out"; fail 'refused push'; }
+rm "$SHOP/hooks/pre-receive"
+real=$(command -v git); printf '#!/bin/sh\ncase " $* " in *" push "*) [ -e "$FAKE/raced" ] || { touch "$FAKE/raced"; "%s" clone -q -b hook "$ORIGIN" "$FAKE/r" 2> /dev/null || { "%s" clone -q -b shop "$ORIGIN" "$FAKE/r"; "%s" -C "$FAKE/r" switch -qc hook; }; echo r > "$FAKE/r/context/r.md"; "%s" -C "$FAKE/r" add -A; "%s" -C "$FAKE/r" commit -qm r; "%s" -C "$FAKE/r" push -q origin hook; };; esac\nexec "%s" "$@"\n' "$real" "$real" "$real" "$real" "$real" "$real" "$real" > "$R/bin/git"; chmod +x "$R/bin/git"
+refuses 'somebody pushed to hook while the docs were being sent' G docs finish hook --apply && ok 'a push that came first is still named as that' || { cat "$R/out"; fail 'raced push'; }
+rm "$R/bin/git"; hash -r
+
+finish docs-command-team 21
