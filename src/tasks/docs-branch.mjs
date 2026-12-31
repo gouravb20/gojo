@@ -7,9 +7,10 @@ import { shellQuote } from '../agent.mjs';
 import { fail } from '../cli/output.mjs';
 import { gitText, maskTextUrls } from '../core/git.mjs';
 import { isContextFile } from '../docs-rules.mjs';
+import { WORKSPACE_REF } from '../docs-sessions.mjs';
 import { adoptDocsWorktree, originBranches, refreshBranches } from '../worktrees/workspace-repository.mjs';
 import { homeOf, sessionWorktree } from './docs-session.mjs';
-import { baseBranch } from './finish-plan.mjs';
+import { baseBranch, branchPullRequests } from './finish-plan.mjs';
 import { writeTaskRecord } from './record.mjs';
 
 // submodule.recurse off: the main clones are submodules of the workspace, and nothing here may reach into them.
@@ -28,28 +29,54 @@ export const teamOf = (record) => baseBranch(homeOf(record).baseRef);
 /** What the record knows of this session's own pushes. */
 export const recordedPush = (home) => Boolean(home.finish?.pushedAt || home.pr || home.sentHead);
 
+/** The commits this session sent: finish.head is written right before the push, sentHead after everything. */
+const sentCommits = (home) => (recordedPush(home) ? [home.sentHead, home.finish?.head].filter(Boolean) : []);
+
 /** Whether this session's branch and `tip` share a commit the team branch does not have: then they are one branch. */
 function sharesWork(ws, record, tip) {
-  const common = gitText(ws, ['merge-base', `refs/heads/${record.branch}`, tip]);
+  if (!hasCommit(ws, tip)) return false;
+  const own = gitText(ws, ['rev-parse', '--verify', '-q', `refs/heads/${record.branch}`]) || homeOf(record).sentHead; // the branch may be deleted here
+  const common = own && gitText(ws, ['merge-base', own, tip]);
   const team = gitText(ws, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${teamOf(record)}`]) || homeOf(record).baseCommit;
   return Boolean(common) && !isAncestor(ws, common, team);
 }
 
 /**
+ * Whether the branch on origin, at `tip`, is this session's: { own, problem }.
+ * That it was pushed once proves nothing: names are the same for everybody, and
+ * a name is free again when the merged branch is deleted. No proof is not ours.
+ */
+function ownsBranch(ws, record, tip) {
+  const home = homeOf(record);
+  if (sentCommits(home).includes(tip) || sharesWork(ws, record, tip)) return { own: true, problem: null };
+  if (!home.pr) return { own: false, problem: null };
+  // After a merge commit nothing is unshared any more, and a teammate may have rewritten the branch: the pull request knows its head.
+  const { saved, pullRequests, problem } = branchPullRequests(ws, record, WORKSPACE_REF);
+  if (problem) return { own: false, problem };
+  return { own: pullRequests.some((pr) => pr.id === saved.id && pr.headRefOid === tip), problem: null };
+}
+
+/** Whether a pull request from a branch of this name is this session's. The recorded one always is; this is about the others. */
+export const ownsPullRequest = (ws, record, origin) => (pr) => sentCommits(homeOf(record)).includes(pr.headRefOid)
+  || (origin.pushed && ((Boolean(origin.tip) && pr.state === 'open') || sharesWork(ws, record, pr.headRefOid)));
+
+/**
  * Ask origin about the team branch and the session's branch:
  *   { state: 'present' | 'absent' | 'unknown', reason, tip, pushed, foreign, next }
- * `pushed`: this session sent its branch before. `foreign`: origin has a branch
- * of that name that somebody else pushed; `next` is the free name --apply takes.
+ * `pushed`: this session sent its branch before, and what origin has now is that
+ * branch. `foreign`: origin has a branch of that name that is not known to be
+ * this session's; `next` is the free name --apply takes.
  */
 export function lookAtOrigin(ws, record) {
   const home = homeOf(record);
   if (home.cleanedAt) return { state: 'absent', reason: null, tip: null, pushed: true, foreign: false, next: null }; // finished: nothing to ask
   const found = refreshBranches(ws, [teamOf(record), record.branch]);
-  if (found.problem) return { state: 'unknown', reason: found.problem, tip: null, pushed: recordedPush(home), foreign: false, next: null };
+  if (found.problem) return { state: 'unknown', reason: `could not ask origin about branch ${record.branch}, so its state is unknown: ${found.problem}`, tip: null, pushed: recordedPush(home), foreign: false, next: null };
   const tip = found.tips.get(record.branch) || null;
-  const pushed = recordedPush(home) || Boolean(tip && sharesWork(ws, record, tip));
-  const foreign = Boolean(tip) && !pushed;
-  return { state: tip ? 'present' : 'absent', reason: null, tip, pushed, foreign, next: foreign ? nextBranch(ws, record.branch) : null };
+  if (!tip) return { state: 'absent', reason: null, tip, pushed: recordedPush(home), foreign: false, next: null };
+  const { own, problem } = ownsBranch(ws, record, tip);
+  if (problem) return { state: 'unknown', reason: `the commits on origin/${record.branch} do not show whether that branch is still this session's, and the pull request could not be read: ${problem}`, tip: null, pushed: false, foreign: false, next: null };
+  return { state: 'present', reason: null, tip, pushed: own, foreign: !own, next: own ? null : nextBranch(ws, record.branch) };
 }
 
 /** branch-2, branch-3, ...: the first that neither this clone nor origin has. */
@@ -82,6 +109,29 @@ export function settleRename(ws, record) {
   const there = gitText(sessionWorktree(ws, record), ['branch', '--show-current']);
   if (!there || there === record.branch || gitText(ws, ['rev-parse', '--verify', '-q', `refs/heads/${record.branch}`])) return;
   followBranch(ws, record, there);
+}
+
+/**
+ * What the team branch is missing of this session's docs although the pull
+ * request was merged, as a sentence, or null when there is proof that nothing is:
+ * the merged commit contains HEAD, or every file the session changed is the same
+ * on the team branch. A merged commit that cannot be had proves nothing.
+ */
+export function lostDocs(ws, record, pr) {
+  const worktree = sessionWorktree(ws, record);
+  for (const ref of [pr.headRefOid, ...(pr.provider === 'github' ? [`refs/pull/${pr.id}/head`] : [])]) {
+    if (hasCommit(worktree, pr.headRefOid)) break;
+    spawnSync('git', ['-C', worktree, 'fetch', '-q', '--no-recurse-submodules', '--no-tags', '--no-write-fetch-head', 'origin', ref], { encoding: 'utf8', timeout: 120000 });
+  }
+  if (hasCommit(worktree, pr.headRefOid) && isAncestor(worktree, 'HEAD', pr.headRefOid)) return null;
+  const merged = `pull request ${pr.id} was merged without this session's last commit`;
+  const team = `refs/remotes/origin/${teamOf(record)}`;
+  const start = gitText(worktree, ['merge-base', team, 'HEAD']);
+  if (!start) return `${merged}, and the docs could not be compared with ${teamOf(record)}`;
+  const changed = (from, to) => lines(worktree, ['diff', '--no-ext-diff', '--name-only', '--no-renames', '-z', from, to, '--'], 'could not compare the docs with the team branch');
+  const differs = new Set(changed('HEAD', team));
+  const lost = changed(start, 'HEAD').filter((file) => differs.has(file));
+  return lost.length ? `${merged}, and on ${teamOf(record)} these files are missing or different: ${some(lost)}` : null;
 }
 
 // ── what a teammate added ───────────────────────────────────────────────────

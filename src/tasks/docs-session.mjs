@@ -21,8 +21,8 @@ import { shellQuote } from '../new-setup.mjs';
 import { loadWorktreePolicy } from '../worktrees/policy.mjs';
 import { docsWorktreePath, removeTaskWorktree, worktreeSource } from '../worktrees/paths.mjs';
 import { adoptScratchWorktree, createScratchWorktree, removeScratchWorktree, restoreScratchWorktree, scratchTaken } from '../worktrees/scratch.mjs';
-import { adoptDocsWorktree, createDocsWorktree, docsNameTaken, fetchTeamBranch, originBranches, refreshBranches, restoreDocsWorktree } from '../worktrees/workspace-repository.mjs';
-import { recordedPush, settleRename } from './docs-branch.mjs';
+import { adoptDocsWorktree, createDocsWorktree, docsNameTaken, fetchTeamBranch, originBranches, restoreDocsWorktree } from '../worktrees/workspace-repository.mjs';
+import { lookAtOrigin, recordedPush, settleRename } from './docs-branch.mjs';
 import { listTaskRecords, readTaskRecord, taskRecordFile, taskSlug, withTaskApplyLock, workItemOf, writeTaskRecord } from './record.mjs';
 import { resolveRef } from './refs.mjs';
 import { cleanTitle, lookupWorkItemTitle } from './title.mjs';
@@ -64,7 +64,8 @@ function freeName(ws, domain, refs, taken) {
   const base = sessionName(refs);
   for (let n = 1; n < 1000; n++) {
     const name = n === 1 ? base : `${base}-${n}`;
-    if (!existingTaskRecordFile(ws, name) && !taken(name)) return name;
+    // A record that is in Git is not read, but its place is taken all the same.
+    if (!existingTaskRecordFile(ws, name) && !fs.existsSync(taskRecordFile(ws, name)) && !taken(name)) return name;
   }
   return fail(`no free session name like ${base}; pass --name`);
 }
@@ -191,9 +192,10 @@ function resume(ws, domain, record) {
   if (!restoreDocsWorktree(ws, domain, record)) {
     const policy = loadWorktreePolicy(ws, activeProfileDir(ws));
     const team = fetchTeamBranch(ws, domain);
-    const pushed = recordedPush(home);
-    const { problem } = pushed ? refreshBranches(ws, [record.branch]) : {};
-    if (problem) fail(`could not ask origin about branch ${record.branch}: ${problem}`);
+    const origin = recordedPush(home) ? lookAtOrigin(ws, record) : null;
+    if (origin?.state === 'unknown') fail(origin.reason);
+    if (origin?.foreign) warn(`branch ${record.branch} on origin is somebody else's now, so this session starts again from ${team}; what it sent before is in its own pull request`);
+    const pushed = Boolean(origin?.tip && origin.pushed);
     return completeStart(ws, domain, record, createDocsWorktree(ws, domain, policy, { name: record.slug, branch: record.branch, team, taskId: record.id, pushed }));
   }
   return record.starting ? completeStart(ws, domain, record) : record;
