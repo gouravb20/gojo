@@ -40,10 +40,17 @@ export function run(opts) {
 }
 
 function check(ws, domain, opts) {
-  const problems = contextProblems(ws, domain);
-  if (problems.length) process.exitCode = 1;
-  if (opts.json) { print({ ok: problems.length === 0, folder: contextSource(domain), problems }); return; }
-  for (const p of problems) warn(`${plainLine(p.path)}: ${plainLine(p.problem)}`);
-  if (problems.length) note(`${problems.length} problem${problems.length === 1 ? '' : 's'} in ${contextSource(domain)}/`);
-  else note(`${contextSource(domain)}/ is fine`);
+  const found = contextProblems(ws, domain);
+  const folder = contextSource(domain);
+  const errors = found.filter((p) => p.severity !== 'warning');
+  const older = found.filter((p) => p.severity === 'warning');
+  if (errors.length) process.exitCode = 1;
+  if (opts.json) { print({ ok: errors.length === 0, folder, problems: found }); return; }
+  for (const p of errors) warn(`${plainLine(p.path)}: ${plainLine(p.problem)}`);
+  if (older.length) {
+    const more = older.length > 3 ? ` and ${older.length - 3} more (--json lists them)` : '';
+    warn(`${older.length} file${older.length === 1 ? ' that is' : 's that are'} not documentation, but tracked by Git already, may stay in ${folder}/: ${older.slice(0, 3).map((p) => plainLine(p.path)).join(', ')}${more}`);
+  }
+  if (errors.length) note(`${errors.length} problem${errors.length === 1 ? '' : 's'} in ${folder}/`);
+  else note(`${folder}/ is fine${older.length ? ' otherwise' : ''}`);
 }

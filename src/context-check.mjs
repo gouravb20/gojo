@@ -1,9 +1,10 @@
 // Checks of a workspace's shared context folder (gojo context check, and
 // gojo docs finish --apply before it commits).
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { declaredContextRepos, documentationOnly, REPOS_FILE, reposFileState, walkContext } from './context-files.mjs';
-import { CONTEXT_REPO_BYTES, contextFileProblem, contextSource } from './docs-rules.mjs';
+import { CONTEXT_REPO_BYTES, contextFileProblem, contextSource, isContextFile } from './docs-rules.mjs';
 import { docsWorktreeAt } from './workspace-owner.mjs';
 
 const MIB = 1024 * 1024;
@@ -37,9 +38,19 @@ function linkPath(target) {
   try { return decodeURIComponent(file) || null; } catch { return file; }
 }
 
+/** The files below `folder` that Git tracks in the checkout at `root`, as a test for a path relative to root. */
+function trackedFiles(root, folder) {
+  const r = spawnSync('git', ['-C', root, 'ls-files', '-z', '--cached', '--', `:(literal)${folder}`], { encoding: 'utf8', maxBuffer: 64 * MIB, stdio: ['ignore', 'pipe', 'ignore'] });
+  const files = new Set((r.status === 0 ? r.stdout : '').split('\0').map((f) => f.normalize()));
+  return (file) => files.has(file.normalize());
+}
+
 /**
  * Problems under `root` (a workspace, or a docs session's worktree of it), as
- * [{ path, problem }] with paths relative to root. With `only` (relative paths)
+ * [{ path, problem, severity }] with paths relative to root. severity is 'error',
+ * or 'warning' for a file of another type that Git already tracks: it was there
+ * before the rule, and the guard lets it stay. Docs about repositories and docs
+ * sessions have no such exception. With `only` (relative paths)
  * just those files are judged, so an older file cannot block an unrelated change;
  * size totals per repository folder still count everything in the folder.
  */
@@ -50,7 +61,8 @@ export function contextProblems(root, domain, { only = null } = {}) {
   const judged = (rel) => !chosen || chosen.has(rel);
   const session = Boolean(docsWorktreeAt(path.resolve(root)));
   const problems = [];
-  const add = (rel, problem) => problems.push({ path: rel, problem });
+  const add = (rel, problem, severity = 'error') => problems.push({ path: rel, problem, severity });
+  let tracked = null; // asked only when there is such a file
   try {
     if (fs.lstatSync(folder).isSymbolicLink()) { add(source, 'is a symbolic link; the context folder must be a real folder'); return problems; }
   } catch { return problems; } // no folder, nothing shared
@@ -70,7 +82,11 @@ export function contextProblems(root, domain, { only = null } = {}) {
     const strict = documentationOnly(domain, rel, { session });
     if (!stat.isFile()) { if (strict) add(file, stat.isSymbolicLink() ? 'is a symbolic link; only regular files are shared' : 'is not a regular file'); continue; }
     const problem = strict ? contextFileProblem(file, stat.size) : null;
-    if (problem) { add(file, problem); continue; }
+    if (problem) {
+      const older = !session && top !== 'repos' && !isContextFile(rel) && (tracked ||= trackedFiles(path.resolve(root), source))(file);
+      add(file, problem, older ? 'warning' : 'error');
+      continue;
+    }
     if (!/\.(?:md|markdown)$/i.test(rel)) continue;
     const broken = new Set();
     for (const target of markdownLinks(fs.readFileSync(path.join(folder, rel), 'utf8'))) {
