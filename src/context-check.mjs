@@ -2,8 +2,9 @@
 // gojo docs finish --apply before it commits).
 import fs from 'node:fs';
 import path from 'node:path';
-import { declaredContextRepos, REPOS_FILE, reposFileState, walkContext } from './context-files.mjs';
+import { declaredContextRepos, documentationOnly, REPOS_FILE, reposFileState, walkContext } from './context-files.mjs';
 import { CONTEXT_REPO_BYTES, contextFileProblem, contextSource } from './docs-rules.mjs';
+import { docsWorktreeAt } from './workspace-owner.mjs';
 
 const MIB = 1024 * 1024;
 
@@ -47,6 +48,7 @@ export function contextProblems(root, domain, { only = null } = {}) {
   const folder = path.join(path.resolve(root), source);
   const chosen = only ? new Set([...only].map((p) => String(p).split(path.sep).join('/'))) : null;
   const judged = (rel) => !chosen || chosen.has(rel);
+  const session = Boolean(docsWorktreeAt(path.resolve(root)));
   const problems = [];
   const add = (rel, problem) => problems.push({ path: rel, problem });
   try {
@@ -64,8 +66,10 @@ export function contextProblems(root, domain, { only = null } = {}) {
       repos.set(`${group}/${repo}`, entry);
     }
     if (!judged(file)) continue;
-    if (!stat.isFile()) { add(file, stat.isSymbolicLink() ? 'is a symbolic link; only regular files are shared' : 'is not a regular file'); continue; }
-    const problem = contextFileProblem(file, stat.size);
+    // Files of other kinds in an older workspace's docs/ are its own business.
+    const strict = documentationOnly(domain, rel, { session });
+    if (!stat.isFile()) { if (strict) add(file, stat.isSymbolicLink() ? 'is a symbolic link; only regular files are shared' : 'is not a regular file'); continue; }
+    const problem = strict ? contextFileProblem(file, stat.size) : null;
     if (problem) { add(file, problem); continue; }
     if (!/\.(?:md|markdown)$/i.test(rel)) continue;
     const broken = new Set();

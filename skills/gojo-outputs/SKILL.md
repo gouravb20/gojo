@@ -38,8 +38,9 @@ about a repository there means the shared docs of that repository
 ## Rules
 
 - `context/` holds documentation only: Markdown, Mermaid, SVG and PNG, up to 1 MiB
-  per file. Code goes to its repository, data and HTML to `artifacts/`. Its
-  `repos.md` is generated (`gojo context update`). `gojo context` prints the paths.
+  per file. Code goes to its repository, data and HTML to `artifacts/`. In a
+  workspace that still uses `docs/`, this holds for `docs/repos/`. The
+  `repos.md` in it is generated (`gojo context update`). `gojo context` prints the paths.
 - `wiki/` is Markdown-only. HTML there makes `gojo doctor` warn. Move it to `artifacts/`.
 - HTML in `artifacts/` must be self-contained: CSS in `<style>`, scripts in
   `<script>`, images as `data:` URLs. The gateway serves it sandboxed, so CSS,

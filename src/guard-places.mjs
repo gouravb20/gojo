@@ -1,17 +1,18 @@
 // Which writes a place in a workspace takes: a docs session's worktree, a main
 // clone, a scratch copy, the shared context folder, the organization's artifacts. The file tools and the shell
-// check in agent.mjs both ask here. Plain file reads; Git runs only for a file of
-// an unusual type that already exists in the context folder.
+// check in agent.mjs both ask here. Plain file reads; Git runs only before a
+// refusal in the context folder, to ask whether it tracks the file already.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isGeneratedReposFile, LEGACY_CONTEXT, REPOS_FILE, walkContext } from './context-files.mjs';
+import { documentationOnly, isGeneratedReposFile, LEGACY_CONTEXT, REPOS_FILE, walkContext } from './context-files.mjs';
 import { docsSessionsFor, redirectText, scratchAt } from './docs-redirect.mjs';
 import { CONTEXT_EXTENSIONS, CONTEXT_FILE_BYTES, CONTEXT_REPO_BYTES, contextSource, isContextFile, isDocFile } from './docs-rules.mjs';
 import { real, within } from './real-path.mjs';
 import { artifactsCloneAt, artifactsOwner, docsWorktreeAt } from './workspace-owner.mjs';
 
 const MIB = 1024 * 1024;
+const TREE_FILES = 2000; // of a copied folder; more are not looked at
 const posix = (from, to) => path.relative(from, to).split(path.sep).join('/');
 const statOr = (file) => { try { return fs.statSync(file); } catch { return null; } };
 
@@ -46,6 +47,26 @@ export function artifactsDenial(ws, cwd, target) {
   return `${target} is in ${owner.clone}, the artifacts clone the organization's workspaces share. ${where}. gojo artifacts publish sends a workspace's own folder to the team.`;
 }
 
+/**
+ * The checkout a `--git-dir` belongs to: the folder that holds its .git, for a
+ * linked worktree and a submodule the one its own files name, else the path itself.
+ */
+export function checkoutOfGitDir(gitDir) {
+  const dir = real(gitDir);
+  const read = (name) => { try { return fs.readFileSync(path.join(dir, name), 'utf8'); } catch { return ''; } };
+  const linked = read('gitdir').trim();
+  if (linked) return path.dirname(path.resolve(dir, linked));
+  if (path.basename(dir) === '.git') return path.dirname(dir);
+  const worktree = /^\s*worktree\s*=\s*"?([^"\n]+?)"?\s*$/m.exec(read('config'))?.[1];
+  return worktree ? path.resolve(dir, worktree) : dir;
+}
+
+/** Why `git push` may not run at `dir` when that is a scratch copy of a docs session, or null. */
+export function scratchPushDenial(info, dir) {
+  const scratch = scratchAt(info, real(dir));
+  return scratch && `${scratch.code} is the scratch copy of ${scratch.repo.ref} and is never pushed. The docs written there are sent by gojo docs finish ${scratch.session.id}; a code change goes through a task (gojo start <task> --repos ${scratch.repo.ref}).`;
+}
+
 /** Why a Git write (`denied` says what is wrong with it) may not run in `dir`, or null outside an artifacts clone. */
 export function artifactsGitDenial(dir, tokens, denied) {
   const owner = artifactsOwner(dir);
@@ -56,11 +77,34 @@ export function artifactsGitDenial(dir, tokens, denied) {
 const tracked = (root, file) => spawnSync('git', ['-C', root, 'ls-files', '--error-unmatch', '--', file], { stdio: 'ignore' }).status === 0;
 
 /**
- * Why a write in the context folder of `root` (a workspace or a docs worktree)
- * is refused, or null. A file of another type that Git already tracks stays
- * editable: it was there before the rule.
+ * Whether `from` (a file, a folder or a pattern like *.py) holds nothing but files
+ * Git tracks in the checkout at `root`. Untracked documentation may be among them.
  */
-function contextReason(root, raw, { target, kind, bytes, from }) {
+function allTracked(root, from) {
+  const spec = `:(${/[*?[]/.test(path.basename(from)) ? 'glob' : 'literal'})${posix(real(root), from)}`;
+  const r = spawnSync('git', ['-C', root, 'ls-files', '-z', '-t', '--cached', '--others', '--', spec], { encoding: 'utf8', maxBuffer: 64 * MIB, stdio: ['ignore', 'pipe', 'ignore'] });
+  const files = r.status === 0 ? r.stdout.split('\0').filter(Boolean) : [];
+  return files.some((f) => !f.startsWith('? ')) && files.every((f) => !f.startsWith('? ') || isContextFile(f));
+}
+
+/**
+ * Why a write in the context folder of `root` (a workspace or a docs worktree)
+ * is refused, or null. What Git already tracks was there before the rule: it stays
+ * editable, and it may move within the folder under the same extension, except
+ * into the docs about repositories. `session`: root is a docs worktree; there the
+ * new path would not pass gojo docs finish, so moves get no exception.
+ */
+function contextReason(root, raw, place, session = false) {
+  const reason = placeReason(root, raw, place, session);
+  if (!reason || !place.moved || session) return reason;
+  const folder = real(path.join(root, contextSource(raw)));
+  const [from, to] = [real(place.moved), posix(folder, place.target)];
+  const stays = from !== folder && within(from, folder) && !`${to}/`.startsWith('repos/') && to !== REPOS_FILE;
+  const sameType = place.kind === 'tree' || path.extname(from).toLowerCase() === path.extname(to).toLowerCase();
+  return stays && sameType && allTracked(root, from) ? null : reason;
+}
+
+function placeReason(root, raw, { target, kind, bytes, from }, session) {
   const source = contextSource(raw);
   const folder = real(path.join(root, source));
   if (!within(target, folder) || target === folder || kind === 'mkdir' || kind === 'remove') return null;
@@ -68,13 +112,16 @@ function contextReason(root, raw, { target, kind, bytes, from }) {
   const artifacts = `${String(raw?.artifacts?.path || 'artifacts').replace(/^\/+|\/+$/g, '')}/`;
   const elsewhere = `Code belongs in its repository, through a task (gojo start <task> --repos <group/repo>); data, HTML and other output belong in ${artifacts}`;
   if (kind === 'tree') {
-    const bad = walkContext(from, { limit: 500 }).find((f) => !isContextFile(f.rel));
+    if (!documentationOnly(raw, `${rel}/`, { session })) return null;
+    const files = walkContext(from, { limit: TREE_FILES + 1 });
+    const bad = files.find((f) => !isContextFile(f.rel));
+    if (!bad && files.length > TREE_FILES) return `${path.basename(from)}/ has more than ${TREE_FILES} files, too many to check before they go into ${source}/. Copy its folders one at a time.`;
     return bad ? `${source}/ holds only documentation (${CONTEXT_EXTENSIONS.join(', ')}), and ${path.basename(from)}/${bad.rel} is not. ${elsewhere}.` : null;
   }
   if (rel === REPOS_FILE && (isGeneratedReposFile(target) || (source !== LEGACY_CONTEXT && !fs.existsSync(target)))) {
     return `${source}/${REPOS_FILE} is generated from domain.json; do not edit it. Change the repository in domain.json, then run gojo context update.`;
   }
-  if (path.basename(target) === '.gitkeep') return null;
+  if (path.basename(target) === '.gitkeep' || !documentationOnly(raw, rel, { session })) return null;
   if (!isContextFile(target)) {
     if (fs.existsSync(target) && tracked(root, target)) return null;
     return `${source}/ holds only documentation (${CONTEXT_EXTENSIONS.join(', ')}), and ${rel} is not. ${elsewhere}.`;
@@ -92,8 +139,8 @@ function contextReason(root, raw, { target, kind, bytes, from }) {
 }
 
 /** For a write in the read-only main clone of `ref`: where docs about it go. */
-function mainCloneHint(ws, ref, { target, kind }, dir) {
-  const sessions = docsSessionsFor(ws, ref);
+function mainCloneHint(info, ref, { target, kind }, dir) {
+  const sessions = docsSessionsFor(info, ref);
   if (sessions.length && kind === 'write' && isContextFile(target)) return `${redirectText(sessions, ref, posix(dir, target))}. `;
   if (sessions.length) return `Docs about it go to ${sessions.map((s) => s.repos.find((r) => r.ref === ref).docs).join(' or ')}. `;
   return kind === 'write' && isDocFile(target) ? `To write docs about it for the team: gojo docs ${ref}. ` : '';
@@ -104,26 +151,30 @@ function mainCloneHint(ws, ref, { target, kind }, dir) {
  * `clone` agent.mainCloneOf the target. The write:
  *   target  real path        kind  'write', 'mkdir', 'remove' or 'tree' (a folder copied from `from`)
  *   bytes   the size of the file afterwards, or null when unknown
+ *   moved   the path it is moved from, when it is a move
  *   did     how a shell command is named in the answer ('' for a file tool)
  */
-export function writeDenial(info, clone, { target, kind = 'write', bytes = null, from = null, did = '' }) {
+export function writeDenial(info, clone, { target, kind = 'write', bytes = null, from = null, moved = null, did = '' }) {
   const docs = docsWorktreeOf(target);
   if (docs) {
     const raw = rawDomainAt(docs.root) || info?.raw;
     const folder = path.join(docs.root, contextSource(raw));
-    if (within(target, real(folder))) return contextReason(docs.root, raw, { target, kind, bytes, from });
+    if (within(target, real(folder))) return contextReason(docs.root, raw, { target, kind, bytes, from, moved }, true);
     return target === docs.root && kind === 'remove'
       ? `${docs.root} is the worktree of docs session ${docs.name}; gojo docs finish ${docs.name} --cleanup removes it after the merge.`
       : `${docs.root} is the worktree of docs session ${docs.name}: only ${folder}${path.sep} may change there, because everything in it goes into the docs pull request. Code changes go through a task (gojo start <task> --repos <group/repo>).`;
   }
   if (clone) {
     const ref = `${clone.group}/${clone.repo}`;
-    const hint = mainCloneHint(info.ws, ref, { target, kind }, clone.dir);
+    const hint = mainCloneHint(info, ref, { target, kind }, clone.dir);
     return `${ref} is a read-only main clone${did ? `: ${did} there` : ''}. ${hint}${hint ? 'For code changes, create' : 'Create'} a task worktree first: gojo worktree create ${clone.group} ${clone.repo} <task>`;
   }
   if (kind === 'write' && isDocFile(target)) {
-    const scratch = scratchAt(info.ws, target);
+    const scratch = scratchAt(info, target);
     if (scratch) return `${scratch.code} is the scratch copy of ${scratch.repo.ref}, which is thrown away. ${redirectText([scratch.session], scratch.repo.ref, posix(scratch.code, target))}.`;
   }
-  return contextReason(info.ws, info.raw, { target, kind, bytes, from });
+  return contextReason(info.ws, info.raw, { target, kind, bytes, from, moved });
 }
+
+/** Why `git mv` may not put a file or folder at `place`, or null: only the rules of the context folder. */
+export const gitMoveDenial = (info, place) => contextReason(info.ws, info.raw, place);

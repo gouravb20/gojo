@@ -14,8 +14,11 @@ function preferred(sessions, docsDir = process.env.GOJO_DOCS_DIR) {
   return named.length ? named : sessions;
 }
 
-/** Open docs sessions about the repository `ref`. */
-export const docsSessionsFor = (ws, ref) => preferred(openDocsSessions(ws).filter((s) => s.repos.some((r) => r.ref === ref)));
+/** The open sessions of `info` ({ ws }), read once: one shell command can name hundreds of files. */
+const sessionsOf = (info) => (info.docsSessions ??= openDocsSessions(info.ws));
+
+/** Open docs sessions about the repository `ref`. `info` is agent.findWorkspace's answer for this hook call. */
+export const docsSessionsFor = (info, ref) => preferred(sessionsOf(info).filter((s) => s.repos.some((r) => r.ref === ref)));
 
 /** Open docs sessions `dir` belongs to: in their docs worktree, or in the code of one of their repositories. */
 export function docsSessionsAt(ws, dir) {
@@ -24,15 +27,10 @@ export function docsSessionsAt(ws, dir) {
 }
 
 /** The open scratch session whose throwaway copy holds `target` (a real path), as { session, repo, code }, or null. */
-export function scratchAt(ws, target) {
-  for (const session of openDocsSessions(ws)) {
-    if (!session.scratch) continue;
-    for (const repo of session.repos) {
-      const code = real(repo.code);
-      if (within(target, code)) return { session, repo, code };
-    }
-  }
-  return null;
+export function scratchAt(info, target) {
+  info.scratchCopies ??= sessionsOf(info).filter((session) => session.scratch)
+    .flatMap((session) => session.repos.map((repo) => ({ session, repo, code: real(repo.code) })));
+  return info.scratchCopies.find(({ code }) => within(target, code)) || null;
 }
 
 /** "write this file to <path> instead", for the file at `relative` in the repository `ref`. */
