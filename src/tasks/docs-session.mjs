@@ -174,6 +174,9 @@ function completeStart(ws, domain, record, made = null) {
   return record;
 }
 
+/** One lock for the lookup, the name and the record of a start: two runs cannot start the same session. */
+export const withStartLock = (ws, fn) => withFileLock(path.join(taskRecordsDir(ws), 'docs-start'), fn, { timeoutMs: 300000 });
+
 /** Resume: the worktree is there, or is put back from the session's branch, or is started again when the branch is gone too. */
 function resume(ws, domain, record) {
   const home = homeOf(record);
@@ -233,7 +236,7 @@ const reopen = (ws, domain, id, scratch) => withTaskApplyLock(ws, id, () => {
 export function openDocsSession(ws, { id = null, refs: names = [], branch = null, title = '', scratch = false }) {
   const domain = loadDomain(ws);
   const refs = [...new Set(names.map((name) => resolveRef(domain, name)))];
-  const result = withFileLock(path.join(taskRecordsDir(ws), 'docs-start'), () => softly(() => {
+  const result = withStartLock(ws, () => softly(() => {
     const known = id ? readTaskRecord(ws, id) : openSessionFor(ws, refs);
     if (id && known) checkExisting(known, { id, refs, branch });
     const resumed = known && reopen(ws, domain, known.id, scratch);
@@ -242,7 +245,7 @@ export function openDocsSession(ws, { id = null, refs: names = [], branch = null
     const worktree = sessionWorktree(ws, record);
     for (const { ref, docs } of record.docsRepos) ensureDocsFolder(worktree, docs, ref);
     return { record, resumed: Boolean(resumed) };
-  }), { timeoutMs: 300000 });
+  }));
   refreshArtifactsMap();
   return result;
 }

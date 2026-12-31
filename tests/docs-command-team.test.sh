@@ -56,6 +56,8 @@ G2 docs finish idle > "$R/b" 2>&1 && ! grep -q 'pull request:' "$R/b" && G2 docs
 BD=$W2/.worktrees/_workspace/clash; echo bob > "$BD/context/repos/shop/api/bob.md"; ann=$(tip clash)
 G2 docs finish clash > "$R/b" 2>&1 && ! grep -q 'pull request:' "$R/b" && grep -q 'pushed by somebody else; this session will use clash-2' "$R/b" && ok 'the plan says which branch it will use instead' || { cat "$R/b"; fail 'foreign plan'; }
 G2 docs finish clash --apply > "$R/b" 2>&1 && grep -q 'is now clash-2' "$R/b" && [[ $(tip clash) == "$ann" ]] && js "$FAKE/gh.json" 'return ["clash","clash-2"].every((b)=>j.filter((x)=>x.headRefName===b).length===1)&&!j.find((x)=>x.headRefName==="clash").body.includes("bob.md")' && git -C "$SHOP" cat-file -e clash-2:context/repos/shop/api/bob.md && ok '--apply takes the next free branch and leaves theirs alone' || { cat "$R/b"; fail 'foreign apply'; }
+G2 docs shop/api --name cutoff > "$R/b" 2>&1; echo c > "$W2/.worktrees/_workspace/cutoff/context/repos/shop/api/c.md"; git -C "$W2" branch -m cutoff cutoff-2
+G2 docs finish cutoff > "$R/b" 2>&1 && ! grep -q BLOCKED "$R/b" && G2 docs finish cutoff --json 2> /dev/null > "$R/b.json" && js "$R/b.json" 'return j.ok&&j.task.branch==="cutoff-2"' && ok 'the plan follows a rename that was cut off' || { cat "$R/b"; fail 'cut-off rename'; }
 n=$(mutations); before=$(tip clash-2); G2 docs finish clash > "$R/b" 2>&1 && grep -q 'everything is sent' "$R/b" && G2 docs finish clash --apply > "$R/b" 2>&1 && grep -q 'already sent' "$R/b" && [[ $(mutations) == "$n" && $(tip clash-2) == "$before" ]] && G2 docs shop/api --name clash > "$R/b" 2>&1 && grep -q 'branch clash-2' "$R/b" && ok 'a clone of one branch knows that everything is sent; the session keeps its name' || { cat "$R/b"; fail 'single-branch second apply'; }
 start away shop/web; start away2 shop/web; echo x > "$TREES/away2/context/repos/shop/web/x.md"; H=$(git -C "$TREES/away2" rev-parse HEAD); mv "$SHOP" "$SHOP.away"
 refuses 'its state is unknown' G docs finish away2 && refuses 'its state is unknown' G docs finish away2 --apply && [[ $(git -C "$TREES/away2" rev-parse HEAD) == "$H" ]] && G docs finish away --cleanup > "$R/p" 2>&1 && [[ ! -e $TREES/away ]] && ok 'when origin cannot be asked the state is unknown: nothing is committed or sent, and an empty session can still go' || { cat "$R/out" "$R/p"; fail offline; }
@@ -84,4 +86,4 @@ real=$(command -v git); printf '#!/bin/sh\ncase " $* " in *" push "*) [ -e "$FAK
 refuses 'somebody pushed to hook while the docs were being sent' G docs finish hook --apply && ok 'a push that came first is still named as that' || { cat "$R/out"; fail 'raced push'; }
 rm "$R/bin/git"; hash -r
 
-finish docs-command-team 27
+finish docs-command-team 28

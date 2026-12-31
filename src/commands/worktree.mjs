@@ -9,6 +9,10 @@ import { baseChoiceNote, createTaskWorktree, ensureActiveContextPath, pruneWorkt
 import { fail, note, say, warn } from '../cli/output.mjs';
 import { docsWorktrees, groupedWorktrees, guardDenial, identityShellLines, worktreeIdentity } from '../worktrees/identity.mjs';
 import { ensureActiveContext } from '../worktrees/lifecycle.mjs';
+import { realpathLoose } from '../core/paths.mjs';
+import { WORKSPACE_REF } from '../docs-sessions.mjs';
+import { shellQuote } from '../new-setup.mjs';
+import { openSessionRecords, sessionWorktree } from '../tasks/docs-session.mjs';
 export async function run(opts) {
   const sub = opts.positionals[0] || 'list';
   const ws = opts.workspacePath || workspaceDir();
@@ -99,9 +103,13 @@ export async function run(opts) {
     const [, group, repo, task] = opts.positionals;
     if (!group || !repo || !task) fail('usage: gojo worktree remove <group> <repo> <task> [--force] | gojo worktree remove artifacts|wiki <task>');
     const source = worktreeSource(ws, domain, group, repo);
-    const result = removeTaskWorktree(source, worktreeDestination(ws, domain, group, repo, task, taskDirectoryName(task, policy)), { force: Boolean(opts.force) });
+    const dest = worktreeDestination(ws, domain, group, repo, task, taskDirectoryName(task, policy));
+    // Git removes ignored docs without a word, and only gojo docs finish knows what was sent.
+    const session = `${group}/${repo}` === WORKSPACE_REF && !opts.force ? openSessionRecords(ws).find((record) => realpathLoose(sessionWorktree(ws, record)) === realpathLoose(dest)) : null;
+    if (session) fail(`${dest} belongs to the open docs session ${session.id}; when its docs are merged, or it has none, gojo docs finish ${shellQuote(session.id)} --cleanup removes it. --force removes it now, with the docs that were not sent`);
+    const result = removeTaskWorktree(source, dest, { force: Boolean(opts.force) });
     say(`removed worktree ${result.destination}`);
-    note(result.branch ? (result.branchDeleted ? `branch ${result.branch} deleted (it was merged)` : `branch ${result.branch} kept (delete it with git branch -D when you no longer need it)`) : 'no branch');
+    note(result.branch ? (result.branchDeleted ? `branch ${result.branch} deleted${opts.force ? '' : ' (all its commits are on origin)'}` : `branch ${result.branch} kept (delete it with git branch -D when you no longer need it)`) : 'no branch');
     note(`notes kept in ${ensureActiveContextPath(ws, policy, group, repo, taskDirectoryName(task, policy))}`);
     return;
   }

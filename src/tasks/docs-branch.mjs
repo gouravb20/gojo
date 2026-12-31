@@ -107,11 +107,24 @@ function followBranch(ws, record, name) {
   adoptDocsWorktree(ws, { dest: sessionWorktree(ws, record), name: record.slug, branch: name, id: record.id, home: homeOf(record) });
 }
 
-/** A rename that was cut off before the record was written: the recorded branch is gone and the worktree is on the new one. */
-export function settleRename(ws, record) {
+/** The branch a rename led to that was cut off before the record was written, or null: the recorded one is gone and the worktree is on another. */
+export function cutOffRename(ws, record) {
   const there = gitText(sessionWorktree(ws, record), ['branch', '--show-current']);
-  if (!there || there === record.branch || gitText(ws, ['rev-parse', '--verify', '-q', `refs/heads/${record.branch}`])) return;
-  followBranch(ws, record, there);
+  return there && there !== record.branch && !gitText(ws, ['rev-parse', '--verify', '-q', `refs/heads/${record.branch}`]) ? there : null;
+}
+
+export function settleRename(ws, record) {
+  const there = cutOffRename(ws, record);
+  if (there) followBranch(ws, record, there);
+}
+
+/** Delete the branch of a start that never got its worktree. False when it holds commits of its own, and stays. */
+export function dropStartedBranch(ws, record) {
+  git(ws, ['worktree', 'remove', '--force', sessionWorktree(ws, record)]); // forget the folder that is not there, and only that one
+  const ref = `refs/heads/${record.branch}`;
+  if (!gitText(ws, ['rev-parse', '--verify', '-q', ref])) return true;
+  const start = homeOf(record).baseCommit;
+  return hasCommit(ws, start) && isAncestor(ws, ref, start) && git(ws, ['branch', '-D', record.branch]).status === 0;
 }
 
 /**

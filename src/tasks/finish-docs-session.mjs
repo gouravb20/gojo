@@ -15,11 +15,11 @@ import { refreshArtifactsMap } from '../mcp/artifacts.mjs';
 import { removeTaskWorktree, worktreeSource } from '../worktrees/paths.mjs';
 import { fail, note, say, softly, warn } from '../cli/output.mjs';
 import { removeScratchWorktree } from '../worktrees/scratch.mjs';
-import { homeOf, isOpenSession, sessionDomain, sessionRefs, sessionWorktree, starterReadme } from './docs-session.mjs';
+import { homeOf, isOpenSession, sessionDomain, sessionRefs, sessionWorktree, starterReadme, withStartLock } from './docs-session.mjs';
 import { applyFinishPlan } from './finish-apply.mjs';
 import { cleanupFinishedTask, providerAttestation, whyKept } from './finish-cleanup.mjs';
 import { baseBranch, buildFinishPlan } from './finish-plan.mjs';
-import { committedMarkers, concludeMerge, lookAtOrigin, lostDocs, mergeHelp, mergeOrigin, openMerge, originSaid, ownsPullRequest, renameBranch, settleRename, strayCommits, teamConflicts, unmarked } from './docs-branch.mjs';
+import { committedMarkers, concludeMerge, cutOffRename, dropStartedBranch, lookAtOrigin, lostDocs, mergeHelp, mergeOrigin, openMerge, originSaid, ownsPullRequest, renameBranch, settleRename, strayCommits, teamConflicts, unmarked } from './docs-branch.mjs';
 import { applyHarvest, excludePatterns, planHarvest, toCopy, unsentDocs } from './harvest.mjs';
 import { readTaskRecord, withTaskApplyLock, writeTaskRecord } from './record.mjs';
 
@@ -111,6 +111,7 @@ function sessionChanges(domain, record, worktree, origin, asIs) {
 const NO_HARVEST = { files: [], problems: [], warnings: [] };
 const NO_CHANGES = { source: null, files: [], pending: [], starters: [], problems: [], groups: [], ignored: [], warnings: [], merge: null };
 const applyCommand = (record) => `gojo docs finish ${shellQuote(record.id)} --apply`;
+const resumeCommand = (record) => (record.id === record.slug ? `gojo docs ${sessionRefs(record).join(',')} --name ${record.id}` : `gojo start ${shellQuote(record.id)}`);
 const few = (list) => `${list.slice(0, 5).map(shown).join(', ')}${list.length > 5 ? ` and ${list.length - 5} more` : ''}`;
 
 /** The session's plan: the shared finish plan with the state of its files. `origin` is what lookAtOrigin said in this run. */
@@ -118,7 +119,9 @@ function build(opts, ws, id, origin) {
   const record = readTaskRecord(ws, id);
   const worktree = sessionWorktree(ws, record);
   const domain = loadDomain(ws);
-  const live = fs.existsSync(path.join(worktree, '.git')) && isOpenSession(record);
+  // Killed half-way, or still running: there is nothing to judge yet, and gojo docs completes it.
+  const interrupted = Boolean(record.starting) && isOpenSession(record);
+  const live = !interrupted && fs.existsSync(path.join(worktree, '.git')) && isOpenSession(record);
   const changes = live ? sessionChanges(domain, record, worktree, origin, Boolean(opts.yes)) : NO_CHANGES;
   const exclude = excludePatterns(opts.exclude);
   const harvest = live ? planHarvest(ws, record, exclude) : NO_HARVEST;
@@ -135,11 +138,16 @@ function build(opts, ws, id, origin) {
   row.warnings.push(...harvest.warnings, ...changes.warnings);
   const undecided = new Set(changes.merge?.undecided.map(({ file }) => file));
   for (const file of unmarked(changes.merge).filter((name) => !undecided.has(name))) row.warnings.push(`${shown(file)} was changed on both sides; the version in the folder now is the one that is sent (git show origin/${record.branch}:${shown(file)} has the other)`);
-  if (!opts.cleanup && row.trusted && !changes.merge && row.aheadBase && row.status !== 'merged') {
+  if (interrupted) {
+    const missing = !fs.existsSync(worktree);
+    Object.assign(row, { status: 'blocked', actions: [], warnings: [], problems: [`the start of this session was interrupted, or is still running; complete it with ${resumeCommand(record)}${missing ? `, or drop it with gojo docs finish ${shellQuote(record.id)} --cleanup` : ''}`] });
+    plan.actions = [];
+  }
+  if (!opts.cleanup && row.trusted && !interrupted && !changes.merge && row.aheadBase && row.status !== 'merged') {
     const both = teamConflicts(worktree, record);
     if (both.length) row.warnings.push(`${baseBranch(row.baseRef)} on origin changed ${few(both)} too, so the pull request has a conflict; a person has to merge origin/${baseBranch(row.baseRef)} into ${record.branch}`);
   }
-  if (origin.state === 'unknown') (opts.cleanup ? row.warnings : row.problems).push(origin.reason);
+  if (origin.state === 'unknown' && !interrupted) (opts.cleanup ? row.warnings : row.problems).push(origin.reason);
   for (const action of origin.foreign ? row.actions : []) if (action.type === 'push') action.command = `git -C ${shellQuote(worktree)} push -u origin ${shellQuote(origin.next)}`;
   if (!opts.cleanup && row.actions.some((action) => action.type === 'manual-pr')) {
     row.problems.push(`gojo opens pull requests on GitHub and Azure DevOps only; commit and push ${record.branch} in ${worktree} yourself, then open the pull request against ${baseBranch(row.baseRef)}`);
@@ -156,6 +164,7 @@ function build(opts, ws, id, origin) {
     // With nothing new to send, a branch somebody else has now is no matter of this session.
     branch: origin.foreign && row.actions.some((action) => action.type === 'push') ? { name: record.branch, taken: true, next: origin.next } : { name: record.branch, taken: false },
     nothingToSend: live && nothingToSend(row),
+    interrupted,
   };
   return { record, worktree, domain, changes, harvest, plan, row };
 }
@@ -173,6 +182,7 @@ function printPlan({ record, changes, plan, row }) {
   say(`docs session ${record.id} - dry run; nothing is committed, pushed or removed`);
   note(`repositories: ${sessionRefs(record).join(', ')}`);
   if (row.status === 'cleaned') { note('this session is finished and its worktree is removed'); return; }
+  if (plan.docs.interrupted) { note(`BLOCKED: ${row.problems[0]}`); return; }
   for (const group of plan.docs.repositories) {
     note(`${group.ref || 'other context files'}: ${group.files.length ? `${group.files.length} changed file(s) in ${group.folder}/` : 'no changes'}`);
     for (const file of group.files) note(`  ${FILE_TEXT[file.status] || file.status}  ${shown(file.path)}`);
@@ -194,7 +204,7 @@ function printPlan({ record, changes, plan, row }) {
   else if (plan.docs.nothingToSend) note(nothingText(changes));
   else if (row.status === 'merged') note(`the pull request is merged; remove the worktree with: gojo docs finish ${name} --cleanup`);
   else if (row.actions.some((a) => ['commit', 'merge', 'push', 'create-pr'].includes(a.type))) note(`send it with: gojo docs finish ${name} --apply`);
-  else if (row.pr?.state === 'closed') note(`the pull request was closed without a merge, so nothing is sent again until a doc changes; to give these docs up: gojo worktree remove _workspace repository ${name} --force`);
+  else if (row.pr?.state === 'closed') note(`the pull request was closed without a merge, so nothing is sent again until a doc changes; to give these docs up: gojo worktree remove _workspace repository ${shellQuote(record.slug)} --force`);
   else note('everything is sent');
 }
 
@@ -292,6 +302,10 @@ function reportApplied(opts, { record, plan, changes, sent, committed = 0, copie
 function dropEmpty(ws, { record, worktree, changes, row }) {
   for (const file of changes.starters) fs.rmSync(path.join(worktree, file));
   removeTaskWorktree(ws, worktree, { providerMerged: { head: row.head, branch: record.branch } });
+  return finished(ws, record);
+}
+
+function finished(ws, record) {
   homeOf(record).cleanedAt = new Date().toISOString();
   Object.assign(record, { status: 'merged', updated: new Date().toISOString() });
   writeTaskRecord(ws, record);
@@ -331,6 +345,12 @@ function cleanup(opts, ws, id) {
   const empty = plan.docs.nothingToSend;
   const keep = (kept, scratch = []) => ({ record, warnings: plan.warnings, result: { schema: 1, cleanup: true, removed: [], alreadyRemoved: [], kept, branchesDeleted: [], scratchRemoved: scratch, taskStatus: record.status, notesKept: true } });
   if (harvest.problems.some((problem) => problem.startsWith('--exclude'))) fail(harvest.problems.find((problem) => problem.startsWith('--exclude')));
+  if (plan.docs.interrupted) {
+    if (fs.existsSync(state.worktree)) return keep([{ repo: WORKSPACE_REF, reason: row.problems[0] }]);
+    if (!dropStartedBranch(ws, record)) return keep([{ repo: WORKSPACE_REF, reason: `branch ${record.branch} has commits of its own; ${row.problems[0]}` }]);
+    delete record.starting;
+    return { record, warnings: [], result: { ...finished(ws, record), scratchRemoved: [], removed: [] } };
+  }
   let scratch = { removed: [], kept: [] };
   if (empty || (row.status === 'merged' && !whyKept(row, Boolean(providerAttestation(row))))) {
     // Git removes ignored files with the worktree and says nothing.
@@ -371,7 +391,10 @@ function reportCleanup(opts, { record, result, warnings }) {
 export function finishDocsSession(opts, ws, id) {
   if (opts.apply && opts.cleanup) fail('choose one of --apply (send the docs) or --cleanup (remove the worktree after the merge)');
   if (opts.draft && !opts.apply) fail('--draft needs --apply');
+  const first = readTaskRecord(ws, id);
   if (!opts.apply && !opts.cleanup) {
+    // Only gojo's own record is put right here; --apply would do the same.
+    if (cutOffRename(ws, first)) withTaskApplyLock(ws, id, () => softly(() => settleRename(ws, readTaskRecord(ws, id))));
     const state = build(opts, ws, id, lookAtOrigin(ws, readTaskRecord(ws, id)));
     if (opts.json) process.stdout.write(`${JSON.stringify(maskDeepUrls(state.plan), null, 2)}\n`);
     else printPlan(state);
@@ -379,7 +402,9 @@ export function finishDocsSession(opts, ws, id) {
     return;
   }
   // softly: fail() would end the process with the apply lock's cleanup skipped.
-  const done = withTaskApplyLock(ws, id, () => softly(() => (opts.cleanup ? cleanup(opts, ws, id) : apply(opts, ws, id))));
+  const finish = () => withTaskApplyLock(ws, id, () => softly(() => (opts.cleanup ? cleanup(opts, ws, id) : apply(opts, ws, id))));
+  // A start that is still running holds the other lock; whoever takes both takes that one first.
+  const done = opts.cleanup && first.starting ? withStartLock(ws, finish) : finish();
   refreshArtifactsMap();
   if (opts.cleanup) reportCleanup(opts, done);
   else reportApplied(opts, done);
