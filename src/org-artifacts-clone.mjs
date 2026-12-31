@@ -51,7 +51,7 @@ export function cloneGit(dir, { prompt = false, offline = false } = {}) {
   };
   const run = (args, { index = null, input, timeout, encoding = 'utf8' } = {}) => spawnSync('git', [
     '--literal-pathspecs', '-C', dir, '-c', 'core.quotePath=false', '-c', 'submodule.recurse=false', ...args,
-  ], { encoding, input, timeout, maxBuffer: MAX_OUTPUT, env: index ? { ...environment(), GIT_INDEX_FILE: index } : environment() });
+  ], { encoding, input: typeof input === 'string' ? Buffer.from(input) : input, timeout, maxBuffer: MAX_OUTPUT, env: index ? { ...environment(), GIT_INDEX_FILE: index } : environment() });
   const text = (args, options) => { const r = run(args, options); return r.status === 0 ? (r.stdout || '').trim() : null; };
   const must = (args, label, options) => {
     const r = run(args, options);
@@ -168,8 +168,8 @@ export function assertDeclaredBranch(git, shared) {
   if (git.commit('HEAD')) throw new UserError(`the branch ${shared.ref} is gone from ${maskGitUrl(shared.repo)}; nothing here was changed. Ask who looks after the repository`);
 }
 
-/** Clone without file contents and with only `folders` checked out. The clone appears under its name only when it is complete. */
-export function createClone(ws, shared, folders) {
+/** Clone without file contents and with only the top-level files checked out. The clone appears under its name only when it is complete. */
+export function createClone(ws, shared) {
   const parent = path.dirname(shared.clone);
   fs.mkdirSync(parent, { recursive: true });
   // The lock is held, so an unfinished clone here is from a run that died.
@@ -190,7 +190,6 @@ export function createClone(ws, shared, folders) {
     git.must(['config', `branch.${shared.ref}.remote`, 'origin'], 'could not configure the clone');
     git.must(['config', `branch.${shared.ref}.merge`, `refs/heads/${shared.ref}`], 'could not configure the clone');
     git.must(['sparse-checkout', 'init', '--cone'], 'could not make the clone sparse');
-    setSparseFolders(git, folders);
     const tip = git.commit(originRef(shared));
     if (tip) {
       git.must(['update-ref', `refs/heads/${shared.ref}`, tip], 'could not create the branch');
@@ -222,6 +221,90 @@ export function setSparseFolders(git, folders) {
 export function localChanges(git, { folder = null, ignored = false } = {}) {
   const out = git.must(['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', ...(ignored ? ['--ignored'] : []), ...(folder ? ['--', folder] : [])], 'could not read the artifacts clone');
   return out.split('\0').filter(Boolean).map((line) => line.slice(3));
+}
+
+// ── moving the working files from one tree to another ───────────────────────
+
+/** The tree of a commit; without one, the empty tree. */
+export const treeOf = (git, commit) => (commit
+  ? git.must(['rev-parse', `${commit}^{tree}`], 'could not read the artifacts').trim()
+  : git.must(['hash-object', '-t', 'tree', '-w', '--stdin'], 'could not read the artifacts', { input: '' }).trim());
+
+/** The files checked out here that `to` has and `from` has not: [{ path, mode, oid }]. Repositories in the tree are not files. */
+function addedFiles(git, from, to) {
+  const folders = new Set(sparseFolders(git));
+  const known = new Set(git.must(['ls-files', '-z'], 'could not read the artifacts index').split('\0'));
+  const tokens = git.must(['diff-tree', '-r', '-z', '--no-renames', '--diff-filter=A', from, to], 'could not compare the artifacts').split('\0');
+  const added = [];
+  for (let i = 0; i + 1 < tokens.length; i += 2) {
+    const [, mode, , oid] = tokens[i].split(' ');
+    const file = tokens[i + 1];
+    if (mode !== '160000' && !known.has(file) && (!file.includes('/') || folders.has(file.split('/')[0]))) added.push({ path: file, mode, oid });
+  }
+  return added;
+}
+
+/** The contents of blobs as they belong on disk (line endings, filters), in one Git process. */
+function checkoutContents(git, entries) {
+  const out = git.must(['cat-file', '--batch', '--filters'], 'could not read the new artifacts', { input: entries.map(({ oid, path: file }) => `${oid} ${file}\n`).join(''), encoding: 'buffer' });
+  let offset = 0;
+  return entries.map(({ path: file }) => {
+    const end = out.indexOf(10, offset);
+    const size = Number(/ blob (\d+)$/.exec(out.toString('latin1', offset, end))?.[1] ?? NaN);
+    if (!Number.isInteger(size)) throw new UserError(`could not read ${plain(file)} from the artifacts repository`);
+    offset = end + 1 + size + 1;
+    return out.subarray(end + 1, end + 1 + size);
+  });
+}
+
+/**
+ * Move the working files and the index from tree `from` to tree `to`; local
+ * changes elsewhere stay. False, with nothing changed, when a local file is in
+ * the way.
+ *
+ * In a sparse checkout Git (merge, read-tree, checkout and reset alike, seen in
+ * 2.98) writes a new file over an untracked one without a word. So gojo creates
+ * the new files itself, which fails when the name is taken, and puts them in the
+ * index: Git then sees tracked files, and those it does check before writing.
+ */
+export function moveTree(git, from, to) {
+  if (from === to) return true;
+  git.run(['update-index', '-q', '--refresh']);
+  if (git.run(['read-tree', '-m', '-u', '-n', from, to]).status !== 0) return false;
+  // A line break in a name cannot go through `cat-file --batch`; such a file waits, which only a hand-made commit can cause.
+  const added = addedFiles(git, from, to);
+  if (added.some(({ path: file }) => file.includes('\n'))) return false;
+  // One request for all missing contents (a diff asks for them together, single reads do not).
+  const folders = [...new Set(added.map(({ path: file }) => file.split('/')[0]))];
+  if (added.length) git.run(['diff-tree', '-r', '--numstat', '--no-renames', from, to, '--', ...folders]);
+  const contents = added.length ? checkoutContents(git, added) : [];
+  const placed = [];
+  const undo = () => {
+    if (placed.length) git.run(['update-index', '-z', '--index-info'], { input: placed.map(({ path: file }) => `0 ${'0'.repeat(40)}\t${file}\0`).join('') });
+    for (const { path: file, content } of placed.reverse()) {
+      const full = path.join(git.dir, file);
+      try { if (fs.readFileSync(full).equals(content)) fs.unlinkSync(full); } catch { /* gone, or no longer ours */ }
+    }
+    return false;
+  };
+  for (const [i, { path: file, mode }] of added.entries()) {
+    const full = path.join(git.dir, file);
+    try {
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      const fd = fs.openSync(full, 'wx', mode === '100755' ? 0o777 : 0o666);
+      placed.push({ path: file, content: contents[i] });
+      try { fs.writeFileSync(fd, contents[i]); } finally { fs.closeSync(fd); }
+    } catch {
+      let same = false;
+      try { same = fs.lstatSync(full).isFile() && fs.readFileSync(full).equals(contents[i]); } catch { /* a folder, or a file where a folder must come */ }
+      if (!same) return undo();
+    }
+  }
+  if (added.length) {
+    git.must(['update-index', '-z', '--index-info'], 'could not update the artifacts index', { input: added.map(({ path: file, mode, oid }) => `${mode} ${oid}\t${file}\0`).join('') });
+    git.run(['update-index', '-q', '--refresh']);
+  }
+  return git.run(['read-tree', '-m', '-u', from, to]).status === 0 || undo();
 }
 
 // ── claims: which workspace repository owns a folder ────────────────────────

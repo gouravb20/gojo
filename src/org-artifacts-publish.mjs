@@ -18,8 +18,8 @@ import { UserError } from './errors.mjs';
 import { sleep } from './cli/output.mjs';
 import { maskGitUrl, maskTextUrls } from './core/git.mjs';
 import {
-  assertDeclaredBranch, claimsWith, CLAIMS_FILE, cloneGit, fetchClone, folderClaim, originRef, plain, readClaims, sparseFolders,
-  withCloneLock, workspaceKey,
+  assertDeclaredBranch, claimsWith, CLAIMS_FILE, cloneGit, fetchClone, folderClaim, moveTree, originRef, plain, readClaims, sparseFolders,
+  treeOf, withCloneLock, workspaceKey,
 } from './org-artifacts-clone.mjs';
 import { keepFolders, linkState, requireArtifacts } from './org-artifacts.mjs';
 import { credentialFileReason, secretFindings } from './superproject.mjs';
@@ -196,38 +196,18 @@ Your files are as you left them. For each one: keep a copy of yours, take the te
 
 // ── after the push: moving the clone ────────────────────────────────────────
 
-/** Local files Git does not track that the step from one tree to another would write over (read-tree does not spare ignored ones). */
-function untrackedInTheWay(git, from, to) {
-  const added = git.must(['diff-tree', '-r', '-z', '--no-renames', '--name-only', '--diff-filter=A', from, to], 'could not compare the artifacts').split('\0').filter(Boolean);
-  if (!added.length) return false;
-  const known = new Set(git.must(['ls-files', '-z'], 'could not read the artifacts index').split('\0'));
-  return added.some((rel) => {
-    if (known.has(rel)) return false;
-    try { fs.lstatSync(path.join(git.dir, rel)); return true; }
-    catch (error) { return error.code === 'ENOTDIR'; } // a file where a folder must come
-  });
-}
-
-function step(git, from, to) {
-  if (from === to) return true;
-  if (untrackedInTheWay(git, from, to)) return false;
-  return git.run(['read-tree', '-m', '-u', from, to]).status === 0;
-}
-
 /**
  * Bring the clone to `target`: first this folder (teammates' changes to it),
- * then everything else. Git checks each file before writing and refuses as a
- * whole when one has local changes; then the clone stays where it is, and the
+ * then everything else. When a local change is in the way of either step, the
+ * step is not made as a whole and the clone stays where it is, and the
  * index still tells the next publish which versions our files come from.
  */
 function advance(git, shared, { head, base, ours, merged, target }) {
   if (!target) return true;
-  git.run(['update-index', '-q', '--refresh']);
   const { folder } = shared;
   const mine = treeWith(git, base, folder, ours);
   const both = treeWith(git, base, folder, merged);
-  if (!step(git, mine, both)) return false;
-  if (!step(git, both, git.must(['rev-parse', `${target}^{tree}`], 'could not read the published commit').trim())) return false;
+  if (!moveTree(git, mine, both) || !moveTree(git, both, treeOf(git, target))) return false;
   // Commits someone made here by hand are now one published commit (this folder) and
   // uncommitted changes (other folders). Keep them reachable.
   if (head && !git.isAncestor(head, target)) git.run(['update-ref', `refs/gojo/replaced/${head.slice(0, 12)}`, head]);

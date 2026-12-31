@@ -104,7 +104,7 @@ export async function cmdWikiOrArtifacts(kind, opts) {
   if (kind === 'artifacts' && sub === 'up') return artifactsUp(ws);
   if (kind === 'artifacts' && sub === 'down') return artifactsDown(ws);
   if (kind === 'artifacts' && sub === 'status') return artifactsStatus(ws);
-  if (kind === 'artifacts' && sub === 'path') return say(artifactsPath(ws, loadDomain(ws)));
+  if (kind === 'artifacts' && sub === 'path') { process.stdout.write(`${artifactsPath(ws, loadDomain(ws))}\n`); return; } // the bare path, for scripts
   if (kind === 'artifacts' && sub === 'publish') return artifactsPublish(ws, opts);
   if (kind === 'artifacts' && sub === 'browse') return artifactsBrowse(ws, opts);
   fail(`unknown ${kind} subcommand: ${sub} (show|set|unset${kind === 'artifacts' ? '|url|open|up|down|status|path|publish|browse' : ''})`);

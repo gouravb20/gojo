@@ -16,7 +16,7 @@ import { rawDomain } from './domain/store.mjs';
 import { hooksFile, tryReadSettingsFile } from './hooks/infra.mjs';
 import {
   clonedArtifacts, cloneGit, cloneProblem, createClone, fetchClone, folderClaim, latestKnown, localChanges, originRef, plain, repositoryKey,
-  setSparseFolders, sparseFolders, topFolders, withCloneLock, workspaceKey, assertDeclaredBranch,
+  moveTree, setSparseFolders, sparseFolders, topFolders, treeOf, withCloneLock, workspaceKey, assertDeclaredBranch,
 } from './org-artifacts-clone.mjs';
 import { artifactsCloneAt, writeArtifactsOwners } from './workspace-owner.mjs';
 import { workspaceEntries } from './workspaces.mjs';
@@ -222,8 +222,8 @@ function localArtifacts(shared) {
 
 /**
  * Move the clone to what was fetched, only when nothing local is in the way:
- * { updated } or { reason }. Git refuses to overwrite a file that is written
- * between the check and the merge, ignored files included.
+ * { updated } or { reason }. A file that is written between the check and the
+ * move is not overwritten either (see moveTree), an ignored one included.
  */
 function fastForward(git, shared) {
   const tip = git.commit(originRef(shared));
@@ -231,9 +231,9 @@ function fastForward(git, shared) {
   if (!tip || tip === head) return { updated: 0 };
   if (git.text(['symbolic-ref', '-q', 'HEAD']) !== `refs/heads/${shared.ref}`) return { reason: `the clone is not on ${shared.ref}` };
   if (head && !git.isAncestor(head, tip)) return { reason: 'the clone has local commits' };
-  if (localChanges(git, { ignored: !head }).length) return { reason: 'the clone has local changes' };
-  const r = git.run(['-c', 'core.hooksPath=/dev/null', 'merge', '-q', '--ff-only', '--no-stat', '--no-overwrite-ignore', tip]);
-  if (r.status !== 0) return { reason: 'a local file is in the way' };
+  if (localChanges(git).length) return { reason: 'the clone has local changes' };
+  if (!moveTree(git, treeOf(git, head), treeOf(git, tip))) return { reason: 'a local file is in the way' };
+  git.must(['update-ref', '-m', 'gojo: fast-forward', 'HEAD', tip, head || '0'.repeat(tip.length)], 'could not move the artifacts branch');
   return { updated: Number(git.text(['rev-list', '--count', ...(head ? [`${head}..${tip}`] : [tip])])) || 0 };
 }
 
@@ -252,9 +252,13 @@ function chooseBranch(git, shared) {
   const head = git.commit('HEAD');
   const published = !head || git.text(['for-each-ref', '--contains', head, 'refs/remotes/origin']);
   if (localChanges(git).length || !published) throw new UserError(`the clone at ${shared.clone} is not on ${shared.ref} and has unpublished work; publish or copy it, then run gojo sync`);
-  if (git.commit(wanted)) git.must(['checkout', '-q', shared.ref, '--'], `could not switch to ${shared.ref}`);
-  else if (git.commit(originRef(shared))) git.must(['checkout', '-q', '-b', shared.ref, originRef(shared)], `could not switch to ${shared.ref}`);
-  else git.must(['symbolic-ref', 'HEAD', wanted], `could not switch to ${shared.ref}`);
+  const target = git.commit(wanted) || git.commit(originRef(shared));
+  if (!target && head) throw new UserError(`the clone at ${shared.clone} is not on ${shared.ref}, and that branch does not exist yet`);
+  if (target) {
+    if (!moveTree(git, treeOf(git, head), treeOf(git, target))) throw new UserError(`could not switch the clone at ${shared.clone} to ${shared.ref}: a local file is in the way`);
+    git.must(['update-ref', wanted, target], `could not switch to ${shared.ref}`);
+  }
+  git.must(['symbolic-ref', 'HEAD', wanted], `could not switch to ${shared.ref}`);
 }
 
 /**
@@ -298,14 +302,13 @@ export async function syncOrganizationArtifacts(ws, domain, { agents = true } = 
 
 function prepareClone(ws, shared, domain) {
   const { folders, conflict } = machineFolders(ws, shared);
-  const names = Object.keys(folders);
   const problem = cloneProblem(ws, shared);
   let updated = 0;
   if (problem && !/^not cloned/.test(problem)) throw new UserError(problem);
   const git = cloneGit(shared.clone, { prompt: true });
   if (problem) {
     note(`cloning the ${shared.organization} artifacts (only the folders used here)`);
-    createClone(ws, shared, names);
+    createClone(ws, shared);
   } else {
     // Without the network the folder still works; the next run brings it up to date.
     try {
@@ -313,16 +316,20 @@ function prepareClone(ws, shared, domain) {
       assertDeclaredBranch(git, shared);
     } catch (error) { warn(`organization artifacts: ${error.message}`); }
     chooseBranch(git, shared);
-    const present = sparseFolders(git);
-    if (names.some((name) => !present.includes(name))) setSparseFolders(git, [...present, ...names]);
-    const moved = fastForward(git, shared);
-    updated = moved.updated || 0;
+    updated = fastForward(git, shared).updated || 0;
     if (updated) note(`organization artifacts: ${count(updated, 'new commit')} from teammates`);
   }
+  // Wanting a folder is not owning it: one that another repository claimed belongs to no workspace here.
+  const rev = latestKnown(git, shared);
+  const claim = folderClaim(git, rev, shared.folder, workspaceKey(ws));
+  for (const [folder, owner] of Object.entries(folders)) {
+    if (!['mine', 'free'].includes(folderClaim(git, rev, folder, workspaceKey(owner)).state)) delete folders[folder];
+  }
+  const present = sparseFolders(git);
+  if (Object.keys(folders).some((name) => !present.includes(name))) setSparseFolders(git, [...present, ...Object.keys(folders)]);
   const before = artifactsCloneAt(shared.clone)?.folders || {};
   writeArtifactsOwners(shared.clone, folders);
   if (conflict) return { linked: false, updated, text: `the folder ${shared.folder} is already used by the workspace at ${conflict}; set another artifacts.folder in domain.json` };
-  const claim = folderClaim(git, latestKnown(git, shared), shared.folder, workspaceKey(ws));
   if (['other', 'invalid'].includes(claim.state)) return { linked: false, updated, text: claim.text };
   if (typeof before[shared.folder] === 'string' && !samePlace(before[shared.folder], ws)) note(`${shared.folder}/ was used from ${before[shared.folder]}, another clone of this workspace; commands run in the folder now act on this one`);
   keepFolders(shared.clone);
