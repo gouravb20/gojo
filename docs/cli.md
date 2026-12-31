@@ -280,9 +280,12 @@ never pushed. --no-open prints the command that opens Claude; so does a run
 without a terminal.
 
 finish shows what would be sent. --apply checks the files, commits them,
-pushes the session's branch of the workspace repository and opens a pull
-request against the team branch; --cleanup removes the worktrees after the
-merge. Only Markdown, Mermaid, SVG and PNG files are allowed.
+merges what teammates pushed to the session's branch (never by force), pushes
+the branch of the workspace repository and opens a pull request against the
+team branch. On a conflict it names the files: edit them, then run the same
+command again. --cleanup removes the worktrees after the merge; docs that Git
+ignores keep the worktree, and --cleanup --exclude GLOB drops them. Only
+Markdown, Mermaid, SVG and PNG files are allowed.
 view opens the docs in the gateway console, with the drafts of open sessions.
 
 Examples:
