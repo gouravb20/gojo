@@ -15,8 +15,8 @@ import { activeProfileDir, cachedGitProfile, homeProfileDir, isGitProfile, profi
 import { rawDomain } from './domain/store.mjs';
 import { hooksFile, tryReadSettingsFile } from './hooks/infra.mjs';
 import {
-  clonedArtifacts, cloneGit, cloneProblem, createClone, fetchClone, folderClaim, latestKnown, localChanges, originRef, plain, repositoryKey,
-  branchRewritten, movedToTip, publishedCommit, sparseFolders, topFolders, treeOf, withCloneLock, workspaceKey, assertDeclaredBranch,
+  clashText, clonedArtifacts, cloneGit, cloneProblem, createClone, fetchClone, folderClaim, latestKnown, localChanges, originRef, plain, repositoryKey,
+  branchRewritten, movedToTip, publishedCommit, sparseFolders, topFolders, treeHere, withCloneLock, workspaceKey, assertDeclaredBranch,
 } from './org-artifacts-clone.mjs';
 import { finishInterrupted, interruptedText, moveTree, setSparseFolders, waitForGit } from './org-artifacts-move.mjs';
 import { artifactsCloneAt, writeArtifactsOwners } from './workspace-owner.mjs';
@@ -238,7 +238,7 @@ function fastForward(git, shared) {
   const locked = waitForGit(git.dir);
   if (locked) return { reason: locked };
   const settle = () => git.run(['update-ref', '-m', 'gojo: fast-forward', 'HEAD', tip, head || '0'.repeat(tip.length)]).status === 0;
-  if (!moveTree(git, treeOf(git, head), treeOf(git, tip), settle)) return { reason: 'a local file is in the way, or the new files could not be downloaded' };
+  if (!moveTree(git, treeHere(git, head), treeHere(git, tip), settle)) return { reason: 'a local file is in the way, or the new files could not be downloaded' };
   movedToTip(git, shared, tip);
   return { updated: Number(git.text(['rev-list', '--count', ...(head ? [`${head}..${tip}`] : [tip])])) || 0, rewritten };
 }
@@ -265,7 +265,7 @@ function chooseBranch(git, shared) {
   const settle = () => (!target || git.run(['update-ref', wanted, target]).status === 0) && git.run(['symbolic-ref', 'HEAD', wanted]).status === 0;
   const locked = waitForGit(git.dir);
   if (locked) throw new UserError(locked);
-  if (target ? !moveTree(git, treeOf(git, head), treeOf(git, target), settle) : !settle()) throw new UserError(`could not switch the clone at ${shared.clone} to ${shared.ref}: a local file is in the way`);
+  if (target ? !moveTree(git, treeHere(git, head), treeHere(git, target), settle) : !settle()) throw new UserError(`could not switch the clone at ${shared.clone} to ${shared.ref}: a local file is in the way`);
 }
 
 /**
@@ -344,6 +344,8 @@ function prepareClone(ws, shared, domain) {
   }
   const present = sparseFolders(git);
   if (Object.keys(folders).some((name) => !present.includes(name))) setSparseFolders(git, [...present, ...Object.keys(folders)]);
+  const left = clashText(git, 'HEAD', Object.keys(folders));
+  if (left) warn(`organization artifacts: ${left}`);
   const before = artifactsCloneAt(shared.clone)?.folders || {};
   writeArtifactsOwners(shared.clone, folders);
   if (conflict) return { linked: false, updated, text: `the folder ${shared.folder} is already used by the workspace at ${conflict}; set another artifacts.folder in domain.json` };
@@ -464,6 +466,7 @@ export function describeArtifacts(ws, domain) {
     onBranch: git.text(['symbolic-ref', '-q', 'HEAD']) === `refs/heads/${shared.ref}`,
     changes: localChanges(git, { folder: shared.folder }),
     behind: commitsBehind(git, shared),
+    left: clashText(git, 'HEAD', [shared.folder]),
     browsed: present.filter((name) => !Object.hasOwn(owners, name) && name !== shared.folder),
   };
 }
@@ -509,6 +512,7 @@ export function artifactsDoctorRows(ws, domain) {
   else if (!samePlace(facts.owner, ws)) add('warn', `${shared.folder}/ is used by the workspace at ${facts.owner}; gojo sync here takes it over when both are clones of one repository`);
   if (!facts.hasOrigin) add('warn', 'this workspace has no origin, so it cannot claim its folder and gojo artifacts publish refuses; add the remote of the workspace repository');
   if (facts.changes.length && !facts.interrupted) add('warn', `${count(facts.changes.length, 'unpublished file')} in ${shared.folder}/; gojo artifacts publish shares them`);
+  if (facts.left) add('warn', facts.left);
   if (facts.behind) add('ok', `${count(facts.behind, 'new commit')} from teammates not here yet`);
   return rows;
 }

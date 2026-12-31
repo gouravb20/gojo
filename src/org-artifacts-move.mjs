@@ -15,7 +15,7 @@ import { UserError } from './errors.mjs';
 import { sleep, softly, warn } from './cli/output.mjs';
 import { pidAlive, writeJson } from './core/files.mjs';
 import { assertNoSymlinkBelow } from './core/paths.mjs';
-import { cloneLock, listed, plain, sparseFolders, withTemporaryIndex } from './org-artifacts-clone.mjs';
+import { cloneLock, listed, plain, sparseFolders, treeHere, withTemporaryIndex } from './org-artifacts-clone.mjs';
 import { FETCH_TIMEOUT_MS } from './repo-update.mjs';
 
 const BATCH_BYTES = 64 * 1024 * 1024;
@@ -163,8 +163,8 @@ function removeFile(git, file) {
 const indexEntries = (git) => new Map(git.must(['ls-files', '-s', '-z'], 'could not read the artifacts index').split('\0')
   .map((line) => /^(\d+) ([0-9a-f]+) \d\t([^]+)$/.exec(line)).filter(Boolean).map(([, mode, oid, file]) => [file, { mode, oid }]));
 
-/** The files of HEAD (in some folders): path -> { mode, oid }. */
-const headEntries = (git, folders = []) => new Map((git.commit('HEAD') ? git.must(['ls-tree', '-r', '-z', '--full-tree', 'HEAD', ...(folders.length ? ['--', ...folders] : [])], 'could not read the artifacts') : '').split('\0')
+/** The files that HEAD has here (in some folders): path -> { mode, oid }. */
+const headEntries = (git, folders = []) => new Map((git.commit('HEAD') ? git.must(['ls-tree', '-r', '-z', '--full-tree', treeHere(git, 'HEAD'), ...(folders.length ? ['--', ...folders] : [])], 'could not read the artifacts') : '').split('\0')
   .map((line) => /^(\d+) \w+ ([0-9a-f]+)\t([^]+)$/.exec(line)).filter(Boolean).map(([, mode, oid, file]) => [file, { mode, oid }]));
 
 /** Set index entries: [path, { mode, oid } or null for none]. Removals go first: a file may have become a folder. */
@@ -344,7 +344,7 @@ function putFoldersBack(git, { added, removed, existing }) {
   if (unfinished.length && git.commit('HEAD')) {
     refresh(git);
     const entries = headEntries(git, unfinished);
-    const differ = git.must(['diff-index', '-z', '--name-only', 'HEAD', '--', ...unfinished], 'could not compare the artifacts').split('\0')
+    const differ = git.must(['diff-index', '-z', '--name-only', treeHere(git, 'HEAD'), '--', ...unfinished], 'could not compare the artifacts').split('\0')
       .filter((file) => entries.has(file) && entries.get(file).mode !== GITLINK && !existing.includes(file) && onDisk(git, file)?.content);
     for (const [{ path: file }, content] of contentsOf(git, differ.map((file) => ({ path: file, ...entries.get(file) })))) {
       if (startsWith(content, onDisk(git, file).content)) removeFile(git, file); else kept.push(file);

@@ -201,7 +201,7 @@ export function createClone(ws, shared) {
     const tip = git.commit(originRef(shared));
     if (tip) {
       git.must(['update-ref', `refs/heads/${shared.ref}`, tip], 'could not create the branch');
-      git.must(['checkout', '-q', shared.ref, '--'], 'could not check out the artifacts');
+      git.must(['read-tree', '-m', '-u', treeHere(git, tip)], 'could not check out the artifacts'); // nothing is here yet, so nothing can be in the way
       recordPublished(git, shared);
     }
     fs.renameSync(tmp, shared.clone); // replaces an empty folder, never one with files
@@ -251,10 +251,76 @@ export function fetchClone(git, shared, { timeout = FETCH_TIMEOUT_MS } = {}) {
 /** The folders checked out here: this machine's workspaces plus the browsed ones. */
 export const sparseFolders = (git) => (git.text(['sparse-checkout', 'list']) || '').split('\n').filter((name) => !organizationNameProblem(name, { reserved: [] }));
 
-/** Local changes of the clone (or of one folder), as `git status --porcelain` paths. */
+/**
+ * Local changes of the clone (or of one folder), as `git status --porcelain` paths.
+ * Not a change: a file that is left out here (see clashes), and a name that differs
+ * from a tracked one only in how an accent is written, which is the same file on
+ * such a disk. `ignored` asks for everything a removal of the folder would delete.
+ */
 export function localChanges(git, { folder = null, ignored = false } = {}) {
   const out = git.must(['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', ...(ignored ? ['--ignored'] : []), ...(folder ? ['--', folder] : [])], 'could not read the artifacts clone');
-  return out.split('\0').filter(Boolean).map((line) => line.slice(3));
+  const lines = out.split('\0').filter(Boolean).map((line) => ({ code: line.slice(0, 2), file: line.slice(3) }));
+  if (!lines.length) return [];
+  const { files: left } = clashes(git, 'HEAD');
+  const twins = accentTwins(git, lines.filter(({ code }) => code === '??').map(({ file }) => file));
+  return lines.filter(({ code, file }) => (left.has(file) ? ignored && code === '??' : !twins.has(file))).map(({ file }) => file);
+}
+
+// ── names that are one file on this disk ────────────────────────────────────
+
+/** What this disk does not tell apart (Git tried it out when it made the clone). */
+function diskFold(git) {
+  const on = (key) => git.text(['config', '--bool', key]) === 'true';
+  const [letters, accents] = [on('core.ignorecase'), on('core.precomposeunicode')];
+  return letters || accents ? (name) => { const n = accents ? name.normalize('NFC') : name; return letters ? n.toLowerCase() : n; } : null;
+}
+
+const known = new Map(); // per tree: it never changes
+
+/**
+ * The files of a commit or tree that cannot be on this disk side by side:
+ * report.html and Report.html on macOS and Windows, or a file x and a folder X.
+ * { files: Set, pairs: [[a, b]] }. Whichever Git wrote last would replace the
+ * other one and look like an edit of it. So gojo leaves such files out here.
+ */
+export function clashes(git, rev) {
+  const tree = git.text(['rev-parse', '--verify', '-q', `${rev}^{tree}`]);
+  if (!tree) return { files: new Set(), pairs: [] };
+  const key = `${git.dir}\0${tree}`;
+  if (known.has(key)) return known.get(key);
+  const found = { files: new Set(), pairs: [] };
+  const fold = diskFold(git);
+  if (fold) {
+    const names = git.must(['ls-tree', '-r', '-z', '--name-only', '--full-tree', tree], 'could not read the artifacts').split('\0').filter(Boolean);
+    const byName = new Map();
+    const clash = (a, b) => { found.pairs.push([a, b]); found.files.add(a).add(b); };
+    // Another top-level folder is not checked out next to its twin: see folderClaim.
+    const nameOf = (file) => { const [top, ...rest] = file.split('/'); return rest.length ? `${top}/${fold(rest.join('/'))}` : fold(top); };
+    for (const file of names) { const name = nameOf(file); if (byName.has(name)) clash(byName.get(name), file); else byName.set(name, file); }
+    for (const file of names) {
+      const name = nameOf(file);
+      for (let end = name.indexOf('/', name.indexOf('/') + 1); end > 0; end = name.indexOf('/', end + 1)) if (byName.has(name.slice(0, end))) clash(byName.get(name.slice(0, end)), file);
+    }
+  }
+  known.set(key, found);
+  return found;
+}
+
+/** The pairs in some folders as text for the user, or null. */
+export function clashText(git, rev, folders) {
+  const pairs = clashes(git, rev).pairs.filter(([a]) => !a.includes('/') || folders.includes(a.split('/')[0]));
+  return pairs.length ? `the repository has names that are one file on this computer, so gojo leaves these files out here, and does not publish them. Rename one of each pair in the repository:${listed(pairs.map((pair) => pair.join(' and ')))}` : null;
+}
+
+/** For names that are not in the index: the index entry that is the same file here, because only an accent is written differently. */
+export function accentTwins(git, names) {
+  const twins = new Map();
+  // eslint-disable-next-line no-control-regex
+  const odd = names.filter((name) => /[^\x00-\x7f]/.test(name));
+  if (!odd.length || git.text(['config', '--bool', 'core.precomposeunicode']) !== 'true') return twins;
+  const tracked = new Map((git.text(['ls-files', '-z']) || '').split('\0').map((name) => [name.normalize('NFC'), name]));
+  for (const name of odd) { const twin = tracked.get(name.normalize('NFC')); if (twin && twin !== name) twins.set(name, twin); }
+  return twins;
 }
 
 // ── trees ───────────────────────────────────────────────────────────────────
@@ -263,6 +329,18 @@ export function localChanges(git, { folder = null, ignored = false } = {}) {
 export const treeOf = (git, commit) => (commit
   ? git.must(['rev-parse', `${commit}^{tree}`], 'could not read the artifacts').trim()
   : git.must(['hash-object', '-t', 'tree', '-w', '--stdin'], 'could not read the artifacts', { input: '' }).trim());
+
+/** The same without the files that are left out on this disk: what the index and the working files hold. */
+export function treeHere(git, rev) {
+  const tree = treeOf(git, rev);
+  const { files } = clashes(git, tree);
+  if (!files.size) return tree;
+  return withTemporaryIndex(git, (index) => {
+    git.must(['read-tree', tree], 'could not read the artifacts', { index });
+    git.must(['update-index', '-z', '--index-info'], 'could not update the artifacts index', { index, input: [...files].map((file) => `0 ${'0'.repeat(40)}\t${file}\0`).join('') });
+    return git.must(['write-tree', '--missing-ok'], 'could not write the artifacts tree', { index }).trim();
+  });
+}
 
 /** Run fn with the path of an index file of its own, for building a tree without touching the real index. */
 export function withTemporaryIndex(git, fn) {

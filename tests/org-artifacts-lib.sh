@@ -85,7 +85,7 @@ workspace() {
 edit() { node -e 'const fs=require("fs"),f=process.argv[1],d=JSON.parse(fs.readFileSync(f,"utf8"));eval(process.argv[2]);fs.writeFileSync(f,JSON.stringify(d))' "$1" "$2"; }
 json() { node -e 'const v=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const r=eval("v"+process.argv[2]);console.log(typeof r==="string"?r:JSON.stringify(r))' "$1" "$2"; }
 bare() { "$REAL_GIT" init -q --bare "$1"; "$REAL_GIT" -C "$1" config uploadpack.allowFilter "${2:-true}"; "$REAL_GIT" -C "$1" config uploadpack.allowAnySHA1InWant "${2:-true}"; }
-at() { "$REAL_GIT" -C "$1" show "main:$2" 2>/dev/null; }          # a file in a bare repository
+at() { "$REAL_GIT" -c core.precomposeunicode=false -C "$1" show "main:$2" 2>/dev/null; }   # a file in a bare repository (its name as it is: macOS would change accents)
 tip() { "$REAL_GIT" -C "$1" rev-parse -q --verify main 2>/dev/null; }
 # teammate <bare> <message> <shell commands>: a commit pushed by plain Git, without gojo.
 teammate() {

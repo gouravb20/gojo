@@ -86,6 +86,45 @@ rewrite "$good"; echo page2 > "$A/page.html"; G m1 "$H1/shop" artifacts publish 
 [ -z "$(at "$ART" shop/customers.csv)" ] && [ "$(at "$ART" shop/page.html)" = page2 ] && [ ! -e "$A/customers.csv" ] && [ "$(cat "$H1/platform/artifacts/plan.html")" = ours ] && ok 'also when this workspace published it and the clone could not move since' || { say_log "$R/v5.log"; git -C "$ART" show --stat main; fail 'purge of an own file'; }
 git -C "$C1" show origin/main:platform/plan.html > "$H1/platform/artifacts/plan.html"; G m1 "$H1/platform" artifacts publish > "$R/v6.log" 2>&1; [ "$(git -C "$C1" rev-parse HEAD)" = "$(tip "$ART")" ] && [ -z "$(git -C "$C1" status --porcelain)" ] || { say_log "$R/v6.log"; git -C "$C1" status --short; fail 'after the rewrites'; }
 
+# ── names that are one file on macOS and Windows ────────────────────────────
+# plumb <message> <"mode oid<TAB>path" lines>: a commit from a computer that can have any name (oid 0: remove).
+plumb() { (export GIT_INDEX_FILE=$R/plumb.index; cd "$ART" && "$REAL_GIT" read-tree main && printf "$2" | "$REAL_GIT" update-index --index-info && "$REAL_GIT" update-ref refs/heads/main "$("$REAL_GIT" commit-tree "$("$REAL_GIT" write-tree)" -p main -m "$1")") || fail "plumb: $1"; }
+blob() { echo "$1" | "$REAL_GIT" -C "$ART" hash-object -w --stdin; }
+NO=0000000000000000000000000000000000000000; NFC=$(printf 'caf\303\251'); NFD=$(printf 'cafe\314\201')
+teammate "$ART" names 'echo t > shop/names.html; mkdir shop/Charts; echo t > shop/Charts/a.html'; plumb accent "100644 $(blob theirs)\tshop/$NFD-1.html\n"
+echo mine > "$A/Names.html"; refused 'a name that differs only in letter case is refused, and both are named' '^  - shop/Names.html and shop/names.html'; rm "$A/Names.html"
+mkdir "$A/charts"; echo mine > "$A/charts/b.html"; refused 'and so is a folder' '^  - shop/Charts and shop/charts'; rm -r "$A/charts"
+echo mine > "$A/$NFC-1.html"; refused 'and a name whose accent is written differently' "^  - shop/caf.*-1.html and shop/caf.*-1.html"; rm "$A/$NFC-1.html"
+echo x > "$A/two
+lines.html"; refused 'a line break in a name is refused' '^  - shop/two[?]lines.html'; rm "$A/two
+lines.html"
+UPD; [ "$(cat "$A/$NFD-1.html")" = theirs ] || fail 'accent did not arrive'; plumb next "100644 $(blob n)\tshop/next.html\n"; UPD   # not teammate: plain Git on macOS would add the accent a second time
+[ -f "$A/next.html" ] && ok 'a file that Linux named with a separate accent does not stop the updates' || { git -C "$C1" status --short; fail 'accent stops updates'; }
+echo edited > "$A/$NFD-1.html"; G m1 "$H1/shop" artifacts publish > "$R/n1.log" 2>&1; [ "$(at "$ART" "shop/$NFD-1.html")" = edited ] && [ -z "$(at "$ART" "shop/$NFC-1.html")" ] && ok 'nor is it published a second time' || { say_log "$R/n1.log"; git -C "$ART" ls-tree -r --name-only main; fail 'accent published twice'; }
+# A pair that is in the repository already.
+echo one > "$A/pair.html"; echo one > "$A/edited.html"; G m1 "$H1/shop" artifacts publish > /dev/null 2>&1 || fail 'pair fixture'
+mkdir "$R/CaseProbe2"
+if [ -d "$R/caseprobe2" ]; then
+  plumb pairs "100644 $(blob upper)\tshop/Pair.html\n100644 $(blob top)\tREADME\n100644 $(blob top2)\treadme\n100644 $(blob z)\tshop/zz-pair.html\n"
+  UPD; [ -f "$A/zz-pair.html" ] && [ "$(git -C "$C1" rev-parse HEAD)" = "$(tip "$ART")" ] && [ ! -e "$A/pair.html" ] && [ ! -e "$C1/README" ] && ok 'a pair in the repository is left out, and everything else arrives' || { git -C "$C1" status --short; ls "$A"; fail 'pair stops updates'; }
+  sync m1 "$H1/shop" > "$R/n2.log" 2>&1; grep -q 'leaves these files out' "$R/n2.log" && grep -q -- '- shop/Pair.html and shop/pair.html' "$R/n2.log" && ok 'sync names the pair' || { say_log "$R/n2.log"; fail 'pair not named'; }
+  plumb pairs2 "100644 $(blob upper)\tshop/Edited.html\n100644 $(blob later)\tshop/later-pair.html\n"; echo 'my edit' > "$A/edited.html"; echo o > "$A/other.html"
+  G m1 "$H1/shop" artifacts publish > "$R/n3.log" 2>&1 || { say_log "$R/n3.log"; fail 'publish next to a pair'; }
+  [ "$(at "$ART" shop/Pair.html)$(at "$ART" shop/pair.html)$(at "$ART" shop/Edited.html)$(at "$ART" shop/edited.html)" = upperoneupperone ] && [ "$(at "$ART" shop/other.html)" = o ] && [ "$(cat "$A/edited.html")" = 'my edit' ] && [ "$(cat "$A/later-pair.html")" = later ] && grep -q -- '- shop/Edited.html and shop/edited.html' "$R/n3.log" && ok 'an unrelated publish keeps both files of a pair, and a changed one here' || { say_log "$R/n3.log"; git -C "$ART" show --stat main; fail 'pair changed by a publish'; }
+  teammate_ok() { UPD; [ "$(git -C "$C1" rev-parse HEAD)" = "$(tip "$ART")" ]; }
+  plumb after-pair "100644 $(blob x)\tshop/after-pair.html\n"; teammate_ok && [ -f "$A/after-pair.html" ] && ok 'the changed file does not stop later updates' || { git -C "$C1" status --short; fail 'updates after a pair'; }
+  plumb solved1 "0 $NO\tshop/Pair.html\n"; echo o2 > "$A/other.html"; G m1 "$H1/shop" artifacts publish > "$R/n5.log" 2>&1
+  [ "$(at "$ART" shop/pair.html)" = one ] && [ "$(at "$ART" shop/other.html)" = o2 ] && [ "$(cat "$A/pair.html")" = one ] && ok 'when a pair is gone, the file that was left out is not taken for deleted' || { say_log "$R/n5.log"; git -C "$ART" show --stat main; fail 'left out file deleted'; }
+  plumb solved "0 $NO\tshop/Edited.html\n0 $NO\tREADME\n100644 $(blob two)\tshop/edited.html\n"
+  refused 'and one that was changed here is a conflict, not a silent overwrite' '^  - shop/edited.html'
+  rm "$A/edited.html"; teammate_ok && [ "$(cat "$A/edited.html")" = two ] && [ "$(cat "$A/pair.html")" = one ] && [ "$(cat "$C1/readme")" = top2 ] && [ -z "$(git -C "$C1" status --porcelain | grep -v caf)" ] && ok 'and then all files are here again' || { git -C "$C1" status --short; fail 'after the pair'; }
+  plumb top "100644 $(blob top)\tREADME\n"; ORG=acme workspace m3 "$H3/acme/shop" "$SHOP_SSH" "$URL"; sync m3 "$H3/acme/shop" > "$R/n4.log" 2>&1; [ -z "$(git -C "$H3/acme/artifacts" status --porcelain | grep -v 'D  \|caf')" ] && grep -q 'README and readme' "$R/n4.log" && ok 'a new clone leaves a pair out too' || { say_log "$R/n4.log"; git -C "$H3/acme/artifacts" status --short; fail 'new clone with a pair'; }
+  plumb top2 "0 $NO\tREADME\n"
+else
+  for n in 1 2 3 4 5 6 7 8; do ok "a pair in the repository, $n # skipped: this disk tells upper and lower case apart"; done
+fi
+UPD; plumb no-accent "0 $NO\tshop/$NFD-1.html\n"; UPD; [ -z "$(git -C "$C1" status --porcelain)" ] && [ "$(git -C "$C1" rev-parse HEAD)" = "$(tip "$ART")" ] || { git -C "$C1" status --short; fail 'after the names'; }
+
 # Trouble after the push does not make it a failure; a push nobody can confirm is not called one.
 teammate "$ART" beside 'echo beside > shop/beside.html'; echo after > "$A/after.html"
 echo 'touch "$R/m1/home/gojo/acme/artifacts/.git/index.lock"' > "$R/hook"
@@ -215,4 +254,4 @@ NODE_OPTIONS="--import=file://$R/nolink.mjs" UPD; [ "$(cat "$A/linkless.html")" 
 teammate "$ART" linkless2 'echo theirs > shop/taken.html'; echo "echo mine > '$A/taken.html'" > "$R/hook"
 NODE_OPTIONS="--import=file://$R/nolink.mjs" HOOK=$R/hook HOOK_AT=--numstat UPD; [ "$(cat "$A/taken.html")" = mine ] && ok 'and do not take the place of a local one there' || fail 'overwritten without hard links'
 
-finish org-artifacts-publish 51
+finish org-artifacts-publish 65

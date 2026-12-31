@@ -17,8 +17,8 @@ import { UserError } from './errors.mjs';
 import { sleep } from './cli/output.mjs';
 import { maskGitUrl, maskTextUrls } from './core/git.mjs';
 import {
-  assertDeclaredBranch, branchRewritten, claimsWith, CLAIMS_FILE, cloneGit, fetchClone, folderClaim, listed as list, movedToTip, originRef, plain, publishedCommit, readClaims, recordPublished, sparseFolders,
-  treeOf, withCloneLock, withTemporaryIndex, workspaceKey,
+  accentTwins, assertDeclaredBranch, branchRewritten, claimsWith, CLAIMS_FILE, clashes, clashText, cloneGit, fetchClone, folderClaim, listed as list, movedToTip, originRef, plain, publishedCommit, readClaims, recordPublished, sparseFolders,
+  treeHere, withCloneLock, withTemporaryIndex, workspaceKey,
 } from './org-artifacts-clone.mjs';
 import { finishInterrupted, moveTree } from './org-artifacts-move.mjs';
 import { keepFolders, linkState, requireArtifacts } from './org-artifacts.mjs';
@@ -87,7 +87,13 @@ function snapshot(git, shared) {
     let r;
     for (let attempt = 0; attempt < 3; attempt++) { // a file may come or go while Git reads the folder
       r = git.run(['-c', 'core.safecrlf=false', '-c', 'advice.addEmbeddedRepo=false', 'add', '-A', '--', folder], { index });
-      if (r.status === 0) return indexFolder(git, folder, index);
+      if (r.status === 0) {
+        const files = indexFolder(git, folder, index);
+        const tracked = indexFolder(git, folder);
+        // Git reads café from the disk in one spelling; a file that the team spells the other way is that file, not a second one.
+        for (const [name, twin] of accentTwins(git, [...files.keys()].filter((p) => !tracked.has(p)))) { files.set(twin, files.get(name)); files.delete(name); }
+        return files;
+      }
     }
     const reason = maskTextUrls((r.stderr || '').trim().split('\n').pop() || 'git add failed');
     if (/does not have a commit checked out/.test(r.stderr)) throw new UserError(`nothing was published: there is a Git repository inside ${folder}/ (${plain(reason)}); move it out, or delete its .git folder`);
@@ -117,6 +123,25 @@ function assertPublishable(git, added, maxFileMiB, checked) {
   for (const [p, { oid }] of fresh) checked.add(`${oid} ${p}`);
 }
 
+const CONTROL = /[\x00-\x1f\x7f-\x9f\ufffd]/; // eslint-disable-line no-control-regex
+
+/**
+ * Refuse new names that other computers cannot take: two that are one file on
+ * macOS and Windows, or characters no program shows. Only what this publish
+ * adds: a pair that is there already must not stop everybody.
+ */
+function assertNames(merged, theirs) {
+  const added = [...merged.keys()].filter((p) => !theirs.has(p));
+  const odd = added.filter((p) => CONTROL.test(p));
+  if (odd.length) throw new UserError(`nothing was published: a file name cannot hold a line break or another control character (shown as ? here). Rename:${list(odd)}`);
+  const parents = (p) => { const all = []; for (let up = p; up !== '.'; up = path.posix.dirname(up)) all.push(up); return all; };
+  const spelled = new Map(); // folders count too: Reports/a.html and reports/b.html
+  for (const p of merged.keys()) for (const name of parents(p)) { const key = name.normalize('NFC').toLowerCase(); spelled.set(key, (spelled.get(key) || new Set()).add(name)); }
+  const there = new Set([...theirs.keys()].flatMap(parents));
+  const pairs = [...spelled.values()].filter((names) => names.size > 1 && [...names].some((name) => !there.has(name))).map((names) => [...names].sort().join(' and '));
+  if (pairs.length) throw new UserError(`nothing was published: names that differ only in upper and lower case, or in how an accent is written, are one file on macOS and Windows. Rename yours, or use the name that is there:${list(pairs)}`);
+}
+
 // ── base: the version our files come from ───────────────────────────────────
 
 /** Every version of each file in the folder that the team published since `base`, on a line that was rewritten since too. */
@@ -140,7 +165,7 @@ function publishedVersions(git, base, published, folder) {
  * published is the version the file on disk was made from.
  */
 function baseFolder(git, base, published, folder, staged) {
-  const entries = treeFolder(git, base, folder);
+  const entries = treeFolder(git, base && treeHere(git, base), folder);
   const versions = publishedVersions(git, base, published, folder);
   for (const [p, entry] of staged) if (versions.get(p)?.has(entry.oid)) entries.set(p, entry);
   return entries;
@@ -205,9 +230,9 @@ function conflictError(shared, conflicts, theirs) {
 function advance(git, shared, { head, base, published, ours, merged, target }) {
   if (!target) return true;
   const { folder } = shared;
-  const mine = treeWith(git, base, folder, ours);
-  const both = treeWith(git, base, folder, merged);
-  const moved = moveTree(git, mine, both) && moveTree(git, both, treeOf(git, target), () => {
+  const mine = treeHere(git, treeWith(git, base, folder, ours));
+  const both = treeHere(git, treeWith(git, base, folder, merged));
+  const moved = moveTree(git, mine, both) && moveTree(git, both, treeHere(git, target), () => {
     // Commits someone made here by hand are now one published commit (this folder) and
     // uncommitted changes (other folders). Keep them reachable.
     if (head && !git.isAncestor(head, target) && !git.isAncestor(head, published)) git.run(['update-ref', `refs/gojo/replaced/${head.slice(0, 12)}`, head]);
@@ -252,8 +277,8 @@ function send(git, shared, commit, tip) {
  * Publish this workspace's folder. Returns { commit, changed, claimed,
  * incomplete, rewritten, folder, ref }: commit null when there was nothing to
  * publish, incomplete when the clone could not move to the newest commit,
- * rewritten when somebody force-pushed the branch since the last time. Throws
- * UserError; then nothing was published and every local file is as it was.
+ * rewritten when somebody force-pushed the branch since the last time, left a
+ * text about files that cannot be here. Throws UserError; then nothing was published and every local file is as it was.
  */
 export function publishArtifacts(ws, domain, { message = '' } = {}) {
   const shared = requireArtifacts(ws, domain);
@@ -274,7 +299,7 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
     fetchClone(git, shared);
     assertDeclaredBranch(git, shared);
     const staged = indexFolder(git, folder);
-    const ours = snapshot(git, shared);
+    const all = snapshot(git, shared);
     const checked = new Set();
     let last = '';
     for (let attempt = 0; attempt <= RETRIES; attempt++) {
@@ -289,11 +314,18 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
       if (['other', 'invalid'].includes(claim.state)) throw new UserError(`nothing was published: ${claim.text}`);
       const from = baseFolder(git, base, published, folder, staged);
       const theirs = treeFolder(git, tip, folder);
+      // Files that are left out here stay as the team has them. One that was changed here before that is not
+      // in the index either, so it stays on disk; it is in the way when the pair is gone, and a conflict then.
+      const { files: left } = clashes(git, tip);
+      const ours = new Map([...all].filter(([p]) => !left.has(p)));
+      const here = new Map([...all].filter(([p, entry]) => !left.has(p) || same(entry, staged.get(p))));
+      for (const p of left) from.delete(p);
       if (!ours.size && from.size) {
         throw new UserError(`nothing was published: ${folder}/ is empty here, and publishing that would delete ${files(from.size)} for everyone. To get them back: git -C ${shellWord(clone)} checkout HEAD -- ${folder}`);
       }
       const { merged, conflicts } = mergeFolder(git, from, ours, theirs);
       if (conflicts.length) throw conflictError(shared, conflicts, theirs);
+      assertNames(merged, theirs);
       const changed = [...new Set([...merged.keys(), ...theirs.keys()])].filter((p) => !same(merged.get(p), theirs.get(p)));
       const claimed = claim.state === 'free' && merged.size > 0;
       const finish = (target, commit) => {
@@ -301,13 +333,13 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
         let complete = false;
         try {
           recordPublished(git, shared);
-          complete = advance(git, shared, { head, base, published, ours, merged, target });
+          complete = advance(git, shared, { head, base, published, ours: here, merged, target });
         } catch { /* incomplete */ }
         keepFolders(clone);
-        return { commit, changed: changed.length, claimed, incomplete: !complete, rewritten, folder, ref: shared.ref };
+        return { commit, changed: changed.length, claimed, incomplete: !complete, rewritten, left: clashText(git, tip || 'HEAD', [folder]), folder, ref: shared.ref };
       };
       if (!changed.length && !claimed) {
-        setIndexFolder(git, folder, ours);
+        setIndexFolder(git, folder, here);
         return finish(tip, null);
       }
       assertPublishable(git, changed.filter((p) => merged.has(p)).map((p) => [p, merged.get(p)]), shared.maxFileMiB, checked);
@@ -315,7 +347,7 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
       const tree = treeWith(git, tip, folder, merged, index);
       const commit = git.must(['commit-tree', tree, ...(tip ? ['-p', tip] : []), '-m', commitMessage(git, shared, message, { base, head, changed: changed.length })], 'could not commit').trim();
       // Before the push: should gojo die right after it, the index already says which versions our files are.
-      setIndexFolder(git, folder, ours);
+      setIndexFolder(git, folder, here);
       const { sent, raced, reason, unknown } = send(git, shared, commit, tip);
       if (sent) return finish(commit, commit);
       if (unknown) throw new UserError(`the push to ${maskGitUrl(shared.repo)} was cut off (${reason}), so gojo cannot tell whether it arrived. Your files are as you left them; run gojo artifacts publish again when the server answers: it publishes nothing twice`);
