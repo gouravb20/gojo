@@ -12,6 +12,14 @@ import { domainFile } from './domain/store.mjs';
 export const REPOS_FILE = 'repos.md';
 /** What `context.source` was before 0.42.0: such a workspace gets repos.md only when it asks for it. */
 export const LEGACY_CONTEXT = 'docs';
+
+/**
+ * Whether the documentation-only rules (types and sizes) hold for `rel`, a path in
+ * the context folder. A workspace from before 0.42.0 keeps anything it likes in
+ * docs/, so there they hold only below docs/repos/. In a docs session's worktree
+ * (`session`) they always hold: everything in it goes into the pull request.
+ */
+export const documentationOnly = (domain, rel, { session = false } = {}) => session || contextSource(domain) !== LEGACY_CONTEXT || rel.startsWith('repos/');
 /** The first line of every repos.md gojo wrote. A file without it belongs to the team and is never touched. */
 const GENERATED_RE = /^<!-- gojo:generated\b/;
 const GENERATED = '<!-- gojo:generated from domain.json; do not edit, run gojo context update -->';

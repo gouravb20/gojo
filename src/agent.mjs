@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { artifactsDenial, artifactsGitDenial, docsWorktreeOf, writeDenial } from './guard-places.mjs';
+import { artifactsDenial, artifactsGitDenial, checkoutOfGitDir, docsWorktreeOf, scratchPushDenial, writeDenial } from './guard-places.mjs';
 import { real, within } from './real-path.mjs';
 import { ownerAt } from './workspace-owner.mjs';
 import { DESTRUCTIVE_DEFAULT, DESTRUCTIVE_MODES, destructiveReason } from './destructive.mjs';
@@ -564,6 +564,47 @@ function writtenPlaces(dir, { target, kind, sources }) {
   return places.length ? places : [{ target: real(abs), kind: into ? 'mkdir' : kind }];
 }
 
+/**
+ * Every place a Git command works in, as [{ at, denied }] with `denied` the reason
+ * why the allowlist refuses it there (null when it does not). `tokens` are the words
+ * after `git`, `dir` the shell's directory. A leading -C is judged with every option
+ * that follows; the places other global options name are judged by the subcommand.
+ */
+function gitPlaces(tokens, dir, guardDenial) {
+  let where = dir;
+  let i = 0;
+  const cd = () => { where = path.resolve(where, expandHome(tokens[i + 1])); i += 2; };
+  while (tokens[i] === '-C' && tokens[i + 1]) cd();
+  const places = [{ at: where, denied: tokens.length > i ? guardDenial(tokens.slice(i)) : null }];
+  const named = { '--git-dir': null, '--work-tree': null };
+  while (tokens[i]?.startsWith('-')) {
+    if (tokens[i] === '-C' && tokens[i + 1]) { cd(); continue; }
+    const [, option, value] = /^(--git-dir|--work-tree)(?:=(.*))?$/s.exec(tokens[i]) || [];
+    if (option) named[option] = value ?? tokens[i + 1] ?? null;
+    i += GIT_VALUE_OPTIONS.has(tokens[i]) ? 2 : 1;
+  }
+  const command = tokens.slice(i);
+  if (!command.length) return { places, command };
+  const denied = guardDenial(command);
+  places.push({ at: where, denied });
+  // Git reads both relative to the last -C.
+  if (named['--git-dir']) places.push({ at: checkoutOfGitDir(path.resolve(where, expandHome(named['--git-dir']))), denied });
+  if (named['--work-tree']) places.push({ at: path.resolve(where, expandHome(named['--work-tree'])), denied });
+  return { places, command };
+}
+
+/** Why a Git command may not run at one of its places, or null. */
+function gitDenial(info, { at, denied }, command, shown) {
+  if (info && command[0] === 'push') { const scratch = scratchPushDenial(info, at); if (scratch) return scratch; }
+  if (!denied) return null;
+  const shared = artifactsGitDenial(at, shown, denied);
+  if (shared || !info) return shared;
+  const docs = docsWorktreeOf(real(at));
+  if (docs) return `${docs.root} is the worktree of docs session ${docs.name}: git ${shown.join(' ')} is not allowed there (${denied}). gojo docs finish ${docs.name} shows what would be sent; with --apply, after the user confirms, it commits, pushes and opens the pull request.`;
+  const clone = mainCloneOf(info, at);
+  return clone && `${clone.group}/${clone.repo} is a read-only main clone: git ${shown.join(' ')} is not allowed (${denied}). ${createHint(clone)}`;
+}
+
 /** True when removing `abs` would remove the repositories root or part of it. */
 function removesMainClones(info, abs) {
   const rootDir = real(path.join(info.ws, info.root));
@@ -633,24 +674,12 @@ function shellWrites(text, { info, cwd, guardDenial }) {
     }
     if (!tokens.length || tokens[0] === 'cd' || path.basename(tokens[0]) !== 'git') continue;
     tokens = tokens.slice(1);
-    let where = dir;
-    while (tokens[0] === '-C' && tokens[1]) { where = path.resolve(where, expandHome(tokens[1])); tokens = tokens.slice(2); }
-    if (!tokens.length) continue;
-    // A -C after other global options (git -c a=b -C dir commit) still says where Git works.
-    for (let i = 0; tokens[i]?.startsWith('-'); i++) {
-      if (tokens[i] === '-C' && tokens[i + 1]) where = path.resolve(where, expandHome(tokens[++i]));
-      else if (GIT_VALUE_OPTIONS.has(tokens[i])) i++;
+    const { places, command } = gitPlaces(tokens, dir, guardDenial);
+    while (tokens[0] === '-C' && tokens[1]) tokens = tokens.slice(2);
+    for (const place of places) {
+      const reason = gitDenial(info, place, command, tokens);
+      if (reason) return deny(reason);
     }
-    const denied = guardDenial(tokens);
-    if (!denied) continue;
-    const shared = artifactsGitDenial(where, tokens, denied);
-    if (shared) return deny(shared);
-    if (!info) continue;
-    const docs = docsWorktreeOf(real(where));
-    if (docs) return deny(`${docs.root} is the worktree of docs session ${docs.name}: git ${tokens.join(' ')} is not allowed there (${denied}). gojo docs finish ${docs.name} shows what would be sent; with --apply, after the user confirms, it commits, pushes and opens the pull request.`);
-    const clone = mainCloneOf(info, where);
-    if (!clone) continue;
-    return deny(`${clone.group}/${clone.repo} is a read-only main clone: git ${tokens.join(' ')} is not allowed (${denied}). ${createHint(clone)}`);
   }
   return null;
 }

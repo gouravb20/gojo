@@ -33,6 +33,10 @@ function descriptionOf(meta) {
   return /^(["']).*\1$/s.test(text) ? text.slice(1, -1) : text;
 }
 
+/** Whether the frontmatter says `disable-model-invocation: true`, in any letter case, quoted or with a comment behind it. */
+const peopleOnly = (meta) => [...meta.matchAll(/^disable-model-invocation[ \t]*:(.*)$/gm)]
+  .some(([, value]) => /^(["']?)true\1$/i.test(value.replace(/(^|\s)#.*$/, '').trim()));
+
 /** One team skill as { name, dir, description, body, hidden }, or null when there is no such regular file. */
 export function teamSkill(ws, name) {
   if (!simpleName(name) || findBundledSkill(name)) return null;
@@ -45,7 +49,7 @@ export function teamSkill(ws, name) {
   if (!lstat(dir)?.isDirectory() || !stat?.isFile() || stat.size > MAX_BYTES || !fs.readdirSync(root).includes(name)) return null;
   const text = fs.readFileSync(file, 'utf8').replace(/^\ufeff/, '');
   const [front, meta] = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text) || ['', ''];
-  return { name, dir, description: descriptionOf(meta), body: text.slice(front.length).trim(), hidden: /^disable-model-invocation:\s*true\s*$/m.test(meta) };
+  return { name, dir, description: descriptionOf(meta), body: text.slice(front.length).trim(), hidden: peopleOnly(meta) };
 }
 
 /** Every team skill of a workspace that `gojo skills show` can print, by name. */
