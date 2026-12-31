@@ -129,7 +129,7 @@ mkremote l1; mkws locks false "$T" l1; quiet S --update-lock; quiet B T/l1 --app
 git -C "$R/l1.git" tag gojo develop; advance l1; quiet U T/l1
 [[ $(git -C "$C/l1" rev-parse -q --verify refs/tags/gojo) && $(git -C "$C/l1" rev-parse HEAD^2) = $(sha "$R/l1.git" develop) ]] && ok 'an upstream tag named gojo changes nothing' || fail 'tag'
 quiet S --update-lock; [[ $(lock l1) = $(sha "$R/l1.git" develop) ]] && ok 'and the lock still pins develop' || fail 'lock with tag'
-quiet G start tagged --repos T/l1 --docs --workspace "$W"; [[ -d $(wt tagged T/l1)/gojo-docs ]] && ok 'docs tasks start from the branch, not the tag' || fail 'docs base'
+quiet G start tagged --repos T/l1 --docs --local --workspace "$W"; [[ -d $(wt tagged T/l1)/gojo-docs ]] && ok 'docs tasks start from the branch, not the tag' || fail 'docs base'
 git -C "$C/l1" checkout -q --detach
 refuses 'local gojo commit' S --update-lock && ok 'a clone detached at a gojo commit cannot be locked' || fail 'detached lock'
 quiet git -C "$C/l1" checkout -q gojo --
@@ -146,7 +146,7 @@ refuses 'commits from the local gojo branch' F c1 && ok 'the guard holds after -
 
 # ── docs are not lost ───────────────────────────────────────────────────────
 mkremote d1; mkremote d2; mkws docs false "$T" d1 d2; quiet S --update-lock; quiet B --all --apply
-quiet G start t1 --repos T/d1 --docs --workspace "$W"; D=$(wt t1 T/d1)
+quiet G start t1 --repos T/d1 --docs --local --workspace "$W"; D=$(wt t1 T/d1)
 echo one > "$D/gojo-docs/n.md"; git -C "$D" add .; git -C "$D" commit -qm n; quiet F t1 --apply
 echo two > "$D/gojo-docs/n.md"; git -C "$D" commit -qam n2; quiet F t1 --apply
 [[ $(cat "$C/d1/gojo-docs/n.md") = two ]] && ok 'a docs task can be finished again after more edits' || fail 'second round'
@@ -158,7 +158,7 @@ G repo remove T/d1 --workspace "$W" > "$R/rm" 2>&1; grep -q 'exist nowhere else'
 
 git -C "$C/d2" remote set-url origin "$R/none.git"; mkremote d3
 mkws roll false "$T" d3 d2; quiet S --update-lock; quiet B --all --apply; mv "$R/d2.git" "$R/d2.away"
-G start r1 --repos T/d3,T/d2 --docs --workspace "$W" > "$R/r" 2>&1; mv "$R/d2.away" "$R/d2.git"
+G start r1 --repos T/d3,T/d2 --docs --local --workspace "$W" > "$R/r" 2>&1; mv "$R/d2.away" "$R/d2.git"
 grep -q 'nothing was created' "$R/r" && ! grep -q 'push them' "$R/r" && [[ -z $(git -C "$C/d3" branch --list r1) && $(git -C "$C/d3" worktree list | wc -l) -eq 1 ]] && ok 'a failed docs start rolls back and shows the real error' || { cat "$R/r"; fail rollback; }
 
 # ── leaving and returning ───────────────────────────────────────────────────
@@ -207,7 +207,7 @@ W="$R/ren-r1"; C="$W/repos/T"; git -C "$C/r1" checkout -q -b side; echo hi > "$C
 git -C "$C/r1" checkout -q gojo --; git -C "$C/r1" merge -q --no-ff --no-edit side
 quiet git -C "$R/r1.git" branch develop main; quiet U T/r1; quiet S --update-lock
 ok 'a docs branch merged by hand is accepted'
-quiet G start ff --repos T/r1 --docs --workspace "$W"; K=$(wt ff T/r1); echo ff > "$K/gojo-docs/ff.md"; git -C "$K" add .; git -C "$K" commit -qm ff
+quiet G start ff --repos T/r1 --docs --local --workspace "$W"; K=$(wt ff T/r1); echo ff > "$K/gojo-docs/ff.md"; git -C "$K" add .; git -C "$K" commit -qm ff
 git clone -q -b main "$R/r1.git" "$R/r1push"; echo new > "$R/r1push/src/new.txt"; git -C "$R/r1push" add . 2>/dev/null; git -C "$R/r1push" commit -qm new; git -C "$R/r1push" push -q origin main main:develop
 quiet U T/r1; quiet git -C "$K" merge -q --no-edit heads/gojo; quiet git -C "$C/r1" merge -q --ff-only "$(sha "$K")"
 echo newer > "$R/r1push/src/new.txt"; git -C "$R/r1push" commit -qam newer; git -C "$R/r1push" push -q origin main main:develop

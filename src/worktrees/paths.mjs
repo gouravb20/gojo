@@ -16,6 +16,7 @@ import { readJson } from '../core/files.mjs';
 import { taskContext } from '../tasks/state.mjs';
 import { readTaskRecord } from '../tasks/record.mjs';
 import { workspaceDir } from '../core/workspace.mjs';
+import { WORKSPACE_REF } from '../docs-sessions.mjs';
 /** Where a task's local notes live (the directory exists once the worktree was created). */
 export function ensureActiveContextPath(ws, policy, group, repo, taskDir) {
   return path.resolve(resolveContextRoot(ws, policy.contextRoot), group, repo, taskDir);
@@ -30,8 +31,14 @@ export function worktreeParts(group, repo, task) {
   }
 }
 
+/** The worktree of docs session `name`: <worktrees.root>/_workspace/<name>, whatever worktrees.layout says. */
+export function docsWorktreePath(ws, domain, name) {
+  return path.join(safeDomainPath(ws, domain.worktrees.root, 'worktrees.root', true), WORKSPACE_REF.split('/')[0], name);
+}
+
 export function worktreeDestination(ws, domain, group, repo, task, taskDir = task) {
   worktreeParts(group, repo, task);
+  if (`${group}/${repo}` === WORKSPACE_REF) return docsWorktreePath(ws, domain, taskDir);
   const layout = domain.worktrees.layout || '{group}/{repo}/{task}';
   for (const token of ['{group}', '{repo}', '{task}']) if (!layout.includes(token)) fail(`worktrees.layout must contain ${token}`);
   const relative = layout.replaceAll('{group}', group).replaceAll('{repo}', repo).replaceAll('{task}', taskDir);
@@ -61,6 +68,7 @@ export function topLevelRepos(ws, domain) {
 
 export function worktreeSource(ws, domain, group, repo) {
   worktreeParts(group, repo, 'task');
+  if (`${group}/${repo}` === WORKSPACE_REF) return path.resolve(ws); // a docs session (gojo docs)
   const top = topLevelRepos(ws, domain).get(`${group}/${repo}`);
   if (top) return top.source;
   return safeDomainPath(ws, `${domain.repositories.root}/${group}/${repo}`, 'worktree source');
@@ -82,6 +90,7 @@ export const baseChoiceNote = (ref, result) => (result.policyBase
 
 /** Create one task worktree (`gojo worktree create`, `gojo task start --worktrees` and `gojo start`). */
 export function createTaskWorktree(ws, domain, policy, topLevel, group, repo, task, { base = '', lockedBase = false, taskId = '' } = {}) {
+  if (`${group}/${repo}` === WORKSPACE_REF) fail('a worktree of the workspace repository belongs to a docs session; start one with gojo docs <group/repo>');
   const source = worktreeSource(ws, domain, group, repo);
   if (!fs.existsSync(path.join(source, '.git'))) fail(`worktree source is not a Git repository: ${source}`);
   const lock = readDomainLock(ws, false);
@@ -176,10 +185,17 @@ function mergedInto(source, domain, policy, group, repo, marker) {
   catch (error) { return { reason: error.message }; }
 }
 
+/** The workspace repository, when a docs session ever had a worktree of it. */
+function docsSource(ws) {
+  const [group, repo] = WORKSPACE_REF.split('/');
+  const gitDir = fs.existsSync(path.join(ws, '.git')) ? gitText(ws, ['rev-parse', '--absolute-git-dir']) : null;
+  return gitDir && fs.existsSync(path.join(gitDir, 'gojo-worktrees')) ? [{ group, repo, source: path.resolve(ws), docs: true }] : [];
+}
+
 /** `worktree prune`: forget vanished worktrees; with --merged, list (or with --apply remove) finished ones. */
 export function pruneWorktrees(ws, domain, policy, opts) {
   const report = { pruned: [], merged: [], removed: [], kept: [] };
-  for (const c of mainCloneDirs(ws, domain)) {
+  for (const c of [...mainCloneDirs(ws, domain), ...docsSource(ws)]) {
     const out = spawnSync('git', ['-C', c.source, 'worktree', 'prune', '-v'], { encoding: 'utf8' });
     for (const line of `${out.stdout || ''}${out.stderr || ''}`.split('\n').filter(Boolean)) report.pruned.push(`${c.group}/${c.repo}: ${line}`);
     const gitDir = gitText(c.source, ['rev-parse', '--absolute-git-dir']);
@@ -193,6 +209,7 @@ export function pruneWorktrees(ws, domain, policy, opts) {
       if (!opts.merged || !marker?.path || !live.has(realpathLoose(marker.path)) || marker.created_by !== 'gojo') continue;
       const wt = marker.path;
       const label = `${c.group}/${c.repo} ${marker.task}`;
+      if (c.docs) { report.kept.push(`${label}: a docs session; gojo docs finish ${marker.task} --cleanup removes it after the merge`); continue; }
       const tip = gitText(wt, ['rev-parse', 'HEAD']);
       const clean = !gitText(wt, ['status', '--porcelain']);
       // A fresh worktree has no commits of its own: only finished work (commits that reached the target) is a candidate.

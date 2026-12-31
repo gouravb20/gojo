@@ -56,7 +56,28 @@ function workItemLines(plan) {
   return [`Work item: ${item.url}`];
 }
 
+const MAX_DOC_FILES = 40;
+const DOC_CHANGE = { A: 'new', D: 'removed' };
+/** A file name as one line of inline code: no backtick or control character can end it. */
+const fileName = (name) => `\`${escapeText(String(name).replace(/[`\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '?'))}\``;
+
+/** The changed docs per repository; `docs` is [{ ref, folder, files: [{ status, path }] }], with ref null for other context files. */
+function docsBlock(docs) {
+  const lines = ['<!-- gojo:begin changes -->', '## Changed docs'];
+  let left = MAX_DOC_FILES;
+  for (const group of docs) {
+    if (!group.files.length) continue;
+    lines.push('', group.ref ? `**${escapeText(group.ref)}** (in ${fileName(group.folder)})` : '**Other context files**');
+    for (const file of group.files.slice(0, left)) lines.push(`- ${fileName(file.path)}${DOC_CHANGE[file.status] ? ` (${DOC_CHANGE[file.status]})` : ''}`);
+    if (group.files.length > left) lines.push(`- … ${group.files.length - left} more file(s)`);
+    left = Math.max(0, left - group.files.length);
+  }
+  lines.push('<!-- gojo:end changes -->');
+  return lines.join('\n');
+}
+
 function changesBlock(changes) {
+  if (changes?.docs) return docsBlock(changes.docs);
   const lines = ['<!-- gojo:begin changes -->', '## Changes'];
   const commits = Array.isArray(changes?.commits) ? changes.commits.slice(0, MAX_COMMITS) : [];
   const omitted = Number(changes?.omittedCommits || 0) + Math.max(0, (changes?.commits?.length || 0) - commits.length);
@@ -98,16 +119,21 @@ const blocksFor = (changes, tests, siblings) => ({
   changes: changesBlock(changes), tests: testsBlock(tests), siblings: siblingsBlock(siblings),
 });
 
+/** A docs pull request has no tests and no siblings to report. */
+const sectionsFor = (changes) => (changes?.docs ? ['changes'] : SECTIONS);
+
 /** The body a newly created PR starts with; sibling URLs are filled in by the sync that follows. */
 export function renderInitialPrBody({ plan, row, siblings = [] }) {
-  const lines = [`Task: ${plan.task.id} (${plan.task.branch})`];
+  const docs = row.changeSummary?.docs;
+  const lines = [docs ? `Docs session: ${plan.task.id}` : `Task: ${plan.task.id} (${plan.task.branch})`];
   if (plan.task.title) lines.push('', plan.task.title);
   const workItem = workItemLines(plan);
   if (workItem.length) lines.push('', ...workItem);
+  if (docs) lines.push('', `Shared documentation about ${docs.filter((d) => d.ref).map((d) => d.ref).join(', ')}. No product repository changes.`);
   const position = plan.mergeOrder.indexOf(row.ref) + 1;
-  lines.push('', `Merge order: ${plan.mergeOrder.join(' -> ')}`, `Position: ${position || '?'} of ${plan.mergeOrder.length}`);
+  if (!docs) lines.push('', `Merge order: ${plan.mergeOrder.join(' -> ')}`, `Position: ${position || '?'} of ${plan.mergeOrder.length}`);
   const blocks = blocksFor(row.changeSummary, row.testResult, siblings);
-  return `${lines.join('\n')}\n\n${SECTIONS.map((name) => blocks[name]).join('\n\n')}\n`;
+  return `${lines.join('\n')}\n\n${sectionsFor(row.changeSummary).map((name) => blocks[name]).join('\n\n')}\n`;
 }
 
 const MARKER_RE = /<!--[ \t]*gojo:(begin|end)[ \t]+([A-Za-z-]+)[ \t]*-->/g;
@@ -158,7 +184,7 @@ export function mergeManagedPrSections(body, { changes, tests, siblings } = {}) 
     next = next.split('\n').filter((line) => line.replace(/\r$/, '') !== LEGACY_SIBLING_LINE).join('\n');
   }
   const present = new Set((regions || []).map((region) => region.name));
-  const missing = SECTIONS.filter((name) => !present.has(name));
+  const missing = sectionsFor(changes).filter((name) => !present.has(name));
   if (missing.length) {
     const separator = next === '' || next.endsWith('\n\n') ? '' : next.endsWith('\n') ? '\n' : '\n\n';
     next = `${next}${separator}${missing.map((name) => blocks[name]).join('\n\n')}\n`;

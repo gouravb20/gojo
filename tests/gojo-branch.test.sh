@@ -81,13 +81,15 @@ S --update-lock > "$R/lock.log" 2>&1 || { cat "$R/lock.log"; fail 'update-lock';
 jq_ "return j.repositories['repos/T/api'].commit==='$tip'&&j.repositories['repos/T/api'].requestedRef==='develop'" < "$W/domain.lock.json" && ok '--update-lock pins the develop commit, never the local gojo commit' || fail 'lock commit'
 
 # ── docs task ───────────────────────────────────────────────────────────────
-refuses 'no local gojo branch' G start d0 --repos T/own --docs --workspace "$W" && ok 'a docs task needs the gojo branch' || fail 'docs on plain clone'
+refuses 'no local gojo branch' G start d0 --repos T/own --docs --local --workspace "$W" && ok 'a docs task needs the gojo branch' || fail 'docs on plain clone'
 refuses 'reserved' G start x --branch gojo/x --repos T/api --workspace "$W" && ok 'task branches gojo and gojo/* are refused' || fail reserved
 F() { G finish "$@" --workspace "$W"; }
-G start docs-1 --repos T/api,T/web --docs --json --workspace "$W" > "$R/start.json" 2> "$R/start.err" || { cat "$R/start.err"; fail 'start --docs'; }
+G start docs-1 --repos T/api,T/web --docs --local --json --workspace "$W" > "$R/start.json" 2> "$R/start.err" || { cat "$R/start.err"; fail 'start --docs'; }
 WT=$(node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1]));console.log(require("path").resolve(process.argv[2],j.repos[0].path))' "$R/start.json" "$W")
 WT2=${WT/\/api\///web/}
 [[ -f $WT/gojo-docs/README.md ]] && ok 'the docs worktree starts from gojo' || fail 'docs worktree'
+# Before 0.42.0 plain --docs meant this task; its record (docs: true, no kind) goes on without --local, here and in finish below.
+jq_ 'return j.docs===true&&!("kind" in j)' < "$R/start.json" && G start docs-1 --docs --json --workspace "$W" 2> /dev/null | jq_ 'return j.docs===true&&j.repos.length===2' && G start docs-1 --json --workspace "$W" 2> /dev/null | jq_ 'return j.docs===true' && ok 'a local docs task from an older gojo resumes without --local' || fail 'old docs record'
 echo '<b>' > "$WT/gojo-docs/page.html"; git -C "$WT" add . && git -C "$WT" commit -qm html
 refuses 'not Markdown' F docs-1 && ok 'other file types are refused' || fail 'html'
 git -C "$WT" rm -q gojo-docs/page.html; echo x > "$WT/src/b.txt"; git -C "$WT" add . && git -C "$WT" commit -qm code
@@ -102,7 +104,7 @@ after=$(sha "$C/api"); F docs-1 --apply > /dev/null 2>&1 && [[ $(sha "$C/api") =
 F docs-1 --cleanup > "$R/clean" 2>&1 && [[ ! -e $WT && -z $(git -C "$C/api" branch --list docs-1) ]] && ok 'cleanup removes landed docs worktrees' || { cat "$R/clean"; fail cleanup; }
 
 # two tasks editing the docs at once
-for t in a b; do G start "docs-$t" --repos T/web --docs --workspace "$W" > /dev/null 2>&1 || fail "start docs-$t"; D=${WT2/docs-1/docs-$t}; echo "$t" > "$D/gojo-docs/$t.md"; git -C "$D" add . && git -C "$D" commit -qm "$t"; done
+for t in a b; do G start "docs-$t" --repos T/web --docs --local --workspace "$W" > /dev/null 2>&1 || fail "start docs-$t"; D=${WT2/docs-1/docs-$t}; echo "$t" > "$D/gojo-docs/$t.md"; git -C "$D" add . && git -C "$D" commit -qm "$t"; done
 F docs-a --apply > /dev/null 2>&1 || fail 'docs-a'
 refuses 'git merge heads/gojo' F docs-b --apply && ok 'a second concurrent docs task must merge gojo first' || fail concurrent
 git -C "$D" merge -q --no-edit gojo && F docs-b --apply > "$R/b" 2>&1 && [[ -f $C/web/gojo-docs/a.md && -f $C/web/gojo-docs/b.md ]] && ok 'after merging, both sets of docs are kept' || { cat "$R/b"; fail 'merged docs'; }

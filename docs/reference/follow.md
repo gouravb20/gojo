@@ -98,7 +98,7 @@ Edit the docs in a docs worktree. Only Markdown (`.md`, `.markdown`) and Mermaid
 (`.mmd`, `.mermaid`) files are accepted, up to 1 MiB each and 4 MiB together:
 
 ```sh
-gojo start api-notes --repos shop/api --docs
+gojo start api-notes --repos shop/api --docs --local
 gojo finish api-notes            # shows the change
 gojo finish api-notes --apply    # one commit on the local gojo branch; no push, no PR
 gojo finish api-notes --cleanup

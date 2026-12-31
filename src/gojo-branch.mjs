@@ -31,7 +31,7 @@ const README = `# Team docs
 Markdown and Mermaid notes about this repository, kept by gojo on a local
 \`${GOJO_BRANCH}\` branch. They are not part of the repository's own branches.
 
-Edit them in a docs worktree: \`gojo start <task> --repos <group/repo> --docs\`,
+Edit them in a docs worktree: \`gojo start <task> --repos <group/repo> --docs --local\`,
 then \`gojo finish <task> --apply\`.
 `;
 const IDENTITY = { GIT_AUTHOR_NAME: 'gojo', GIT_AUTHOR_EMAIL: 'gojo@localhost', GIT_COMMITTER_NAME: 'gojo', GIT_COMMITTER_EMAIL: 'gojo@localhost' };
@@ -347,7 +347,7 @@ export function codeTaskProblem(worktree, head) {
   if (isLocalOnly(worktree, head)) return `this branch contains commits from the local ${GOJO_BRANCH} branch; rebuild it from the declared branch`;
   const base = gojoBase(worktree);
   if (!docsTree(worktree, head) || (base && docsTree(worktree, `refs/remotes/origin/${base}`))) return null;
-  return `this branch adds ${DOCS_DIR}/, which belongs on the local ${GOJO_BRANCH} branch (gojo start --docs)`;
+  return `this branch adds ${DOCS_DIR}/, which belongs on the local ${GOJO_BRANCH} branch (gojo start --docs --local)`;
 }
 
 /** Whether the local branch holds docs beyond the files gojo created. */

@@ -11,6 +11,7 @@ import { AGENT_NAME_RE, realpathLoose, safeDomainPath } from '../core/paths.mjs'
 import { gitText } from '../core/git.mjs';
 import { spawnSync } from 'node:child_process';
 import { docsWorktreeAt } from '../workspace-owner.mjs';
+import { openDocsSessions, WORKSPACE_REF } from '../docs-sessions.mjs';
 import { topLevelRepos } from './paths.mjs';
 import { normalizeRepo, repositoryEntries, slashTrim } from '../domain/load.mjs';
 export const GUARD_SUBCOMMANDS = {
@@ -164,6 +165,17 @@ export function groupedWorktrees(ws, domain) {
     if (worktrees.length) groups.push({ group: top.group, repo: top.repo, declared: true, worktrees: worktrees.sort((a, b) => a.task.localeCompare(b.task)) });
   }
   return groups;
+}
+
+/**
+ * The worktrees of docs sessions as one more group of `gojo worktree list`. Not
+ * part of groupedWorktrees: those are repositories a command may run in.
+ */
+export function docsWorktrees(ws, domain) {
+  const worktrees = openDocsSessions(ws).map((session) => worktreeIdentity(ws, domain, session.worktree)).filter((id) => id?.kind === 'docs')
+    .map((id) => ({ agent: id.agent, task: id.task, branch: id.branch, path: path.relative(ws, id.path) || '.', managed: id.managed }));
+  const [group, repo] = WORKSPACE_REF.split('/');
+  return worktrees.length ? [{ group, repo, declared: true, worktrees }] : [];
 }
 
 /** Shell lines for `eval`: every value is a validated name or a quoted path. */
