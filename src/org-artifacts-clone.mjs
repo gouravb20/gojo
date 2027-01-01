@@ -163,17 +163,26 @@ function withRealHost(url) {
 }
 
 const forEverybody = (key) => /^file:/.test(key) || new URL(key).hostname.includes('.');
+/** A host that may exist for everybody: git.example.com, but not the alias git.example.com-work. */
+const fullName = (key) => !/^file:/.test(key) && /\.([a-z]{2,}|xn--[a-z0-9-]+)$/.test(new URL(key).hostname);
 
 /**
  * Every address (repositoryKey) of the repository that `url` leads to from this
  * computer: a Git `insteadOf` setting or a host alias in ~/.ssh/config may be in
- * between. The first is the one to show to other people, if there is one for them.
+ * between. The first is the one to show to other people, if there is one for them:
+ * the address as it is written when its host is a full name, because ~/.ssh/config
+ * may send that to a host only this computer uses; for an alias the real host.
  */
 export function repositoryKeys(url, base) {
   if (!repositoryKey(url, base)) return [];
   const git = lookup(`url ${base} ${url}`, () => cloneGit(base).text(['ls-remote', '--get-url', url]) || url);
   const [own, other] = forEverybody(repositoryKey(url, base)) ? [url, git] : [git, url];
-  const keys = [withRealHost(own), own, withRealHost(other), other].map((address) => address && repositoryKey(address, base)).filter(Boolean);
+  const keys = [own, other].flatMap((address) => {
+    const key = repositoryKey(address, base);
+    const real = withRealHost(address);
+    const found = [real && repositoryKey(real, base), key];
+    return key && fullName(key) ? found.reverse() : found;
+  }).filter(Boolean);
   return [...new Set([...keys.filter(forEverybody), ...keys])];
 }
 

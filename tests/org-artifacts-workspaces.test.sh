@@ -50,6 +50,9 @@ workspace m3 "$H3/acme/mate" git@git-work:acme/shop-space.git "$URL" '{"folder":
 [ -L "$H3/acme/mate/artifacts" ] && ok 'a host alias of ~/.ssh/config leads to the folder of the workspace' || { say_log "$R/ad1.log"; fail 'ssh alias'; }
 workspace m3 "$H3/acme/aliased" git@git.example.com-work:acme/aliased.git "$URL"; sync m3 "$H3/acme/aliased" > /dev/null 2>&1; echo a > "$H3/acme/aliased/artifacts/a.html"
 G m3 "$H3/acme/aliased" artifacts publish > "$R/ad2.log" 2>&1; at "$ART" .gojo-artifacts.json > "$R/index.json"; [ "$(json "$R/index.json" .folders.aliased)" = https://git.example.com/acme/aliased ] && ok 'a claim is written with the real address, not with the alias' || { say_log "$R/ad2.log"; cat "$R/index.json"; fail 'alias in a claim'; }
+workspace m3 "$H3/acme/moved" git@moved.example.com:acme/moved.git "$URL"; sync m3 "$H3/acme/moved" > /dev/null 2>&1; echo m > "$H3/acme/moved/artifacts/m.html"
+G m3 "$H3/acme/moved" artifacts publish > "$R/ad6.log" 2>&1; at "$ART" .gojo-artifacts.json > "$R/index.json"; workspace m2 "$H2/moved" https://moved.example.com/acme/moved.git "$URL"; sync m2 "$H2/moved" > "$R/ad7.log" 2>&1
+[ "$(json "$R/index.json" .folders.moved)" = https://moved.example.com/acme/moved ] && [ -L "$H2/moved/artifacts" ] && ok 'a full host name is written as it stands, also when ~/.ssh/config sends it to another host' || { say_log "$R/ad6.log"; say_log "$R/ad7.log"; cat "$R/index.json"; fail 'HostName of one member in a claim'; }
 on m3 git config --global url."git@git.example.com:".insteadOf ge:; git -C "$H3/acme/mate" remote set-url origin ge:acme/shop-space.git; rm "$H3/acme/mate/artifacts"; sync m3 "$H3/acme/mate" > "$R/ad3.log" 2>&1
 [ -L "$H3/acme/mate/artifacts" ] && ok 'so does an address that Git rewrites (insteadOf)' || { say_log "$R/ad3.log"; fail 'insteadOf'; }
 workspace m3 "$H3/acme/short" git@nowhere:acme/short.git "$URL"; sync m3 "$H3/acme/short" > /dev/null 2>&1; echo s > "$H3/acme/short/artifacts/s.html"; t=$(tip "$ART")
@@ -188,4 +191,4 @@ writes() { node -e 'console.log(JSON.stringify({hook_event_name:"PreToolUse",too
 [ -z "$(writes "$H1/twin" "$H1/twin/artifacts/r.html")" ] && [ -z "$(writes "$H1/shop" "$A/r.html")" ] && writes "$H1/twin" "$C1/legacy-two/r.html" | grep -q '"deny"' && ok 'an agent in either clone may write in the folder they share, and nowhere else there' || { writes "$H1/shop" "$A/r.html"; fail 'twins and the guard'; }
 sync m1 "$H1/shop" > "$R/tw2.log" 2>&1; (cd "$A" && on m1 node "$SOURCE/gojo.mjs" artifacts path) > "$R/tw3.log" 2>&1; grep -qx "$A" "$R/tw3.log" && [ -z "$(writes "$H1/twin" "$H1/twin/artifacts/r.html")" ] && ok 'a command inside the folder acts on the clone that was synced last' || { say_log "$R/tw3.log"; fail 'twins: command'; }
 
-finish org-artifacts-workspaces 60
+finish org-artifacts-workspaces 61
