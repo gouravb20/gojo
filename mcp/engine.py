@@ -3229,10 +3229,12 @@ DOCS_IMAGE_MAX = 8 * 1024 * 1024
 DOCS_SVG_MAX = 2 * 1024 * 1024
 # A browser draws an image on the page's own thread and cannot be stopped, so what it would
 # take long to draw is refused: too many shapes in the file, too many that its references add
-# (<use>, patterns, masks...; measured in Edge, at the limit it takes about 3 s), or pixels of a PNG.
-DOCS_SHAPES_MAX = 100_000
-DOCS_DRAW_MAX = 20_000
-DOCS_EFFECT = 100   # what one use of a mask or a filter counts: each draws a picture of its own first
+# (<use>, patterns, masks...), or too many pixels. Most of 2,693 different SVG files that came with
+# programs have a few dozen shapes, none over 3,698, and references add 920 at most.
+# At the limits Edge draws one in 0.7 s at most, and 20 on a page in 5 s.
+DOCS_SHAPES_MAX = 30_000
+DOCS_DRAW_MAX = 10_000
+DOCS_EFFECTS = {"mask": 100, "filter": 100, "pattern": 40}   # what one use counts besides its shapes
 DOCS_PIXELS_MAX = 50_000_000
 DOCS_MAX_FILES = 3000   # files listed per request, over all of a workspace's areas
 DOCS_MAX_DEPTH = 16
@@ -3385,13 +3387,14 @@ class _SvgCost:
         self.ids: dict[str, int] = {}
         self.refs: list[tuple[int, str, str]] = []   # (element, target id, "once" | "each" | "point")
         self.open: list[int] = []
-        self.shapes = self.text = 0
+        self.shapes = self.text = self.pixels = 0
         self.css: list[str] | None = None
         self.rules: list[str] = []
 
     def measure(self, body: bytes) -> int:
         parser = xml.parsers.expat.ParserCreate(namespace_separator=" ")
         parser.StartElementHandler, parser.EndElementHandler = self.start, self.end
+        parser.EntityDeclHandler = self.entity
         parser.CharacterDataHandler, parser.ProcessingInstructionHandler = self.data, self.instruction
         try:
             parser.Parse(body, True)
@@ -3411,6 +3414,10 @@ class _SvgCost:
         self.text += size
         if self.text > 4 * DOCS_SVG_MAX:
             raise _Undrawable("its text entities make it too large")
+
+    def entity(self, _name: str, _parameter: bool, value: str | None, *_rest) -> None:
+        if "&" in (value or ""):   # each level would multiply the text, also in one attribute
+            raise _Undrawable("its text entities refer to each other")
 
     def instruction(self, target: str, _data: str) -> None:
         if target.lower() == "xml-stylesheet":
@@ -3474,7 +3481,9 @@ class _SvgCost:
             if self.depth >= 3:
                 raise _Undrawable("it nests images too deeply")
             return _SvgCost(self.depth + 1).measure(body)
-        _check_pixels(body)
+        self.pixels += _pixels(body)
+        if self.pixels > DOCS_PIXELS_MAX:
+            raise _Undrawable(f"the pictures in it have more than {DOCS_PIXELS_MAX:,} pixels")
         return 1
 
     def declarations(self, at: int, text: str) -> None:
@@ -3552,19 +3561,32 @@ class _SvgCost:
                 times = 1 if kind == "once" else end - source if kind == "each" else lengths[end] - lengths[source]
                 kind = self.names[target][0]
                 if kind not in ("linearGradient", "radialGradient"):   # these draw nothing themselves
-                    added += times * ((costs[target] or 1) + (DOCS_EFFECT if kind in ("mask", "filter") else 0))
+                    added += times * ((costs[target] or 1) + DOCS_EFFECTS.get(kind, 0))
                 if added > DOCS_DRAW_MAX:
                     raise _Undrawable(f"its references add more than {DOCS_DRAW_MAX:,} shapes")
             costs[at] = weights[self.ends[at]] - weights[at] + added
         return costs.get(0) or 0
 
 
-def _check_pixels(body: bytes) -> None:
-    """_Undrawable for a PNG that is far larger than its file says."""
-    if body[:8] == b"\x89PNG\r\n\x1a\n" and len(body) >= 24:
+def _pixels(body: bytes) -> int:
+    """How many pixels a bitmap says it has; 0 for what is none (a font). _Undrawable for a kind that is not measured."""
+    wide = high = 0
+    if body[:8] == b"\x89PNG\r\n\x1a\n":
         wide, high = int.from_bytes(body[16:20], "big"), int.from_bytes(body[20:24], "big")
-        if wide * high > DOCS_PIXELS_MAX:
-            raise _Undrawable(f"it has {wide:,} x {high:,} pixels")
+    elif body[:4] == b"GIF8":
+        wide, high = int.from_bytes(body[6:8], "little"), int.from_bytes(body[8:10], "little")
+    elif body[:2] == b"\xff\xd8":   # JPEG: the size is in the frame header, after other segments
+        at = 2
+        while at + 9 <= len(body) and body[at] == 0xff:
+            if 0xc0 <= body[at + 1] <= 0xcf and body[at + 1] not in (0xc4, 0xc8, 0xcc):
+                high, wide = int.from_bytes(body[at + 5:at + 7], "big"), int.from_bytes(body[at + 7:at + 9], "big")
+                break
+            at += 1 if body[at + 1] == 0xff else 2 + int.from_bytes(body[at + 2:at + 4], "big")
+        else:
+            raise _Undrawable("a picture in it cannot be measured")
+    elif body[8:12] == b"WEBP" or body[4:8] == b"ftyp" or body[:2] in (b"BM", b"II", b"MM", b"\xff\x0a") or body[:4] in (b"\0\0\1\0", b"\0\0\2\0"):
+        raise _Undrawable("a picture in it is neither PNG, JPEG nor GIF")
+    return wide * high
 
 
 def undrawable(name: str, body: bytes) -> str | None:
@@ -3575,7 +3597,10 @@ def undrawable(name: str, body: bytes) -> str | None:
                 raise _Undrawable(f"it is larger than {DOCS_SVG_MAX // (1024 * 1024)} MiB")
             _SvgCost().measure(body)
         elif _docs_type(name) == DOCS_TYPES[".png"]:
-            _check_pixels(body)
+            if body[:8] != b"\x89PNG\r\n\x1a\n":
+                raise _Undrawable("it is not a PNG file")
+            if _pixels(body) > DOCS_PIXELS_MAX:
+                raise _Undrawable(f"it has more than {DOCS_PIXELS_MAX:,} pixels")
     except _Undrawable as exc:
         return str(exc)
     return None

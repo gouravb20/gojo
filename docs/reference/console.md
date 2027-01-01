@@ -727,7 +727,7 @@ headers above minus `Cross-Origin-Resource-Policy`.
 | Request body | 64 KiB |
 | Response | 1 MiB (not the docs) |
 | Docs | 1 MiB for a text, 8 MiB for an image; 3000 files and 16 folder levels listed per workspace, 3000 folders and 50,000 entries looked at |
-| Docs images that are drawn | an SVG up to 2 MiB with 100,000 shapes, and 20,000 more that its references (`<use>`, patterns, masks) add; each use of a mask or a filter counts 100. No SVG with a circular reference, a style sheet from elsewhere, another document inside, or an animation that changes references. A PNG up to 50 million pixels |
+| Docs images that are drawn | an SVG up to 2 MiB with 30,000 shapes, and 10,000 more that its references (`<use>`, patterns, masks) add; each use of a mask or a filter counts 100 more, of a pattern 40. No SVG with a circular reference, text entities that refer to each other, a style sheet from elsewhere, another document inside, or an animation that changes references. A PNG, and the pictures in an SVG together (PNG, JPEG or GIF), up to 50 million pixels. The limits are for one image, not for a page with many |
 | Writes | 30 a minute per session |
 | gojo processes for reading | 2 (overview, workspace, doctor); a third request gets `503 busy` |
 | Changes | one at a time across all workspaces (client switch, client sync, Refresh); a client change waits up to 10 s and a queued Refresh up to 60 s, then `busy` |

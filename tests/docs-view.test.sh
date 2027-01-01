@@ -277,21 +277,31 @@ def test_references():
     for text in (use, use.encode("utf-16"), nest(7, 10, '<use xlink:href="#@"/>'), nest(7, 10, '<use href="a.svg#@"/>'), nest(7, 10, '<use href="#%6c@"/>').replace("%6cl", "%6c"),
                  nest(7, 10, '<rect fill="url(#@)"/>', "pattern"), nest(7, 10, r'<rect style="fill:\75rl(\'#@\')"/>'.replace("\\'", "'"), "pattern"), nest(7, 10, "<rect mask='url(\"#@\")'/>", "mask"), css,
                  SVG % f'<image href="{inner}"/>', SVG % f'<rect style="x:url({inner})"/>', nest(0, 1, "").replace("<rect/>", '<g id="p"><g fill="url(#q)">' + "<rect/>" * 200 + "</g></g>").replace("</svg>", '<pattern id="q">' + "<rect/>" * 200 + "</pattern></svg>")):
-        assert "references add more than 20,000 shapes" in (why(text) or ""), (why(text), text[:300])
+        assert "references add more than 10,000 shapes" in (why(text) or ""), (why(text), text[:300])
 def test_others():
-    entities = '<!DOCTYPE svg [<!ENTITY a "<g/><g/>">' + "".join(f'<!ENTITY {chr(98 + i)} "{("&" + chr(97 + i) + ";") * 10}">' for i in range(6)) + "]>" + SVG % "&g;"
-    for text, reason in ((entities, "too many shapes"), (SVG % ("<g>" * 300 + "</g>" * 300), "too deeply"), (SVG % '<g id="a"><use href="#a"/></g>', "refers to itself"),
+    entities = '<!DOCTYPE svg [<!ENTITY a "<g/><g/>">' + "".join(f'<!ENTITY {chr(98 + i)} "{("&" + chr(97 + i) + ";") * 10}">' for i in range(6)) + "]>"
+    flat = '<!DOCTYPE svg [<!ENTITY a "' + "<g/>" * 100 + '">]>' + SVG % ("&a;" * 400)
+    for text, reason in ((entities + SVG % "&g;", "refer to each other"), (entities + SVG % '<path d="&g;"/>', "refer to each other"), (flat, "too many shapes"), (SVG % ("<g>" * 300 + "</g>" * 300), "too deeply"), (SVG % '<g id="a"><use href="#a"/></g>', "refers to itself"),
                          (SVG % '<g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g>', "refers to itself"), (SVG % '<use href="#a"><set attributeName="href" to="#b"/></use>', "while it runs"),
                          ('<?xml-stylesheet href="data:text/css,a"?>' + SVG % "", "style sheet"), (SVG % "<style>@import url(a.css);</style>", "style sheet"), (SVG % "<g>", "well-formed"), (SVG % ("<!--" + "x" * 2097152 + "-->"), "larger than 2 MiB")):
         assert reason in (why(text) or ""), (reason, why(text), text[:200])
-    assert why(SVG % ('<filter id="f"><feFlood/></filter>' + '<rect filter="url(#f)"/>' * 300)) and not why(SVG % ('<filter id="f"><feFlood/></filter>' + '<rect filter="url(#f)"/>' * 100))
+    assert why(SVG % ('<filter id="f"><feFlood/></filter>' + '<rect filter="url(#f)"/>' * 300)) and not why(SVG % ('<filter id="f"><feFlood/></filter>' + '<rect filter="url(#f)"/>' * 90))
 def test_ordinary():
-    for text in (nest(3, 10, '<use href="#@"/>'), SVG % ('<linearGradient id="g"><stop/></linearGradient><style>/* a */ .a, #b:hover {fill:url(#g)}</style>' + '<rect class="a"/>' * 30000), SVG % '<a href="#top"><text>x</text></a>',
+    for text in (nest(3, 10, '<use href="#@"/>'), nest(1, 100, '<rect fill="url(#@)"/>', "pattern"), SVG % ('<linearGradient id="g"><stop/></linearGradient><style>/* a */ .a, #b:hover {fill:url(#g)}</style>' + '<rect class="a"/>' * 25000), SVG % '<a href="#top"><text>x</text></a>',
                  '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd" [<!ENTITY ns "http://www.w3.org/2000/svg">]><svg xmlns="&ns;"><path d="M0 0"/></svg>'):
         assert why(text) is None, (why(text), text[:200])
 def test_png():
     png = lambda w, h: b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + w.to_bytes(4, "big") + h.to_bytes(4, "big") + b"\1\0\0\0\0"
-    assert "60,000 x 60,000 pixels" in why(png(60000, 60000), "a.png") and why(png(8000, 6000), "a.png") is None
+    limit = "more than 50,000,000 pixels"
+    assert limit in why(png(60000, 60000), "a.png") and why(png(8000, 6000), "a.png") is None
+    import base64
+    inside = lambda *bodies: why(SVG % "".join(f'<image href="data:image/png;base64,{base64.b64encode(b).decode()}"/>' for b in bodies)) or ""
+    jpeg = lambda w, h: b"\xff\xd8\xff\xe0\0\x04ab\xff\xff\xc2\0\x11\x08" + h.to_bytes(2, "big") + w.to_bytes(2, "big") + b"\3"
+    gif = lambda w, h: b"GIF89a" + w.to_bytes(2, "little") + h.to_bytes(2, "little")
+    for make in (png, jpeg, gif): assert limit in inside(make(60000, 60000)) and not inside(make(800, 600)), make(1, 1)
+    assert limit in inside(png(6000, 5000), jpeg(6000, 5000))   # together
+    assert "neither PNG" in inside(b"RIFF\0\0\0\0WEBPVP8X") and "measured" in inside(b"\xff\xd8\xff\xe0\0\x04ab") and not inside(b"wOF2\0\1")
+    assert "not a PNG" in why(jpeg(60000, 60000), "a.png")
 getattr(engine, "log").disabled = True
 globals()["test_" + sys.argv[3]]()
 EOF
@@ -306,7 +316,7 @@ t 'ordinary SVG files are drawn' "$R/unit.log" unit ordinary
 t 'a PNG with too many pixels is not drawn' "$R/unit.log" unit png
 { printf '<svg xmlns="http://www.w3.org/2000/svg"><g id="l0"><rect/></g>'; for i in 1 2 3 4 5 6 7; do printf '<g id="l%s">' "$i"; for _ in 1 2 3 4 5 6 7 8 9 10; do printf '<use href="#l%s"/>' $((i-1)); done; printf '</g>'; done; printf '<use href="#l7"/></svg>\n'; } > "$D/images/bomb.svg"
 C -D "$R/h3.txt" -o "$R/bomb.out" "$V/shop/context/images/bomb.svg?download"
-t 'the gateway says why an image is not drawn, and still hands out the file' "$R/h3.txt" eval "[[ \$(CC '$V/shop/context/images/bomb.svg') == 422 && \$(C '$V/shop/context/images/bomb.svg') == *'\"not_drawn\"'*'references add more than 20,000 shapes'* ]] && cmp -s '$R/bomb.out' '$D/images/bomb.svg' && grep -qi '^content-disposition: attachment' '$R/h3.txt' && grep -qi '^content-type: application/octet-stream' '$R/h3.txt'"
+t 'the gateway says why an image is not drawn, and still hands out the file' "$R/h3.txt" eval "[[ \$(CC '$V/shop/context/images/bomb.svg') == 422 && \$(C '$V/shop/context/images/bomb.svg') == *'\"not_drawn\"'*'references add more than 10,000 shapes'* ]] && cmp -s '$R/bomb.out' '$D/images/bomb.svg' && grep -qi '^content-disposition: attachment' '$R/h3.txt' && grep -qi '^content-type: application/octet-stream' '$R/h3.txt'"
 rm "$D/images/bomb.svg"
 # names with a percent sign, one of them no valid escape; and the folder of the docs replaced by a link after gojo looked
 printf 'x\n' > "$D/repos/shop/api/caf%E9.md"; printf 'x\n' > "$D/repos/shop/api/50%25.md"; git -C "$W" add -f context/repos; git -C "$W" commit -qm percent; docs_session percent-docs shop/api
