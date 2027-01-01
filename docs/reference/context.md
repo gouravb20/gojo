@@ -88,6 +88,9 @@ repository that `domain.json` doesn't declare, links between the docs that lead
 nowhere, and an out-of-date `repos.md`. It exits 1 when it finds something, so
 CI can run it. `--json` gives the result to scripts.
 
+Files of another type that Git already tracks are no error. All of them together
+give one warning, and the exit code stays 0. Below `repos/` they are errors.
+
 `gojo docs finish --apply` checks the files a docs session changed before it
 commits them.
 
@@ -129,12 +132,13 @@ To move to `context/`, rename the folder and set the key in one reviewed commit:
 
     git mv docs context        # then set "context": { "source": "context" } in domain.json
     gojo context update
-    gojo context check         # now lists every file of another type
+    gojo context check         # one warning for the files of another type
     gojo sync --update-lock
 
 With any `context.source` other than `docs`, the rules apply to the whole folder.
-Files of other types that you bring along stay editable, but `gojo context check`
-keeps reporting them until you move them out.
+Files of other types that you bring along may stay, and stay editable. `gojo
+context check` names them in one warning. Below `context/repos/` it counts them as
+errors.
 
 ## The lock
 

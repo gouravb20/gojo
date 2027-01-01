@@ -31,8 +31,11 @@ Organizations and artifacts
   this release: there, artifacts stay local. See
   [artifacts](docs/reference/artifacts.md).
 - `gojo artifacts publish [-m MESSAGE]` pushes the workspace's folder, and only
-  that, to the organization's repository. It refuses secrets, large files, links
-  and conflicts, and never forces a push. `gojo artifacts path` prints the folder,
+  that, to the organization's repository. It refuses secrets, large files, links,
+  Git LFS files, names that are one file on macOS and Windows, and conflicts. It
+  never forces a push, and names every file it deletes for the team. A file that
+  somebody purged from the repository's history isn't published again. `gojo
+  artifacts path` prints the folder,
   and `gojo artifacts browse <folder>` checks out another workspace's folder to
   read.
 - `artifacts.folder` and `artifacts.maxFileMiB` in `domain.json`. gojo 0.41.0
@@ -44,7 +47,11 @@ Docs and shared context
 - `gojo docs <group/repo>[,…]` writes docs about product repositories: Claude
   opens in the read-only code with a docs folder of the workspace repository
   attached. `gojo docs finish` shows what would be sent, `--apply` opens one pull
-  request, and `--cleanup` removes the worktrees after the merge. `--scratch` adds
+  request, and `--cleanup` removes the worktrees after the merge. Teammates can push
+  to the same session: `--apply` merges their commits and never forces a push. For
+  a conflict in a picture or a deleted file it wants a decision, or `-y` for what is
+  in the folder. Docs that were not sent are never removed without `--exclude` or
+  `--force`. `--scratch` adds
   a throwaway copy of the code for tools that build it or write next to it. The
   team branch, named like the team, must be on the workspace repository's `origin`.
   See [docs sessions](docs/reference/docs.md).
@@ -76,6 +83,7 @@ Guard
 - `git push` from the scratch copy of a docs session is refused.
   `gojo docs finish` sends the docs.
 - The organization's artifacts accept only writes to the workspace's own folder.
+- `gojo artifacts publish`, run by an agent, asks the user first.
 - `gojo skills show <name>` for a team skill needs no approval. See
   [Shared folders in the guard](docs/reference/agents.md#shared-folders-in-the-guard)
   for what the guard doesn't see.
@@ -100,6 +108,12 @@ Profiles and the gateway
   `.gojo/context/`. gojo still reads them there and writes only to the new place;
   an older gojo doesn't see tasks that this one started. The worktree policy's
   `context_root` is `.gojo/state/active` when it is not set.
+- A task record that is committed to the workspace repository is ignored. Records
+  belong to one machine, and a pulled one may name any folder.
+- `gojo workspaces`, `--workspace` and `GOJO_WORKSPACE` find a workspace in any
+  letter case where the disk ignores case, and gojo records the spelling on disk.
+- `gojo trust --show` names the organization's artifacts repository. It is content
+  that gojo never runs, so it is not part of what you trust.
 - A change in the shared docs folder no longer makes `domain.lock.json` out of
   date, so a merged docs pull request needs no `gojo sync --update-lock`.
 - The background refresh at session start also fetches the organization's
@@ -120,6 +134,36 @@ Profiles and the gateway
   another workspace's artifacts from a running gateway. In a workspace that
   selects no MCP server it still stops the gateway, unless `gojo artifacts up`
   was run once on this machine.
+
+### Known limits in 0.42.0
+- **Everybody upgrades first.** gojo 0.41.0 can't use a workspace whose
+  `domain.json` has the new keys, or whose `artifacts/` 0.42.0 has linked.
+- **Windows** is untested in this release, and `artifacts/` isn't linked there.
+- **The guard is a heuristic.** It reads the command line. It doesn't see what a
+  script does, a Git command started through `env` or `sudo` or with the repository
+  in `GIT_DIR`, or a file written by tools such as `rsync` and `dd`.
+- **Docs sessions:** gojo doesn't merge the team branch into a session. When both
+  changed a file, a person resolves it with Git.
+- **Artifacts, updates:**
+  - The repair after an interrupted update is tested with stopped processes and
+    failed writes, not with a real power loss.
+  - When an unpublished file holds teammates' files back, `gojo sync` doesn't say
+    so. `gojo status` does. Publish first.
+  - After a pulled change of `artifacts.folder`, commands stop until you run `gojo
+    sync`. Unpublished files stay in the old folder, and gojo doesn't mention them.
+  - Two clones of one workspace on a machine share the folder, and the guard lets
+    agents write there only from the clone that was synced last.
+- **Artifacts, publishing:**
+  - Publishing reads each file by itself, so hundreds of files take some seconds.
+  - A rename that changes only upper and lower case isn't published from macOS.
+  - Files that Git ignores are left out without a message.
+  - The secret scan doesn't read binary or UTF-16 files.
+  - Agent files such as `CLAUDE.md` or `.claude/` in the folder are published like
+    any other file.
+  - For a conflict, gojo suggests a `git checkout` that the guard refuses to an
+    agent. Run it yourself.
+  - `gojo sync` replaces a link of your own in the place of `artifacts/` when it
+    leads to another folder of the organization's clone.
 
 ## [0.41.0] - 2026-12-25
 

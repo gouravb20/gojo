@@ -62,6 +62,10 @@ finds neither.
 
 `gojo docs list` shows the open sessions; `gojo status` shows them too.
 
+When the branch name is taken on `origin`, a session without `--name` gets the
+next free one, such as `docs-shop-api-2`. A start that was interrupted is
+completed by running the same command again.
+
 ## Where files go
 
 Skills that document a repository often write `docs/ARCHITECTURE.md` next to the
@@ -92,7 +96,8 @@ open.
 Markdown and Mermaid files that a tool wrote in the scratch copy are picked up by
 `gojo docs finish`. It takes files that are new or changed compared with the
 start of the branch, leaves out files that Git ignores and symbolic links, and
-drops a leading `docs/` from the path.
+drops a leading `docs/` from the path. SVG and PNG images that such a Markdown
+file shows come along; a warning names the ones that can't.
 
 ## Send the docs
 
@@ -118,10 +123,12 @@ when something is blocked.
 
 1. copies the files from the scratch copy. A file that already exists with
    other content blocks the run; nothing is overwritten;
-2. checks the changed files: types, sizes, links;
+2. checks the changed files. A wrong type or size blocks the run. A link that
+   leads nowhere is only a warning, and the docs are sent;
 3. commits the context folder, and nothing else, to the session's branch;
-4. pushes that branch of the workspace repository, never forced;
-5. opens one pull request into the team branch and asks `context.reviewers` for a
+4. merges what teammates pushed to that branch;
+5. pushes the branch of the workspace repository, never forced;
+6. opens one pull request into the team branch and asks `context.reviewers` for a
    review. `--draft` opens it as a draft.
 
 Run it again after more changes: it updates the same pull request. A session
@@ -130,6 +137,49 @@ where only the `README.md` that gojo made is new has nothing to send.
 `--exclude GLOB` leaves files of the scratch copy out; repeat it for more. `*`
 and `?` match within one folder, `**` across folders. A pattern that matches
 nothing blocks the run.
+
+A doc that the workspace's `.gitignore` covers is never sent. The plan and
+`--apply` warn about it.
+
+When origin refuses the push, for example because of a branch rule or a secret
+scan, gojo shows what origin said. The docs stay committed in the session.
+
+### Together with teammates
+
+A teammate can push to the session's branch. The next `--apply` merges those
+commits, pushes, and updates the same pull request.
+
+When both of you changed the same lines, `--apply` stops. Your docs are
+committed, nothing is pushed, and the merge stays open. gojo names the files and
+what to do:
+
+- **a text with conflict markers:** keep the text that is right, and remove the
+  lines with `<<<<<<<`, `=======` and `>>>>>>>`;
+- **a picture, or a file that one side deleted:** put the right version in the
+  folder, or delete the file. To send what is in the folder now, add `-y`.
+
+Then run the same command again. It finishes the merge and sends the docs. An
+agent asks the user which version is right first.
+
+If somebody else owns the branch of that name on `origin`, gojo doesn't touch it.
+`--apply` gives your branch the next free name, such as `docs-shop-api-2`, and
+opens a pull request of its own. The session keeps its name.
+
+When the team branch changed the same files, the plan warns that the pull request
+has a conflict. gojo doesn't merge the team branch into a session: a person does
+that with Git.
+
+### Files outside the context folder
+
+Only files in the context folder can be sent. A change anywhere else in the docs
+worktree blocks the session until it is undone.
+
+The history counts too. When somebody committed such a file by hand, gojo pushes
+nothing, even if a later commit removed it, because the push would publish it. It
+names the commits. It also prints the `git reset --soft` command that keeps the
+docs and drops those commits. When the session also holds a merge that isn't on
+`origin`, no such command is safe, and gojo says that a person has to rebuild the
+branch.
 
 gojo opens pull requests on GitHub (with `gh`) and Azure DevOps (with `az`). For
 another Git host, `finish` is blocked and tells you which branch to commit and
@@ -141,10 +191,21 @@ push, and which branch to open the pull request against.
 
 After the merge this removes the session's worktrees and local branches. A
 scratch copy goes with everything in it, code changes and commits included. Only
-Markdown and Mermaid files there that were not sent stop that: gojo then keeps
-the copy and the session, names the files and exits 1. `--cleanup --exclude GLOB`
-drops them. gojo also keeps a session whose pull request isn't merged. A session
-without any docs can be cleaned up without a pull request.
+docs there that were not sent stop that: gojo then keeps the copy and the
+session, names the files and exits 1. `--cleanup --exclude GLOB` drops them.
+
+gojo also keeps the session, and says why, when:
+
+- its pull request isn't merged;
+- the context folder holds docs that Git ignores. Move or rename them and send
+  them, or drop them with `--cleanup --exclude GLOB`;
+- the pull request was merged without this session's last commit, and files are
+  missing or different on the team branch.
+
+A session without any docs can be cleaned up without a pull request.
+
+`gojo worktree remove` refuses the worktree of an open docs session and names the
+cleanup command. `--force` removes it at once, with the docs that were not sent.
 
 ## Read the docs in a browser
 
@@ -154,7 +215,18 @@ without any docs can be cleaned up without a pull request.
 This opens the Docs view of the gateway console: the workspace's shared docs, the
 docs of each repository, the wiki, and the drafts of open sessions, marked
 "draft, not merged". It needs a running gateway (`gojo mcp up`) and never starts
-one. See [console.md](console.md).
+one.
+
+- **Large folders:** it lists up to 3,000 files and 16 folder levels per
+  workspace, and says when that isn't everything.
+- **Large files:** a text can have 1 MiB, an image 8 MiB.
+- **Pictures:** an SVG or PNG that would keep the browser busy for long isn't
+  drawn. The view shows the reason and a link that downloads the file.
+- **Links:** a link to another document stays in the view, and a web address opens
+  in a new tab. A link that leads anywhere else is shown as text. Images from other
+  sites are never loaded.
+
+The exact limits are in [console.md](console.md).
 
 ## With `gojo start` and `gojo finish`
 
