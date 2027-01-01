@@ -7,6 +7,7 @@ import { assertNoSymlinkBelow, safeDomainPath } from '../core/paths.mjs';
 import { spawnSync } from 'node:child_process';
 import { backupDestination } from '../core/files.mjs';
 import { note } from '../cli/output.mjs';
+import { guardedGitText } from '../git-guard.mjs';
 /**
  * The origin of an existing clone that disagrees with domain.json. `missing`
  * marks a clone with no origin remote (informational: cp'd fixtures and
@@ -87,11 +88,12 @@ export function lockTreeHash(target) {
     if (st.isFile()) { h.update(`F/${rel}\0`); h.update(fs.readFileSync(p)); }
   };
   if (fs.existsSync(target)) {
-    const top = spawnSync('git', ['-C', target, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
-    if (top.status === 0) {
-      const listed = spawnSync('git', ['-C', target, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8' });
-      if (listed.status === 0) {
-        const rels = listed.stdout.split('\0').filter(Boolean).sort(comparePathSegments);
+    // Guarded: the folder can come from a pull, dressed up as a repository of its own, and the
+    // session-start hook hashes it before anybody accepted the workspace.
+    if (guardedGitText(target, ['rev-parse', '--show-toplevel']) !== null) {
+      const listed = guardedGitText(target, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']);
+      if (listed !== null) {
+        const rels = listed.split('\0').filter(Boolean).sort(comparePathSegments);
         for (const rel of rels) {
           try { apply(rel, path.join(target, rel)); }
           catch (e) { if (e.code !== 'ENOENT') throw e; } // staged but deleted: not in a clone
