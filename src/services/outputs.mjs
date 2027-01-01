@@ -127,7 +127,7 @@ async function organizationLines(ws, domain) {
   // Half-arrived files would be counted as unpublished ones.
   const n = facts.interrupted ? 0 : facts.changes.length;
   lines.push(facts.interrupted || (n ? `${n} unpublished file${n === 1 ? '' : 's'}; gojo artifacts publish shares ${n === 1 ? 'it' : 'them'} with everyone who can read the repository` : 'nothing to publish'));
-  if (facts.behind) lines.push(`${facts.behind} new commit${facts.behind === 1 ? '' : 's'} from teammates, not here yet; gojo ${n ? 'artifacts publish' : 'sync'} brings ${facts.behind === 1 ? 'it' : 'them'} in`);
+  if (facts.behind) lines.push(`${facts.behind} new commit${facts.behind === 1 ? '' : 's'} from teammates, not here yet${facts.interrupted ? '' : `: ${facts.waiting || 'gojo sync brings them in'}`}`);
   if (facts.left) lines.push(facts.left);
   if (facts.browsed.length) lines.push(`browsing: ${facts.browsed.join(', ')} (in ${shared.clone})`);
   return lines;
@@ -149,7 +149,7 @@ async function artifactsPublish(ws, opts) {
   if (r.deleted.length) note(`deleted for everyone:${listed(r.deleted)}`);
   if (r.rewritten) note(`${r.ref} was rewritten in the repository (force-pushed); files that were taken out of it are not published again, and are removed here too`);
   if (r.left) note(r.left);
-  if (r.incomplete) note('teammates\' newer files are not all here yet: a local file is in the way, or a download failed. Yours are safe; the next gojo artifacts publish brings the rest');
+  if (r.incomplete) note(`teammates' newer files are not all here yet: ${r.incomplete}. Yours are safe`);
   refreshArtifactsMap();
 }
 
@@ -185,7 +185,7 @@ async function artifactsBrowse(ws, opts) {
   say({
     present: `${folder}/ is already here: ${r.dir}`, added: `${folder}/ is at ${r.dir}; read it there, only its own workspace changes it`,
     removed: `${folder}/ is no longer checked out here; it stays in the repository`, 'not-browsed': `${folder}/ is not checked out here`,
-    waiting: `${folder}/ was added, but its files wait: ${r.reason}. gojo artifacts publish or gojo sync brings them in`,
+    waiting: `${folder}/ was added, but its files wait: ${r.reason || 'run gojo sync'}`,
   }[r.state]);
   refreshArtifactsMap();
 }

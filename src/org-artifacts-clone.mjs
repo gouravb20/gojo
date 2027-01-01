@@ -317,7 +317,7 @@ export function localChanges(git, { folder = null, ignored = false } = {}) {
 // ── names that are one file on this disk ────────────────────────────────────
 
 /** What this disk does not tell apart (Git tried it out when it made the clone). */
-function diskFold(git) {
+export function diskFold(git) {
   const on = (key) => git.text(['config', '--bool', key]) === 'true';
   const [letters, accents] = [on('core.ignorecase'), on('core.precomposeunicode')];
   return letters || accents ? (name) => { const n = accents ? name.normalize('NFC') : name; return letters ? n.toLowerCase() : n; } : null;

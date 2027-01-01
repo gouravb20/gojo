@@ -108,7 +108,7 @@ rewrite "$good"; UPD; [ "$(git -C "$C1" rev-parse HEAD)" = "$good" ] && [ -z "$(
 # platform keeps the clone from moving, so shop's files are newer than its commit.
 echo ours > "$H1/platform/artifacts/plan.html"; teammate "$ART" plan3 'echo theirs3 > platform/plan.html'
 rm "$A/more.html"; echo b > "$A/back.html"; echo c >> "$A/report.html"; G m1 "$H1/shop" artifacts publish > "$R/t1.log" 2>&1
-grep -q 'not all here yet' "$R/t1.log" && grep -q 'published shop/: 1 file added, 1 changed, 1 deleted; commit' "$R/t1.log" && grep -A1 'deleted for everyone' "$R/t1.log" | grep -q -- '- shop/more.html$' && ok 'publish says how many files are added, changed and deleted, and names the deleted ones' || { say_log "$R/t1.log"; fail 'counts'; }
+grep -q 'not all here yet: platform/plan.html is in the way' "$R/t1.log" && grep -q 'published shop/: 1 file added, 1 changed, 1 deleted; commit' "$R/t1.log" && grep -A1 'deleted for everyone' "$R/t1.log" | grep -q -- '- shop/more.html$' && ok 'publish says how many files are added, changed and deleted, and names the deleted ones' || { say_log "$R/t1.log"; fail 'counts'; }
 teammate "$ART" restore 'echo restored > shop/more.html'; echo 1 > "$A/t1.html"; G m1 "$H1/shop" artifacts publish > "$R/t2.log" 2>&1
 [ "$(at "$ART" shop/more.html)" = restored ] && [ "$(at "$ART" shop/t1.html)" = 1 ] && [ "$(cat "$A/more.html")" = restored ] && ok 'a file that a teammate restored is not deleted again' || { say_log "$R/t2.log"; git -C "$ART" show --stat main; fail 'restored file'; }
 rm "$A/more.html"; G m1 "$H1/shop" artifacts publish > "$R/t3.log" 2>&1; [ -z "$(at "$ART" shop/more.html)" ] && grep -q '1 deleted' "$R/t3.log" && ok 'unless it is deleted here once more' || { say_log "$R/t3.log"; fail 'second deletion'; }

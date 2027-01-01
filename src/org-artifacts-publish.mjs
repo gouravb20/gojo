@@ -22,7 +22,7 @@ import {
   treeHere, withCloneLock, withTemporaryIndex, workspaceKeys,
 } from './org-artifacts-clone.mjs';
 import { contentsOf, finishInterrupted, moveTree, replaceFiles, waitForGit } from './org-artifacts-move.mjs';
-import { keepFolders, linkState, requireArtifacts } from './org-artifacts.mjs';
+import { inTheWay, keepFolders, linkState, requireArtifacts, waitingText } from './org-artifacts.mjs';
 import { credentialFileReason, secretFindings } from './superproject.mjs';
 
 const RETRIES = 3;
@@ -304,7 +304,7 @@ function send(git, shared, commit, tip) {
 /**
  * Publish this workspace's folder. Returns { commit, added, changed, deleted,
  * claimed, incomplete, rewritten, folder, ref }: commit null when there was nothing to
- * publish, incomplete when the clone could not move to the newest commit,
+ * publish, incomplete says why the clone could not move to the newest commit,
  * rewritten when somebody force-pushed the branch since the last time, left a
  * text about files that cannot be here. Throws UserError; then nothing was published and every local file is as it was.
  */
@@ -354,14 +354,14 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
       if (claimed && claimProblem(keys)) throw new UserError(`nothing was published: ${claimProblem(keys)}`);
       const finish = (target, commit) => {
         // What is published is published: trouble here only means that the clone moves later.
-        let complete = false;
+        let incomplete = null;
         try {
           recordPublished(git, shared);
-          complete = advance(git, shared, { head, base, published, ours: here, merged, target });
-        } catch { /* incomplete */ }
+          if (!advance(git, shared, { head, base, published, ours: here, merged, target })) incomplete = (inTheWay(git, target).length && waitingText(git, shared)) || 'the new files could not be downloaded; gojo sync tries again';
+        } catch (error) { incomplete = error.message; }
         keepFolders(clone);
         const count = { added: changed.filter((p) => !theirs.has(p)).length, deleted: changed.filter((p) => !merged.has(p)) };
-        return { commit, ...count, changed: changed.length - count.added - count.deleted.length, claimed, incomplete: !complete, rewritten, left: clashText(git, tip || 'HEAD', [folder]), folder, ref: shared.ref };
+        return { commit, ...count, changed: changed.length - count.added - count.deleted.length, claimed, incomplete, rewritten, left: clashText(git, tip || 'HEAD', [folder]), folder, ref: shared.ref };
       };
       if (!changed.length && !claimed) {
         setIndexFolder(git, folder, here);

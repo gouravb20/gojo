@@ -57,7 +57,8 @@ echo mine > "$A/draft.html"
 G m1 "$H1/shop" autoupdate run > "$R/u2.log" 2>&1
 [ ! -e "$A/three.html" ] && [ "$(cat "$A/draft.html")" = mine ] && [ "$(git -C "$C1" rev-parse origin/main)" = "$(tip "$ART")" ] && ok 'with local changes it only fetches' || fail 'update with local changes'
 line() { on "$1" node --input-type=module -e "const{artifactsStatusLine}=await import(process.argv[1]+'/src/org-artifacts.mjs');console.log(artifactsStatusLine(process.argv[2]))" "$SOURCE" "$2"; }
-line m1 "$H1/shop" > "$R/line.log" 2>&1; grep -q '^artifacts: 1 new commit from teammates, not here yet (unpublished local changes' "$R/line.log" && ok 'the status line counts the commits that wait' || { say_log "$R/line.log"; fail 'status line'; }
+line m1 "$H1/shop" > "$R/line.log" 2>&1; grep -q '^artifacts: 1 new commit from teammates, not here yet (unpublished local changes in shop/; gojo artifacts publish' "$R/line.log" && ok 'the status line counts the commits that wait, and says what they wait for' || { say_log "$R/line.log"; fail 'status line'; }
+sync m1 "$H1/shop" > "$R/w1.log" 2>&1; grep -q '1 new commit from teammates, not here yet: unpublished local changes in shop/; gojo artifacts publish' "$R/w1.log" && ok 'sync says so too' || { say_log "$R/w1.log"; fail 'sync is silent'; }
 G m1 "$H1/shop" artifacts publish > "$R/p6.log" 2>&1 || { say_log "$R/p6.log"; fail 'publish on top of new commits'; }
 [ "$(cat "$A/three.html")" = three ] && [ "$(at "$ART" shop/draft.html)" = mine ] && [ "$(line m1 "$H1/shop")" = null ] && ok 'a publish puts the folder on top of them and brings them in' || { say_log "$R/p6.log"; fail 'publish did not catch up'; }
 
@@ -77,9 +78,12 @@ echo local-notes > "$A/notes.tmp"
 teammate "$ART" 'adds an ignored file' 'echo theirs > shop/notes.tmp; git add -f shop/notes.tmp'
 G m1 "$H1/shop" autoupdate run
 [ "$(git -C "$C1" rev-parse origin/main)" = "$(tip "$ART")" ] && [ "$(cat "$A/notes.tmp")" = local-notes ] && ok 'nor is a local file that Git ignores' || fail 'ignored file overwritten by the update'
+way='shop/notes.tmp is in the way in .*/artifacts; publish it from its own workspace, or move it aside, then run gojo sync'
+sync m1 "$H1/shop" > "$R/w2.log" 2>&1; line m1 "$H1/shop" > "$R/w3.log" 2>&1; G m1 "$H1/shop" artifacts status > "$R/w4.log" 2>&1; G m1 "$H1/shop" doctor --offline > "$R/w5.log" 2>&1
+grep -q "$way" "$R/w2.log" && grep -q "$way" "$R/w3.log" && grep -q "$way" "$R/w4.log" && grep -q "$way" "$R/w5.log" && ok 'sync, the status line, artifacts status and doctor name a file that is in the way' || { for n in 2 3 4 5; do say_log "$R/w$n.log"; done; fail 'file in the way not named'; }
 echo more > "$A/more.html"
 G m1 "$H1/shop" artifacts publish > "$R/p7.log" 2>&1 || { say_log "$R/p7.log"; fail 'publish with an ignored file in the way'; }
-[ "$(cat "$A/notes.tmp")" = local-notes ] && [ "$(at "$ART" shop/notes.tmp)" = theirs ] && [ "$(at "$ART" shop/more.html)" = more ] && grep -q 'not all here yet' "$R/p7.log" && ok 'a publish leaves it too, and says that not everything could come in' || { say_log "$R/p7.log"; at "$ART" shop/notes.tmp; fail 'ignored file and publish'; }
+[ "$(cat "$A/notes.tmp")" = local-notes ] && [ "$(at "$ART" shop/notes.tmp)" = theirs ] && [ "$(at "$ART" shop/more.html)" = more ] && grep -q "not all here yet: $way" "$R/p7.log" && ok 'a publish leaves it too, and says what keeps the rest out' || { say_log "$R/p7.log"; at "$ART" shop/notes.tmp; fail 'ignored file and publish'; }
 G m1 "$H1/shop" artifacts publish > "$R/p8.log" 2>&1; grep -q 'nothing to publish' "$R/p8.log" && [ "$(at "$ART" shop/notes.tmp)" = theirs ] && ok "the next publish does not take the teammate's file for deleted" || { say_log "$R/p8.log"; fail 'phantom deletion'; }
 rm "$A/notes.tmp"; G m1 "$H1/shop" artifacts publish > "$R/s5.log" 2>&1; [ "$(cat "$A/notes.tmp" 2>/dev/null)" = theirs ] && [ -z "$(git -C "$C1" status --porcelain)" ] && ok 'once it is out of the way, the next publish brings the rest' || { say_log "$R/s5.log"; git -C "$C1" status; fail 'recover'; }
 
@@ -148,4 +152,4 @@ token=$(find "$R/m1/state" -type f -name token | head -1)
 [ -s "$R/opened.log" ] && grep -Fq "the same folder is at $OWN/shop/" "$R/g3.log" && [ "$(curl -s --max-time 10 -H "Authorization: Bearer $(cat "$token")" "$OWN/shop/two.html")" = two ] && ok 'artifacts open names it too, and the gateway serves the folder there' || { say_log "$R/g3.log"; fail 'open address'; }
 G m1 "$H1/shop" artifacts down > /dev/null 2>&1
 
-finish org-artifacts 42
+finish org-artifacts 44

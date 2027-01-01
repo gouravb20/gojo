@@ -15,7 +15,7 @@ import { activeProfileDir, cachedGitProfile, homeProfileDir, isGitProfile, profi
 import { rawDomain } from './domain/store.mjs';
 import { hooksFile, tryReadSettingsFile } from './hooks/infra.mjs';
 import {
-  clashText, clonedArtifacts, cloneGit, cloneProblem, createClone, fetchClone, folderClaim, latestKnown, localChanges, originRef, plain, sameRepository,
+  clashes, clashText, clonedArtifacts, cloneGit, cloneProblem, createClone, diskFold, fetchClone, folderClaim, latestKnown, localChanges, originRef, plain, sameRepository,
   branchRewritten, movedToTip, publishedCommit, sparseFolders, topFolders, treeHere, withCloneLock, workspaceKeys, assertDeclaredBranch,
 } from './org-artifacts-clone.mjs';
 import { finishInterrupted, interruptedText, moveTree, setSparseFolders, waitForGit } from './org-artifacts-move.mjs';
@@ -225,6 +225,40 @@ function localArtifacts(shared) {
 
 // ── bringing the clone up to date ───────────────────────────────────────────
 
+/** The local files that stand where the newest commit has something new. No network, no writes. */
+export function inTheWay(git, tip) {
+  const names = (args) => (git.text(args) || '').split('\0').filter(Boolean);
+  const fold = diskFold(git) || ((name) => name);
+  const parents = (name) => { const all = []; for (let up = path.posix.dirname(name); up !== '.'; up = path.posix.dirname(up)) all.push(up); return all; };
+  const folders = new Set(sparseFolders(git));
+  const { files: left } = clashes(git, tip);
+  const coming = (git.commit('HEAD') ? names(['diff-tree', '-r', '-z', '--name-only', '--no-renames', 'HEAD', tip]) : names(['ls-tree', '-r', '-z', '--name-only', '--full-tree', tip]))
+    .filter((file) => !left.has(file) && (!file.includes('/') || folders.has(file.split('/')[0]))).map(fold);
+  const [files, above] = [new Set(coming), new Set(coming.flatMap(parents))];
+  // Changed since it came here, or not known to Git at all: ignored files too.
+  const local = [...names(['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff']), ...names(['ls-files', '-z', '--others'])];
+  return [...new Set(local)].filter((file) => files.has(fold(file)) || above.has(fold(file)) || parents(fold(file)).some((up) => files.has(up)));
+}
+
+/** Why teammates' commits are not in the clone, and what brings them in; null when a sync would do. No network, no writes. */
+export function waitingText(git, shared) {
+  const tip = git.commit(originRef(shared));
+  const head = git.commit('HEAD');
+  if (!tip || tip === head) return null;
+  const interrupted = interruptedText(git.dir);
+  if (interrupted) return interrupted;
+  if (git.text(['symbolic-ref', '-q', 'HEAD']) !== `refs/heads/${shared.ref}`) return `the clone is not on ${shared.ref}; run gojo sync`;
+  const changes = localChanges(git);
+  // A publish merges the files of its own folder. It leaves alone what Git ignores and what is in other folders.
+  const way = inTheWay(git, tip).filter((file) => !(file.startsWith(`${shared.folder}/`) && changes.includes(file)));
+  if (way.length) return `${way.slice(0, 3).map(plain).join(', ')}${way.length > 3 ? ` and ${way.length - 3} more` : ''} ${way.length === 1 ? 'is' : 'are'} in the way in ${git.dir}; publish ${way.length === 1 ? 'it from its' : 'them from their'} own workspace, or move ${way.length === 1 ? 'it' : 'them'} aside, then run gojo sync`;
+  if (changes.length) return `unpublished local changes in ${[...new Set(changes.map((file) => (file.includes('/') ? `${file.split('/')[0]}/` : file)))].map(plain).join(', ')}; gojo artifacts publish brings them together`;
+  if (head && !git.isAncestor(head, tip) && !git.isAncestor(head, publishedCommit(git, shared))) return 'the clone has commits that somebody made there by hand; gojo artifacts publish brings them together';
+  return null;
+}
+
+const NOT_DOWNLOADED = 'the new files could not be downloaded; gojo sync tries again';
+
 /**
  * Move the clone to what was fetched, only when nothing local is in the way:
  * { updated, rewritten } or { reason }. A file that is written between the check and the
@@ -235,14 +269,14 @@ function fastForward(git, shared) {
   const head = git.commit('HEAD');
   const rewritten = branchRewritten(git, shared);
   if (!tip || (tip === head && !rewritten)) return { updated: 0 };
-  if (git.text(['symbolic-ref', '-q', 'HEAD']) !== `refs/heads/${shared.ref}`) return { reason: `the clone is not on ${shared.ref}` };
+  if (git.text(['symbolic-ref', '-q', 'HEAD']) !== `refs/heads/${shared.ref}`) return { reason: waitingText(git, shared) };
   // A commit of the old line of a rewritten branch is not a local one.
-  if (head && !git.isAncestor(head, tip) && !git.isAncestor(head, publishedCommit(git, shared))) return { reason: 'the clone has local commits' };
-  if (localChanges(git).length) return { reason: 'the clone has local changes' };
+  if (head && !git.isAncestor(head, tip) && !git.isAncestor(head, publishedCommit(git, shared))) return { reason: waitingText(git, shared) };
+  if (localChanges(git).length) return { reason: waitingText(git, shared) || `unpublished local changes, and ${shared.ref} was rewritten in the repository; gojo artifacts publish brings them together` };
   const locked = waitForGit(git.dir);
   if (locked) return { reason: locked };
   const settle = () => git.run(['update-ref', '-m', 'gojo: fast-forward', 'HEAD', tip, head || '0'.repeat(tip.length)]).status === 0;
-  if (!moveTree(git, treeHere(git, head), treeHere(git, tip), settle)) return { reason: 'a local file is in the way, or the new files could not be downloaded' };
+  if (!moveTree(git, treeHere(git, head), treeHere(git, tip), settle)) return { reason: waitingText(git, shared) || NOT_DOWNLOADED };
   movedToTip(git, shared, tip);
   return { updated: Number(git.text(['rev-list', '--count', ...(head ? [`${head}..${tip}`] : [tip])])) || 0, rewritten };
 }
@@ -332,6 +366,8 @@ function prepareClone(ws, shared, domain) {
     updated = result.updated || 0;
     if (result.rewritten) note(`organization artifacts: ${rewrittenText(shared)}`);
     if (updated) note(`organization artifacts: ${count(updated, 'new commit')} from teammates`);
+    const behind = result.reason && commitsBehind(git, shared);
+    if (result.reason) note(`organization artifacts: ${behind ? `${count(behind, 'new commit')} from teammates, not here yet` : 'not up to date'}: ${result.reason}`);
   }
   const rev = latestKnown(git, shared);
   const claim = folderClaim(git, rev, shared.folder, workspaceKeys(ws));
@@ -399,8 +435,7 @@ export function artifactsStatusLine(ws, domain) {
     const git = cloneGit(shared.clone, { offline: true });
     const behind = commitsBehind(git, shared);
     if (!behind) return null;
-    const waiting = localChanges(git).length > 0;
-    return `artifacts: ${count(behind, 'new commit')} from teammates, not here yet (${waiting ? 'unpublished local changes; gojo artifacts publish brings them together' : 'gojo sync brings them in'})`;
+    return `artifacts: ${count(behind, 'new commit')} from teammates, not here yet (${waitingText(git, shared) || 'gojo sync brings them in'})`;
   } catch { return null; }
 }
 
@@ -471,6 +506,7 @@ export function describeArtifacts(ws, domain) {
     onBranch: git.text(['symbolic-ref', '-q', 'HEAD']) === `refs/heads/${shared.ref}`,
     changes: localChanges(git, { folder: shared.folder }),
     behind: commitsBehind(git, shared),
+    waiting: waitingText(git, shared),
     left: clashText(git, 'HEAD', [shared.folder]),
     browsed: present.filter((name) => !Object.hasOwn(owners, name) && name !== shared.folder),
   };
@@ -518,7 +554,7 @@ export function artifactsDoctorRows(ws, domain) {
   if (!facts.hasOrigin) add('warn', 'this workspace has no origin, so it cannot claim its folder and gojo artifacts publish refuses; add the remote of the workspace repository');
   if (facts.changes.length && !facts.interrupted) add('warn', `${count(facts.changes.length, 'unpublished file')} in ${shared.folder}/; gojo artifacts publish shares them`);
   if (facts.left) add('warn', facts.left);
-  if (facts.behind) add('ok', `${count(facts.behind, 'new commit')} from teammates not here yet`);
+  if (facts.behind && !facts.interrupted) add(facts.waiting ? 'warn' : 'ok', `${count(facts.behind, 'new commit')} from teammates, not here yet: ${facts.waiting || 'gojo sync brings them in'}`);
   return rows;
 }
 
