@@ -63,6 +63,7 @@ export function providerAttestation(row) {
 export function whyKept(row, attested) {
   if (row.status === 'cleaned') return null;
   if (!row.exists) return 'worktree is missing; its PR state cannot be checked';
+  if (row.unreadable) return `${row.unreadable}; nothing was removed`;
   if (!row.trusted) return 'the directory is not this task’s recorded worktree';
   if (row.dirty) return 'uncommitted changes';
   if (row.unpushed === null || row.unpushed === undefined) return 'could not count the commits missing from origin; nothing was removed';

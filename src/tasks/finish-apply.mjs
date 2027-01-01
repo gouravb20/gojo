@@ -130,6 +130,7 @@ function assertWorktreesUnchanged(plan) {
     if (!row.trusted) continue;
     const head = gitText(row.path, ['rev-parse', '--verify', 'HEAD']);
     const branch = gitText(row.path, ['branch', '--show-current']);
+    if (head === null || branch === null) fail(`${row.ref}: could not re-read the worktree state after tests; ${NO_MUTATION}`);
     if (head !== row.head) fail(`${row.ref}: the test command changed the worktree (HEAD moved while tests ran); ${NO_MUTATION}`);
     if (branch !== row.branch) fail(`${row.ref}: the test command changed the worktree (switched to ${branch || 'a detached HEAD'}); ${NO_MUTATION}`);
     const dirty = gitText(row.path, ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all', '--no-renames']);

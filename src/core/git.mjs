@@ -169,6 +169,18 @@ export function repositoryDirty(repo) {
   return gitOutput(repo, ['status', '--porcelain'], `could not inspect repository state in ${repo}`).length > 0;
 }
 
+/**
+ * A question Git answers with its output, or with exit 1 for "there is none".
+ * Every other end (killed, no memory, a broken repository) is no answer, and a
+ * decision must not take it for "none": the command ends and says so.
+ */
+export function gitAnswer(cwd, args) {
+  const r = spawnSync('git', ['--no-optional-locks', '-C', cwd, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (r.status === 0) return (r.stdout || '').trim();
+  if (r.status === 1 && !r.error) return null;
+  return fail(`git ${args[0]} gave no answer, so its result is unknown and nothing was decided on it: ${maskTextUrls((r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim()).slice(-400)}`);
+}
+
 export function gitText(cwd, args) {
   const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
   return r.status === 0 ? (r.stdout || '').trim() : null;

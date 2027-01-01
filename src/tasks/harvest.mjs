@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fail, softly } from '../cli/output.mjs';
 import { markdownLinks } from '../context-check.mjs';
-import { gitText, maskTextUrls } from '../core/git.mjs';
+import { gitAnswer, maskTextUrls } from '../core/git.mjs';
 import { assertNoSymlinkBelow } from '../core/paths.mjs';
 import { CONTEXT_EXTENSIONS, CONTEXT_FILE_BYTES, contextFileProblem, isContextFile, isDocFile, redirectedDoc } from '../docs-rules.mjs';
 import { sessionWorktree, starterReadme } from './docs-session.mjs';
@@ -61,8 +61,8 @@ function readRegular(file) {
 
 /** Where the session's own changes start: its first commit, or later when somebody pulled the declared branch into it. */
 function scratchStart(dir, { scratchBase, scratchRef }) {
-  const parted = scratchRef ? gitText(dir, ['merge-base', 'HEAD', scratchRef]) : null;
-  return parted && gitText(dir, ['merge-base', scratchBase, parted]) === scratchBase ? parted : scratchBase;
+  const parted = scratchRef && gitAnswer(dir, ['rev-parse', '--verify', '-q', `${scratchRef}^{commit}`]) ? gitAnswer(dir, ['merge-base', 'HEAD', scratchRef]) : null;
+  return parted && gitAnswer(dir, ['merge-base', scratchBase, parted]) === scratchBase ? parted : scratchBase;
 }
 
 /** New and changed doc files of one scratch worktree, repository-relative; ignored paths and symlinks are left out. */

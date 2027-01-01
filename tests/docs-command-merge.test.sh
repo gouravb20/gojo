@@ -12,12 +12,12 @@ bob() { # bob NAME: the second member takes that name for a session of their own
 
 # 1. After the merge: the branch is deleted, kept, or used again by a teammate
 for way in squash commit; do for after in deleted kept reused; do
-  n=$way-$after; send "$n"; [[ $after == kept ]] && keep=keep || keep=
+  n=$way-$after; : > "$R/err"; : > "$R/p.json"; send "$n"; [[ $after == kept ]] && keep=keep || keep=
   # A last commit of a teammate, which this clone has never seen.
   [[ $after != kept ]] || { mate "$n"; echo fix > "$R/m/context/repos/a-b/c/fix-$n.md"; commit "$R/m" fix; git -C "$R/m" push -q; }
   merge_pr "$n" "$keep" "$way" || fail "merge $n"
   [[ $after != reused ]] || { bob "$n"; theirs=$(tip "$n"); }
-  G docs finish "$n" > "$R/p" 2>&1 && grep -q 'the pull request is merged; remove the worktree' "$R/p" && ! grep -q 'somebody else' "$R/p" && G docs finish "$n" --json 2> "$R/err" > "$R/p.json" && js "$R/p.json" 'const r=j.repositories[0];return r.pullRequests.length===1&&r.pr.id===r.recordedPr.number' || { cat "$R/p" "$R/err"; fail "plan of $n"; }
+  G docs finish "$n" > "$R/p" 2>&1 && grep -q 'the pull request is merged; remove the worktree' "$R/p" && ! grep -q 'somebody else' "$R/p" && G docs finish "$n" --json 2> "$R/err" > "$R/p.json" && js "$R/p.json" 'const r=j.repositories[0];return r.pullRequests.length===1&&r.pr.id===r.recordedPr.number' || { cat "$R/p" "$R/err" "$R/p.json"; tail -6 "$FAKE/calls"; fail "plan of $n"; }
   G docs finish "$n" --apply > "$R/p" 2>&1 && prs "return of('$n').length===$([[ $after == reused ]] && echo 2 || echo 1)" || { cat "$R/p"; fail "nothing new to send in $n"; }
   # One more doc goes to a branch and a pull request of the session's own.
   echo more > "$TREES/$n/context/repos/a-b/c/more-$n.md"; G docs finish "$n" --apply > "$R/p" 2>&1 || { cat "$R/p"; fail "more docs in $n"; }

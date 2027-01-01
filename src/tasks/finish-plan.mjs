@@ -76,6 +76,8 @@ function pullRequests(provider, branch, cwd, saved, run) {
   const version = run(provider.tool, ['--version'], { cwd, env, encoding: 'utf8', timeout: 5000 });
   const available = !version.error && version.status === 0;
   const tool = { name: provider.tool, available };
+  // Installed, but too slow to say so: that is an unknown state, not a missing tool.
+  if (version.error?.code === 'ETIMEDOUT') return { tool, status: 'unknown', pullRequests: saved ? [saved] : [], warning: `${provider.tool} did not answer within 5 s` };
   if (!available) return { tool, status: 'unavailable', pullRequests: saved ? [saved] : [], warning: `${provider.tool} is not available` };
   const args = provider.kind === 'github'
     ? ['pr', 'list', '--repo', provider.repository, '--head', branch, '--state', 'all', '--json', 'number,url,state,headRefName,baseRefName,headRefOid,headRepository,headRepositoryOwner,body,isDraft,createdAt,mergedAt']
@@ -122,6 +124,12 @@ function ownsWorktree(identity, record, ref) {
   return identity?.kind === 'worktree' && `${identity.group}/${identity.repo}` === ref && identity.taskId === record.id;
 }
 
+/** What Git could not say blocks the plan, and cleanup names it instead of a conclusion drawn without it. */
+function unreadable(row, problem) {
+  row.problems.push(problem);
+  row.unreadable ??= problem;
+}
+
 function inspectRepository(ws, domain, record, ref, docs) {
   const saved = record.repos.find((item) => item.ref === ref);
   if (!saved) fail(`task ${record.id}: merge order names ${ref}, but the record has no such repository`);
@@ -151,18 +159,21 @@ function inspectRepository(ws, domain, record, ref, docs) {
   }
   const identity = worktreeIdentity(ws, domain, destination);
   if (!ownsWorktree(identity, record, ref)) {
-    row.problems.push('the directory at the recorded path is not this task’s recorded worktree');
+    if (identity) row.problems.push('the directory at the recorded path is not this task’s recorded worktree');
+    else unreadable(row, 'could not tell whether the directory at the recorded path is this task’s recorded worktree');
     row.status = 'blocked';
     return row;
   }
   row.trusted = true;
   row.head = gitText(destination, ['rev-parse', '--verify', 'HEAD']);
   row.currentBranch = gitText(destination, ['branch', '--show-current']);
-  if (row.currentBranch !== record.branch) row.problems.push(`expected branch ${record.branch}, found ${row.currentBranch || '(detached HEAD)'}`);
+  if (row.head === null) unreadable(row, 'could not read HEAD, so what was merged or sent is unknown');
+  if (row.currentBranch === null) unreadable(row, 'could not read the current branch');
+  else if (row.currentBranch !== record.branch) row.problems.push(`expected branch ${record.branch}, found ${row.currentBranch || '(detached HEAD)'}`);
   // Override status.showUntrackedFiles and avoid Git's optional index refresh:
   // the planner must see untracked work and must not write the index.
   const dirty = gitText(destination, ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all', '--no-renames']);
-  if (dirty === null) row.problems.push('could not read Git status');
+  if (dirty === null) unreadable(row, 'could not read Git status');
   else row.dirty = Boolean(dirty);
   // gojo docs finish --apply commits what a docs session wrote; for every other task that is the user's step.
   if (docs) row.toCommit = docs.pending;
@@ -170,7 +181,7 @@ function inspectRepository(ws, domain, record, ref, docs) {
   const local = codeTaskProblem(destination, row.head);
   if (local) row.problems.push(local);
   row.upstream = gitText(destination, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']);
-  if (!gitText(destination, ['remote', 'get-url', 'origin'])) row.problems.push('no origin remote');
+  if (!gitText(destination, ['remote', 'get-url', 'origin'])) unreadable(row, 'no origin remote, or Git could not read it');
   if (saved.baseCommit) {
     row.aheadBase = count(destination, ['rev-list', '--count', `${saved.baseCommit}..HEAD`]);
     if (row.aheadBase === null) row.warnings.push(`base commit ${saved.baseCommit} is unavailable in this clone`);
@@ -368,6 +379,7 @@ export function buildFinishPlan(opts, { run = spawnSync, docs = null } = {}) {
     if (!row.test && !docs && row.status !== 'cleaned') row.warnings.push('tests not run; no test command is declared in domain.json');
     const remote = declarations.get(ref)?.repo || (row.trusted ? gitOriginUrl(row.path) : null);
     row.provider = providerOf(remote, ref);
+    if (docs && row.trusted && !remote) unreadable(row, 'could not read the address of origin, so its pull requests are unknown');
     if (row.trusted) {
       const savedPr = saved.pr ? normalizePr(row.provider, saved.pr) : null;
       const result = pullRequests(row.provider, record.branch, row.path, savedPr, run);

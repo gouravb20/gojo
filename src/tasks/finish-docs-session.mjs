@@ -7,7 +7,7 @@ import path from 'node:path';
 import { shellQuote } from '../new-setup.mjs';
 import { contextProblems } from '../context-check.mjs';
 import { isWithin, realpathLoose } from '../core/paths.mjs';
-import { gitText, maskDeepUrls, maskTextUrls } from '../core/git.mjs';
+import { gitAnswer, maskDeepUrls, maskTextUrls } from '../core/git.mjs';
 import { contextSource, isContextFile } from '../docs-rules.mjs';
 import { WORKSPACE_REF } from '../docs-sessions.mjs';
 import { loadDomain } from '../domain/load.mjs';
@@ -53,7 +53,8 @@ function sessionChanges(domain, record, worktree, origin, asIs) {
   // Not the recorded base: after merging the team branch into the session, its files are not this session's.
   // With a merge open, what the other side already took from the team branch is not this session's either.
   const merge = openMerge(worktree, record.branch);
-  const base = gitText(worktree, ['merge-base', `refs/remotes/origin/${baseBranch(home.baseRef)}`, 'HEAD', ...(merge ? ['MERGE_HEAD'] : [])]) || home.baseCommit;
+  const team = `refs/remotes/origin/${baseBranch(home.baseRef)}`;
+  const base = (gitAnswer(worktree, ['rev-parse', '--verify', '-q', team]) && gitAnswer(worktree, ['merge-base', team, 'HEAD', ...(merge ? ['MERGE_HEAD'] : [])])) || home.baseCommit;
   const diff = fields(worktree, ['diff', '--no-ext-diff', '--name-status', '-z', '--no-renames', base, '--'], 'could not compare with the team branch');
   const files = [];
   for (let i = 0; i + 1 < diff.length; i += 2) files.push({ status: diff[i][0], path: diff[i + 1] });
@@ -149,7 +150,7 @@ function build(opts, ws, id, origin) {
   }
   if (origin.state === 'unknown' && !interrupted) (opts.cleanup ? row.warnings : row.problems).push(origin.reason);
   for (const action of origin.foreign ? row.actions : []) if (action.type === 'push') action.command = `git -C ${shellQuote(worktree)} push -u origin ${shellQuote(origin.next)}`;
-  if (!opts.cleanup && row.actions.some((action) => action.type === 'manual-pr')) {
+  if (!opts.cleanup && !row.unreadable && row.actions.some((action) => action.type === 'manual-pr')) {
     row.problems.push(`gojo opens pull requests on GitHub and Azure DevOps only; commit and push ${record.branch} in ${worktree} yourself, then open the pull request against ${baseBranch(row.baseRef)}`);
   }
   if (changes.ignored.length) row.warnings.push(`ignored by the workspace's .gitignore, so not sent: ${few(changes.ignored)}`);
@@ -340,7 +341,8 @@ function removeScratch(ws, { record, domain, harvest }) {
 
 function cleanup(opts, ws, id) {
   settleRename(ws, readTaskRecord(ws, id));
-  const state = build(opts, ws, id, lookAtOrigin(ws, readTaskRecord(ws, id)));
+  const origin = lookAtOrigin(ws, readTaskRecord(ws, id));
+  const state = build(opts, ws, id, origin);
   const { record, plan, row, harvest, changes } = state;
   const empty = plan.docs.nothingToSend;
   const keep = (kept, scratch = []) => ({ record, warnings: plan.warnings, result: { schema: 1, cleanup: true, removed: [], alreadyRemoved: [], kept, branchesDeleted: [], scratchRemoved: scratch, taskStatus: record.status, notesKept: true } });
@@ -350,6 +352,10 @@ function cleanup(opts, ws, id) {
     if (!dropStartedBranch(ws, record)) return keep([{ repo: WORKSPACE_REF, reason: `branch ${record.branch} has commits of its own; ${row.problems[0]}` }]);
     delete record.starting;
     return { record, warnings: [], result: { ...finished(ws, record), scratchRemoved: [], removed: [] } };
+  }
+  // The plan is blocked then, and cleanup does not know more than the plan. An empty session has nothing to lose.
+  if (origin.state === 'unknown' && !empty && row.status !== 'cleaned') {
+    return { ...keep([{ repo: WORKSPACE_REF, reason: `${origin.reason}; nothing was removed` }]), warnings: plan.warnings.filter((warning) => warning !== origin.reason) };
   }
   let scratch = { removed: [], kept: [] };
   if (empty || (row.status === 'merged' && !whyKept(row, Boolean(providerAttestation(row))))) {

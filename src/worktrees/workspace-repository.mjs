@@ -5,7 +5,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { gitOriginUrl, gitOutput, gitText, maskTextUrls } from '../core/git.mjs';
+import { gitAnswer, gitOriginUrl, gitOutput, gitText, maskTextUrls } from '../core/git.mjs';
 import { fail } from '../cli/output.mjs';
 import { WORKSPACE_REF } from '../docs-sessions.mjs';
 import { domainIgnoreRules, ensureIgnoreRules } from '../domain/layout.mjs';
@@ -18,7 +18,8 @@ import { docsWorktreePath } from './paths.mjs';
 const [GROUP, REPO] = WORKSPACE_REF.split('/');
 // submodule.recurse off: the main clones are submodules of the workspace, and nothing here may reach into them.
 const git = (ws, args) => spawnSync('git', ['-C', ws, '-c', 'submodule.recurse=false', ...args], { encoding: 'utf8', timeout: 120000 });
-const why = (r) => maskTextUrls((r.stderr || r.error?.message || `exit ${r.status}`).trim()).slice(-400);
+// A git that was stopped has often printed its progress by then, which is no reason.
+const why = (r) => (r.error?.code === 'ETIMEDOUT' ? 'git did not finish within 120 s' : maskTextUrls((r.stderr || r.error?.message || `exit ${r.status}`).trim()).slice(-400));
 const has = (ws, ref) => git(ws, ['show-ref', '--verify', '--quiet', ref]).status === 0;
 
 /** The branch pull requests to the workspace repository target, as origin has it, or null. */
@@ -46,14 +47,19 @@ export function refreshBranches(ws, names) {
   const listed = git(ws, ['ls-remote', '--heads', 'origin', ...names.map((name) => `refs/heads/${name}`)]);
   if (listed.status !== 0) return { tips: new Map(), problem: why(listed) };
   const there = new Map((listed.stdout || '').split('\n').filter(Boolean).map((line) => line.split('\t').reverse()));
-  const tracked = (name) => gitText(ws, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${name}`]);
+  const tracked = (name) => gitAnswer(ws, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${name}`]);
   const stale = names.filter((name) => there.has(`refs/heads/${name}`) && there.get(`refs/heads/${name}`) !== tracked(name));
   if (stale.length) {
     const fetched = git(ws, ['fetch', '--no-recurse-submodules', '--no-tags', 'origin', ...stale.map((name) => `+refs/heads/${name}:refs/remotes/origin/${name}`)]);
     if (fetched.status !== 0) return { tips: new Map(), problem: why(fetched) };
   }
-  for (const name of names) if (!there.has(`refs/heads/${name}`) && tracked(name)) git(ws, ['update-ref', '-d', `refs/remotes/origin/${name}`]);
-  return { tips: new Map(names.filter((name) => there.has(`refs/heads/${name}`)).map((name) => [name, tracked(name)])), problem: null };
+  for (const name of names) {
+    if (there.has(`refs/heads/${name}`) || !tracked(name)) continue;
+    const gone = git(ws, ['update-ref', '-d', `refs/remotes/origin/${name}`]);
+    if (gone.status !== 0) return { tips: new Map(), problem: why(gone) };
+  }
+  const tips = new Map(names.filter((name) => there.has(`refs/heads/${name}`)).map((name) => [name, tracked(name)]));
+  return [...tips.values()].includes(null) ? { tips: new Map(), problem: 'its commit could not be read after the fetch' } : { tips, problem: null };
 }
 
 /** Fetch the workspace repository and name its team branch. Ends the command when there is nothing to send docs to. */
