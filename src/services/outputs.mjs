@@ -123,9 +123,11 @@ async function organizationLines(ws, domain) {
   if (facts.problem) return [...lines, facts.problem];
   lines.push(facts.link.text);
   if (facts.claim.state !== 'mine') lines.push(facts.claim.text);
-  const n = facts.changes.length;
-  lines.push(n ? `${n} unpublished file${n === 1 ? '' : 's'}; gojo artifacts publish shares ${n === 1 ? 'it' : 'them'} with everyone who can read the repository` : 'nothing to publish');
+  // Half-arrived files would be counted as unpublished ones.
+  const n = facts.interrupted ? 0 : facts.changes.length;
+  lines.push(facts.interrupted || (n ? `${n} unpublished file${n === 1 ? '' : 's'}; gojo artifacts publish shares ${n === 1 ? 'it' : 'them'} with everyone who can read the repository` : 'nothing to publish'));
   if (facts.behind) lines.push(`${facts.behind} new commit${facts.behind === 1 ? '' : 's'} from teammates, not here yet; gojo ${n ? 'artifacts publish' : 'sync'} brings ${facts.behind === 1 ? 'it' : 'them'} in`);
+  if (facts.left) lines.push(facts.left);
   if (facts.browsed.length) lines.push(`browsing: ${facts.browsed.join(', ')} (in ${shared.clone})`);
   return lines;
 }
@@ -134,14 +136,18 @@ async function organizationLines(ws, domain) {
 async function artifactsPublish(ws, opts) {
   if (opts.positionals.length > 1) fail('usage: gojo artifacts publish [-m MESSAGE]');
   const { publishArtifacts } = await import('../org-artifacts-publish.mjs');
+  const { listed } = await import('../org-artifacts-clone.mjs');
   const { refreshArtifactsMap } = await import('../mcp/artifacts.mjs');
   let r;
   try { r = publishArtifacts(ws, loadDomain(ws), { message: opts.message }); } catch (error) {
     if (!(error instanceof UserError)) throw error;
     return fail(error.message);
   }
-  if (r.commit) say(`published ${r.folder}/: ${r.changed} file${r.changed === 1 ? '' : 's'} changed, commit ${r.commit.slice(0, 12)} on ${r.ref}${r.claimed ? '; the folder is now claimed for this workspace' : ''}`);
+  if (r.commit) say(`published ${r.folder}/: ${r.added} file${r.added === 1 ? '' : 's'} added, ${r.changed} changed, ${r.deleted.length} deleted; commit ${r.commit.slice(0, 12)} on ${r.ref}${r.claimed ? '; the folder is now claimed for this workspace' : ''}`);
   else say(`nothing to publish: ${r.folder}/ is the same as on ${r.ref}`);
+  if (r.deleted.length) note(`deleted for everyone:${listed(r.deleted)}`);
+  if (r.rewritten) note(`${r.ref} was rewritten in the repository (force-pushed); files that were taken out of it are not published again, and are removed here too`);
+  if (r.left) note(r.left);
   if (r.incomplete) note('teammates\' newer files are not all here yet: a local file is in the way, or a download failed. Yours are safe; the next gojo artifacts publish brings the rest');
   refreshArtifactsMap();
 }
