@@ -177,6 +177,12 @@ Profiles and the gateway
     not for folders.
   - gojo never deletes the copies that `gojo artifacts take` keeps. After a `take`,
     the file can count as unpublished until the next publish.
+  - The secret scan is slow on very long lines without a break: 200 KB of hex in
+    one line takes about 14 seconds.
+- **Task names:** a task record that somebody committed is ignored. Don't use its
+  name for a task of your own: gojo would not find that task again.
+- **GitHub and Azure DevOps:** `finish --apply` and `docs finish --apply` are tested
+  against stand-ins for `gh` and `az`, not yet against a live provider.
 
 ## [0.41.0] - 2026-12-25
 
