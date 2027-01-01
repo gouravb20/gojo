@@ -1183,8 +1183,8 @@ test('Mermaid worker: hostile sources give an SVG without script, HTML or outsid
 test('an image that is not drawn: the reason and a link to the file, never the image', () => {
   const shown = html(<Picture src="/x/a.svg" alt="Flow" lazy />);
   assert.ok(shown.includes('<img') && shown.includes('loading="lazy"') && !shown.includes('download'));
-  const refused = html(<Picture src="/x/a.svg" alt="Flow" problem="its references add more than 20,000 shapes" />);
-  assert.ok(!refused.includes('<img') && refused.includes('not drawn: its references add more than 20,000 shapes')
+  const refused = html(<Picture src="/x/a.svg" alt="Flow" problem="its references add more than 10,000 shapes" />);
+  assert.ok(!refused.includes('<img') && refused.includes('not drawn: its references add more than 10,000 shapes')
     && refused.includes('href="/x/a.svg?download"') && refused.includes('Download Flow'), refused);
 });
 

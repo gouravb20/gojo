@@ -144,7 +144,7 @@ function docs(res, parts) {
     : [['context', 'wiki'].includes(parts[1]) ? tree[parts[1]].files : [], parts.slice(2)];
   const file = files.find((f) => f.path === rest.join('/'));
   if (!file) return error(res, 404, 'not_found', 'no such document');
-  if (file.path.endsWith('/too-much.svg')) return error(res, 422, 'not_drawn', 'its references add more than 20,000 shapes');
+  if (file.path.endsWith('/too-much.svg')) return error(res, 422, 'not_drawn', 'its references add more than 10,000 shapes');
   if (file.path.endsWith('.svg')) return send(res, 200, '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="teal"/></svg>', headers('image/svg+xml'));
   if (file.path.endsWith('.mmd')) return send(res, 200, 'flowchart LR\n  a --> b\n', headers('text/plain; charset=utf-8'));
   return send(res, 200, fs.readFileSync(path.join(FIXTURES, 'docs-page.md'), 'utf8'), headers('text/plain; charset=utf-8'));
