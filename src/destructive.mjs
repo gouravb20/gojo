@@ -96,27 +96,34 @@ function cloudReason(name, args) {
 const substitutions = (word) => [...word.matchAll(/\$\(([\s\S]*)\)|`([^`]*)`/g)].map((m) => m[1] ?? m[2]);
 
 /**
- * Why `text` is destructive, as a noun phrase, or null. `lex` is agent.mjs's
- * lexShell, passed in so the two modules do not import each other.
+ * The simple commands of `text` in order, with those inside $(...), eval and
+ * `sh -c "..."`: { name, args, words, depth }, `name` and `args` without leading
+ * assignments and runners, `words` as written. `lex` is agent.mjs's lexShell,
+ * passed in so the two modules do not import each other.
  */
-export function destructiveReason(text, lex, depth = 0) {
-  if (depth > MAX_DEPTH) return null;
+export function* commandsIn(text, lex, depth = 0) {
+  if (depth > MAX_DEPTH) return;
   for (const { words } of lex(text) || []) {
-    for (const inner of words.flatMap(substitutions)) {
-      const reason = destructiveReason(inner, lex, depth + 1);
-      if (reason) return reason;
-    }
+    for (const inner of words.flatMap(substitutions)) yield* commandsIn(inner, lex, depth + 1);
     const [program, ...args] = unwrap(words);
     if (!program) continue;
     const name = path.basename(program);
+    yield { name, args, words, depth };
+    if (name === 'eval') yield* commandsIn(args.join(' '), lex, depth + 1);
+    else if (SHELLS.has(name)) {
+      const at = args.findIndex((a) => /^-[a-z]*c$/.test(a));
+      if (at >= 0) yield* commandsIn(args[at + 1] || '', lex, depth + 1);
+    }
+  }
+}
+
+/** Why `text` is destructive, as a noun phrase, or null. */
+export function destructiveReason(text, lex) {
+  for (const { name, args } of commandsIn(text, lex)) {
     let reason = null;
     if (name === 'rm') reason = rmReason(args);
     else if (name === 'git') reason = gitReason(args);
-    else if (name === 'eval') reason = destructiveReason(args.join(' '), lex, depth + 1);
-    else if (SHELLS.has(name)) {
-      const at = args.findIndex((a) => /^-[a-z]*c$/.test(a));
-      if (at >= 0) reason = destructiveReason(args[at + 1] || '', lex, depth + 1);
-    } else if (name === 'find') {
+    else if (name === 'find') {
       const at = args.findIndex((a) => /^-(?:exec|ok)(?:dir)?$/.test(a));
       if (at >= 0) { const [inner, ...rest] = unwrap(args.slice(at + 1)); if (path.basename(inner || '') === 'rm') reason = rmReason(rest); }
     } else {

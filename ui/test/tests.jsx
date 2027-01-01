@@ -9,7 +9,7 @@ import { href, parseRoute } from '../src/router.js';
 import { applyToCatalog, applyToWorkspace, CLIENTS, toggleChange } from '../src/matrix.jsx';
 import { ReadOnlyBanner, Shell, SignedOut } from '../src/app.jsx';
 import { chosenDocument, documents, findDocument, resolveLink } from '../src/doc-paths.js';
-import { decodeEntities, DiagramView } from '../src/markdown.jsx';
+import { decodeEntities, DiagramView, Picture } from '../src/markdown.jsx';
 import { applyEnvAnswer, envState, isServedWorkspace, isSettable, lockedReason, lockHint, missingSettable, readOnlyReason, saveValue, sharedNote, unknownOutcome, valueProblem, VariablesView } from '../src/env.jsx';
 import { CSRF_KEY, forgetCsrf, takeCsrf } from '../src/csrf.js';
 import { ErrorNote } from '../src/ui.jsx';
@@ -1048,6 +1048,19 @@ test('the first document: README of a repository, workspace.md, a draft when not
   assert.equal(chosenDocument(docsShop, docRoute({ doc: { ...DRAFT_DOC, session: 'closed' } })), null, 'the draft of a closed session');
 });
 
+test('a page with many links in a large workspace: the documents are listed once', () => {
+  const tree = clone(docsShop);
+  let reads = 0;
+  const files = Array.from({ length: 3000 }, (_, i) => ({ path: `many/${i}.md`, size: 1 }));
+  tree.drafts = [{ session: 's', files: [{ path: 'many/7.md', size: 0, state: 'deleted' }, { path: 'constructor.md', size: 1, state: 'new' }] }];
+  Object.defineProperty(tree.context, 'files', { get() { reads += 1; return files; } });
+  const from = { area: 'context', session: null, path: 'many/0.md' };
+  for (let i = 0; i < 20000; i += 1) assert.equal(resolveLink(tree, from, `${i % 3000}.md`).doc.path, `many/${i % 3000}.md`);
+  assert.ok(reads <= 2, `listed ${reads} times`);
+  const find = (wanted) => findDocument(documents(tree), wanted);
+  assert.deepEqual([find({ area: 'context', path: 'many/7.md' }).deletedIn, find({ area: 'draft', session: 's', path: 'many/7.md' })], [['s'], null]);
+});
+
 test('links between docs: relative, from the top, into a folder, in a draft; nothing leaves the docs', () => {
   const to = (target, from = API_DOC) => { const r = resolveLink(docsShop, from, target); return r && (r.external || `${r.doc.session || r.doc.area}:${r.doc.path}${r.heading ? `#${r.heading}` : ''}`); };
   assert.equal(to('overview.md#start'), 'context:repos/shop/api/overview.md#start');
@@ -1167,6 +1180,14 @@ test('Mermaid worker: hostile sources give an SVG without script, HTML or outsid
   await assert.rejects(draw('t3', 'flowchart LR\n  a -->', false));
 });
 
+test('an image that is not drawn: the reason and a link to the file, never the image', () => {
+  const shown = html(<Picture src="/x/a.svg" alt="Flow" lazy />);
+  assert.ok(shown.includes('<img') && shown.includes('loading="lazy"') && !shown.includes('download'));
+  const refused = html(<Picture src="/x/a.svg" alt="Flow" problem="its references add more than 20,000 shapes" />);
+  assert.ok(!refused.includes('<img') && refused.includes('not drawn: its references add more than 20,000 shapes')
+    && refused.includes('href="/x/a.svg?download"') && refused.includes('Download Flow'), refused);
+});
+
 test('workers: one job at a time, a stuck or broken one is replaced', async () => {
   const made = [];
   class FakeWorker {
@@ -1193,6 +1214,14 @@ test('workers: one job at a time, a stuck or broken one is replaced', async () =
     assert.ok(made[1].ended);
     assert.deepEqual((await askWorker('markdown', { text: 'c' })).tokens, ['c']);
     assert.equal(made.length, 3);
+    const sent = [];
+    made[2].postMessage = (data) => { sent.push(data.text); setImmediate(() => made[2].onmessage({ data: { id: data.id, tokens: [] } })); };
+    let here = true;
+    const jobs = ['shown', 'left', 'left too'].map((text) => askWorker('markdown', { text }, () => here));
+    await new Promise((resolve) => { queueMicrotask(() => queueMicrotask(resolve)); });
+    here = false; // the page is left while the first one runs
+    const ends = await Promise.allSettled([...jobs, askWorker('markdown', { text: 'next page' })]);
+    assert.deepEqual([sent, ends.map((e) => e.status)], [['shown', 'next page'], ['fulfilled', 'rejected', 'rejected', 'fulfilled']]);
   } finally { Object.assign(globalThis, saved); }
 });
 

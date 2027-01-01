@@ -22,7 +22,7 @@ import { findOnPath, mergeTools, pathWith, userToolDirs } from '../core/tools.mj
 import { rawDomain } from '../domain/store.mjs';
 import { normalizeRepo } from '../domain/load.mjs';
 import { AZ_EXTENSION, AZ_EXTENSION_COMMAND, needsAzExtension } from '../host/az-extension.mjs';
-import { collectTrustSurface, readTrust, recordTrust } from '../trust.mjs';
+import { collectTrustSurface, readTrust, recordTrust, storedTrust } from '../trust.mjs';
 import { enableSourceMode, trustContext } from '../services/trust-gate.mjs';
 import { stateDir, VERSION } from '../core/env.mjs';
 
@@ -215,7 +215,7 @@ function adoptSourceTrust(ws) {
     if (store.corrupt || !surface.resolvable) return;
     // A workspace that runs nothing yet has no record; give it one so a later
     // change arrives as a change to a trusted workspace.
-    if (!store.records[surface.workspace]) recordTrust({ stateDir: stateDir(), surface, trustedBy: 'new', cliVersion: VERSION });
+    if (!storedTrust(store, surface.workspace).record) recordTrust({ stateDir: stateDir(), surface, trustedBy: 'new', cliVersion: VERSION });
     const result = enableSourceMode(ws);
     if (result.ok) note(`trust mode: source (changes merged into ${result.branch} are accepted without asking; gojo trust --mode strict to ask every time)`);
   } catch { /* strict stays; gojo trust --show names the mode */ }

@@ -10,14 +10,15 @@ import { maskGitUrl } from './core/git.mjs';
 import { assertNoSymlinkBelow, realpathLoose, safeDomainPath } from './core/paths.mjs';
 import { readGojoSettings } from './core/settings.mjs';
 import { samePlace } from './core/workspace.mjs';
-import { artifactsFolder, isArtifactsLink, organizationArtifacts, organizationNameProblem, profileOrganization } from './domain/organization.mjs';
+import { artifactsFolder, isArtifactsLink, organizationArtifacts, organizationArtifactsDir, organizationNameProblem, profileOrganization } from './domain/organization.mjs';
 import { activeProfileDir, cachedGitProfile, homeProfileDir, isGitProfile, profileDeclaration, workspaceProfilesRoot } from './domain/profiles.mjs';
 import { rawDomain } from './domain/store.mjs';
 import { hooksFile, tryReadSettingsFile } from './hooks/infra.mjs';
 import {
-  clonedArtifacts, cloneGit, cloneProblem, createClone, fetchClone, folderClaim, latestKnown, localChanges, originRef, plain, repositoryKey,
-  moveTree, setSparseFolders, sparseFolders, topFolders, treeOf, withCloneLock, workspaceKey, assertDeclaredBranch,
+  clashText, clonedArtifacts, cloneGit, cloneProblem, createClone, fetchClone, folderClaim, latestKnown, localChanges, originRef, plain, sameRepository,
+  branchRewritten, movedToTip, publishedCommit, sparseFolders, topFolders, treeHere, withCloneLock, workspaceKeys, assertDeclaredBranch,
 } from './org-artifacts-clone.mjs';
+import { finishInterrupted, interruptedText, moveTree, setSparseFolders, waitForGit } from './org-artifacts-move.mjs';
 import { artifactsCloneAt, writeArtifactsOwners } from './workspace-owner.mjs';
 import { workspaceEntries } from './workspaces.mjs';
 
@@ -56,8 +57,8 @@ function folderOf(other, ws, shared) {
       const dir = isGitProfile(declaration) ? cachedGitProfile(other, declaration)?.dir : activeProfileDir(other);
       if (!dir) return undefined;
       const organization = profileOrganization(dir);
-      const same = organization.name === shared.organization && organization.artifacts
-        && repositoryKey(organization.artifacts.repo, other) === repositoryKey(shared.repo, ws);
+      const same = organization.name && organizationArtifactsDir(organization.name) === shared.clone && organization.artifacts
+        && sameRepository(organization.artifacts.repo, other, shared.repo, ws);
       return same ? artifactsFolder(raw) : null;
     });
   } catch { return undefined; }
@@ -80,9 +81,9 @@ function machineFolders(ws, shared) {
   const folders = {};
   for (const [folder, paths] of claimed) folders[folder] = paths.find((p) => typeof before[folder] === 'string' && samePlace(p, before[folder])) || paths[0];
   const twin = Object.keys(folders).find((name) => name.toLowerCase() === shared.folder.toLowerCase());
-  const key = workspaceKey(ws);
+  const keys = workspaceKeys(ws);
   let conflict = null;
-  if (twin && (twin !== shared.folder || !key || key !== workspaceKey(folders[twin]))) conflict = folders[twin];
+  if (twin && (twin !== shared.folder || !workspaceKeys(folders[twin]).some((key) => keys.includes(key)))) conflict = folders[twin];
   if (!conflict) folders[shared.folder] = path.resolve(ws);
   return { folders, conflict };
 }
@@ -222,20 +223,27 @@ function localArtifacts(shared) {
 
 /**
  * Move the clone to what was fetched, only when nothing local is in the way:
- * { updated } or { reason }. A file that is written between the check and the
+ * { updated, rewritten } or { reason }. A file that is written between the check and the
  * move is not overwritten either (see moveTree), an ignored one included.
  */
 function fastForward(git, shared) {
   const tip = git.commit(originRef(shared));
   const head = git.commit('HEAD');
-  if (!tip || tip === head) return { updated: 0 };
+  const rewritten = branchRewritten(git, shared);
+  if (!tip || (tip === head && !rewritten)) return { updated: 0 };
   if (git.text(['symbolic-ref', '-q', 'HEAD']) !== `refs/heads/${shared.ref}`) return { reason: `the clone is not on ${shared.ref}` };
-  if (head && !git.isAncestor(head, tip)) return { reason: 'the clone has local commits' };
+  // A commit of the old line of a rewritten branch is not a local one.
+  if (head && !git.isAncestor(head, tip) && !git.isAncestor(head, publishedCommit(git, shared))) return { reason: 'the clone has local commits' };
   if (localChanges(git).length) return { reason: 'the clone has local changes' };
-  if (!moveTree(git, treeOf(git, head), treeOf(git, tip))) return { reason: 'a local file is in the way, or the new files could not be downloaded' };
-  git.must(['update-ref', '-m', 'gojo: fast-forward', 'HEAD', tip, head || '0'.repeat(tip.length)], 'could not move the artifacts branch');
-  return { updated: Number(git.text(['rev-list', '--count', ...(head ? [`${head}..${tip}`] : [tip])])) || 0 };
+  const locked = waitForGit(git.dir);
+  if (locked) return { reason: locked };
+  const settle = () => git.run(['update-ref', '-m', 'gojo: fast-forward', 'HEAD', tip, head || '0'.repeat(tip.length)]).status === 0;
+  if (!moveTree(git, treeHere(git, head), treeHere(git, tip), settle)) return { reason: 'a local file is in the way, or the new files could not be downloaded' };
+  movedToTip(git, shared, tip);
+  return { updated: Number(git.text(['rev-list', '--count', ...(head ? [`${head}..${tip}`] : [tip])])) || 0, rewritten };
 }
+
+export const rewrittenText = (shared) => `${shared.ref} was rewritten in the repository (force-pushed); files that were taken out of it are removed here too`;
 
 /** Git removes a folder whose last file is gone; a link must not lead nowhere because of that. */
 export function keepFolders(clone) {
@@ -254,11 +262,10 @@ function chooseBranch(git, shared) {
   if (localChanges(git).length || !published) throw new UserError(`the clone at ${shared.clone} is not on ${shared.ref} and has unpublished work; publish or copy it, then run gojo sync`);
   const target = git.commit(wanted) || git.commit(originRef(shared));
   if (!target && head) throw new UserError(`the clone at ${shared.clone} is not on ${shared.ref}, and that branch does not exist yet`);
-  if (target) {
-    if (!moveTree(git, treeOf(git, head), treeOf(git, target))) throw new UserError(`could not switch the clone at ${shared.clone} to ${shared.ref}: a local file is in the way`);
-    git.must(['update-ref', wanted, target], `could not switch to ${shared.ref}`);
-  }
-  git.must(['symbolic-ref', 'HEAD', wanted], `could not switch to ${shared.ref}`);
+  const settle = () => (!target || git.run(['update-ref', wanted, target]).status === 0) && git.run(['symbolic-ref', 'HEAD', wanted]).status === 0;
+  const locked = waitForGit(git.dir);
+  if (locked) throw new UserError(locked);
+  if (target ? !moveTree(git, treeHere(git, head), treeHere(git, target), settle) : !settle()) throw new UserError(`could not switch the clone at ${shared.clone} to ${shared.ref}: a local file is in the way`);
 }
 
 /**
@@ -310,17 +317,20 @@ function prepareClone(ws, shared, domain) {
     note(`cloning the ${shared.organization} artifacts (only the folders used here)`);
     createClone(ws, shared);
   } else {
+    finishInterrupted(git);
     // Without the network the folder still works; the next run brings it up to date.
     try {
       fetchClone(git, shared);
       assertDeclaredBranch(git, shared);
     } catch (error) { warn(`organization artifacts: ${error.message}`); }
     chooseBranch(git, shared);
-    updated = fastForward(git, shared).updated || 0;
+    const result = fastForward(git, shared);
+    updated = result.updated || 0;
+    if (result.rewritten) note(`organization artifacts: ${rewrittenText(shared)}`);
     if (updated) note(`organization artifacts: ${count(updated, 'new commit')} from teammates`);
   }
   const rev = latestKnown(git, shared);
-  const claim = folderClaim(git, rev, shared.folder, workspaceKey(ws));
+  const claim = folderClaim(git, rev, shared.folder, workspaceKeys(ws));
   if (claim.state === 'invalid') {
     // An index nobody can read says nothing about who owns what: everything stays as it was.
     const link = linkState(ws, shared, domain);
@@ -330,10 +340,12 @@ function prepareClone(ws, shared, domain) {
   }
   // Wanting a folder is not owning it: one that another repository claimed belongs to no workspace here.
   for (const [folder, owner] of Object.entries(folders)) {
-    if (folderClaim(git, rev, folder, workspaceKey(owner)).state === 'other') delete folders[folder];
+    if (folderClaim(git, rev, folder, workspaceKeys(owner)).state === 'other') delete folders[folder];
   }
   const present = sparseFolders(git);
   if (Object.keys(folders).some((name) => !present.includes(name))) setSparseFolders(git, [...present, ...Object.keys(folders)]);
+  const left = clashText(git, 'HEAD', Object.keys(folders));
+  if (left) warn(`organization artifacts: ${left}`);
   const before = artifactsCloneAt(shared.clone)?.folders || {};
   writeArtifactsOwners(shared.clone, folders);
   if (conflict) return { linked: false, updated, text: `the folder ${shared.folder} is already used by the workspace at ${conflict}; set another artifacts.folder in domain.json` };
@@ -358,10 +370,11 @@ export async function updateOrganizationArtifacts(ws) {
     if (!shared) return null; // gojo sync makes the clone; a background job does not
     return withCloneLock(shared.clone, () => {
       const git = cloneGit(shared.clone);
+      finishInterrupted(git);
       fetchClone(git, shared);
       const result = fastForward(git, shared);
       keepFolders(shared.clone);
-      return { clone: shared.clone, updated: result.updated || 0, ...(result.reason ? { reason: result.reason } : {}) };
+      return { clone: shared.clone, updated: result.updated || 0, ...(result.rewritten ? { rewritten: true } : {}), ...(result.reason ? { reason: result.reason } : {}) };
     }, { wait: false }) || { clone: shared.clone, updated: 0, reason: 'another gojo is using the clone' };
   } catch (error) { return { updated: 0, reason: error.message }; }
 }
@@ -408,6 +421,8 @@ export function browseArtifacts(ws, domain, folder, { remove = false } = {}) {
   const shared = requireArtifacts(ws, domain);
   return withCloneLock(shared.clone, () => {
     const git = cloneGit(shared.clone, { prompt: true });
+    finishInterrupted(git);
+    keepFolders(shared.clone);
     const present = sparseFolders(git);
     const dir = path.join(shared.clone, folder);
     if (remove) {
@@ -443,14 +458,15 @@ export function describeArtifacts(ws, domain) {
   const owners = artifactsCloneAt(shared.clone)?.folders || {};
   const present = sparseFolders(git);
   const owner = Object.hasOwn(owners, shared.folder) ? owners[shared.folder] : null;
-  const key = workspaceKey(ws);
+  const keys = workspaceKeys(ws);
   return {
-    shared, problem: null, present, owner, hasOrigin: Boolean(key),
+    shared, problem: null, interrupted: interruptedText(shared.clone), present, owner, hasOrigin: keys.length > 0,
     link: linkState(ws, shared, domain),
-    claim: folderClaim(git, latestKnown(git, shared), shared.folder, key),
+    claim: folderClaim(git, latestKnown(git, shared), shared.folder, keys),
     onBranch: git.text(['symbolic-ref', '-q', 'HEAD']) === `refs/heads/${shared.ref}`,
     changes: localChanges(git, { folder: shared.folder }),
     behind: commitsBehind(git, shared),
+    left: clashText(git, 'HEAD', [shared.folder]),
     browsed: present.filter((name) => !Object.hasOwn(owners, name) && name !== shared.folder),
   };
 }
@@ -467,8 +483,8 @@ export function conflictingEnvironments(ws, shared) {
       if (!fs.existsSync(path.join(dir, 'gojo.json'))) continue;
       let other;
       try { other = softly(() => profileOrganization(dir)); } catch { continue; }
-      if (other.name !== shared.organization || !other.artifacts) continue;
-      const same = repositoryKey(other.artifacts.repo, ws) === repositoryKey(shared.repo, ws) && other.artifacts.ref === shared.ref;
+      if (!other.name || !other.artifacts || organizationArtifactsDir(other.name) !== shared.clone) continue;
+      const same = sameRepository(other.artifacts.repo, ws, shared.repo, ws) && other.artifacts.ref === shared.ref;
       if (!same) found.push(`${name} (${maskGitUrl(other.artifacts.repo)}, ${plain(other.artifacts.ref)})`);
     }
   }
@@ -486,6 +502,7 @@ export function artifactsDoctorRows(ws, domain) {
   if (others.length) add('fail', `environments of ${shared.organization} declare different artifacts repositories: this one uses ${maskGitUrl(shared.repo)} (${shared.ref}), but ${others.join('; ')}. One organization has one; make them agree`);
   if (windows()) { add('warn', WINDOWS_TEXT); return rows; }
   if (facts.problem) { add('fail', facts.problem); return rows; }
+  if (facts.interrupted) add('fail', facts.interrupted);
   if (facts.claim.state === 'other' || facts.claim.state === 'invalid') add('fail', facts.claim.text);
   if (facts.link.state === 'link') add('ok', facts.link.text);
   else add(['absent', 'empty'].includes(facts.link.state) ? 'fail' : 'warn', facts.link.text); // the rest is the user's to move
@@ -494,7 +511,8 @@ export function artifactsDoctorRows(ws, domain) {
   if (!facts.owner) add('warn', `gojo does not know yet that ${shared.folder}/ belongs to this workspace, so commands run inside it find no workspace; run gojo sync`);
   else if (!samePlace(facts.owner, ws)) add('warn', `${shared.folder}/ is used by the workspace at ${facts.owner}; gojo sync here takes it over when both are clones of one repository`);
   if (!facts.hasOrigin) add('warn', 'this workspace has no origin, so it cannot claim its folder and gojo artifacts publish refuses; add the remote of the workspace repository');
-  if (facts.changes.length) add('warn', `${count(facts.changes.length, 'unpublished file')} in ${shared.folder}/; gojo artifacts publish shares them`);
+  if (facts.changes.length && !facts.interrupted) add('warn', `${count(facts.changes.length, 'unpublished file')} in ${shared.folder}/; gojo artifacts publish shares them`);
+  if (facts.left) add('warn', facts.left);
   if (facts.behind) add('ok', `${count(facts.behind, 'new commit')} from teammates not here yet`);
   return rows;
 }

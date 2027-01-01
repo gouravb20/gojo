@@ -46,8 +46,10 @@ export const COMMANDS = [
     internal: ['clone --home  deprecated: the gojo home is now the default'],
     details: `Asks for the team name first (--team skips the question): the team is the
 shared branch and, unless you give a directory, the workspace directory, so
-<gojo home>/<team> is cloned and only that branch is fetched. Without a
-terminal the repository name and the repository's own branch are used
+<gojo home>/<organization>/<team> is cloned (--name gives the folder another
+name) and only that branch is fetched. The organization comes from the team's
+environment; one that names none uses its own name. Without a terminal
+the repository name and the repository's own branch are used
 (unless --team is passed). The gojo home is ~/gojo; change it with
 gojo settings set defaultGojoHome. Registers the workspace, runs the first
 sync and reports the environment it detected there. For an SSH URL it first
@@ -99,8 +101,9 @@ instead (gojo setup --install-tools installs them).`,
       '    [--no-plugins] [--no-mcp] [--no-agents] [--trust] [--strict]',
       'new --resume [--path DIR]',
     ],
-    details: `Creates ~/gojo/<name> (default ~/gojo/gojo, or --path), copies an
-environment in (--env-from) or selects one (--profile), installs gojo's
+    details: `Creates <gojo home>/<organization>/<name> (without a name the team's, else
+gojo; --path chooses the place), copies an environment in (--env-from) or
+selects one (--profile), installs gojo's
 skills, registers the workspace and runs the first sync. It becomes the
 default when it is the first one or with --default. Asks for the wiki and
 artifacts repositories when interactive. --no-mcp, --no-plugins and
@@ -243,7 +246,7 @@ clones are never touched. Legacy gojo task IDs are not supported.`,
     usage: [
       'docs <group/repo>[,...] [--name NAME] [--scratch] [--no-open]',
       'docs list [--json]',
-      'docs finish [group/repo|name] [--apply [--draft] | --cleanup] [--exclude GLOB] [--json]',
+      'docs finish [group/repo|name] [--apply [--draft] [-y] | --cleanup] [--exclude GLOB] [--json]',
       'docs view [group/repo]',
     ],
     details: `Docs about a repository live in the workspace repository, in
@@ -261,9 +264,14 @@ never pushed. --no-open prints the command that opens Claude; so does a run
 without a terminal.
 
 finish shows what would be sent. --apply checks the files, commits them,
-pushes the session's branch of the workspace repository and opens a pull
-request against the team branch; --cleanup removes the worktrees after the
-merge. Only Markdown, Mermaid, SVG and PNG files are allowed.
+merges what teammates pushed to the session's branch (never by force), pushes
+the branch of the workspace repository and opens a pull request against the
+team branch. On a conflict it names the files: edit them, then run the same
+command again. Of a picture, or a file one side deleted, it sends the version
+in the folder only with -y; an agent asks the user first. --cleanup removes
+the worktrees after the merge; docs that Git ignores keep the worktree, and
+--cleanup --exclude GLOB drops them. Only Markdown, Mermaid, SVG and PNG files
+are allowed.
 view opens the docs in the gateway console, with the drafts of open sessions.`,
     examples: ['gojo docs shop/api', 'gojo docs shop/api,shop/web', 'gojo docs finish shop/api --apply'],
   },
@@ -277,10 +285,11 @@ view opens the docs in the gateway console, with the drafts of open sessions.`,
 organization's, the workspace's, the docs about this repository, the notes of
 this task, artifacts and the wiki. check validates the shared context folder:
 file types and sizes, folders for repositories domain.json does not declare,
-and links between the files. It exits 1 when something is wrong. update
-writes repos.md, the list of repositories, from domain.json; gojo repo add and
-remove do it too. A workspace that still uses docs/ gets the file only after
-its first gojo context update.`,
+and links between the files. It exits 1 when something is wrong. A file of
+another type that Git already tracks is only a warning, except below repos/.
+update writes repos.md, the list of repositories, from domain.json; gojo repo
+add and remove do it too. A workspace that still uses docs/ gets the file only
+after its first gojo context update.`,
     examples: ['gojo context', 'gojo context check', 'gojo context update'],
   },
   {

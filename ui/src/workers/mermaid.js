@@ -7,8 +7,12 @@ import mermaid from 'mermaid';
 // The integrator's settings: a diagram's own directives cannot change securityLevel.
 mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' });
 
+// The page draws the result on its own thread, and nothing can stop that.
+const SVG_MAX = 2 * 1024 * 1024;
+
 export async function draw(id, text, dark) {
   const { svg, width, height } = await mermaid.render(id, text, { config: { theme: dark ? 'dark' : 'default' } });
+  if (svg.length > SVG_MAX) throw new Error('The drawing is too large to show.');
   return { svg, width, height };
 }
 

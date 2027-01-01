@@ -50,10 +50,22 @@ function Link({ token, view, children }) {
   return <a href={view.href(to.doc, to.heading)}>{children}</a>;
 }
 
+/**
+ * An image of the docs. The gateway refuses one that would take the browser too long
+ * to draw; then, or when it is broken, its place shows why, and a link to the file.
+ */
+export function Picture({ src, alt, lazy, problem }) {
+  const [why, setWhy] = useState(problem);
+  if (why) return <span className="alert alert-warn">This image is not drawn: {why}. <a href={`${src}?download`} download>Download {alt || 'it'}</a></span>;
+  const explain = () => fetch(src).then((r) => (r.ok ? {} : r.json()))
+    .then(({ error }) => setWhy(error ? error.message : 'the browser cannot read it'), () => setWhy('the gateway does not answer'));
+  return <img src={src} alt={alt} loading={lazy ? 'lazy' : undefined} onError={explain} />;
+}
+
 function Image({ token, view }) {
   const alt = decodeEntities(token.text || '');
   const to = view.resolve(decodeEntities(token.href));
-  if (to && to.doc && isImage(to.doc.path)) return <img src={view.file(to.doc)} alt={alt} loading="lazy" />;
+  if (to && to.doc && isImage(to.doc.path)) return <Picture key={view.file(to.doc)} src={view.file(to.doc)} alt={alt} lazy />;
   // never loaded from elsewhere: a remote image would tell its server who reads what
   if (to && to.external) return <a href={to.external} target="_blank" rel="noopener noreferrer">{alt || 'image'} (image)</a>;
   return <span className="dead-link" title="This image is not in the docs">{alt || 'image'} (image not found)</span>;
@@ -161,7 +173,7 @@ export function Diagram({ source }) {
   const [state, setState] = useState({ image: null, error: null });
   useEffect(() => {
     let live = true;
-    askWorker('mermaid', { text: source, dark }).then(({ svg, width, height }) => {
+    askWorker('mermaid', { text: source, dark }, () => live).then(({ svg, width, height }) => {
       const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
       if (live) setState({ image: { src, width: Math.ceil(width), height: Math.ceil(height) }, error: null });
     }).catch((error) => { if (live) setState({ image: null, error: error.message.split('\n')[0] }); });

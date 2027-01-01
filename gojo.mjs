@@ -8,7 +8,7 @@ import { commandHelp as registryHelp, help, workspaceHelp } from './src/cli-help
 import { findCommand } from './src/commands/registry.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { currentDirectory } from './src/core/workspace.mjs';
+import { currentDirectory, workspacePlace } from './src/core/workspace.mjs';
 import { workspaceContaining, workspaceEntries } from './src/workspaces.mjs';
 import { readGojoSettings, settingsUsername } from './src/core/settings.mjs';
 import { domainFile, rawDomain } from './src/domain/store.mjs';
@@ -17,7 +17,7 @@ import { workspaceIdentity } from './src/identity.mjs';
 import { gitText } from './src/core/git.mjs';
 import { declaredRepositories, loadDomain } from './src/domain/load.mjs';
 import { safeDomainPath } from './src/core/paths.mjs';
-import { posixPath, readEnv, VERSION } from './src/core/env.mjs';
+import { readEnv, VERSION } from './src/core/env.mjs';
 import { finishStrict, strictRequested } from './src/diagnostics.mjs';
 import { runTrustMigration } from './src/services/trust-gate.mjs';
 import { announceWorkspace, requireRegisteredWorkspace } from './src/host/announce.mjs';
@@ -97,7 +97,7 @@ async function main(argv) {
     else if (a === '--git-ssh') opts.gitSsh = value('--git-ssh');
     else if (a === '--workspace') {
       const dir = value('--workspace');
-      opts.workspacePath = posixPath(path.resolve(dir));
+      opts.workspacePath = workspacePlace(dir);
       invocation.workspaceOverride = opts.workspacePath; // this invocation only; never persisted
     }
     else if (a === '--default') opts.makeDefault = true;

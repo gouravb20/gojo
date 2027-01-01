@@ -11,6 +11,7 @@ import { artifactsDenial, artifactsGitDenial, checkoutOfGitDir, docsWorktreeOf, 
 import { real, within } from './real-path.mjs';
 import { ownerAt } from './workspace-owner.mjs';
 import { DESTRUCTIVE_DEFAULT, DESTRUCTIVE_MODES, destructiveReason } from './destructive.mjs';
+import { publishQuestion } from './publish-guard.mjs';
 
 export const BLOCK_BEGIN = '<!-- gojo:begin (generated; edit domain.json, not this block) -->';
 export const BLOCK_END = '<!-- gojo:end -->';
@@ -279,6 +280,11 @@ export function mainCloneOf(info, target) {
 }
 
 const deny = (reason) => ({ deny: true, reason });
+/** One question for the user with every reason that applies, or null when none does. */
+function askUser(...reasons) {
+  const found = reasons.filter(Boolean);
+  return found.length ? { ask: true, reason: `${found.join(' ')} Confirm only if this is what you want.` } : null;
+}
 // `gojo mcp token` hands the gateway Bearer token to Claude Code's headersHelper.
 // That helper runs out of band (not through a Bash tool call); an agent has no use for it.
 const TOKEN_HELPER = /\bgojo(?:\.mjs)?['"]?\s+(?:[^\s;&|]+\s+)*?mcp\s+token\b/;
@@ -621,14 +627,17 @@ function removesMainClones(info, abs) {
  * (redirections, tee, sed -i, perl -i, mv, rm, cp, touch, mkdir; see
  * guard-places.mjs), and any route to the credentials. A heuristic, not a shell
  * sandbox: constructs the lexer does not model are allowed.
+ * gojo artifacts publish asks the user, from anywhere; `sharedArtifacts` tells
+ * where a workspace publishes to. A refusal comes before any question.
  */
-export function decideBash({ command, cwd, secrets, guardDenial }) {
+export function decideBash({ command, cwd, secrets, guardDenial, sharedArtifacts }) {
   const text = String(command || '');
   if (!text.trim()) return null;
   if (text.includes(gatewayTokenPath()) || /\.local\/share\/gojo\/gateway\/token\b/.test(text)) return deny(TOKEN_FILE_DENIAL);
   if (TOKEN_HELPER.test(text)) return deny('gojo mcp token prints the MCP gateway Bearer token for Claude Code itself (headersHelper); do not run it. Use the configured MCP routes instead.');
   const info = findWorkspace(cwd);
-  if (!info) return shellWrites(text, { info, cwd, guardDenial });
+  const publish = () => publishQuestion(text, { cwd, lex: (t) => lexShell(t) || naiveSegments(t).map((words) => ({ words })), findWorkspace, sharedArtifacts });
+  if (!info) return shellWrites(text, { info, cwd, guardDenial }) || askUser(publish());
   if (/\.gojo\.json\b/.test(text) || (secrets && text.includes(secrets))) {
     return deny('gojo credentials file: do not read it. Credentials are entered by the user through gojo add-mcp / gojo mcp import.');
   }
@@ -639,13 +648,9 @@ export function decideBash({ command, cwd, secrets, guardDenial }) {
   if (refused) return refused;
   const mode = DESTRUCTIVE_MODES.includes(info.raw?.guards?.destructive) ? info.raw.guards.destructive : DESTRUCTIVE_DEFAULT;
   const destructive = mode === 'off' ? null : destructiveReason(text, lexShell);
-  if (destructive) {
-    const reason = `destructive command: this contains ${destructive}.`;
-    return mode === 'deny'
-      ? deny(`${reason} This workspace blocks it (guards.destructive in domain.json); do not run it another way, ask the user to run it.`)
-      : { ask: true, reason: `${reason} Confirm only if this is what you want.` };
-  }
-  return null;
+  const reason = destructive && `destructive command: this contains ${destructive}.`;
+  if (reason && mode === 'deny') return deny(`${reason} This workspace blocks it (guards.destructive in domain.json); do not run it another way, ask the user to run it.`);
+  return askUser(reason, publish());
 }
 
 /**

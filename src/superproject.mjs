@@ -45,6 +45,12 @@ const SECRET_PATTERNS = [
   { name: 'credential URL', re: /[a-z][a-z0-9+.-]*:\/\/[^\s/'":]+:[^\s/'"@]+@/i },
 ];
 
+/** Text that is not gojo's own, such as what a Git host answered, without anything that looks like a credential. */
+export function maskSecrets(text) {
+  return SECRET_PATTERNS.reduce((out, { re }) => out.replace(new RegExp(re.source, `${re.flags}g`),
+    (match, value) => (typeof value === 'string' ? match.replace(value, () => '<redacted>') : '<redacted>')), String(text ?? ''));
+}
+
 const PLACEHOLDER_VALUE = /^(?:example|sample|placeholder|dummy|changeme|change-me|your[-_]|xxx+|test[-_]?|not-a-|redacted|\*+|<|\$\{|todo)/i;
 
 /** Never write through a symlink or a non-regular generated file. */

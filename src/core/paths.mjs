@@ -54,12 +54,16 @@ export const isWithin = (root, target) => {
   return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel));
 };
 
-/** realpath of `target`, or of its deepest existing ancestor joined with the rest. */
+/**
+ * realpath of `target`, or of its deepest existing ancestor joined with the rest, in
+ * the letter case on disk: worktrees that Git and older gojo versions recorded as the
+ * path was typed compare equal to the same place.
+ */
 export function realpathLoose(target) {
   let cur = path.resolve(target);
   const rest = [];
   for (;;) {
-    try { return path.join(fs.realpathSync(cur), ...rest.reverse()); }
+    try { return path.join(onDiskSpelling(fs.realpathSync(cur)), ...rest.reverse()); }
     catch (e) {
       if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
       const parent = path.dirname(cur);

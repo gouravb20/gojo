@@ -128,6 +128,7 @@ ignored by Git; other settings and hooks are kept). `gojo hooks
 | `PreToolUse` Bash and Monitor | blocks git writes in a main clone (same allowlist as `worktree guard`, follows `cd`, `git -C`, `--git-dir` and `--work-tree`) and any route to `~/.gojo.json` or `gojo env --export`; also blocks commands that name the MCP gateway token file and running the internal `mcp token` command. Inside a workspace it also blocks recording trust (`gojo trust`, or `--trust` on any gojo command; `gojo trust --show` and `--revoke` stay allowed), which is the user's decision. `Monitor` gets the same rules as `Bash`. The one command it approves by itself is `gojo skills show <name>`, for a bundled skill or a listed team skill, run through `Bash` inside a workspace with nothing added |
 | `PreToolUse` file tools, Bash and Monitor, shared folders | see [Shared folders in the guard](#shared-folders-in-the-guard) |
 | `PreToolUse` Bash and Monitor, destructive commands | inside a workspace, asks the user before `rm -rf` (folders a build recreates are exempt), a force push or remote branch delete, a git command that skips the hooks, SQL that drops, deletes or truncates data, or a BigQuery, Cloud Storage or S3 delete. `guards.destructive` in `domain.json` is `ask` (default), `deny` or `off`. Script files, aliases and here-document bodies are not inspected |
+| `PreToolUse` Bash and Monitor, `gojo artifacts publish` | asks the user, in and outside a workspace, and names the folder and the repository it goes to when the command line says which workspace it is for. `--help` and the other `gojo artifacts` commands do not ask. `guards.destructive` does not change this. Script files, aliases and here-document bodies are not inspected |
 | `PreToolUse` Read | blocks reading the credentials file and the gateway token file |
 | `Stop` | once per stop, when a task worktree has changes newer than its notes; once per session, the heal check, when the workspace has a heal folder (see [Heal loop](#heal-loop)) |
 
@@ -138,7 +139,7 @@ off. Older entries are upgraded in place. `gojo doctor` runs the installed hook
 command and FAILs when it cannot run. In a session outside a gojo workspace the
 hooks only stop file edits in a workspace's main clone or shared folders, Git
 writes in an organization's artifacts clone, and any reading of the gateway token
-file. The Bash check reads the command line itself: besides git writes it
+file, and ask before `gojo artifacts publish`. The Bash check reads the command line itself: besides git writes it
 denies obvious writes into a main clone (`>`, `>>`, `tee`, `sed -i`, `cp`, `mv`,
 `rm`, `touch`, `mkdir`). It is a guard, not a sandbox: a script that writes
 files on its own is not inspected. If a hook itself errors, the error (event,
@@ -169,7 +170,7 @@ report guard blocks; see [pilot measurement](../maintainers/pilot-measurement.md
 | `git push` from the scratch copy of a docs session | refuses it: that copy is never pushed, `gojo docs finish` sends its docs |
 | a doc in the code of a repository with an open docs session (its main clone, or its scratch copy) | refuses it and names the path in the docs folder to write instead. `GOJO_DOCS_DIR` only chooses between several open sessions |
 | the worktree of a docs session | allows only the context folder; Git writes are done by `gojo docs finish` |
-| the shared context folder | allows Markdown, Mermaid, SVG and PNG, up to 1 MiB per file and 8 MiB per repository. A file of another type that Git already tracks stays editable and may move within the folder (`mv`, `git mv`) under the same extension, but not into `repos/` and not in a docs session. The generated `repos.md` is changed with `gojo context update`. In a workspace from before 0.42.0, which uses `docs/`, the type and size rules hold only below `docs/repos/` and in the worktree of a docs session |
+| the shared context folder | allows Markdown, Mermaid, SVG and PNG, up to 1 MiB per file and 8 MiB per repository. A file of another type that Git already tracks stays editable and may move within the folder (`mv`, `git mv`) under the same extension, but not into `repos/`. In a docs session it is refused: such files are changed in the workspace itself. The generated `repos.md` is changed with `gojo context update`. In a workspace from before 0.42.0, which uses `docs/`, the type and size rules hold only below `docs/repos/` and in the worktree of a docs session |
 | the organization's shared artifacts clone | allows only the folder of the session's own workspace, through `artifacts/` or by its real path; other folders, the top of the clone, `.git` and Git writes are refused, `gojo artifacts publish` sends the folder |
 
 ## Commands for agents

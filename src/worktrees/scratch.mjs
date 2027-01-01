@@ -47,6 +47,26 @@ export function createScratchWorktree(ws, domain, policy, ref, { name, taskId })
   return { dest, commit: made.commit, baseRef: made.baseRef };
 }
 
+/**
+ * One that a start made for this very task but was stopped before it could be
+ * recorded: like createScratchWorktree, or null. Without gojo's note about it,
+ * nobody has been told of it either: it is removed when nothing is in it yet.
+ */
+export function adoptScratchWorktree(ws, domain, policy, ref, { name, taskId }) {
+  const { source, branch, dest } = scratchPlace(ws, domain, policy, ref, name);
+  if (!fs.existsSync(dest)) return null;
+  const marker = findWorktreeMarker(gitDirOf(source), dest)?.marker;
+  if (!marker && gitText(dest, ['branch', '--show-current']) === branch && gitText(dest, ['status', '--porcelain', '--untracked-files=all']) === ''
+    && gitText(dest, ['rev-list', '--count', 'HEAD', '--not', '--remotes']) === '0') {
+    if (git(source, ['worktree', 'remove', dest]).status === 0) git(source, ['branch', '-D', branch]);
+    return null;
+  }
+  if (marker?.created_by !== 'gojo' || marker.task_id !== taskId || marker.branch !== branch || !marker.base_commit) return null;
+  if (gitText(dest, ['branch', '--show-current']) !== branch) return null;
+  blockPush(source, branch);
+  return { dest, commit: marker.base_commit, baseRef: marker.base_ref || '' };
+}
+
 /** Put back a scratch worktree whose folder was deleted, from its branch. False when the branch is gone too. */
 export function restoreScratchWorktree(ws, domain, ref, { dest, name, taskId, base, baseRef }) {
   const [group, repo] = ref.split('/');
