@@ -11,6 +11,7 @@ import { assertGojoHomeIsNoWorkspace, claimName, forgetMissing, organizationWork
 import { armPendingRecovery, assertCopyTreeMissing, assertDomainMatchesIncompleteSetup, clearPendingRecovery, copyTreeMissing, incompleteSetupFile, physicalChildPath, readIncompleteSetup, removeIncompleteSetup, resolveResumeCreationOptions, resumeCommand, tryReadIncompleteSetup, writeIncompleteSetup } from '../new-setup.mjs';
 import { assertGitSource } from '../core/git.mjs';
 import { onDiskSpelling } from '../core/paths.mjs';
+import { samePlace } from '../core/workspace.mjs';
 import { branchSegment, currentUsername, normalizeUsername, platformName, workspaceIdentity } from '../identity.mjs';
 import { domainFile, rawDomain } from '../domain/store.mjs';
 import { askText } from '../cli/prompt.mjs';
@@ -214,7 +215,7 @@ export async function run(opts) {
   if (activate) setDefaultWorkspace(ws, { name, teamName: branchDomain?.teamName });
   else {
     rememberWorkspace(ws, { name, teamName: branchDomain?.teamName, activate: false });
-    const kept = workspaceEntries(before).find((entry) => path.resolve(entry.path) === path.resolve(before.workspace));
+    const kept = workspaceEntries(before).find((entry) => samePlace(entry.path, before.workspace));
     note(`default stays ${kept?.name || path.basename(before.workspace)}; run gojo workspaces use ${name} (or pass --default)`);
   }
   if (creation.user) rememberUsername(creation.user);

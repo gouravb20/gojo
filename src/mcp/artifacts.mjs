@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { readJson, writeJson } from '../core/files.mjs';
 import { gitText } from '../core/git.mjs';
-import { isWithin, realpathLoose, safeDomainPath } from '../core/paths.mjs';
+import { isWithin, onDiskSpelling, realpathLoose, safeDomainPath } from '../core/paths.mjs';
 import { readGojoSettings } from '../core/settings.mjs';
 import { samePlace } from '../core/workspace.mjs';
 import { softly, warn } from '../cli/output.mjs';
@@ -126,7 +126,7 @@ export const servableArtifacts = (ws = null) => artifactsWorkspaces(ws).workspac
 function realFolder(root, value, label) {
   const dir = safeDomainPath(root, value, label);
   const base = realpathLoose(root);
-  const real = path.join(base, path.relative(path.resolve(root), dir));
+  const real = onDiskSpelling(path.join(base, path.relative(path.resolve(root), dir)));
   return real === base || realpathLoose(dir) !== real ? null : real;
 }
 

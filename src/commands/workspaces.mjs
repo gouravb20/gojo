@@ -17,10 +17,10 @@ export function run(opts) {
     const organizations = organizationFolders(entries);
     for (const entry of entries) {
       const domain = rawDomain(entry.path);
-      const marker = path.resolve(active) === path.resolve(entry.path) ? '*' : ' ';
+      const marker = samePlace(active, entry.path) ? '*' : ' ';
       const team = domain?.teamName || entry.teamName || '-';
       const missing = domain ? '' : '  (missing domain.json)';
-      const current = settings.workspace && path.resolve(settings.workspace) === path.resolve(entry.path) ? '  [default]' : '';
+      const current = settings.workspace && samePlace(settings.workspace, entry.path) ? '  [default]' : '';
       const organization = organizations.find((folder) => samePlace(folder.dir, path.dirname(entry.path)));
       const inside = organization ? `  (organization ${organization.name})` : '';
       note(`${marker} ${entry.name.padEnd(20)} ${team.padEnd(20)} ${entry.path}${current}${inside}${missing}`);
@@ -47,7 +47,7 @@ export function run(opts) {
       warnWorkspaceOverride(entry.path);
       const cwd = currentDirectory();
       const inside = cwd ? workspaceContaining(cwd, workspaceEntries(settings)) : null;
-      if (inside && path.resolve(inside.path) !== path.resolve(entry.path)) {
+      if (inside && !samePlace(inside.path, entry.path)) {
         note(`note: this directory is in ${inside.name || path.basename(inside.path)}, so commands run here still use ${inside.name || path.basename(inside.path)}`);
       }
       return;

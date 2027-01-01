@@ -220,6 +220,23 @@ export function canonicalWorkspace(ws) {
   return real;
 }
 
+const nativePath = (p) => { try { return fs.realpathSync.native(p); } catch { return null; } };
+/** One folder written in two letter cases, on a disk that ignores case. */
+const sameSpelledFolder = (a, b) => a === b || (a.toLowerCase() === b.toLowerCase() && nativePath(a) !== null && nativePath(a) === nativePath(b));
+
+/**
+ * The key `ws` has in a map of workspaces. gojo before 0.42.0 used the path as it was
+ * typed, so what the user accepted may be stored in another letter case. The exact
+ * spelling wins; without any row the answer is `ws`.
+ */
+export const recordKey = (rows, ws) => (!rows || Object.hasOwn(rows, ws) ? ws : Object.keys(rows).find((key) => sameSpelledFolder(key, ws)) ?? ws);
+
+/** What the store says about `ws`: { record } or { invalid: reason }, or nothing. */
+export function storedTrust(store, ws) {
+  const key = recordKey({ ...store?.records, ...store?.invalid }, ws);
+  return { record: store?.records?.[key], invalid: store?.invalid?.[key] };
+}
+
 /** A relative path inside `root` (lexically and after resolving symlinks), or an error. */
 function containedPath(root, rel, label) {
   if (typeof rel !== 'string' || !rel || rel.includes('\0') || path.isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) {
@@ -648,7 +665,7 @@ export function diffTrustSurfaces(previous, current) {
  */
 export function compareTrust(surface, store) {
   const ws = surface.workspace;
-  const recordedInfo = store?.records?.[ws];
+  const { record: recordedInfo, invalid } = storedTrust(store, ws);
   const base = { workspace: ws, surfaceDigest: surface.digest, recordedDigest: recordedInfo?.surfaceDigest || null };
   if (!surface.resolvable) {
     return { ...base, status: 'unknown', reason: surface.reasons.join('; '), diff: emptyDiff() };
@@ -656,7 +673,6 @@ export function compareTrust(surface, store) {
   // Nothing would run or be installed: the gate never asks (PRD: the bundled base never prompts).
   if (surface.empty) return { ...base, status: 'trusted', empty: true, diff: emptyDiff() };
   if (store?.corrupt) return { ...base, status: 'untrusted', reason: store.corrupt, diff: fullDiff(surface) };
-  const invalid = store?.invalid?.[ws];
   if (invalid) return { ...base, status: 'untrusted', reason: `the trust record is malformed: ${invalid}`, diff: fullDiff(surface) };
   if (!recordedInfo) return { ...base, status: 'untrusted', reason: 'no trust record', diff: fullDiff(surface) };
   if (recordedInfo.surfaceDigest === surface.digest) return { ...base, status: 'trusted', diff: emptyDiff(), record: recordedInfo };
@@ -971,6 +987,8 @@ export function recordTrust({ stateDir, surface, trustedBy, cliVersion, replaceC
       summary: describe(surface),
       entries: surface.entries.filter(isDigestEntry),
     };
+    // One folder has one record: a row in another spelling is the older answer to the same question.
+    for (const key of Object.keys(doc.workspaces)) if (sameSpelledFolder(key, ws)) delete doc.workspaces[key];
     doc.workspaces[ws] = record;
     writeStore(store.file, doc);
     return { record, movedAside };
@@ -983,9 +1001,10 @@ export function revokeTrust({ stateDir, workspace }) {
   return withStoreLock(stateDir, () => {
     const store = readTrust({ stateDir });
     if (store.corrupt) throw new TrustError(store.corrupt, 'corrupt-store');
-    if (!store.raw || !Object.hasOwn(store.raw.workspaces, ws)) return { revoked: false, workspace: ws };
+    const keys = Object.keys(store.raw?.workspaces || {}).filter((key) => sameSpelledFolder(key, ws));
+    if (!keys.length) return { revoked: false, workspace: ws };
     const workspaces = { ...store.raw.workspaces };
-    delete workspaces[ws];
+    for (const key of keys) delete workspaces[key];
     writeStore(store.file, { schemaVersion: TRUST_SCHEMA_VERSION, workspaces });
     return { revoked: true, workspace: ws };
   });
@@ -1128,8 +1147,8 @@ export function untrustedTestCommands({ stateDir, workspace, tests, secrets = []
   const redacted = secretList(secrets);
   const wanted = tests.map((t) => ({ path: trimSlashes(t.path), command: redactString(String(t.command).trim(), redacted) }));
   if (store.corrupt) return { reason: store.corrupt, untrusted: wanted };
-  if (store.invalid?.[ws]) return { reason: `the trust record is malformed: ${store.invalid[ws]}`, untrusted: wanted };
-  const record = store.records?.[ws];
+  const { record, invalid } = storedTrust(store, ws);
+  if (invalid) return { reason: `the trust record is malformed: ${invalid}`, untrusted: wanted };
   if (!record) return { reason: 'the workspace has no trust record', untrusted: wanted };
   const accepted = new Set(record.entries.filter((e) => e.kind === 'repo-test').map((e) => `${e.id}\0${e.command}`));
   const untrusted = wanted.filter((t) => !accepted.has(`${t.path}\0${t.command}`));
@@ -1200,7 +1219,8 @@ export function migrateExistingWorkspaces({ stateDir, cliVersion, candidates, no
       results.push({ workspace: c.workspace, name, outcome: 'pending', reason: store.corrupt, warning: migrationPendingWarning(name, 'the trust store is corrupt') });
       continue;
     }
-    if (store.records[ws] || store.invalid[ws]) {
+    const stored = storedTrust(store, ws);
+    if (stored.record || stored.invalid) {
       results.push({ workspace: c.workspace, name, outcome: 'already-recorded' });
       continue;
     }
