@@ -65,7 +65,8 @@ state of the branch, and pushes it. It never forces a push and never includes
 another workspace's folder. Without `-m` the message is `update N files`. When
 teammates changed the same folder, gojo merges file by file.
 
-The answer counts the files and names each one that is deleted for everyone:
+The answer counts the files and names the ones that are deleted for everyone, up to
+ten of them:
 
 ```text
 ==> published shop/: 0 files added, 1 changed, 1 deleted; commit e39efc9e237f on main
@@ -128,6 +129,10 @@ a file, the next update removes it here too, and a publish doesn't bring it back
 you changed that file, it stays, and publishing stops until you delete it or save it
 under another name. Unpublished changes hold updates back, and purged files stay on
 the machine until then. So tell your teammates when you purge something.
+
+Rewrite the same branch for this. If the clean history goes to a new branch and the old
+one is removed, a clone that had the old history stops updating. Copy unpublished files
+out of it, move the clone away and run `gojo sync`.
 
 **Two names for one file.** A repository can hold `page.html` and `PAGE.html`,
 pushed with Git or from Linux. On macOS these are one file. gojo then leaves both

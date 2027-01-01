@@ -40,7 +40,7 @@ Organizations and artifacts
 - `gojo artifacts publish [-m MESSAGE]` pushes the workspace's folder, and only
   that, to the organization's repository. It refuses secrets, large files, links,
   Git LFS files, names that are one file on macOS and Windows, and conflicts. It
-  never forces a push, and names every file it deletes for the team. A file that
+  never forces a push, and says what it deletes for the team. A file that
   somebody purged from the repository's history isn't published again. `gojo
   artifacts path` prints the folder,
   and `gojo artifacts browse <folder>` checks out another workspace's folder to
@@ -162,10 +162,19 @@ Profiles and the gateway
     sync`. Unpublished files stay in the old folder, and gojo doesn't mention them.
   - Two clones of one workspace on a machine share the folder, and the guard lets
     agents write there only from the clone that was synced last.
+  - To purge a file, rewrite the same branch. When the clean history goes to a new
+    branch and the old one is removed, clones with the old history stop updating.
+    Renaming the branch from `x` to `x/y` stops them too.
 - **Artifacts, publishing:**
   - Publishing reads each file by itself, so hundreds of files take some seconds.
   - A rename that changes only upper and lower case isn't published from macOS.
   - Files that Git ignores are left out without a message.
+  - When `HostName` in `~/.ssh/config` sends a full host name to another one, the
+    first publish claims the folder with that other name, and teammates without the
+    setting are refused.
+  - After a teammate removed a folder whose name differs from yours only in upper and
+    lower case, the first publish can say that there is nothing to publish. Publish
+    again.
   - The secret scan doesn't read binary or UTF-16 files.
   - Agent files such as `CLAUDE.md` or `.claude/` in the folder are published like
     any other file.
