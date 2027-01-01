@@ -17,7 +17,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { HERE } from './core/env.mjs';
 import { nonInteractiveGitEnv } from './repo-update.mjs';
-import { canonicalJson, diffTrustSurfaces } from './trust.mjs';
+import { canonicalJson, diffTrustSurfaces, recordKey } from './trust.mjs';
 
 export const TRUST_MODE_FILE = 'trust-mode.json';
 export const MODES = Object.freeze(['strict', 'source']);
@@ -62,7 +62,7 @@ function validMode(ws, rec) {
 export function readTrustMode({ stateDir, workspace }) {
   const { doc, problem } = readModeDoc(stateDir);
   if (problem) return { mode: 'strict', problem };
-  const rec = doc.workspaces[workspace];
+  const rec = doc.workspaces[recordKey(doc.workspaces, workspace)];
   if (rec === undefined) return { mode: 'strict' };
   if (!validMode(workspace, rec)) return { mode: 'strict', problem: `the trust mode record for ${workspace} is malformed` };
   return rec;
@@ -73,13 +73,15 @@ export function writeTrustMode({ stateDir, workspace, mode, origin, branch, acce
   fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const { doc, problem } = readModeDoc(stateDir);
   const base = problem ? { schemaVersion: 1, workspaces: {} } : doc;
-  const prior = base.workspaces[workspace];
+  const priorKey = recordKey(base.workspaces, workspace);
+  const prior = base.workspaces[priorKey];
   const record = { mode, setAt: now.toISOString() };
   if (mode === 'source') {
     Object.assign(record, { origin: normalizeRemote(origin), branch });
     const accepted = acceptedCommit || (isObject(prior) && prior.mode === 'source' && prior.origin === record.origin && prior.branch === branch ? prior.acceptedCommit : undefined);
     if (accepted) { record.acceptedCommit = accepted; record.acceptedAt = acceptedCommit ? now.toISOString() : prior.acceptedAt; }
   }
+  delete base.workspaces[priorKey]; // possibly the same folder in another letter case
   base.workspaces[workspace] = record;
   const file = trustModePath(stateDir);
   const tmp = path.join(stateDir, `.${TRUST_MODE_FILE}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);

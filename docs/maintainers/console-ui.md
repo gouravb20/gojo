@@ -147,8 +147,12 @@ them as untrusted:
   SVG as an image (`<img src="data:image/svg+xml,...">`), where scripts, links
   and outside references do nothing. That is also why the styles Mermaid puts
   on its SVG need no change to the console's Content Security Policy.
+- **Images** from the docs are measured by the gateway first (`undrawable()` in
+  `mcp/engine.py`): a browser draws an image on the page's own thread, and no
+  timeout can stop it. The limits come from timing files at the limit in Edge.
 - **Workers** start when a document first needs one, do one job at a time and
-  are ended after 15 seconds without an answer (`workers.js`). The gateway
+  are ended after 15 seconds without an answer (`workers.js`). A job of a page
+  that was left is dropped when its turn comes. The gateway
   serves both with a policy of their own, `default-src 'none'`, so they cannot
   send a request. It knows them by name (`CONSOLE_WORKER_RE` in
   `mcp/engine.py`): a new worker needs a name there, in `WORKERS` in

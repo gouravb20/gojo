@@ -415,7 +415,7 @@
         },
         "maxFileMiB": {
           "type": "integer",
-          "description": "Largest file gojo artifacts publish accepts, in MiB, from 1 to 1024 (default 25)."
+          "description": "Largest file gojo artifacts publish accepts, in MiB, from 1 to 500 (default 25)."
         }
       },
       "additionalProperties": false

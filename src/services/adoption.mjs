@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { notClonedMessage, repositoryDestinationMissing, repositoryOriginProblem } from '../domain/repositories.mjs';
 import { askText } from '../cli/prompt.mjs';
 import { hasUserContent } from '../local-stores.mjs';
+import { guardedGitText } from '../git-guard.mjs';
 /**
  * Artifacts are HTML and Markdown outputs shared through their own repository,
  * mounted as a submodule of the workspace. They are cloned on a branch (never
@@ -193,9 +194,10 @@ export function wikiNonMarkdownFiles(ws, domain) {
   const dir = safeDomainPath(ws, domain.wiki.path, 'wiki.path');
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return [];
   let rels = null;
-  if (gitText(dir, ['rev-parse', '--show-toplevel']) !== null) {
-    const r = spawnSync('git', ['-C', dir, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'], { encoding: 'utf8' });
-    if (r.status === 0) rels = (r.stdout || '').split('\0').filter(Boolean);
+  // Guarded: a wiki/ folder that came with a pull may pose as a repository whose config names commands.
+  if (guardedGitText(dir, ['rev-parse', '--show-toplevel']) !== null) {
+    const listed = guardedGitText(dir, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.']);
+    if (listed !== null) rels = listed.split('\0').filter(Boolean);
   }
   if (!rels) {
     rels = [];

@@ -40,7 +40,11 @@ export function docsWorktreeAt(dir) {
   return { ws: marker.workspace, name: marker.name, root: dir };
 }
 
-/** Record which workspace on this machine owns each folder of an organization's artifacts clone. */
+/**
+ * Record which workspaces on this machine have each folder of an organization's
+ * artifacts clone: { <folder>: [<workspace path>, ...] }. Two clones of one
+ * workspace repository share their folder; the first is the one synced last.
+ */
 export function writeArtifactsOwners(clone, folders) {
   const file = path.join(clone, '.git', FOLDERS_FILE);
   const text = `${JSON.stringify({ schemaVersion: 1, folders }, null, 2)}\n`;
@@ -49,16 +53,18 @@ export function writeArtifactsOwners(clone, folders) {
   if (before !== text) fs.writeFileSync(file, text);
 }
 
-/** { clone, folders: { <folder>: <workspace path> } } when `dir` is the top of an artifacts clone, else null. */
+/** { clone, folders: { <folder>: [<workspace path>, ...] } } when `dir` is the top of an artifacts clone, else null. */
 export function artifactsCloneAt(dir) {
   const found = json(path.join(dir, '.git', FOLDERS_FILE));
-  return found?.folders && typeof found.folders === 'object' ? { clone: dir, folders: found.folders } : null;
+  if (!found?.folders || typeof found.folders !== 'object') return null;
+  return { clone: dir, folders: Object.fromEntries(Object.entries(found.folders).map(([folder, paths]) => [folder, [paths].flat().filter((p) => typeof p === 'string')])) };
 }
 
 /**
  * Where `target` is inside an organization's artifacts clone, by real path:
- * { clone, folder, ws }, with folder and ws null when it is in no workspace's
- * folder. Null when it is in no artifacts clone at all.
+ * { clone, folder, ws, all }, with folder and ws null when it is in no workspace's
+ * folder. `all` are the workspaces that have the folder, `ws` is the one a command
+ * in it acts on. Null when it is in no artifacts clone at all.
  */
 export function artifactsOwner(target) {
   // The target may not exist yet: resolve its deepest existing ancestor.
@@ -70,8 +76,8 @@ export function artifactsOwner(target) {
     const clone = artifactsCloneAt(at);
     if (clone) {
       const folder = path.relative(at, abs).split(path.sep)[0] || null;
-      const ws = folder && Object.hasOwn(clone.folders, folder) ? clone.folders[folder] : null;
-      return { clone: at, folder: ws ? folder : null, ws };
+      const all = folder && Object.hasOwn(clone.folders, folder) ? clone.folders[folder] : [];
+      return { clone: at, folder: all.length ? folder : null, ws: all[0] || null, all };
     }
     if (path.dirname(at) === at) return null;
   }

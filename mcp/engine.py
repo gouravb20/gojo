@@ -92,6 +92,10 @@ Client sync options: --client-enable ID=a,b / --client-disable ID=a,b per client
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
+import bisect
+import collections
 import datetime
 import glob
 import hashlib
@@ -118,6 +122,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import xml.parsers.expat
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -3169,7 +3174,7 @@ def parse_artifacts_map(text: str) -> ArtifactsMap:
         spot = _map_docs(row.get("docs")) if isinstance(row, dict) else None
         if isinstance(name, str) and _ARTIFACTS_WORKSPACE_RE.fullmatch(name) and name not in docs and spot:
             docs[name] = spot
-        elif name not in found:
+        elif not isinstance(name, str) or name not in found:
             log.warning("artifacts map: a row without a valid name and absolute folder was left out")
     default = doc.get("default")
     return ArtifactsMap(found, default if isinstance(default, str) and default in found else "",
@@ -3221,8 +3226,18 @@ DOCS_TYPES = {
 }
 DOCS_TEXT_MAX = 1024 * 1024
 DOCS_IMAGE_MAX = 8 * 1024 * 1024
+DOCS_SVG_MAX = 2 * 1024 * 1024
+# A browser draws an image on the page's own thread and cannot be stopped, so what it would
+# take long to draw is refused: too many shapes in the file, too many that its references add
+# (<use>, patterns, masks...; measured in Edge, at the limit it takes about 3 s), or pixels of a PNG.
+DOCS_SHAPES_MAX = 100_000
+DOCS_DRAW_MAX = 20_000
+DOCS_EFFECT = 100   # what one use of a mask or a filter counts: each draws a picture of its own first
+DOCS_PIXELS_MAX = 50_000_000
 DOCS_MAX_FILES = 3000   # files listed per request, over all of a workspace's areas
 DOCS_MAX_DEPTH = 16
+DOCS_MAX_FOLDERS = 3000   # visited per request, and entries of any type looked at
+DOCS_MAX_ENTRIES = 50000
 # On every docs file. An SVG may hold script: opened on its own it is sandboxed without
 # scripts, and as an image (how the view shows it) a browser never runs any.
 DOCS_HEADERS = (*CONSOLE_SECURITY_HEADERS[:-1],
@@ -3247,38 +3262,75 @@ def _docs_limit(name: str) -> int:
     return DOCS_TEXT_MAX if _docs_type(name) == DOCS_TYPES[".md"] else DOCS_IMAGE_MAX
 
 
-def _docs_files(root: str, room: int, below: str = "") -> tuple[list[dict], bool]:
-    """([{"path", "size"}], truncated): the documentation files under `root` (or its folder
-    `below`), sorted. Never through a symlink, no dotfile, no other type, at most `room`."""
-    start = _artifact_parts("/" + below, "")
-    if not root or start is None or artifact_dir_problem(root):
-        return [], False
-    found, waiting, truncated = [], [start], False
-    while waiting:
-        parts = waiting.pop()
+def _docs_root_problem(root: str) -> str | None:
+    """Why nothing is read below this folder of the map, or None. The map has real paths: when one
+    leads elsewhere now, a folder on the way was replaced by a link after gojo looked."""
+    return artifact_dir_problem(root) or (None if os.path.realpath(root) == root else f"leads through a link: {root}")
+
+
+class _DocsWalk:
+    """What one request may still look at, over all the folders it lists; `cut` once that was not all there is."""
+    def __init__(self):
+        self.folders, self.entries, self.cut = DOCS_MAX_FOLDERS, DOCS_MAX_ENTRIES, False
+
+    def names(self, fd: int, path: str) -> list[str]:
+        """A folder's entries without dotfiles, sorted, as far as the limits go."""
+        if self.folders <= 0 or self.entries <= 0:
+            self.cut = True
+            return []
+        self.folders -= 1
+        try:
+            found = sorted(os.listdir(fd) if os.listdir in os.supports_fd else os.listdir(path), key=str.lower)
+        except OSError:
+            return []
+        self.cut = self.cut or len(found) > self.entries
+        found, self.entries = found[:self.entries], self.entries - len(found)
+        return [name for name in found if not name.startswith(".") and _is_text(name)]
+
+
+def _is_text(name: str) -> bool:
+    """Whether a file name is UTF-8: no address in the page can name another one."""
+    try:
+        name.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _docs_files(root: str, room: int, walk: _DocsWalk, below: str = "") -> list[dict]:
+    """[{"path", "size"}]: the documentation files under `root` (or its folder `below`), sorted.
+    Never through a symlink, no dotfile, no other type, at most `room`; the upper folders first."""
+    start = _path_parts(below)
+    if not root or start is None or _docs_root_problem(root):
+        return []
+    found, waiting = [], collections.deque([start])
+    while waiting and len(found) <= room:
+        parts = waiting.popleft()
         opened = _artifact_open(parts, root, False)
         if opened is None:
             continue
         fd, info = opened
         try:
-            for name, item in _folder_entries(fd, os.path.join(root, *parts)) if stat.S_ISDIR(info.st_mode) else ():
+            for name in walk.names(fd, os.path.join(root, *parts)) if stat.S_ISDIR(info.st_mode) else ():
+                item = _entry_info(fd, os.path.join(root, *parts), name)
+                if item is None:
+                    continue
                 if stat.S_ISDIR(item.st_mode):
                     if len(parts) < DOCS_MAX_DEPTH:
                         waiting.append([*parts, name])
                     else:
-                        truncated = True
+                        walk.cut = True
                 elif stat.S_ISREG(item.st_mode) and _docs_type(name):
-                    if len(found) >= room:
-                        return sorted(found, key=lambda f: f["path"].lower()), True
                     found.append({"path": "/".join([*parts, name]), "size": item.st_size})
         finally:
             os.close(fd)
-    return sorted(found, key=lambda f: f["path"].lower()), truncated
+    walk.cut = walk.cut or len(found) > room
+    return sorted(found[:room], key=lambda f: f["path"].lower())
 
 
 def _docs_read(root: str, parts: list[str]) -> bytes | None:
     """One documentation file, or None when it is missing or not servable; _BodyError when it is too large."""
-    if not parts or not _docs_type(parts[-1]) or artifact_dir_problem(root):
+    if not parts or not _docs_type(parts[-1]) or _docs_root_problem(root):
         return None
     opened = _artifact_open(parts, root, False)
     if opened is None:
@@ -3292,6 +3344,238 @@ def _docs_read(root: str, parts: list[str]) -> bytes | None:
     if len(body) > limit:
         raise _BodyError(413, f"this file is larger than {limit // (1024 * 1024)} MiB")
     return body
+
+
+class _Undrawable(Exception):
+    """Why an image is not drawn, as the end of "This image is not drawn: ..."."""
+
+
+_SVG_URL_RE = re.compile(r"""url\(\s*["']?[^)"'#]*#([^)"']*)""", re.I)
+_SVG_DATA_RE = re.compile(r"""data:([^,"']*),([^"')]*)""", re.I)
+_CSS_ESCAPE_RE = re.compile(r"\\([0-9a-f]{1,6})\s?|\\(.)", re.I | re.S)
+_SVG_ONCE = {"clip-path", "mask", "filter", "mask-image", "-webkit-mask", "-webkit-mask-image", "-webkit-clip-path"}   # not inherited
+_SVG_ANIMATIONS = {"animate", "set", "animateTransform", "animateMotion", "animateColor"}
+_SVG_FRAMES = {"iframe", "object", "embed", "link", "frame"}
+
+
+def _css_text(text: str) -> str:
+    """CSS without comments and escapes, so that nothing in it is spelled another way."""
+    def char(match) -> str:
+        code = int(match[1], 16) if match[1] else 0
+        return match[2] or (chr(code) if 0 < code < 0x110000 else "\ufffd")
+    return _CSS_ESCAPE_RE.sub(char, re.sub(r"/\*.*?(?:\*/|\Z)", "", text, flags=re.S))
+
+
+class _SvgCost:
+    """How many shapes an SVG draws, and how many of them its references add (DOCS_DRAW_MAX is the limit).
+
+    <use> copies its target, and a pattern, mask or marker is drawn again for every shape that has
+    it: a few nested references in a small file are millions of shapes. Where it cannot tell, it
+    counts too many, and raises _Undrawable."""
+
+    def __init__(self, depth: int = 0):
+        self.depth = depth                  # of images inside images
+        self.weight: list[int] = []         # one per element: the shapes it is by itself
+        self.ends: list[int] = []           # index after its last descendant
+        self.lengths: list[int] = []        # coordinates it may hold, for markers
+        self.names: list[tuple[str, str, set]] = []
+        self.ids: dict[str, int] = {}
+        self.refs: list[tuple[int, str, str]] = []   # (element, target id, "once" | "each" | "point")
+        self.open: list[int] = []
+        self.shapes = self.text = 0
+        self.css: list[str] | None = None
+        self.rules: list[str] = []
+
+    def measure(self, body: bytes) -> int:
+        parser = xml.parsers.expat.ParserCreate(namespace_separator=" ")
+        parser.StartElementHandler, parser.EndElementHandler = self.start, self.end
+        parser.CharacterDataHandler, parser.ProcessingInstructionHandler = self.data, self.instruction
+        try:
+            parser.Parse(body, True)
+        except (xml.parsers.expat.ExpatError, ValueError, LookupError):
+            raise _Undrawable("it is not a well-formed SVG file") from None
+        for sheet in self.rules:
+            self.sheet(_css_text(sheet))
+        return self.total()
+
+    def add(self, at: int, shapes: int) -> None:
+        self.weight[at] += shapes
+        self.shapes += shapes
+        if self.shapes > DOCS_SHAPES_MAX:
+            raise _Undrawable("it has too many shapes")
+
+    def grow(self, size: int) -> None:   # also of text that entities repeat
+        self.text += size
+        if self.text > 4 * DOCS_SVG_MAX:
+            raise _Undrawable("its text entities make it too large")
+
+    def instruction(self, target: str, _data: str) -> None:
+        if target.lower() == "xml-stylesheet":
+            raise _Undrawable("it loads a style sheet")
+
+    def data(self, text: str) -> None:
+        self.grow(len(text))
+        if self.css is not None:
+            self.css.append(text)
+
+    def start(self, tag: str, attributes: dict) -> None:
+        name, at = tag.rsplit(" ", 1)[-1], len(self.weight)
+        if len(self.open) >= 200:
+            raise _Undrawable("it nests its shapes too deeply")
+        if name.lower() in _SVG_FRAMES:
+            raise _Undrawable(f"it holds another document (<{name}>)")
+        values = {key.rsplit(" ", 1)[-1]: value for key, value in attributes.items()}
+        self.grow(sum(map(len, attributes.values())))
+        self.weight.append(0)
+        self.add(at, 1)
+        self.ends.append(at + 1)
+        self.lengths.append(1 + max(len(values.get("d", "")), len(values.get("points", ""))) // 4)
+        self.names.append((name, values.get("id", ""), set(values.get("class", "").split())))
+        self.ids.setdefault(values.get("id", ""), at)
+        self.open.append(at)
+        if name == "style":
+            self.css = []
+        moves = name in _SVG_ANIMATIONS
+        for key, value in values.items():
+            if key in ("href", "src"):
+                link = re.sub(r"[\t\n\r]", "", value).strip()
+                if link[:5].lower() == "data:":
+                    self.add(at, self.nested(link))
+                elif "#" in link and name != "a" and not moves:
+                    self.refs.append((at, urllib.parse.unquote(link.split("#", 1)[1]), "once"))
+            elif moves and (key == "attributeName" and value.strip().lower().endswith("href")
+                            or key in ("to", "from", "by", "values") and re.search(r"url\(|data:", _css_text(value), re.I)):
+                raise _Undrawable("it changes its references while it runs")
+            elif key == "style":
+                self.declarations(at, _css_text(value))
+            elif "(" in value or "data:" in value.lower():
+                self.declarations(at, f"{key}:{_css_text(value)}")
+
+    def end(self, _tag: str) -> None:
+        at = self.open.pop()
+        self.ends[at] = len(self.weight)
+        if self.css is not None and self.names[at][0] == "style":
+            self.rules.append("".join(self.css))
+            self.css = None
+
+    def nested(self, link: str) -> int:
+        """The shapes of an image inside this one; a bitmap is one."""
+        kind, _, data = link[5:].partition(",")
+        try:
+            body = urllib.parse.unquote_to_bytes(data)
+            if ";base64" in kind.lower():
+                body = base64.b64decode(re.sub(rb"\s", b"", body) + b"==")
+        except (ValueError, binascii.Error):
+            return 1
+        if "svg" in kind.lower() or "xml" in kind.lower():
+            if self.depth >= 3:
+                raise _Undrawable("it nests images too deeply")
+            return _SvgCost(self.depth + 1).measure(body)
+        _check_pixels(body)
+        return 1
+
+    def declarations(self, at: int, text: str) -> None:
+        """The references in `property: value; ...`, for one element."""
+        for part in re.split(r";(?!base64)", text):
+            prop = part.partition(":")[0].strip().lower()
+            for target in _SVG_URL_RE.findall(part):
+                kind = "point" if prop.startswith("marker") else "once" if prop in _SVG_ONCE else "each"
+                self.refs.append((at, urllib.parse.unquote(target.strip()), kind))
+            for match in _SVG_DATA_RE.finditer(part):
+                self.add(at, self.nested(match[0]))
+
+    def sheet(self, css: str) -> None:
+        """A style sheet's references, for every element that one of its names could mean."""
+        if "@import" in css.lower():
+            raise _Undrawable("it loads a style sheet")
+        if not re.search(r"url\(|data:", css, re.I):
+            return
+        if re.search(r"@(?:keyframes|-webkit-keyframes|property)", css, re.I):
+            raise _Undrawable("it changes its references while it runs")
+        by_name: dict[str, list[int]] = {}
+        for at, (name, own_id, classes) in enumerate(self.names):
+            for key in {name, own_id, *classes}:
+                by_name.setdefault(key, []).append(at)
+        for rule in css.split("}"):
+            selector, _, body = rule.rpartition("{")
+            if not re.search(r"url\(|data:", body, re.I):
+                continue
+            if re.search(r"[*\[&]|:(?!hover|active|focus|visited|link)", selector):
+                raise _Undrawable("its style sheet cannot be checked")
+            for at in {at for key in re.findall(r"[\w-]+", selector) for at in by_name.get(key, ())}:
+                self.declarations(at, body)
+                if len(self.refs) > DOCS_SHAPES_MAX:
+                    raise _Undrawable("it has too many references")
+
+    def total(self) -> int:
+        """The shapes of the whole file: each reference counts as often as what it is on is drawn."""
+        weights, lengths = [0], [0]
+        for weight, length in zip(self.weight, self.lengths):
+            weights.append(weights[-1] + weight)
+            lengths.append(lengths[-1] + length)
+        self.refs.sort()
+        places = [ref[0] for ref in self.refs]
+        costs: dict[int, int | None] = {}   # None: being counted, so a reference to it is a circle
+        steps = 0
+
+        def inside(at: int) -> list[tuple[int, str, str]]:
+            return self.refs[bisect.bisect_left(places, at):bisect.bisect_left(places, self.ends[at])]
+
+        waiting = [(0, inside(0), False)] if self.weight else []
+        while waiting:
+            at, refs, ready = waiting.pop()
+            steps += 1 + len(refs)
+            if steps > 5 * DOCS_SHAPES_MAX:
+                raise _Undrawable("it has too many references")
+            if not ready:
+                if costs.get(at, 0) is None:
+                    raise _Undrawable("it refers to itself")
+                if at in costs:
+                    continue
+                costs[at] = None
+                waiting.append((at, refs, True))
+                for target in {self.ids[name] for _, name, _ in refs if name in self.ids}:
+                    if costs.get(target, 0) is None:
+                        raise _Undrawable("it refers to itself")
+                    if target not in costs:
+                        waiting.append((target, inside(target), False))
+                continue
+            added = 0
+            for source, name, kind in refs:
+                target = self.ids.get(name)
+                if target is None:
+                    continue
+                end = self.ends[source]
+                times = 1 if kind == "once" else end - source if kind == "each" else lengths[end] - lengths[source]
+                kind = self.names[target][0]
+                if kind not in ("linearGradient", "radialGradient"):   # these draw nothing themselves
+                    added += times * ((costs[target] or 1) + (DOCS_EFFECT if kind in ("mask", "filter") else 0))
+                if added > DOCS_DRAW_MAX:
+                    raise _Undrawable(f"its references add more than {DOCS_DRAW_MAX:,} shapes")
+            costs[at] = weights[self.ends[at]] - weights[at] + added
+        return costs.get(0) or 0
+
+
+def _check_pixels(body: bytes) -> None:
+    """_Undrawable for a PNG that is far larger than its file says."""
+    if body[:8] == b"\x89PNG\r\n\x1a\n" and len(body) >= 24:
+        wide, high = int.from_bytes(body[16:20], "big"), int.from_bytes(body[20:24], "big")
+        if wide * high > DOCS_PIXELS_MAX:
+            raise _Undrawable(f"it has {wide:,} x {high:,} pixels")
+
+
+def undrawable(name: str, body: bytes) -> str | None:
+    """Why the browser gets no image to draw for this file, or None."""
+    try:
+        if _docs_type(name) == DOCS_TYPES[".svg"]:
+            if len(body) > DOCS_SVG_MAX:
+                raise _Undrawable(f"it is larger than {DOCS_SVG_MAX // (1024 * 1024)} MiB")
+            _SvgCost().measure(body)
+        elif _docs_type(name) == DOCS_TYPES[".png"]:
+            _check_pixels(body)
+    except _Undrawable as exc:
+        return str(exc)
+    return None
 
 
 def _is_blob(body: bytes, blob: str) -> bool:
@@ -3311,7 +3595,7 @@ def _docs_differs(draft: str, merged: str, file: dict, blob: str | None) -> str 
         except _BodyError:
             pass
     parts = file["path"].split("/")
-    opened = _artifact_open(parts, merged, False) if merged and not artifact_dir_problem(merged) else None
+    opened = _artifact_open(parts, merged, False) if merged and not _docs_root_problem(merged) else None
     if opened is None:
         return "new"
     os.close(opened[0])
@@ -3326,13 +3610,13 @@ def _docs_differs(draft: str, merged: str, file: dict, blob: str | None) -> str 
 def _docs_deleted(docs: WorkspaceDocs, session: DocsSession) -> list[dict]:
     """The workspace's documents that a docs session started with and deleted."""
     def there(root: str, path: str) -> bool:
-        parts = _artifact_parts("/" + path, "")
+        parts = _path_parts(path)
         opened = _artifact_open(parts, root, False) if parts and _docs_type(parts[-1]) else None
         if opened:
             os.close(opened[0])
         return bool(opened)
 
-    if not session.base or artifact_dir_problem(session.root) or not docs.context or artifact_dir_problem(docs.context):
+    if not session.base or _docs_root_problem(session.root) or not docs.context or _docs_root_problem(docs.context):
         return []
     return [{"path": path, "size": 0, "state": "deleted"} for path in sorted(session.base)
             if there(docs.context, path) and not there(session.root, path)]
@@ -3341,24 +3625,23 @@ def _docs_deleted(docs: WorkspaceDocs, session: DocsSession) -> list[dict]:
 def docs_document(name: str, docs: WorkspaceDocs) -> dict:
     """One workspace's docs: context files, wiki files, and the drafts of its open docs
     sessions (only what a session changed). No absolute path."""
-    context, cut = _docs_files(docs.context, DOCS_MAX_FILES)
-    wiki, more = _docs_files(docs.wiki, DOCS_MAX_FILES - len(context))
-    room, truncated, drafts = DOCS_MAX_FILES - len(context) - len(wiki), cut or more, []
+    walk = _DocsWalk()
+    context = _docs_files(docs.context, DOCS_MAX_FILES, walk)
+    wiki = _docs_files(docs.wiki, DOCS_MAX_FILES - len(context), walk)
+    room, drafts = DOCS_MAX_FILES - len(context) - len(wiki), []
     for session, own in sorted(docs.sessions.items()):
         files: dict[str, dict] = {}
         for folder in own.folders:
-            listed, cut = _docs_files(own.root, DOCS_MAX_FILES, folder)
-            truncated = truncated or cut
-            for file in listed:
+            for file in _docs_files(own.root, DOCS_MAX_FILES, walk, folder):
                 state = _docs_differs(own.root, docs.context, file, (own.base or {}).get(file["path"])) \
                     if file["path"] not in files else None
-                if state and room > 0:
+                if state:
                     files[file["path"]] = {**file, "state": state}
-                    room -= 1
-                elif state:
-                    truncated = True
-        drafts.append({"session": session, "files": [*files.values(), *_docs_deleted(docs, own)[:room]]})
-    return {"schema": 1, "workspace": {"name": name}, "truncated": truncated,
+        changed = [*files.values(), *_docs_deleted(docs, own)]
+        walk.cut = walk.cut or len(changed) > room
+        drafts.append({"session": session, "files": changed[:room]})
+        room -= len(changed[:room])
+    return {"schema": 1, "workspace": {"name": name}, "truncated": walk.cut,
             "context": {"path": docs.context_path, "files": context},
             "wiki": {"path": docs.wiki_path, "files": wiki}, "drafts": drafts}
 
@@ -3424,7 +3707,11 @@ def _artifact_parts(raw_path: str, mount: str = ARTIFACTS_MOUNT) -> list[str] | 
     Decoded once; a component may not be empty, "." or "..", start with "." (so
     .git and friends are never served), or contain a separator or NUL.
     """
-    rel = urllib.parse.unquote(raw_path[len(mount):], errors="strict")
+    return _path_parts(urllib.parse.unquote(raw_path[len(mount):], errors="strict"))
+
+
+def _path_parts(rel: str) -> list[str] | None:
+    """The components of a path that is not encoded (any more), or None, by the rules of _artifact_parts."""
     if "\x00" in rel or "\\" in rel:
         return None
     parts = [p for p in rel.split("/") if p != ""]
@@ -3510,6 +3797,15 @@ def _organization_index(name: str, root: str, folders: tuple[str, ...]) -> bytes
                           items or "<li><em>no folder is on this machine yet</em></li>")
 
 
+def _entry_info(fd: int, path: str, name: str):
+    """lstat of one entry of an open folder, or None; `path` is used where fds are not supported."""
+    try:
+        return os.stat(name, dir_fd=fd, follow_symlinks=False) if os.stat in os.supports_dir_fd \
+            else os.lstat(os.path.join(path, name))
+    except OSError:
+        return None
+
+
 def _folder_entries(fd: int, path: str):
     """(name, lstat) of a folder's entries, without dotfiles; `path` is used where fds are not supported."""
     try:
@@ -3519,12 +3815,9 @@ def _folder_entries(fd: int, path: str):
     for name in sorted(names, key=str.lower)[:ARTIFACTS_MAX_LISTING]:
         if name.startswith("."):
             continue
-        try:
-            info = os.stat(name, dir_fd=fd, follow_symlinks=False) if os.stat in os.supports_dir_fd \
-                else os.lstat(os.path.join(path, name))
-        except OSError:
-            continue
-        yield name, info
+        info = _entry_info(fd, path, name)
+        if info is not None:
+            yield name, info
 
 
 def _artifact_listing(fd: int, parts: list[str], root: str, prefix: tuple = (), mount: str = "artifacts") -> bytes:
@@ -4384,6 +4677,12 @@ class Handler(BaseHTTPRequestHandler):
             raise ConsoleError(413, "too_large", str(exc)) from None
         if body is None:
             raise ConsoleError(404, "not_found", "no such document")
+        if urllib.parse.urlsplit(self.path).query == "download":
+            self._console_send(200, body, "application/octet-stream", security=DOCS_HEADERS, extra=(("Content-Disposition", "attachment"),))
+            return
+        problem = undrawable(path[-1], body)
+        if problem:
+            raise ConsoleError(422, "not_drawn", problem)
         self._console_send(200, body, _docs_type(path[-1]), security=DOCS_HEADERS)
 
     # -- POST /__control/* (Bearer only, even with client auth off) ------------ #

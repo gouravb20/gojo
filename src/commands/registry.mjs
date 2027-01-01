@@ -246,7 +246,7 @@ clones are never touched. Legacy gojo task IDs are not supported.`,
     usage: [
       'docs <group/repo>[,...] [--name NAME] [--scratch] [--no-open]',
       'docs list [--json]',
-      'docs finish [group/repo|name] [--apply [--draft] | --cleanup] [--exclude GLOB] [--json]',
+      'docs finish [group/repo|name] [--apply [--draft] [-y] | --cleanup] [--exclude GLOB] [--json]',
       'docs view [group/repo]',
     ],
     details: `Docs about a repository live in the workspace repository, in
@@ -267,9 +267,11 @@ finish shows what would be sent. --apply checks the files, commits them,
 merges what teammates pushed to the session's branch (never by force), pushes
 the branch of the workspace repository and opens a pull request against the
 team branch. On a conflict it names the files: edit them, then run the same
-command again. --cleanup removes the worktrees after the merge; docs that Git
-ignores keep the worktree, and --cleanup --exclude GLOB drops them. Only
-Markdown, Mermaid, SVG and PNG files are allowed.
+command again. Of a picture, or a file one side deleted, it sends the version
+in the folder only with -y; an agent asks the user first. --cleanup removes
+the worktrees after the merge; docs that Git ignores keep the worktree, and
+--cleanup --exclude GLOB drops them. Only Markdown, Mermaid, SVG and PNG files
+are allowed.
 view opens the docs in the gateway console, with the drafts of open sessions.`,
     examples: ['gojo docs shop/api', 'gojo docs shop/api,shop/web', 'gojo docs finish shop/api --apply'],
   },
@@ -486,12 +488,13 @@ gateway does not listen on loopback.`,
   {
     name: 'artifacts', group: 'MCP servers',
     load: () => import('./wiki.mjs'),
-    arity: { show: 0, set: 1, unset: 0, url: 0, open: 0, up: 0, down: 0, status: 0, path: 0, publish: 0, browse: 1 },
+    arity: { show: 0, set: 1, unset: 0, url: 0, open: 0, up: 0, down: 0, status: 0, path: 0, publish: 0, take: Infinity, browse: 1 },
     summary: 'serve your HTML and Markdown outputs at /artifacts',
     usage: [
       'artifacts [show|set <url> [--ref BRANCH]|unset|url|open|up|down|status]',
       'artifacts path',
       'artifacts publish [-m MESSAGE]',
+      'artifacts take <file>...',
       'artifacts browse <folder> [--remove]',
     ],
     details: `When the environment declares an artifacts repository for its
@@ -499,8 +502,9 @@ organization, artifacts/ leads to this workspace's folder in one shared clone.
 publish commits that folder alone and pushes it (never by force) after looking
 for secrets and large files. That shares it with everyone who can read the
 repository, so an agent asks the user first. Teammates' commits arrive on their
-own. browse also downloads another workspace's folder to read; path prints
-yours.
+own. When a teammate changed the same part of a file, publish stops and names
+it; take replaces your file by the team's version and keeps a copy of yours.
+browse also downloads another workspace's folder to read; path prints yours.
 Without a repository, artifacts stay local to this machine and may be lost.
 The MCP gateway serves the artifacts folder of every registered workspace,
 read-only, at /artifacts/<workspace>/ on its own port; /artifacts/ lists

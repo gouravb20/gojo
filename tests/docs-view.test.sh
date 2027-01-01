@@ -229,6 +229,97 @@ C -D "$R/h.txt" -o /dev/null -H 'Accept: text/html' "$URL/"
 t "the console's own policy is what it was" "$R/h.txt" eval "grep -Fq \"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'\" '$R/h.txt'"
 t 'the log names no document, workspace or session' "" eval "! grep -Eq 'api-docs|workspace\.md|docs/shop|flow\.mmd' '$R/state/mcp/logs/custom-mcps.log'"
 
+# ── limits: what is listed, and what is drawn ──
+cat > "$R/units.py" <<'EOF'
+import importlib.util, os, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("engine", sys.argv[1]); engine = importlib.util.module_from_spec(spec); sys.modules["engine"] = engine; spec.loader.exec_module(engine)
+root = os.path.realpath(sys.argv[2])
+def make(path, text="x"):
+    os.makedirs(os.path.dirname(os.path.join(root, path)), exist_ok=True); open(os.path.join(root, path), "w").write(text)
+def listed(folder, below="", room=3000):
+    walk = engine._DocsWalk(); return [f["path"] for f in engine._docs_files(os.path.join(root, folder), room, walk, below)], walk.cut
+def test_names():   # a percent sign is a character of the name
+    make("names/a%41/50%25.md"); make("names/aA/other.md")
+    assert listed("names", "a%41") == (["a%41/50%25.md"], False), listed("names", "a%41")
+def test_not_utf8():   # what os.listdir gives for the bytes caf\xe9.md; not every file system takes such a name
+    make("latin/ok.md"); real = os.listdir
+    os.listdir = lambda *a: real(*a) + ["caf\udce9.md"]; os.supports_fd.add(os.listdir); info = engine._entry_info
+    engine._entry_info = lambda fd, path, name: info(fd, path, "ok.md")
+    try: assert listed("latin") == (["ok.md"], False), listed("latin")
+    finally: os.listdir, engine._entry_info = real, info
+def test_entries():
+    for i in range(30): make(f"many/a{i:02}.txt")
+    make("many/zz.md"); make("many/sub/deep.md")
+    assert listed("many") == (["sub/deep.md", "zz.md"], False), listed("many")
+    engine.DOCS_MAX_ENTRIES = 20
+    assert listed("many") == ([], True), listed("many")
+    engine.DOCS_MAX_ENTRIES = 50000
+def test_folders():   # and the upper folders come first
+    for i in range(20): make(f"wide/d{i:02}/e/x.md")
+    make("wide/z/top.md"); engine.DOCS_MAX_FOLDERS = 22
+    found, cut = listed("wide"); engine.DOCS_MAX_FOLDERS = 3000
+    assert (found, cut) == (["z/top.md"], True), (found, cut)
+    assert listed("wide", room=5)[1] and len(listed("wide", room=5)[0]) == 5
+SVG = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">%s</svg>'
+def nest(levels, times, ref, tag="g"):
+    text = f'<{tag} id="l0"><rect/></{tag}>'
+    for i in range(levels): text += f'<{tag} id="l{i + 1}">' + ref.replace("@", f"l{i}") * times + f"</{tag}>"
+    return SVG % (text + ref.replace("@", f"l{levels}"))
+def why(text, name="a.svg"): return engine.undrawable(name, text if isinstance(text, bytes) else text.encode())
+def test_references():
+    use = nest(7, 10, '<use href="#@"/>')
+    css = SVG % ("<style>" + "".join(f".c{i}{{fill:url(#l{i})}}" for i in range(8)) + "</style>" + "".join(f'<pattern id="l{i}">' + f'<rect class="c{i - 1}"/>' * 10 + "</pattern>" for i in range(8)) + '<rect class="c7"/>')
+    import base64
+    inner = "data:image/svg+xml;base64," + base64.b64encode(use.encode()).decode()
+    for text in (use, use.encode("utf-16"), nest(7, 10, '<use xlink:href="#@"/>'), nest(7, 10, '<use href="a.svg#@"/>'), nest(7, 10, '<use href="#%6c@"/>').replace("%6cl", "%6c"),
+                 nest(7, 10, '<rect fill="url(#@)"/>', "pattern"), nest(7, 10, r'<rect style="fill:\75rl(\'#@\')"/>'.replace("\\'", "'"), "pattern"), nest(7, 10, "<rect mask='url(\"#@\")'/>", "mask"), css,
+                 SVG % f'<image href="{inner}"/>', SVG % f'<rect style="x:url({inner})"/>', nest(0, 1, "").replace("<rect/>", '<g id="p"><g fill="url(#q)">' + "<rect/>" * 200 + "</g></g>").replace("</svg>", '<pattern id="q">' + "<rect/>" * 200 + "</pattern></svg>")):
+        assert "references add more than 20,000 shapes" in (why(text) or ""), (why(text), text[:300])
+def test_others():
+    entities = '<!DOCTYPE svg [<!ENTITY a "<g/><g/>">' + "".join(f'<!ENTITY {chr(98 + i)} "{("&" + chr(97 + i) + ";") * 10}">' for i in range(6)) + "]>" + SVG % "&g;"
+    for text, reason in ((entities, "too many shapes"), (SVG % ("<g>" * 300 + "</g>" * 300), "too deeply"), (SVG % '<g id="a"><use href="#a"/></g>', "refers to itself"),
+                         (SVG % '<g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g>', "refers to itself"), (SVG % '<use href="#a"><set attributeName="href" to="#b"/></use>', "while it runs"),
+                         ('<?xml-stylesheet href="data:text/css,a"?>' + SVG % "", "style sheet"), (SVG % "<style>@import url(a.css);</style>", "style sheet"), (SVG % "<g>", "well-formed"), (SVG % ("<!--" + "x" * 2097152 + "-->"), "larger than 2 MiB")):
+        assert reason in (why(text) or ""), (reason, why(text), text[:200])
+    assert why(SVG % ('<filter id="f"><feFlood/></filter>' + '<rect filter="url(#f)"/>' * 300)) and not why(SVG % ('<filter id="f"><feFlood/></filter>' + '<rect filter="url(#f)"/>' * 100))
+def test_ordinary():
+    for text in (nest(3, 10, '<use href="#@"/>'), SVG % ('<linearGradient id="g"><stop/></linearGradient><style>/* a */ .a, #b:hover {fill:url(#g)}</style>' + '<rect class="a"/>' * 30000), SVG % '<a href="#top"><text>x</text></a>',
+                 '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd" [<!ENTITY ns "http://www.w3.org/2000/svg">]><svg xmlns="&ns;"><path d="M0 0"/></svg>'):
+        assert why(text) is None, (why(text), text[:200])
+def test_png():
+    png = lambda w, h: b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + w.to_bytes(4, "big") + h.to_bytes(4, "big") + b"\1\0\0\0\0"
+    assert "60,000 x 60,000 pixels" in why(png(60000, 60000), "a.png") and why(png(8000, 6000), "a.png") is None
+getattr(engine, "log").disabled = True
+globals()["test_" + sys.argv[3]]()
+EOF
+unit() { mkdir -p "$R/units"; python3 -I "$R/units.py" "$B/mcp/engine.py" "$R/units" "$1" > "$R/unit.log" 2>&1; }
+t 'a percent sign in a folder name is a character' "$R/unit.log" unit names
+t 'a name that is not UTF-8 is left out: no address names it' "$R/unit.log" unit not_utf8
+t 'other files hide no document, and a cut at the limit of entries is reported' "$R/unit.log" unit entries
+t 'folders are limited, upper ones first, and the cut is reported' "$R/unit.log" unit folders
+t 'an SVG whose references multiply is not drawn, however they are written' "$R/unit.log" unit references
+t 'nor one with entities, circles, other style sheets or changing references' "$R/unit.log" unit others
+t 'ordinary SVG files are drawn' "$R/unit.log" unit ordinary
+t 'a PNG with too many pixels is not drawn' "$R/unit.log" unit png
+{ printf '<svg xmlns="http://www.w3.org/2000/svg"><g id="l0"><rect/></g>'; for i in 1 2 3 4 5 6 7; do printf '<g id="l%s">' "$i"; for _ in 1 2 3 4 5 6 7 8 9 10; do printf '<use href="#l%s"/>' $((i-1)); done; printf '</g>'; done; printf '<use href="#l7"/></svg>\n'; } > "$D/images/bomb.svg"
+C -D "$R/h3.txt" -o "$R/bomb.out" "$V/shop/context/images/bomb.svg?download"
+t 'the gateway says why an image is not drawn, and still hands out the file' "$R/h3.txt" eval "[[ \$(CC '$V/shop/context/images/bomb.svg') == 422 && \$(C '$V/shop/context/images/bomb.svg') == *'\"not_drawn\"'*'references add more than 20,000 shapes'* ]] && cmp -s '$R/bomb.out' '$D/images/bomb.svg' && grep -qi '^content-disposition: attachment' '$R/h3.txt' && grep -qi '^content-type: application/octet-stream' '$R/h3.txt'"
+rm "$D/images/bomb.svg"
+# names with a percent sign, one of them no valid escape; and the folder of the docs replaced by a link after gojo looked
+printf 'x\n' > "$D/repos/shop/api/caf%E9.md"; printf 'x\n' > "$D/repos/shop/api/50%25.md"; git -C "$W" add -f context/repos; git -C "$W" commit -qm percent; docs_session percent-docs shop/api
+rm "$W/.worktrees/docs/percent-docs/context/repos/shop/api/50%25.md"; G workspaces use shop > /dev/null 2>&1; C "$V/shop" > "$R/percent.json"
+t 'names with a percent sign: listed, and a deleted one is reported' "$R/percent.json" python3 -I -c '
+import json,sys
+d=json.load(open(sys.argv[1])); names={f["path"] for f in d["context"]["files"]}; assert {"repos/shop/api/caf%E9.md","repos/shop/api/50%25.md"}<=names, names
+drafts={x["session"]:[(f["path"],f["state"]) for f in x["files"]] for x in d["drafts"]}; assert drafts["percent-docs"]==[("repos/shop/api/50%25.md","deleted")], drafts' "$R/percent.json"
+git -C "$W" worktree remove --force "$W/.worktrees/docs/percent-docs"; rm "$W/.gojo/state/tasks/percent-docs.json"; git -C "$W" rm -qf 'context/repos/shop/api/caf%E9.md' 'context/repos/shop/api/50%25.md'; git -C "$W" commit -qm 'no percent'
+mkdir -p "$R/swap/.gojo/profiles/acme" "$R/swap/team/ctx" "$R/swap-to/ctx"; cp "$W/.gojo/profiles/acme/gojo.json" "$R/swap/.gojo/profiles/acme/"; printf 'mine\n' > "$R/swap/team/ctx/a.md"; printf 'other\n' > "$R/swap-to/ctx/a.md"
+printf '{"schemaVersion":1,"profile":"acme","context":{"source":"team/ctx"}}\n' > "$R/swap/domain.json"; G workspaces add swap "$R/swap" > /dev/null 2>&1; SWAP=$(C "$V/swap/context/a.md")
+rm -r "$R/swap/team"; ln -s "$R/swap-to" "$R/swap/team"
+t 'a link put in the place of a folder above the docs is not followed' "" eval "[[ '$SWAP' == mine && \$(CC '$V/swap/context/a.md') == 404 && \$(C '$V/swap') != *a.md* ]]"
+G workspaces remove swap > /dev/null 2>&1; G workspaces use shop > /dev/null 2>&1
+
 # what a session changed is measured from where it started, not from what the workspace has now
 drafts() { C "$V/shop" | python3 -I -c 'import json,sys; print(*[d["session"]+":"+f["path"].replace("repos/shop/","")+":"+f["state"] for d in json.load(sys.stdin)["drafts"] for f in d["files"]])'; }
 OWN='api-docs:api/new.md:new api-docs:api/README.md:changed'; OLD='old-docs:web/README.md:changed'
@@ -264,6 +355,32 @@ t 'a session with too many docs gets no ids, the others keep theirs' "" python3 
 import json,sys
 s={x["name"]:"base" in x for w in json.load(open(sys.argv[1]))["workspaces"] if w["name"]=="shop" for x in w["docs"]["sessions"]}
 assert s=={"api-docs":True,"big-docs":False,"old-docs":True}, s' "$MAP"
+# Git is asked only about what moved; the shim logs every call, and is slow once when it is told to
+REAL_GIT=$(command -v git); mkdir -p "$R/shim"
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s/git.log"\nif [[ -n ${SLOW_GIT:-} && $* == *sparse-checkout* ]]; then touch "%s/slow"; sleep 3; fi\nexec "%s" "$@"\n' "$R" "$R" "$REAL_GIT" > "$R/shim/git"; chmod +x "$R/shim/git"
+refresh() { : > "$R/git.log"; PATH="$R/shim:$PATH" G workspaces use shop > "$R/refresh.log" 2>&1; }
+asked() { grep -c 'merge-base' "$R/git.log"; } # how many sessions were computed
+cp "$MAP" "$R/map.before"; refresh; N1=$(asked); cmp -s "$MAP" "$R/map.before"; SAME=$?
+git -C "$W" pack-refs --all; refresh; N2=$(asked)
+printf 'more\n' >> "$N/new.md"; git -C "$S1" commit -qam more; refresh; N3=$(asked)
+printf 'y\n' > "$W/outside2.md"; git -C "$W" add -f outside2.md; git -C "$W" commit -qm unrelated; refresh; N4=$(asked)
+t 'a session is computed again only when its worktree or the branch it started from moved' "$R/git.log" eval "[[ '$N1 $SAME $N2 $N3 $N4' == '0 0 0 1 2' ]]"
+# two commands at once: the first has read the registry and waits for Git when the second changes it
+for w in one two; do mkdir -p "$R/pair-$w/context" "$R/pair-$w/.gojo/profiles/acme"; cp "$W/.gojo/profiles/acme/gojo.json" "$R/pair-$w/.gojo/profiles/acme/"; printf '{"schemaVersion":1,"profile":"acme","context":{"source":"context"}}\n' > "$R/pair-$w/domain.json"; G workspaces add "pair-$w" "$R/pair-$w" > /dev/null 2>&1; done
+in_map() { grep -c '"name": "pair-' "$MAP"; }
+P1=$(in_map); rm -f "$R/slow"; SLOW_GIT=1 PATH="$R/shim:$PATH" G workspaces remove pair-one > "$R/pair.log" 2>&1 & RACE=$!
+for _ in $(seq 100); do [[ -e $R/slow ]] && break; sleep 0.1; done
+G workspaces remove pair-two >> "$R/pair.log" 2>&1; wait "$RACE"
+t 'two registry changes at once: the map ends with neither' "$R/pair.log" eval "[[ -e '$R/slow' && $P1 == 2 && \$(in_map) == 0 ]]"
+# a dot folder is no docs folder, whatever domain.json says
+mkdir -p "$R/dots/.gojo/profiles/acme" "$R/dots/.claude" "$R/dots/docs/.private"; cp "$W/.gojo/profiles/acme/gojo.json" "$R/dots/.gojo/profiles/acme/"; printf 'x\n' > "$R/dots/.claude/x.md"
+dots() { printf '{"schemaVersion":1,"profile":"acme","context":{"source":"%s"},"wiki":{"path":"%s"}}\n' "$1" "$2" > "$R/dots/domain.json"
+  node --input-type=module -e 'const { workspaceDocs } = await import(process.argv[1] + "/src/mcp/artifacts.mjs"); const d = workspaceDocs(process.argv[2]); console.log(d && [d.contextPath, d.wikiPath].join())' "$B" "$R/dots"; }
+{ dots .gojo .claude; dots docs/.private .worktrees; dots docs .git; dots ./docs wiki; } > "$R/dots.txt" 2>&1
+t 'a dot folder is never shown as docs' "$R/dots.txt" eval "[[ \$(cat '$R/dots.txt') == 'null
+null
+docs,
+docs,wiki' ]]"
 git -C "$W" worktree remove --force "$W/.worktrees/docs/big-docs"; git -C "$W" worktree remove --force "$R/big"; rm "$W/.gojo/state/tasks/big-docs.json"
 
 # a session that ends takes its drafts along
@@ -271,6 +388,106 @@ sed 's/"active"/"merged"/' "$W/.gojo/state/tasks/old-docs.json" > "$R/rec.json" 
 t 'the draft of a merged session is gone' "" eval "[[ \$(CC '$V/shop/draft/old-docs/repos/shop/web/README.md') == 404 ]] && ! C '$V/shop' | grep -Fq old-docs"
 git -C "$W" worktree remove --force "$W/.worktrees/docs/api-docs"
 t 'a removed session worktree is gone at once, before the map is written again' "" eval "[[ \$(CC '$V/shop/draft/api-docs/repos/shop/api/README.md') == 404 && \$(CC '$V/shop') == 200 && \$(CC '$V/shop/context/workspace.md') == 200 ]]"
+
+# a repository somebody else can push to: a committed task record names a committed folder that
+# Git takes for a repository, and that folder's config names a command (here: touch the marker)
+MARK="$R/MARKER"; X=.worktrees/x
+plant() { # WORKSPACE: adds both to it (not committed yet)
+  local x="$1/$X"; mkdir -p "$x"/{objects/info,refs/heads,context/repos/shop/api} "$1/.gojo/state/tasks"
+  touch "$x/objects/info/keep"; printf 'ref: refs/heads/main\n' > "$x/HEAD"
+  printf '%040d\n' 1 > "$x/refs/heads/main"; printf '%040d\n' 2 > "$x/refs/heads/base"
+  printf '[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tpartialClone = o\n[remote "o"]\n\turl = %s\n\tpromisor = true\n\tuploadpack = "touch %s; false"\n' "$x" "$MARK" > "$x/config"
+  printf '{"schema":1,"id":"x","kind":"docs","status":"active","branch":"x","repos":[{"ref":"_workspace/repository","path":"%s","baseRef":"base"}],"docsRepos":[{"ref":"shop/api","docs":"context/repos/shop/api","code":"repos/shop/api"}]}\n' "$X" > "$1/.gojo/state/tasks/x.json"
+}
+git init -q --bare "$R/team.git"; git clone -q "$R/team.git" "$R/seedws" 2> /dev/null
+mkdir -p "$R/seedws/.gojo/profiles/acme" "$R/seedws/context"; cp "$W/.gojo/profiles/acme/gojo.json" "$R/seedws/.gojo/profiles/acme/"; printf 'a\n' > "$R/seedws/context/a.md"
+printf '{"schemaVersion":1,"profile":"acme","repositories":{"submodules":false},"context":{"source":"context"}}\n' > "$R/seedws/domain.json"
+git -C "$R/seedws" add -Af .; git -C "$R/seedws" commit -qm one; git -C "$R/seedws" push -q origin main
+git clone -q "$R/team.git" "$R/member"; G workspaces add member "$R/member" > "$R/member.log" 2>&1
+plant "$R/seedws"; git -C "$R/seedws" add -Af .; git -C "$R/seedws" commit -qm two; git -C "$R/seedws" push -q origin main
+git clone -q "$R/team.git" "$R/fresh"
+rm -f "$MARK"; git -C "$R/fresh/$X" merge-base HEAD base > /dev/null 2>&1
+t 'fixture: plain Git in the committed folder runs its command, and the record names that folder' "" eval "[[ -e '$MARK' && -f '$R/fresh/.gojo/state/tasks/x.json' && -s '$MAP' ]]"
+rm -f "$MARK"; G workspaces add fresh "$R/fresh" > "$R/evil.log" 2>&1; rc=$?
+t 'workspaces add runs no command a repository brings' "$R/evil.log" eval "[[ $rc == 0 && ! -e '$MARK' ]] && grep -Fq '\"$R/fresh\"' '$MAP'"
+rm -f "$MARK"; git -C "$R/member" pull -q; G workspaces use shop > "$R/evil.log" 2>&1; rc=$?
+t '... nor does a pull and then a command in another workspace' "$R/evil.log" eval "[[ $rc == 0 && -f '$R/member/.gojo/state/tasks/x.json' && ! -e '$MARK' ]]"
+clone() { G clone "$R/team.git" "$R/$1" --no-setup --no-mcp --no-plugins --no-agents < /dev/null > "$R/evil.log" 2>&1; }
+G workspaces remove fresh > /dev/null 2>&1; G workspaces remove member > /dev/null 2>&1; rm -f "$MARK"; clone cloned; rc=$?
+t '... nor does gojo clone when the workspace declares nothing to accept' "$R/evil.log" eval "[[ $rc == 0 && -f '$R/cloned/.gojo/state/tasks/x.json' && ! -e '$MARK' ]]"
+printf '{"schemaVersion":1,"profile":"acme","repositories":{"submodules":false},"context":{"source":"context"},"tools":[{"name":"acme-tool","check":["acme-tool","--version"]}]}\n' > "$R/seedws/domain.json"
+git -C "$R/seedws" commit -qam three; git -C "$R/seedws" push -q origin main; G workspaces remove cloned > /dev/null 2>&1; rm -f "$MARK"; clone asked; rc=$?
+t '... nor when it does, before anybody accepted it' "$R/evil.log" eval "[[ $rc != 0 && -f '$R/asked/.gojo/state/tasks/x.json' && ! -e '$MARK' ]] && grep -Fq 'is not trusted' '$R/evil.log'"
+G workspaces remove asked > /dev/null 2>&1
+# each of the three guards alone
+docs_session guard-docs shop/api; mkdir -p "$R/fake"; printf 'gitdir: %s\n' "$R/fresh/$X" > "$R/fake/.git"; ln -s "$W" "$R/shop-link"
+rm -f "$MARK"; cat > "$R/guards.mjs" <<'EOF'
+import fs from 'node:fs';
+const [bundle, planted, fresh, fake, ws, link] = process.argv.slice(2);
+const { guardedGitText, isWorktreeOf } = await import(`${bundle}/src/git-guard.mjs`);
+const { openDocsSessions } = await import(`${bundle}/src/docs-sessions.mjs`);
+const real = `${ws}/.worktrees/docs/guard-docs`;
+const out = { git: guardedGitText(planted, ['merge-base', 'HEAD', 'base']), planted: isWorktreeOf(fresh, planted), fake: isWorktreeOf(fresh, fake),
+  other: isWorktreeOf(fresh, real), real: isWorktreeOf(ws, real), link: isWorktreeOf(link, real), folder: isWorktreeOf(ws, `${ws}/context`),
+  read: Boolean(guardedGitText(real, ['merge-base', 'HEAD', 'main'])), sessions: openDocsSessions(ws).map((s) => s.id) };
+console.log(JSON.stringify(out));
+EOF
+guards() { node "$R/guards.mjs" "$B" "$R/fresh/$X" "$R/fresh" "$R/fake" "$W" "$R/shop-link"; }
+guards > "$R/guards.json" 2>&1
+t 'Git with the guard reads no planted repository, and still reads a real worktree' "$R/guards.json" eval "[[ ! -e '$MARK' ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d[\"git\"] is None and d[\"read\"] is True' '$R/guards.json'"
+t "only a linked worktree of the workspace's own repository counts" "$R/guards.json" python3 -I -c '
+import json,sys
+d=json.load(open(sys.argv[1])); assert [d[k] for k in ("planted","fake","other","folder","real","link")]==[False]*4+[True]*2, d' "$R/guards.json"
+git -C "$W" add -f .gojo/state/tasks/guard-docs.json; guards > "$R/guards2.json" 2>&1
+git -C "$W" rm -q --cached .gojo/state/tasks/guard-docs.json; mv "$W/.gojo/state" "$R/state-moved"; ln -s "$R/state-moved" "$W/.gojo/state"; git -C "$W" add -f .gojo/state; guards > "$R/guards3.json" 2>&1
+git -C "$W" rm -q --cached .gojo/state; rm "$W/.gojo/state"; mv "$R/state-moved" "$W/.gojo/state"; guards > "$R/guards4.json" 2>&1
+# an index that only Git can read: version 4 (short paths) and a split one
+git -C "$W" add -f .gojo/state/tasks/guard-docs.json; git -C "$W" update-index --index-version 4; guards > "$R/guards5.json" 2>&1
+git -C "$W" update-index --index-version 2; git -C "$W" update-index --split-index; guards > "$R/guards6.json" 2>&1
+git -C "$W" update-index --no-split-index; git -C "$W" rm -q --cached .gojo/state/tasks/guard-docs.json
+t 'a record in Git is no session, whatever the index looks like and also behind a link; the same record outside Git is one' "$R/guards2.json" python3 -I -c '
+import json,sys
+assert [json.load(open(f))["sessions"] for f in sys.argv[1:]]==[["guard-docs"],[],[],["guard-docs"],[],[]]' "$R"/guards.json "$R"/guards{2,3,4,5,6}.json
+# names that only the disk takes for ours (macOS: a long s is an s), in a folder that came with the pull or was here already
+cat > "$R/names.mjs" <<'EOF'
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+const [bundle, root] = process.argv.slice(2);
+const { untrackedFiles } = await import(`${bundle}/src/git-guard.mjs`);
+fs.mkdirSync(`${root}/probe/state`, { recursive: true });
+if (!fs.existsSync(`${root}/probe/\u017ftate`)) { console.log('skipped: this disk tells a long s from an s'); process.exit(0); }
+let bad = 0;
+const check = (name, planted, { before = [], own = [], link = false } = {}) => {
+  const ws = `${root}/${name}`;
+  const git = (...args) => execFileSync('git', ['-C', ws, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  for (const dir of ['', ...before]) fs.mkdirSync(path.join(ws, dir), { recursive: true });
+  git('init', '-q');
+  let source = planted;
+  if (link) {
+    source = 'elsewhere/tasks/x.json';
+    for (const dir of ['elsewhere/tasks', '.gojo']) fs.mkdirSync(path.join(ws, dir), { recursive: true });
+    fs.symlinkSync('../elsewhere', path.join(ws, planted));
+  } else fs.mkdirSync(path.dirname(path.join(ws, planted)), { recursive: true });
+  fs.writeFileSync(path.join(ws, source), '{}');
+  // the name in the index is the one that was committed, whatever the folder here is called
+  const oid = git('hash-object', '-w', '--', source).trim();
+  git('update-index', '--add', '--cacheinfo', `${link ? '120000' : '100644'},${oid},${planted}`);
+  const x = `${ws}/.gojo/state/tasks/x.json`;
+  if (!fs.existsSync(x)) throw new Error(`${name}: not reachable`);
+  for (const f of own) fs.writeFileSync(path.join(ws, f), '{}');
+  const got = untrackedFiles(ws, [x, ...own.map((f) => path.join(ws, f))]).map((f) => path.relative(ws, f));
+  if (JSON.stringify(got) !== JSON.stringify(own)) { bad++; console.log(name, got); }
+};
+check('folders', '.gojo/\u017ftate/ta\u017fks/x.json');
+check('one-folder', '.gojo/state/ta\u017fks/x.json', { own: ['.gojo/state/tasks/own.json'] });
+check('here-already', '.gojo/\u017ftate/tasks/x.json', { before: ['.gojo/state/tasks'], own: ['.gojo/state/tasks/own.json'] });
+check('link', '.gojo/\u017ftate', { link: true });
+console.log(bad ? 'bad' : 'good');
+EOF
+node "$R/names.mjs" "$B" "$R/names" > "$R/names.txt" 2>&1
+t "a record in Git under a name that only the disk takes for ours is not ours; the machine's own beside it is" "$R/names.txt" grep -Eq '^(good|skipped: .*)$' "$R/names.txt"
+git -C "$W" worktree remove --force "$W/.worktrees/docs/guard-docs"; rm "$W/.gojo/state/tasks/guard-docs.json"; G workspaces use shop > /dev/null 2>&1
 
 # gojo docs view (openDocsView): signs the browser in, prints no code or token
 view() { (cd "$W" && node --input-type=module -e 'const [root, ws, ref] = process.argv.slice(1); const { openDocsView } = await import(`${root}/src/services/docs-view.mjs`); try { await openDocsView(ws, ref || null); } catch (e) { console.error(e.message); process.exitCode = 1; }' "$B" "$W" "${1:-}"); }

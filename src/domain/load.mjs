@@ -100,8 +100,8 @@ export function validateDomainSemantics(ws, raw, local, domain) {
       const p = organizationNameProblem(entry.folder, { reserved: [] });
       if (p) fail(`artifacts.folder ${p}`);
     }
-    if (entry.maxFileMiB !== undefined && !(Number.isInteger(entry.maxFileMiB) && entry.maxFileMiB >= 1 && entry.maxFileMiB <= 1024)) {
-      fail('artifacts.maxFileMiB must be a whole number from 1 to 1024');
+    if (entry.maxFileMiB !== undefined && !(Number.isInteger(entry.maxFileMiB) && entry.maxFileMiB >= 1 && entry.maxFileMiB <= 500)) {
+      fail('artifacts.maxFileMiB must be a whole number from 1 to 500');
     }
     if (entry.ref !== undefined) { const p = gitRefProblem(entry.ref); if (p) fail(`${key}: ref ${p}`); }
   }

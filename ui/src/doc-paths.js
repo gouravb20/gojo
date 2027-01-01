@@ -8,31 +8,39 @@ const extension = (path) => (/\.[a-z]+$/.exec(path.toLowerCase()) || [''])[0];
 export const isImage = (path) => ['.svg', '.png'].includes(extension(path));
 export const isDiagram = (path) => ['.mmd', '.mermaid'].includes(extension(path));
 
+/** `make(key)`, made once per key object: a page asks for the same tree again with every link. */
+const once = (make) => {
+  const known = new WeakMap();
+  return (key) => { if (!known.has(key)) known.set(key, make(key)); return known.get(key); };
+};
+
 /**
  * Every document of a workspace, merged ones first: [{ area, session, path, size, state?,
  * deletedIn }]; `deletedIn` names the docs sessions that delete a merged document.
  */
-export function documents(tree) {
+export const documents = once((tree) => {
   const gone = (file) => file.state === 'deleted';
-  const deletedIn = (path) => (tree.drafts || []).filter((d) => d.files.some((file) => gone(file) && file.path === path)).map((d) => d.session);
+  const deletedIn = Object.create(null);
+  for (const { session, files } of tree.drafts || []) for (const { path } of files.filter(gone)) (deletedIn[path] ||= []).push(session);
   const rows = (files, area, session = null) => (files || []).filter((file) => !gone(file))
-    .map((file) => ({ ...file, area, session, deletedIn: area === 'context' ? deletedIn(file.path) : [] }));
+    .map((file) => ({ ...file, area, session, deletedIn: (area === 'context' && deletedIn[file.path]) || [] }));
   return [
     ...rows(tree.context && tree.context.files, 'context'),
     ...(tree.drafts || []).flatMap((draft) => rows(draft.files, 'draft', draft.session)),
     ...rows(tree.wiki && tree.wiki.files, 'wiki'),
   ];
-}
+});
 
-const same = (doc, area, path, session = null) => doc.area === area && doc.path === path && doc.session === session;
-export const findDocument = (docs, wanted) =>
-  docs.find((doc) => same(doc, wanted.area, wanted.path, wanted.session || null)) || null;
+const key = ({ area, session, path }) => `${area}/${session || ''}/${path}`;
+const byKey = once((docs) => new Map(docs.map((doc) => [key(doc), doc])));
+export const findDocument = (docs, wanted) => byKey(docs).get(key(wanted)) || null;
 
 /** The page to open first: a README or overview, else the first text, merged before draft. */
 function first(docs) {
   const depth = (doc) => doc.path.split('/').length;
   const text = docs.filter((doc) => !isImage(doc.path));
-  const top = text.filter((doc) => depth(doc) === Math.min(...text.map(depth)));
+  const least = Math.min(...text.map(depth));
+  const top = text.filter((doc) => depth(doc) === least);
   return ['workspace.md', 'readme.md', 'home.md', 'index.md']
     .map((name) => top.find((doc) => doc.path.toLowerCase().split('/').pop() === name)).find(Boolean) || top[0] || docs[0] || null;
 }

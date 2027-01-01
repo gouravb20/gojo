@@ -36,12 +36,28 @@ const { repositoryKey: key, plain } = await import(`${process.argv[2]}/src/org-a
 const same = (...urls) => urls.forEach((url) => assert.equal(key(url), key(urls[0]), url));
 same('git@git.example.com:Acme/Shop.git', 'ssh://git@git.example.com:2222/acme/shop', 'https://git.example.com/acme/shop.git', 'https://user:pw@git.example.com/acme/shop/');
 same('git@ssh.dev.azure.com:v3/acme/proj%20one/shop', 'https://acme@dev.azure.com/acme/proj%20one/_git/shop', 'https://acme.visualstudio.com/DefaultCollection/proj%20one/_git/shop');
+same('git@github.com:acme/shop.git', 'ssh://git@ssh.github.com:443/acme/shop.git');
+same('ssh://git@git.example.com:7999/acme/shop.git', 'https://git.example.com/scm/acme/shop.git', 'https://git.example.com/bitbucket/scm/acme/shop.git');
 assert.notEqual(key('git@git.example.com:acme/shop.git'), key('git@git.example.org:acme/shop.git'));
 for (const bad of [null, 7, '', '--upload-pack=x', 'ext::sh -c x', {}]) assert.equal(key(bad), null, String(bad));
 assert.ok(!key('https://user:pw@git.example.com/acme/shop').includes('pw'));
 assert.ok(!/[\x00-\x1f]/.test(plain('a\x1b[31m\nb')));
 JS
 on m1 node "$R/keys.mjs" "$SOURCE" && ok 'the addresses of one repository compare equal, whatever their form' || fail 'repository keys'
+
+# ── addresses that only one computer understands ────────────────────────────
+workspace m3 "$H3/acme/mate" git@git-work:acme/shop-space.git "$URL" '{"folder":"shop"}'; sync m3 "$H3/acme/mate" > "$R/ad1.log" 2>&1
+[ -L "$H3/acme/mate/artifacts" ] && ok 'a host alias of ~/.ssh/config leads to the folder of the workspace' || { say_log "$R/ad1.log"; fail 'ssh alias'; }
+workspace m3 "$H3/acme/aliased" git@git.example.com-work:acme/aliased.git "$URL"; sync m3 "$H3/acme/aliased" > /dev/null 2>&1; echo a > "$H3/acme/aliased/artifacts/a.html"
+G m3 "$H3/acme/aliased" artifacts publish > "$R/ad2.log" 2>&1; at "$ART" .gojo-artifacts.json > "$R/index.json"; [ "$(json "$R/index.json" .folders.aliased)" = https://git.example.com/acme/aliased ] && ok 'a claim is written with the real address, not with the alias' || { say_log "$R/ad2.log"; cat "$R/index.json"; fail 'alias in a claim'; }
+workspace m3 "$H3/acme/moved" git@moved.example.com:acme/moved.git "$URL"; sync m3 "$H3/acme/moved" > /dev/null 2>&1; echo m > "$H3/acme/moved/artifacts/m.html"
+G m3 "$H3/acme/moved" artifacts publish > "$R/ad6.log" 2>&1; at "$ART" .gojo-artifacts.json > "$R/index.json"; workspace m2 "$H2/moved" https://moved.example.com/acme/moved.git "$URL"; sync m2 "$H2/moved" > "$R/ad7.log" 2>&1
+[ "$(json "$R/index.json" .folders.moved)" = https://moved.example.com/acme/moved ] && [ -L "$H2/moved/artifacts" ] && ok 'a full host name is written as it stands, also when ~/.ssh/config sends it to another host' || { say_log "$R/ad6.log"; say_log "$R/ad7.log"; cat "$R/index.json"; fail 'HostName of one member in a claim'; }
+on m3 git config --global url."git@git.example.com:".insteadOf ge:; git -C "$H3/acme/mate" remote set-url origin ge:acme/shop-space.git; rm "$H3/acme/mate/artifacts"; sync m3 "$H3/acme/mate" > "$R/ad3.log" 2>&1
+[ -L "$H3/acme/mate/artifacts" ] && ok 'so does an address that Git rewrites (insteadOf)' || { say_log "$R/ad3.log"; fail 'insteadOf'; }
+workspace m3 "$H3/acme/short" git@nowhere:acme/short.git "$URL"; sync m3 "$H3/acme/short" > /dev/null 2>&1; echo s > "$H3/acme/short/artifacts/s.html"; t=$(tip "$ART")
+G m3 "$H3/acme/short" artifacts publish > "$R/ad4.log" 2>&1 && fail 'a claim for a host without a dot'; [ "$(tip "$ART")" = "$t" ] && grep -q 'only this computer understands' "$R/ad4.log" && ok 'a host without a dot is never written into the index' || { say_log "$R/ad4.log"; fail 'short host'; }
+git -C "$H3/acme/mate" remote set-url origin git@nowhere:acme/shop-space.git; G m3 "$H3/acme/mate" artifacts publish > "$R/ad5.log" 2>&1; grep -q 'may be an alias' "$R/ad5.log" && ok 'the refusal says that an address may be an alias' || { say_log "$R/ad5.log"; fail 'alias hint'; }
 
 # ── links gojo makes and leaves alone ───────────────────────────────────────
 OLD="$R/m1/old place/legacy"
@@ -61,10 +77,34 @@ leaves foreign "nor is somebody else's link" 'link gojo did not make' 'mkdir els
 # Another folder name: the old link goes, its files stay in the clone.
 edit "$OLD/domain.json" 'd.artifacts={folder:"legacy-two"}'
 echo l > "$C1/legacy/l.html"
+start() { echo "{\"hook_event_name\":\"SessionStart\",\"source\":\"startup\",\"session_id\":\"s\",\"cwd\":\"$1\"}" | (cd "$1" && GOJO_AUTO_UPDATE_MINUTES=0 on m1 node "$SOURCE/gojo.mjs" hook session-start) 2>&1; }
+before_sync() { # <label>: between the pull and the sync, commands and sessions work with the link that is there
+  start "$OLD" > "$R/bs1.log"; G m1 "$OLD" status > "$R/bs2.log" 2>&1 || { say_log "$R/bs2.log"; fail "$1: status"; }
+  grep -q 'Rules: see the gojo section' "$R/bs1.log" && grep -q "artifacts still leads to $C1/legacy, .*run gojo sync" "$R/bs1.log" && grep -q "still leads to $C1/legacy" "$R/bs2.log" && [ "$(G m1 "$OLD" artifacts path)" = "$OLD/artifacts" ] && ok "$1" || { say_log "$R/bs1.log"; say_log "$R/bs2.log"; fail "$1"; }
+}
+before_sync 'until the next sync, commands and the session start work with the old link, and say what to do'
+G m1 "$OLD" artifacts publish > "$R/l3.log" 2>&1 && fail 'published through the old link'; grep -q "nothing was published: artifacts still leads to .*this workspace's folder is $C1/legacy-two now; run gojo sync" "$R/l3.log" && ok 'a publish waits for the sync' || { say_log "$R/l3.log"; fail 'publish through the old link'; }
+cp "$OLD/.gojo/profiles/acme/gojo.json" "$R/acme.json"; edit "$OLD/.gojo/profiles/acme/gojo.json" 'delete d.artifacts'; before_sync 'also when the environment declares no repository any more'
+G m1 "$OLD" doctor --offline > "$R/bs3.log" 2>&1 && fail 'doctor passed with an old link'; grep -q "FAIL artifacts: artifacts still leads to" "$R/bs3.log" && ok 'doctor says so as well' || { say_log "$R/bs3.log"; fail 'doctor and the old link'; }
+# A pulled artifacts.repo: the link must not be taken for the submodule.
+cp "$OLD/domain.json" "$R/old-domain.json"; edit "$OLD/domain.json" "d.artifacts={repo:'$R/sub'}"; h=$(git -C "$C1" rev-parse HEAD)
+before_sync 'and when domain.json names a repository of its own'
+G m1 "$OLD" publish --apply > "$R/bs4.log" 2>&1 && fail 'gojo publish took the link for a submodule'; grep -q 'artifacts still leads to .*run gojo sync' "$R/bs4.log" && ! git -C "$OLD" rev-parse -q --verify HEAD > /dev/null && [ "$(git -C "$C1" rev-parse HEAD)" = "$h" ] && ok 'gojo publish waits for the sync then' || { say_log "$R/bs4.log"; fail 'gojo publish and the old link'; }
+cp "$R/old-domain.json" "$OLD/domain.json"; cp "$R/acme.json" "$OLD/.gojo/profiles/acme/gojo.json"
+# What sync recorded is a file in the workspace: a repository could bring one, with a link to anywhere.
+mkdir -p "$R/private"; cp "$OLD/.gojo/state/artifacts.json" "$R/state.json"; rm "$OLD/artifacts"; ln -s "$R/private" "$OLD/artifacts"; edit "$OLD/.gojo/state/artifacts.json" "d.target='$R/private'"
+G m1 "$OLD" artifacts path > "$R/l6.log" 2>&1 && fail 'a link to another place was accepted'; grep -q 'symbolic link' "$R/l6.log" && ok 'a recorded link that leads out of an artifacts clone is refused' || { say_log "$R/l6.log"; fail 'forged record'; }
+rm "$OLD/artifacts"; ln -s ../../home/gojo/acme/artifacts/legacy "$OLD/artifacts"; cp "$R/state.json" "$OLD/.gojo/state/artifacts.json"
 sync m1 "$OLD" > "$R/l4.log" 2>&1 || { say_log "$R/l4.log"; fail 'sync after a rename'; }
 L=$(json "$OLD/.claude/settings.local.json" .permissions.additionalDirectories)
 [ "$(cd "$OLD/artifacts" && pwd -P)" = "$C1/legacy-two" ] && [ -f "$C1/legacy/l.html" ] && [ "$L" = "[\"$C1/legacy-two\"]" ] && ok 'after artifacts.folder changes, sync moves the link and the working folder, and keeps the old files' || { say_log "$R/l4.log"; echo "$L"; fail 'rename'; }
-rm "$C1/legacy/l.html"
+left="1 file in $C1/legacy was never published, and this workspace does not use that folder any more"
+grep -A1 "$left" "$R/l4.log" | grep -q -- '- legacy/l.html$' && G m1 "$OLD" doctor --offline > "$R/l7.log" 2>&1; grep -A3 'in the clone at .* cannot be published' "$R/l7.log" | grep -q -- '- legacy/l.html$' && ok 'sync and doctor name the unpublished files in the old folder' || { say_log "$R/l4.log"; say_log "$R/l7.log"; fail 'files left behind without a word'; }
+teammate "$ART" 'in the left folder' 'mkdir -p legacy; echo theirs > legacy/l.html'; G m1 "$H1/shop" artifacts publish > "$R/l10.log" 2>&1
+grep -q "not all here yet: legacy/l.html is in the way in $C1; move it aside, then run gojo sync" "$R/l10.log" && ok 'nobody is told to publish a file whose folder no workspace has' || { say_log "$R/l10.log"; fail 'advice for a folder without a workspace'; }
+rm "$C1/legacy/l.html"; echo n > "$OLD/artifacts/n.html"; edit "$OLD/.gojo/profiles/acme/gojo.json" 'delete d.artifacts'; sync m1 "$OLD" > "$R/l8.log" 2>&1
+grep -A1 "1 file in $C1/legacy-two was never published" "$R/l8.log" | grep -q -- '- legacy-two/n.html$' && [ ! -L "$OLD/artifacts" ] && ok 'the same when the environment declares no repository any more' || { say_log "$R/l8.log"; fail 'files left behind without a repository'; }
+rm "$C1/legacy-two/n.html"; cp "$R/acme.json" "$OLD/.gojo/profiles/acme/gojo.json"; sync m1 "$OLD" > "$R/l9.log" 2>&1; [ -L "$OLD/artifacts" ] || { say_log "$R/l9.log"; fail 'declared again'; }
 # The clone is gone: sync makes it again.
 mv "$C2" "$R/c2-gone"; sync m2 "$H2/shop" > "$R/l5.log" 2>&1 || { say_log "$R/l5.log"; fail 'sync without the clone'; }
 [ "$(cat "$H2/shop/artifacts/more.html" 2>/dev/null)" = more ] && ok 'a clone that is gone is made again' || { say_log "$R/l5.log"; fail 'clone again'; }
@@ -102,7 +142,7 @@ if [ -d "$R/caseprobe" ]; then
   sync m1 "$H1/caps" > "$R/cs1.log" 2>&1 || { say_log "$R/cs1.log"; fail 'sync of the ACME workspace'; }
   owners() { json "$C1/.git/gojo-workspaces.json" '.folders'; }
   one=$(owners); sync m1 "$H1/shop" > "$R/cs2.log" 2>&1; two=$(owners)
-  for list in "$one" "$two"; do [[ $list == *"\"shop\":\"$H1/shop\""* && $list == *"\"caps\":\"$H1/caps\""* ]] || { echo "$one"; echo "$two"; fail 'a workspace was dropped from the clone'; }; done
+  for list in "$one" "$two"; do [[ $list == *"\"shop\":[\"$H1/shop\"]"* && $list == *"\"caps\":[\"$H1/caps\"]"* ]] || { echo "$one"; echo "$two"; fail 'a workspace was dropped from the clone'; }; done
   [ "$(cd "$H1/caps/artifacts" && pwd -P)" = "$C1/caps" ] && ok 'profiles that say acme and ACME share one clone, and no workspace is dropped from it' || { say_log "$R/cs1.log"; fail 'ACME link'; }
   ORG=ACME profile "$H1/shop" "file://$R/another.git" acme-caps
   G m1 "$H1/shop" doctor --offline > "$R/cs3.log" 2>&1; grep -q 'declare different artifacts repositories.*acme-caps' "$R/cs3.log" && ok 'doctor compares their repositories too' || { say_log "$R/cs3.log"; fail 'doctor ACME'; }
@@ -145,4 +185,10 @@ mkdir -p "$H1/shop/context" "$H1/shop/.gojo/state"; echo ctx > "$H1/shop/context
 edit "$H1/shop/domain.json" 'd.context={source:"context"}'
 G m1 "$H1/shop" publish > "$R/g1.log" 2>&1; grep -q 'context/a.md' "$R/g1.log" && ! grep -qE '\.gojo/state|report\.html' "$R/g1.log" && ok 'gojo publish takes the context folder, not local state and not what the link leads to' || { say_log "$R/g1.log"; fail 'gojo publish'; }
 
-finish org-artifacts-workspaces 43
+# ── two clones of one workspace repository on one machine ───────────────────
+workspace m1 "$H1/twin" "$SHOP_HTTPS" "$URL" '{"folder":"shop"}'; sync m1 "$H1/twin" > "$R/tw1.log" 2>&1 || { say_log "$R/tw1.log"; fail 'sync of the second clone'; }
+writes() { node -e 'console.log(JSON.stringify({hook_event_name:"PreToolUse",tool_name:"Write",tool_input:{file_path:process.argv[2],content:"x"},session_id:"s",cwd:process.argv[1]}))' "$1" "$2" | (cd "$1" && on m1 node "$SOURCE/gojo.mjs" hook pre-tool-use) 2>&1; }
+[ -z "$(writes "$H1/twin" "$H1/twin/artifacts/r.html")" ] && [ -z "$(writes "$H1/shop" "$A/r.html")" ] && writes "$H1/twin" "$C1/legacy-two/r.html" | grep -q '"deny"' && ok 'an agent in either clone may write in the folder they share, and nowhere else there' || { writes "$H1/shop" "$A/r.html"; fail 'twins and the guard'; }
+sync m1 "$H1/shop" > "$R/tw2.log" 2>&1; (cd "$A" && on m1 node "$SOURCE/gojo.mjs" artifacts path) > "$R/tw3.log" 2>&1; grep -qx "$A" "$R/tw3.log" && [ -z "$(writes "$H1/twin" "$H1/twin/artifacts/r.html")" ] && ok 'a command inside the folder acts on the clone that was synced last' || { say_log "$R/tw3.log"; fail 'twins: command'; }
+
+finish org-artifacts-workspaces 61
