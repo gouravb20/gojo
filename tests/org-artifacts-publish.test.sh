@@ -304,4 +304,13 @@ NODE_OPTIONS="--import=file://$R/nolink.mjs" UPD; [ "$(cat "$A/linkless.html")" 
 teammate "$ART" linkless2 'echo theirs > shop/taken.html'; echo "echo mine > '$A/taken.html'" > "$R/hook"
 NODE_OPTIONS="--import=file://$R/nolink.mjs" HOOK=$R/hook HOOK_AT=--numstat UPD; [ "$(cat "$A/taken.html")" = mine ] && ok 'and do not take the place of a local one there' || fail 'overwritten without hard links'
 
-finish org-artifacts-publish 82
+# ── an edit in the second the file arrived ──────────────────────────────────
+# Same length, same time, and an index of that second: only the content tells. (ctime cannot be set, so Git is told to ignore it.)
+teammate "$ART" racy 'echo theirs > shop/racy.html'; UPD; git -C "$C1" config core.trustctime false
+at_once() { python3 -I -c 'import os,sys
+for p in sys.argv[1:]: os.utime(p, (1700000000, 1700000000))' "$@"; }
+at_once "$A/racy.html"; git -C "$C1" update-index --refresh > /dev/null; echo edited > "$A/racy.html"; at_once "$A/racy.html" "$C1/.git/index"
+G m1 "$H1/shop" artifacts publish > "$R/racy.log" 2>&1; git -C "$C1" config --unset core.trustctime
+[ "$(at "$ART" shop/racy.html)" = edited ] && ok 'an edit of the same length, made in the second the file arrived, is published' || { say_log "$R/racy.log"; fail 'edit in the same second'; }
+
+finish org-artifacts-publish 83

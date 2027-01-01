@@ -96,7 +96,14 @@ function snapshot(git, shared) {
   assertPlainFiles(git, [...new Set(listed)].filter((rel) => fs.lstatSync(path.join(git.dir, rel), { throwIfNoEntry: false })), maxFileMiB);
   return withTemporaryIndex(git, (index) => {
     // A copy of the real index: what is staged there for other folders stays there and is never read here.
-    try { fs.copyFileSync(path.join(git.dir, '.git', 'index'), index); } catch { /* nothing was ever checked out */ }
+    // It keeps its time: Git reads a file again when the index is not newer. A newer copy would hide an edit of
+    // the same length made in the second the file arrived. Whole seconds, because most Gits compare only those.
+    try {
+      const real = path.join(git.dir, '.git', 'index');
+      const time = Math.floor(fs.statSync(real).mtimeMs / 1000);
+      fs.copyFileSync(real, index);
+      fs.utimesSync(index, time, time);
+    } catch { /* nothing was ever checked out */ }
     let r;
     for (let attempt = 0; attempt < 3; attempt++) { // a file may come or go while Git reads the folder
       r = git.run(['-c', 'core.safecrlf=false', '-c', 'advice.addEmbeddedRepo=false', 'add', '-A', '--', folder], { index });
