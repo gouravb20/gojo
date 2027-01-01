@@ -108,8 +108,9 @@ export async function cmdWikiOrArtifacts(kind, opts) {
   if (kind === 'artifacts' && sub === 'status') return artifactsStatus(ws);
   if (kind === 'artifacts' && sub === 'path') { process.stdout.write(`${artifactsPath(ws, loadDomain(ws))}\n`); return; } // the bare path, for scripts
   if (kind === 'artifacts' && sub === 'publish') return artifactsPublish(ws, opts);
+  if (kind === 'artifacts' && sub === 'take') return artifactsTake(ws, opts);
   if (kind === 'artifacts' && sub === 'browse') return artifactsBrowse(ws, opts);
-  fail(`unknown ${kind} subcommand: ${sub} (show|set|unset${kind === 'artifacts' ? '|url|open|up|down|status|path|publish|browse' : ''})`);
+  fail(`unknown ${kind} subcommand: ${sub} (show|set|unset${kind === 'artifacts' ? '|url|open|up|down|status|path|publish|take|browse' : ''})`);
 }
 
 /** What gojo artifacts show and status say about the organization's repository; [] when the workspace does not use one. */
@@ -150,6 +151,24 @@ async function artifactsPublish(ws, opts) {
   if (r.left) note(r.left);
   if (r.incomplete) note('teammates\' newer files are not all here yet: a local file is in the way, or a download failed. Yours are safe; the next gojo artifacts publish brings the rest');
   refreshArtifactsMap();
+}
+
+/** gojo artifacts take <file>...: the team's version of files that were changed on both sides. */
+async function artifactsTake(ws, opts) {
+  const names = opts.positionals.slice(1);
+  if (!names.length) fail('usage: gojo artifacts take <file>...');
+  const { takeArtifacts } = await import('../org-artifacts-publish.mjs');
+  const { plain } = await import('../org-artifacts-clone.mjs');
+  let files;
+  try { files = takeArtifacts(ws, loadDomain(ws), names); } catch (error) {
+    if (!(error instanceof UserError)) throw error;
+    return fail(error.message);
+  }
+  for (const file of files) {
+    say(`${plain(file.path)} is the team's version now`);
+    if (file.kept) note(`yours is kept at ${file.kept}`);
+  }
+  if (files.some((file) => file.kept)) note('put your change into the file, then gojo artifacts publish');
 }
 
 /** gojo artifacts browse <folder> [--remove]: another workspace's folder, next to this one's in the shared clone. */

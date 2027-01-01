@@ -16,11 +16,12 @@ import path from 'node:path';
 import { UserError } from './errors.mjs';
 import { sleep } from './cli/output.mjs';
 import { maskGitUrl, maskTextUrls } from './core/git.mjs';
+import { realpathLoose } from './core/paths.mjs';
 import {
   accentTwins, assertDeclaredBranch, branchRewritten, claimProblem, claimsWith, CLAIMS_FILE, clashes, clashText, cloneGit, fetchClone, folderClaim, listed as list, movedToTip, originRef, plain, publishedCommit, readClaims, recordPublished, sparseFolders,
   treeHere, withCloneLock, withTemporaryIndex, workspaceKeys,
 } from './org-artifacts-clone.mjs';
-import { contentsOf, finishInterrupted, moveTree } from './org-artifacts-move.mjs';
+import { contentsOf, finishInterrupted, moveTree, replaceFiles, waitForGit } from './org-artifacts-move.mjs';
 import { keepFolders, linkState, requireArtifacts } from './org-artifacts.mjs';
 import { credentialFileReason, secretFindings } from './superproject.mjs';
 
@@ -229,8 +230,8 @@ function conflictError(shared, conflicts, theirs) {
   const lines = ['nothing was published, and your files are as you left them.'];
   if (changed.length) {
     lines.push(`You and a teammate changed the same part of ${files(changed.length)}:${list(changed)}`,
-      "For each one: keep a copy of yours, take the team's version, put your change into it, then publish again. This takes the team's version:",
-      `  git -C ${shellWord(shared.clone)} checkout origin/${shared.ref} -- ${shellWord(changed[0])}`);
+      "For each one: take the team's version, put your change into it, then publish again. This takes the team's version and keeps a copy of yours:",
+      `  gojo artifacts take ${shellWord(changed[0])}`);
   }
   if (gone.length) lines.push(`A teammate deleted or moved ${files(gone.length)} that you changed:${list(gone)}`, 'For each one: delete yours too, or save it under another name, then publish again.');
   return new UserError(lines.join('\n'));
@@ -260,6 +261,16 @@ function advance(git, shared, { head, base, published, ours, merged, target }) {
 }
 
 // ── publish ─────────────────────────────────────────────────────────────────
+
+/** With the lock held: the clone is complete, on its branch and has the folder, or a UserError that starts with `failed`. */
+function assertReady(git, { clone, folder, ref }, failed) {
+  // A file that arrived only in part looks like an edit; it must not get into the snapshot.
+  try { finishInterrupted(git); } catch (error) { throw new UserError(`${failed}: ${error.message}`); }
+  keepFolders(clone);
+  if (git.text(['symbolic-ref', '-q', 'HEAD']) !== `refs/heads/${ref}`) throw new UserError(`${failed}: the clone at ${clone} is not on ${ref}; run gojo sync`);
+  if (!sparseFolders(git).includes(folder)) throw new UserError(`${failed}: ${folder}/ is not checked out in ${clone}; run gojo sync`);
+  if (git.text(['ls-files', '-u'])) throw new UserError(`${failed}: the clone at ${clone} has an unfinished merge; finish or abort it there`);
+}
 
 function commitMessage(git, shared, wanted, { base, head, changed }) {
   let text = String(wanted || '').trim();
@@ -306,12 +317,7 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
   if (!keys.length) throw new UserError(`nothing was published: this workspace has no origin, and ${folder}/ is claimed with the address of the workspace repository. Add it first: git remote add origin <url>`);
   return withCloneLock(clone, () => {
     const git = cloneGit(clone, { prompt: true });
-    // A file that arrived only in part looks like an edit; it must not get into the snapshot.
-    try { finishInterrupted(git); } catch (error) { throw new UserError(`nothing was published: ${error.message}`); }
-    keepFolders(clone);
-    if (git.text(['symbolic-ref', '-q', 'HEAD']) !== `refs/heads/${shared.ref}`) throw new UserError(`nothing was published: the clone at ${clone} is not on ${shared.ref}; run gojo sync`);
-    if (!sparseFolders(git).includes(folder)) throw new UserError(`nothing was published: ${folder}/ is not checked out in ${clone}; run gojo sync`);
-    if (git.text(['ls-files', '-u'])) throw new UserError(`nothing was published: the clone at ${clone} has an unfinished merge; finish or abort it there`);
+    assertReady(git, shared, 'nothing was published');
     if (git.text(['var', 'GIT_COMMITTER_IDENT']) === null || git.text(['var', 'GIT_AUTHOR_IDENT']) === null) throw new UserError('nothing was published: Git does not know who you are; set user.name and user.email (git config --global)');
     fetchClone(git, shared);
     assertDeclaredBranch(git, shared);
@@ -338,7 +344,7 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
       const here = new Map([...all].filter(([p, entry]) => !left.has(p) || same(entry, staged.get(p))));
       for (const p of left) from.delete(p);
       if (!ours.size && from.size) {
-        throw new UserError(`nothing was published: ${folder}/ is empty here, and publishing that would delete ${files(from.size)} for everyone. To get them back: git -C ${shellWord(clone)} checkout HEAD -- ${folder}`);
+        throw new UserError(`nothing was published: ${folder}/ is empty here, and publishing that would delete ${files(from.size)} for everyone. To get them back: gojo artifacts take ${folder}`);
       }
       const { merged, conflicts } = mergeFolder(git, from, ours, theirs);
       if (conflicts.length) throw conflictError(shared, conflicts, theirs);
@@ -376,5 +382,49 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
       sleep(100 * (attempt + 1));
     }
     throw new UserError(`nothing was published: teammates published at the same moment ${RETRIES + 1} times (${last}); try again in a moment`);
+  });
+}
+
+// ── the way out of a conflict ───────────────────────────────────────────────
+
+/** The team's files that a name of the user's means: a file or a folder, by its path from here, its name in the repository, or its name in the folder. */
+function filesNamed(shared, theirs, name) {
+  const top = path.join(realpathLoose(shared.clone), path.sep);
+  const from = realpathLoose(path.resolve(name));
+  const names = [from.startsWith(top) ? from.slice(top.length) : null, name, `${shared.folder}/${name}`].filter(Boolean)
+    .map((p) => path.posix.normalize(p.split(path.sep).join('/')).replace(/\/$/, ''));
+  for (const p of names) {
+    const found = [...theirs.keys()].filter((file) => file === p || file.startsWith(`${p}/`));
+    if (found.length) return found;
+  }
+  throw new UserError(`nothing was changed: the team has no ${plain(name)} in ${shared.folder}/ on ${shared.ref}`);
+}
+
+/**
+ * Replace files of this workspace's folder by the team's newest version, which
+ * is what the next publish compares them with: [{ path, kept }], where `kept` is
+ * the copy of what was here, if that was something else.
+ */
+export function takeArtifacts(ws, domain, names) {
+  const shared = requireArtifacts(ws, domain);
+  const { folder, clone } = shared;
+  const link = linkState(ws, shared, domain);
+  if (link.state !== 'link') throw new UserError(`nothing was changed: ${link.text}`);
+  return withCloneLock(clone, () => {
+    const git = cloneGit(clone, { prompt: true });
+    assertReady(git, shared, 'nothing was changed');
+    const locked = waitForGit(clone);
+    if (locked) throw new UserError(`nothing was changed: ${locked}`);
+    fetchClone(git, shared);
+    assertDeclaredBranch(git, shared);
+    const tip = git.commit(originRef(shared));
+    const theirs = treeFolder(git, tip, folder);
+    const wanted = new Set(names.flatMap((name) => filesNamed(shared, theirs, name)));
+    const { files: left } = clashes(git, tip);
+    const out = [...wanted].filter((p) => left.has(p));
+    if (out.length) throw new UserError(`nothing was changed: ${clashText(git, tip, [folder])}`);
+    const other = [...wanted].filter((p) => !FILE.test(theirs.get(p).mode));
+    if (other.length) throw new UserError(`nothing was changed: these are not files in the repository:${list(other)}`);
+    return replaceFiles(git, [...wanted].map((p) => ({ path: p, ...theirs.get(p) })), path.join(clone, '.git', 'gojo-kept', new Date().toISOString().replace(/[:.]/g, '-')));
   });
 }

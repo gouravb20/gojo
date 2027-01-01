@@ -53,17 +53,29 @@ state > "$R/before"; t=$(tip "$ART")
 G m1 "$H1/shop" artifacts publish > "$R/c2.log" 2>&1 && fail 'a conflict was published'
 state > "$R/after"
 cmp -s "$R/before" "$R/after" && [ "$(tip "$ART")" = "$t" ] && grep -q 'shop/merge.md' "$R/c2.log" && ! grep -q 'shop/new.html' "$R/c2.log" && ok 'a conflict publishes nothing, names the file and leaves files, index and commit exactly as they were' || { say_log "$R/c2.log"; diff "$R/before" "$R/after"; fail 'conflict'; }
-cmd=$(sed -n 's/^.*\(git -C .* checkout .*\)$/\1/p' "$R/c2.log"); [ -n "$cmd" ] || { say_log "$R/c2.log"; fail 'no command in the message'; }
-eval "$cmd" && [ "$(cat "$A/merge.md")" = theirs ] || fail "the command did not take the team's version"
-echo ours >> "$A/merge.md"
+cmd=$(sed -n 's/^  gojo \(artifacts take .*\)$/\1/p' "$R/c2.log"); [ -n "$cmd" ] || { say_log "$R/c2.log"; fail 'no command in the message'; }
+bash_hook() { node -e 'console.log(JSON.stringify({hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:process.argv[2]},session_id:"s",cwd:process.argv[1]}))' "$1" "$2" | (cd "$1" && on m1 node "$SOURCE/gojo.mjs" hook pre-tool-use) 2>&1; }
+bash_hook "$H1/shop" "git -C $C1 checkout origin/main -- shop/merge.md" | grep -q '"deny"' && [ -z "$(bash_hook "$H1/shop" "gojo $cmd")" ] && ok 'an agent may run the command that the message gives' || { bash_hook "$H1/shop" "gojo $cmd"; fail 'guard and the way out'; }
+eval "G m1 '$H1/shop' $cmd" > "$R/c2b.log" 2>&1; kept=$(sed -n 's/^.*yours is kept at \(.*\)$/\1/p' "$R/c2b.log")
+[ "$(cat "$A/merge.md")" = theirs ] && [ -n "$kept" ] && [ "$(cat "$kept")" = ours ] && [ "$(cat "$A/new.html")" = new ] && [ ! -e "$A/two.html" ] && ok "it takes the team's version, keeps a copy of the other one and touches nothing else" || { say_log "$R/c2b.log"; fail 'take'; }
+echo 'theirs and ours' > "$A/merge.md"
 G m1 "$H1/shop" artifacts publish > "$R/c3.log" 2>&1
-[ "$(at "$ART" shop/merge.md | tr '\n' ' ')" = 'theirs ours ' ] && [ -z "$(at "$ART" shop/two.html)" ] && [ "$(at "$ART" shop/extra.html)" = extra ] && [ "$(at "$ART" shop/new.html)" = new ] && ok 'the command in the message resolves it, and the next publish goes through' || { say_log "$R/c3.log"; fail 'resolution'; }
+[ "$(at "$ART" shop/merge.md | tr '\n' ' ')" = 'theirs and ours ' ] && [ -z "$(at "$ART" shop/two.html)" ] && [ "$(at "$ART" shop/extra.html)" = extra ] && [ "$(at "$ART" shop/new.html)" = new ] && ok 'the command in the message resolves it, and the next publish goes through' || { say_log "$R/c3.log"; fail 'resolution'; }
 
 # A teammate deletes a file that has changes here: another way out.
 teammate "$ART" gone 'git rm -q shop/extra.html'; echo edit >> "$A/extra.html"
 G m1 "$H1/shop" artifacts publish > "$R/c4.log" 2>&1 && fail 'an edit of a deleted file was published'
-grep -q 'deleted or moved 1 file' "$R/c4.log" && ! grep -q checkout "$R/c4.log" || { say_log "$R/c4.log"; fail 'text for a deleted file'; }
+grep -q 'deleted or moved 1 file' "$R/c4.log" && ! grep -q 'artifacts take' "$R/c4.log" || { say_log "$R/c4.log"; fail 'text for a deleted file'; }
 mv "$A/extra.html" "$A/extra-mine.html"; G m1 "$H1/shop" artifacts publish > "$R/c5.log" 2>&1; [ -n "$(at "$ART" shop/extra-mine.html)" ] && [ -z "$(at "$ART" shop/extra.html)" ] && ok 'a file the team deleted can be published under another name' || { say_log "$R/c5.log"; fail 'modify/delete'; }
+
+# Every name for a file works; a wrong one, or one that Git does not allow, changes nothing.
+teammate "$ART" taken 'mkdir shop/sub; echo t1 > shop/sub/a.html; echo t2 > "shop/sub/b c.html"'
+mkdir "$A/sub"; echo mine > "$A/sub/a.html"; (cd "$A/sub" && on m1 node "$SOURCE/gojo.mjs" artifacts take a.html) > "$R/k1.log" 2>&1; [ "$(cat "$A/sub/a.html")" = t1 ] && [ ! -e "$A/sub/b c.html" ] || { say_log "$R/k1.log"; fail 'take: a name from here'; }
+echo mine > "$A/sub/a.html"; G m1 "$H1/shop" artifacts take sub > "$R/k2.log" 2>&1; [ "$(cat "$A/sub/a.html" "$A/sub/b c.html" | tr '\n' ' ')" = 't1 t2 ' ] && ok 'take knows a file by its path from here, in the repository and in the folder, and takes folders' || { say_log "$R/k2.log"; fail 'take: a folder'; }
+state > "$R/before"; for name in nowhere.html ../plan.html "$H1/shop/domain.json" platform; do G m1 "$H1/shop" artifacts take "$name" > "$R/k3.log" 2>&1 && fail "took $name"; grep -q 'nothing was changed: the team has no' "$R/k3.log" || { say_log "$R/k3.log"; fail "text for $name"; }; done
+state > "$R/after"; cmp -s "$R/before" "$R/after" && ok 'a name outside the folder is refused' || fail 'take: outside'
+G m1 "$H1/shop" artifacts publish > /dev/null 2>&1; rm -r "$A"/*; refused 'an empty folder says how to get the files back' 'To get them back: gojo artifacts take shop$'
+G m1 "$H1/shop" artifacts take shop > "$R/k4.log" 2>&1; G m1 "$H1/shop" artifacts publish > "$R/k5.log" 2>&1; grep -q 'nothing to publish' "$R/k5.log" && [ "$(cat "$A/sub/b c.html")" = t2 ] && [ -z "$(git -C "$C1" status --porcelain)" ] && ok 'and that works' || { say_log "$R/k4.log"; say_log "$R/k5.log"; fail 'take everything'; }
 
 # ── the branch was rewritten: something was taken out of its history ────────
 rewrite() { "$REAL_GIT" -C "$ART" update-ref refs/heads/main "$1"; }   # what a force push does
@@ -85,6 +97,12 @@ echo names > "$A/customers.csv"; G m1 "$H1/shop" artifacts publish > "$R/v4.log"
 rewrite "$good"; echo page2 > "$A/page.html"; G m1 "$H1/shop" artifacts publish > "$R/v5.log" 2>&1
 [ -z "$(at "$ART" shop/customers.csv)" ] && [ "$(at "$ART" shop/page.html)" = page2 ] && [ ! -e "$A/customers.csv" ] && [ "$(cat "$H1/platform/artifacts/plan.html")" = ours ] && ok 'also when this workspace published it and the clone could not move since' || { say_log "$R/v5.log"; git -C "$ART" show --stat main; fail 'purge of an own file'; }
 git -C "$C1" show origin/main:platform/plan.html > "$H1/platform/artifacts/plan.html"; G m1 "$H1/platform" artifacts publish > "$R/v6.log" 2>&1; [ "$(git -C "$C1" rev-parse HEAD)" = "$(tip "$ART")" ] && [ -z "$(git -C "$C1" status --porcelain)" ] || { say_log "$R/v6.log"; git -C "$C1" status --short; fail 'after the rewrites'; }
+
+# Nobody checks the names in a commit that somebody builds by hand.
+good=$(tip "$ART"); (cd "$ART" && o=$(echo bad | "$REAL_GIT" hash-object -w --stdin) && t=$(printf "100644 blob $o\tconfig\n" | "$REAL_GIT" mktree) && s=$({ "$REAL_GIT" ls-tree main:shop; printf "040000 tree $t\t.git\n"; } | "$REAL_GIT" mktree) \
+  && r=$({ "$REAL_GIT" ls-tree main | grep -v '	shop$'; printf "040000 tree $s\tshop\n"; } | "$REAL_GIT" mktree) && "$REAL_GIT" update-ref refs/heads/main "$("$REAL_GIT" commit-tree "$r" -p main -m hostile)") || fail 'hostile commit'
+G m1 "$H1/shop" artifacts take shop > "$R/k6.log" 2>&1 && fail 'took a hostile tree'; grep -A1 'Git does not allow these names' "$R/k6.log" | grep -q 'shop/.git/config' && [ ! -e "$C1/shop/.git" ] && ok 'take never writes a name that Git does not allow' || { say_log "$R/k6.log"; fail 'hostile name'; }
+rewrite "$good"; UPD; [ "$(git -C "$C1" rev-parse HEAD)" = "$good" ] && [ -z "$(git -C "$C1" status --porcelain)" ] || { git -C "$C1" status --short; fail 'after the hostile commit'; }
 
 # ── a file that a teammate brings back ──────────────────────────────────────
 # platform keeps the clone from moving, so shop's files are newer than its commit.
@@ -270,4 +288,4 @@ NODE_OPTIONS="--import=file://$R/nolink.mjs" UPD; [ "$(cat "$A/linkless.html")" 
 teammate "$ART" linkless2 'echo theirs > shop/taken.html'; echo "echo mine > '$A/taken.html'" > "$R/hook"
 NODE_OPTIONS="--import=file://$R/nolink.mjs" HOOK=$R/hook HOOK_AT=--numstat UPD; [ "$(cat "$A/taken.html")" = mine ] && ok 'and do not take the place of a local one there' || fail 'overwritten without hard links'
 
-finish org-artifacts-publish 70
+finish org-artifacts-publish 77

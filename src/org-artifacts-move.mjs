@@ -317,6 +317,43 @@ function putBack(git, files) {
   return kept;
 }
 
+/**
+ * Write these versions ({ path, mode, oid }) over what is there, in the index too.
+ * What was there is kept in `keepIn`. Nothing needs a record: each file is complete
+ * at any moment, and one that is the team's already is no change for a publish.
+ */
+export function replaceFiles(git, entries, keepIn) {
+  // Git leaves names out of an index that lead elsewhere (.git in any spelling, ..). Nothing else checks them here.
+  const valid = withTemporaryIndex(git, (index) => {
+    setIndex(git, entries.map(({ path: file, mode, oid }) => [file, { mode, oid }]), index);
+    return new Set(git.must(['ls-files', '-z'], 'could not read the artifacts index', { index }).split('\0'));
+  });
+  const odd = entries.filter(({ path: file }) => !valid.has(file));
+  if (odd.length) throw new UserError(`nothing was changed: Git does not allow these names:${listed(odd.map(({ path: file }) => file))}`);
+  const blocked = entries.filter(({ path: file }) => onDisk(git, file)?.other);
+  if (blocked.length) throw new UserError(`nothing was changed: a folder or a link is in the way; move it aside first:${listed(blocked.map(({ path: file }) => file))}`);
+  const done = [];
+  for (const [entry, content] of contentsOf(git, entries)) {
+    const now = onDisk(git, entry.path);
+    const full = path.join(git.dir, entry.path);
+    let kept = null;
+    if (!now) {
+      if (!createFile(git, entry, content)) throw new UserError(`could not write ${plain(entry.path)}: something is in the way`);
+    } else if (!now.content?.equals(content)) {
+      kept = path.join(keepIn, entry.path);
+      try {
+        fs.mkdirSync(path.dirname(kept), { recursive: true });
+        fs.copyFileSync(full, kept, fs.constants.COPYFILE_EXCL);
+        withContent(git, entry, content, (tmp) => fs.renameSync(tmp, full));
+      } catch (error) { throw new UserError(`could not replace ${plain(entry.path)} (${error.code || error.message})`); }
+    }
+    done.push({ path: entry.path, kept });
+  }
+  setIndex(git, entries.map(({ path: file, mode, oid }) => [file, { mode, oid }]));
+  refresh(git);
+  return done;
+}
+
 // ── which folders are checked out ───────────────────────────────────────────
 
 /** Check out exactly these folders (and the top-level files). Throws, with the folders as they were, when that fails. */
