@@ -16,7 +16,7 @@ import { rawDomain } from './domain/store.mjs';
 import { hooksFile, tryReadSettingsFile } from './hooks/infra.mjs';
 import {
   clashes, clashText, clonedArtifacts, cloneGit, cloneProblem, createClone, diskFold, fetchClone, folderClaim, latestKnown, listed, localChanges, originRef, plain, sameRepository,
-  branchRewritten, movedToTip, publishedCommit, sparseFolders, topFolders, treeHere, withCloneLock, workspaceKeys, assertDeclaredBranch,
+  branchRewritten, movedToTip, publishedCommit, shellWord, sparseFolders, topFolders, treeHere, withCloneLock, workspaceKeys, assertDeclaredBranch,
 } from './org-artifacts-clone.mjs';
 import { finishInterrupted, interruptedText, moveTree, setSparseFolders, waitForGit } from './org-artifacts-move.mjs';
 import { artifactsCloneAt, writeArtifactsOwners } from './workspace-owner.mjs';
@@ -156,8 +156,8 @@ export function unlinkArtifacts(ws, raw) {
   return true;
 }
 
-/** Text when the link is still the one of the last sync and domain.json or the environment says something else now, or null. */
-function formerLinkText(ws, shared, raw) {
+/** Text when the artifacts link is still the one of the last sync and domain.json or the environment says something else now, or null. */
+export function formerLinkText(ws, shared, raw) {
   if (!softly(() => isFormerArtifactsLink(ws, raw))) return null;
   const rel = String(raw.artifacts?.path || 'artifacts');
   return `${rel} still leads to ${realpathLoose(path.resolve(ws, rel))}, but ${shared?.dir ? `this workspace's folder is ${shared.dir} now` : 'this workspace does not use that folder any more'}; run gojo sync before you write there`;
@@ -267,6 +267,8 @@ export function inTheWay(git, tip) {
   return [...new Set(local)].filter((file) => files.has(fold(file)) || above.has(fold(file)) || parents(fold(file)).some((up) => files.has(up)));
 }
 
+const some = (files) => `${files.slice(0, 3).map(plain).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''} ${files.length === 1 ? 'is' : 'are'} in the way`;
+
 /** Why teammates' commits are not in the clone, and what brings them in; null when a sync would do. No network, no writes. */
 export function waitingText(git, shared) {
   const tip = git.commit(originRef(shared));
@@ -276,9 +278,18 @@ export function waitingText(git, shared) {
   if (interrupted) return interrupted;
   if (git.text(['symbolic-ref', '-q', 'HEAD']) !== `refs/heads/${shared.ref}`) return `the clone is not on ${shared.ref}; run gojo sync`;
   const changes = localChanges(git);
-  // A publish merges the files of its own folder. It leaves alone what Git ignores and what is in other folders.
-  const way = inTheWay(git, tip).filter((file) => !(file.startsWith(`${shared.folder}/`) && changes.includes(file)));
-  if (way.length) return `${way.slice(0, 3).map(plain).join(', ')}${way.length > 3 ? ` and ${way.length - 3} more` : ''} ${way.length === 1 ? 'is' : 'are'} in the way in ${git.dir}; publish ${way.length === 1 ? 'it from its' : 'them from their'} own workspace, or move ${way.length === 1 ? 'it' : 'them'} aside, then run gojo sync`;
+  // A publish merges the files of its own folder, but never takes one that Git ignores. So each kind has its own way out.
+  const way = inTheWay(git, tip);
+  const own = (file) => file.startsWith(`${shared.folder}/`);
+  const ignored = way.filter((file) => own(file) && !changes.includes(file));
+  if (ignored.length) return `${some(ignored)}, and Git ignores ${ignored.length === 1 ? 'it' : 'them'}; gojo artifacts take ${ignored.slice(0, 3).map(shellWord).join(' ')} brings the team's version and keeps a copy of yours, then run gojo artifacts publish`;
+  const others = way.filter((file) => !own(file));
+  if (others.length) {
+    const folders = artifactsCloneAt(git.dir)?.folders || {};
+    const publishable = others.every((file) => changes.includes(file) && folders[file.split('/')[0]]?.length);
+    const them = others.length === 1 ? 'it' : 'them';
+    return `${some(others)} in ${git.dir}; ${publishable ? `publish ${them} from ${others.length === 1 ? 'its' : 'their'} own workspace, or move ${them} aside` : `move ${them} aside`}, then run gojo sync`;
+  }
   if (changes.length) return `unpublished local changes in ${[...new Set(changes.map((file) => (file.includes('/') ? `${file.split('/')[0]}/` : file)))].map(plain).join(', ')}; gojo artifacts publish brings them together`;
   if (head && !git.isAncestor(head, tip) && !git.isAncestor(head, publishedCommit(git, shared))) return 'the clone has commits that somebody made there by hand; gojo artifacts publish brings them together';
   return null;
@@ -567,7 +578,10 @@ export function conflictingEnvironments(ws, shared) {
 /** Doctor's rows for organization artifacts: [{ level: 'ok' | 'warn' | 'fail', text }], or null when the workspace does not use them. */
 export function artifactsDoctorRows(ws, domain) {
   const facts = describeArtifacts(ws, domain);
-  if (!facts) return null;
+  if (!facts) {
+    const former = formerLinkText(ws, null, domain);
+    return former && [{ level: 'fail', text: `artifacts: ${former}` }];
+  }
   const { shared } = facts;
   const rows = [];
   const add = (level, text) => rows.push({ level, text: `artifacts: ${text}` });

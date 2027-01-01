@@ -78,14 +78,14 @@ echo local-notes > "$A/notes.tmp"
 teammate "$ART" 'adds an ignored file' 'echo theirs > shop/notes.tmp; git add -f shop/notes.tmp'
 G m1 "$H1/shop" autoupdate run
 [ "$(git -C "$C1" rev-parse origin/main)" = "$(tip "$ART")" ] && [ "$(cat "$A/notes.tmp")" = local-notes ] && ok 'nor is a local file that Git ignores' || fail 'ignored file overwritten by the update'
-way='shop/notes.tmp is in the way in .*/artifacts; publish it from its own workspace, or move it aside, then run gojo sync'
+way="shop/notes.tmp is in the way, and Git ignores it; gojo artifacts take shop/notes.tmp brings the team's version and keeps a copy of yours, then run gojo artifacts publish"
 sync m1 "$H1/shop" > "$R/w2.log" 2>&1; line m1 "$H1/shop" > "$R/w3.log" 2>&1; G m1 "$H1/shop" artifacts status > "$R/w4.log" 2>&1; G m1 "$H1/shop" doctor --offline > "$R/w5.log" 2>&1
 grep -q "$way" "$R/w2.log" && grep -q "$way" "$R/w3.log" && grep -q "$way" "$R/w4.log" && grep -q "$way" "$R/w5.log" && ok 'sync, the status line, artifacts status and doctor name a file that is in the way' || { for n in 2 3 4 5; do say_log "$R/w$n.log"; done; fail 'file in the way not named'; }
 echo more > "$A/more.html"
 G m1 "$H1/shop" artifacts publish > "$R/p7.log" 2>&1 || { say_log "$R/p7.log"; fail 'publish with an ignored file in the way'; }
 [ "$(cat "$A/notes.tmp")" = local-notes ] && [ "$(at "$ART" shop/notes.tmp)" = theirs ] && [ "$(at "$ART" shop/more.html)" = more ] && grep -q "not all here yet: $way" "$R/p7.log" && ok 'a publish leaves it too, and says what keeps the rest out' || { say_log "$R/p7.log"; at "$ART" shop/notes.tmp; fail 'ignored file and publish'; }
 G m1 "$H1/shop" artifacts publish > "$R/p8.log" 2>&1; grep -q 'nothing to publish' "$R/p8.log" && [ "$(at "$ART" shop/notes.tmp)" = theirs ] && ok "the next publish does not take the teammate's file for deleted" || { say_log "$R/p8.log"; fail 'phantom deletion'; }
-rm "$A/notes.tmp"; G m1 "$H1/shop" artifacts publish > "$R/s5.log" 2>&1; [ "$(cat "$A/notes.tmp" 2>/dev/null)" = theirs ] && [ -z "$(git -C "$C1" status --porcelain)" ] && ok 'once it is out of the way, the next publish brings the rest' || { say_log "$R/s5.log"; git -C "$C1" status; fail 'recover'; }
+G m1 "$H1/shop" artifacts take shop/notes.tmp > "$R/s4b.log" 2>&1; G m1 "$H1/shop" artifacts publish > "$R/s5.log" 2>&1; [ "$(cat "$A/notes.tmp" 2>/dev/null)" = theirs ] && [ "$(cat "$C1"/.git/gojo-kept/*/shop/notes.tmp)" = local-notes ] && [ "$(git -C "$C1" rev-parse HEAD)" = "$(tip "$ART")" ] && [ -z "$(git -C "$C1" status --porcelain)" ] && ok 'the way out that the message gives brings the rest in' || { say_log "$R/s5.log"; git -C "$C1" status; fail 'recover'; }
 
 # Files that make place for others: a new spelling, a file that becomes a folder, and back.
 mkdir -p "$R/none"; teammate "$ART" shapes 'echo r > shop/Case.html; echo c > shop/Case2.html; echo f > shop/tofolder; mkdir shop/tofile; echo d > shop/tofile/y'

@@ -4,6 +4,7 @@ import { resolveContextRoot, selectBaseBranch, taskDirectoryName } from './polic
 import { fail, softly } from '../cli/output.mjs';
 import { isWithin, realpathLoose, safeDomainPath } from '../core/paths.mjs';
 import { normalizeRepo, SHARED_FOLDERS, slashTrim } from '../domain/load.mjs';
+import { isFormerArtifactsLink } from '../domain/organization.mjs';
 import { readDomainLock } from '../domain/store.mjs';
 import { lockIdentityProblems } from '../domain/lock.mjs';
 import { ensureDomainIgnores } from '../domain/workspace-git.mjs';
@@ -59,6 +60,8 @@ export function topLevelRepos(ws, domain) {
   for (const group of ['wiki', ...SHARED_FOLDERS]) {
     const section = domain[group];
     if (!section?.repo || typeof section.path !== 'string') continue;
+    // Just pulled: until the next sync the folder is still the link to the organization's artifacts, not this repository.
+    if (group === 'artifacts' && isFormerArtifactsLink(ws, domain)) continue;
     const repo = path.basename(section.path.replace(/\/+$/, ''));
     if (!/^[A-Za-z0-9._-]+$/.test(repo) || repo === '.' || repo === '..') continue;
     found.set(`${group}/${repo}`, { group, repo, source: safeDomainPath(ws, section.path, `${group}.path`) });

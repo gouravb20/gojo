@@ -81,7 +81,13 @@ before_sync() { # <label>: between the pull and the sync, commands and sessions 
 }
 before_sync 'until the next sync, commands and the session start work with the old link, and say what to do'
 G m1 "$OLD" artifacts publish > "$R/l3.log" 2>&1 && fail 'published through the old link'; grep -q "nothing was published: artifacts still leads to .*this workspace's folder is $C1/legacy-two now; run gojo sync" "$R/l3.log" && ok 'a publish waits for the sync' || { say_log "$R/l3.log"; fail 'publish through the old link'; }
-cp "$OLD/.gojo/profiles/acme/gojo.json" "$R/acme.json"; edit "$OLD/.gojo/profiles/acme/gojo.json" 'delete d.artifacts'; before_sync 'also when the environment declares no repository any more'; cp "$R/acme.json" "$OLD/.gojo/profiles/acme/gojo.json"
+cp "$OLD/.gojo/profiles/acme/gojo.json" "$R/acme.json"; edit "$OLD/.gojo/profiles/acme/gojo.json" 'delete d.artifacts'; before_sync 'also when the environment declares no repository any more'
+G m1 "$OLD" doctor --offline > "$R/bs3.log" 2>&1 && fail 'doctor passed with an old link'; grep -q "FAIL artifacts: artifacts still leads to" "$R/bs3.log" && ok 'doctor says so as well' || { say_log "$R/bs3.log"; fail 'doctor and the old link'; }
+# A pulled artifacts.repo: the link must not be taken for the submodule.
+cp "$OLD/domain.json" "$R/old-domain.json"; edit "$OLD/domain.json" "d.artifacts={repo:'$R/sub'}"; h=$(git -C "$C1" rev-parse HEAD)
+before_sync 'and when domain.json names a repository of its own'
+G m1 "$OLD" publish --apply > "$R/bs4.log" 2>&1 && fail 'gojo publish took the link for a submodule'; grep -q 'artifacts still leads to .*run gojo sync' "$R/bs4.log" && ! git -C "$OLD" rev-parse -q --verify HEAD > /dev/null && [ "$(git -C "$C1" rev-parse HEAD)" = "$h" ] && ok 'gojo publish waits for the sync then' || { say_log "$R/bs4.log"; fail 'gojo publish and the old link'; }
+cp "$R/old-domain.json" "$OLD/domain.json"; cp "$R/acme.json" "$OLD/.gojo/profiles/acme/gojo.json"
 # What sync recorded is a file in the workspace: a repository could bring one, with a link to anywhere.
 mkdir -p "$R/private"; cp "$OLD/.gojo/state/artifacts.json" "$R/state.json"; rm "$OLD/artifacts"; ln -s "$R/private" "$OLD/artifacts"; edit "$OLD/.gojo/state/artifacts.json" "d.target='$R/private'"
 G m1 "$OLD" artifacts path > "$R/l6.log" 2>&1 && fail 'a link to another place was accepted'; grep -q 'symbolic link' "$R/l6.log" && ok 'a recorded link that leads out of an artifacts clone is refused' || { say_log "$R/l6.log"; fail 'forged record'; }
@@ -91,6 +97,8 @@ L=$(json "$OLD/.claude/settings.local.json" .permissions.additionalDirectories)
 [ "$(cd "$OLD/artifacts" && pwd -P)" = "$C1/legacy-two" ] && [ -f "$C1/legacy/l.html" ] && [ "$L" = "[\"$C1/legacy-two\"]" ] && ok 'after artifacts.folder changes, sync moves the link and the working folder, and keeps the old files' || { say_log "$R/l4.log"; echo "$L"; fail 'rename'; }
 left="1 file in $C1/legacy was never published, and this workspace does not use that folder any more"
 grep -A1 "$left" "$R/l4.log" | grep -q -- '- legacy/l.html$' && G m1 "$OLD" doctor --offline > "$R/l7.log" 2>&1; grep -A3 'in the clone at .* cannot be published' "$R/l7.log" | grep -q -- '- legacy/l.html$' && ok 'sync and doctor name the unpublished files in the old folder' || { say_log "$R/l4.log"; say_log "$R/l7.log"; fail 'files left behind without a word'; }
+teammate "$ART" 'in the left folder' 'mkdir -p legacy; echo theirs > legacy/l.html'; G m1 "$H1/shop" artifacts publish > "$R/l10.log" 2>&1
+grep -q "not all here yet: legacy/l.html is in the way in $C1; move it aside, then run gojo sync" "$R/l10.log" && ok 'nobody is told to publish a file whose folder no workspace has' || { say_log "$R/l10.log"; fail 'advice for a folder without a workspace'; }
 rm "$C1/legacy/l.html"; echo n > "$OLD/artifacts/n.html"; edit "$OLD/.gojo/profiles/acme/gojo.json" 'delete d.artifacts'; sync m1 "$OLD" > "$R/l8.log" 2>&1
 grep -A1 "1 file in $C1/legacy-two was never published" "$R/l8.log" | grep -q -- '- legacy-two/n.html$' && [ ! -L "$OLD/artifacts" ] && ok 'the same when the environment declares no repository any more' || { say_log "$R/l8.log"; fail 'files left behind without a repository'; }
 rm "$C1/legacy-two/n.html"; cp "$R/acme.json" "$OLD/.gojo/profiles/acme/gojo.json"; sync m1 "$OLD" > "$R/l9.log" 2>&1; [ -L "$OLD/artifacts" ] || { say_log "$R/l9.log"; fail 'declared again'; }
@@ -180,4 +188,4 @@ writes() { node -e 'console.log(JSON.stringify({hook_event_name:"PreToolUse",too
 [ -z "$(writes "$H1/twin" "$H1/twin/artifacts/r.html")" ] && [ -z "$(writes "$H1/shop" "$A/r.html")" ] && writes "$H1/twin" "$C1/legacy-two/r.html" | grep -q '"deny"' && ok 'an agent in either clone may write in the folder they share, and nowhere else there' || { writes "$H1/shop" "$A/r.html"; fail 'twins and the guard'; }
 sync m1 "$H1/shop" > "$R/tw2.log" 2>&1; (cd "$A" && on m1 node "$SOURCE/gojo.mjs" artifacts path) > "$R/tw3.log" 2>&1; grep -qx "$A" "$R/tw3.log" && [ -z "$(writes "$H1/twin" "$H1/twin/artifacts/r.html")" ] && ok 'a command inside the folder acts on the clone that was synced last' || { say_log "$R/tw3.log"; fail 'twins: command'; }
 
-finish org-artifacts-workspaces 56
+finish org-artifacts-workspaces 60

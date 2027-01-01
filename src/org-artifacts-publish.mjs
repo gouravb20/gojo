@@ -18,7 +18,7 @@ import { sleep } from './cli/output.mjs';
 import { maskGitUrl, maskTextUrls } from './core/git.mjs';
 import { realpathLoose } from './core/paths.mjs';
 import {
-  accentTwins, assertDeclaredBranch, branchRewritten, claimProblem, claimsWith, CLAIMS_FILE, clashes, clashText, cloneGit, fetchClone, folderClaim, listed as list, LOCAL_EXCLUDES, movedToTip, originRef, plain, publishedCommit, readClaims, recordPublished, sparseFolders,
+  accentTwins, assertDeclaredBranch, branchRewritten, claimProblem, claimsWith, CLAIMS_FILE, clashes, clashText, cloneGit, fetchClone, folderClaim, listed as list, LOCAL_EXCLUDES, movedToTip, originRef, plain, publishedCommit, readClaims, recordPublished, shellWord, sparseFolders,
   treeHere, withCloneLock, withTemporaryIndex, workspaceKeys,
 } from './org-artifacts-clone.mjs';
 import { contentsOf, finishInterrupted, moveTree, replaceFiles, waitForGit } from './org-artifacts-move.mjs';
@@ -29,7 +29,6 @@ const RETRIES = 3;
 const PUSH_TIMEOUT_MS = 10 * 60 * 1000;
 const FILE = /^100/;
 const same = (a, b) => a?.oid === b?.oid && a?.mode === b?.mode;
-const shellWord = (text) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(text) ? text : `'${text.replace(/'/g, `'\\''`)}'`);
 const files = (n) => `${n} file${n === 1 ? '' : 's'}`;
 
 // ── reading a folder as a map: path -> { mode, oid } ────────────────────────

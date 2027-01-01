@@ -38,6 +38,9 @@ export const listed = (items) => `${items.slice(0, LISTED).map((item) => `\n  - 
 /** `git status` lists what Finder leaves behind; a folder someone opened must not look changed. */
 export const LOCAL_EXCLUDES = ['.DS_Store'];
 
+/** A name as one word of a command that the user can paste into a shell. */
+export const shellWord = (text) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(text) ? text : `'${text.replace(/'/g, `'\\''`)}'`);
+
 // ── running Git ─────────────────────────────────────────────────────────────
 
 /**
