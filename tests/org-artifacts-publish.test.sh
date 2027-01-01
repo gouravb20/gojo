@@ -129,6 +129,13 @@ lines.html"
 UPD; [ "$(cat "$A/$NFD-1.html")" = theirs ] || fail 'accent did not arrive'; plumb next "100644 $(blob n)\tshop/next.html\n"; UPD   # not teammate: plain Git on macOS would add the accent a second time
 [ -f "$A/next.html" ] && ok 'a file that Linux named with a separate accent does not stop the updates' || { git -C "$C1" status --short; fail 'accent stops updates'; }
 echo edited > "$A/$NFD-1.html"; G m1 "$H1/shop" artifacts publish > "$R/n1.log" 2>&1; [ "$(at "$ART" "shop/$NFD-1.html")" = edited ] && [ -z "$(at "$ART" "shop/$NFC-1.html")" ] && ok 'nor is it published a second time' || { say_log "$R/n1.log"; git -C "$ART" ls-tree -r --name-only main; fail 'accent published twice'; }
+# Same length, same time, and an index of that second: only the content tells. (ctime cannot be set, so Git is told to ignore it.)
+teammate "$ART" racy 'echo theirs > shop/racy.html'; UPD; git -C "$C1" config core.trustctime false
+at_once() { python3 -I -c 'import os,sys
+for p in sys.argv[1:]: os.utime(p, (1700000000, 1700000000))' "$@"; }
+at_once "$A/racy.html"; git -C "$C1" update-index --refresh > /dev/null; echo edited > "$A/racy.html"; at_once "$A/racy.html" "$C1/.git/index"
+G m1 "$H1/shop" artifacts publish > "$R/racy.log" 2>&1; git -C "$C1" config --unset core.trustctime
+[ "$(at "$ART" shop/racy.html)" = edited ] && ok 'an edit of the same length, made in the second the file arrived, is published' || { say_log "$R/racy.log"; fail 'edit in the same second'; }
 # A new spelling of a file that is there: Git does not see it where the disk ignores case.
 teammate "$ART" spelled 'echo s1 > shop/spelled.html; echo s2 > shop/both.html'; UPD; [ -f "$A/both.html" ] || fail 'spelling fixture'
 mv "$A/spelled.html" "$A/Spelled.html"; G m1 "$H1/shop" artifacts publish > "$R/sp1.log" 2>&1
@@ -303,14 +310,5 @@ teammate "$ART" linkless 'echo one > shop/linkless.html; printf "#!/bin/sh\n" > 
 NODE_OPTIONS="--import=file://$R/nolink.mjs" UPD; [ "$(cat "$A/linkless.html")" = one ] && [ -x "$A/run.sh" ] && all_quiet && ok 'new files arrive on a file system without hard links' || { git -C "$C1" status --short; fail 'no hard links'; }
 teammate "$ART" linkless2 'echo theirs > shop/taken.html'; echo "echo mine > '$A/taken.html'" > "$R/hook"
 NODE_OPTIONS="--import=file://$R/nolink.mjs" HOOK=$R/hook HOOK_AT=--numstat UPD; [ "$(cat "$A/taken.html")" = mine ] && ok 'and do not take the place of a local one there' || fail 'overwritten without hard links'
-
-# ── an edit in the second the file arrived ──────────────────────────────────
-# Same length, same time, and an index of that second: only the content tells. (ctime cannot be set, so Git is told to ignore it.)
-teammate "$ART" racy 'echo theirs > shop/racy.html'; UPD; git -C "$C1" config core.trustctime false
-at_once() { python3 -I -c 'import os,sys
-for p in sys.argv[1:]: os.utime(p, (1700000000, 1700000000))' "$@"; }
-at_once "$A/racy.html"; git -C "$C1" update-index --refresh > /dev/null; echo edited > "$A/racy.html"; at_once "$A/racy.html" "$C1/.git/index"
-G m1 "$H1/shop" artifacts publish > "$R/racy.log" 2>&1; git -C "$C1" config --unset core.trustctime
-[ "$(at "$ART" shop/racy.html)" = edited ] && ok 'an edit of the same length, made in the second the file arrived, is published' || { say_log "$R/racy.log"; fail 'edit in the same second'; }
 
 finish org-artifacts-publish 83
