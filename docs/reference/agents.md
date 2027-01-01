@@ -192,8 +192,10 @@ gojo repo update [group/repo] [--ff-only]
 
 `worktree remove` refuses uncommitted changes, commits that are on no remote,
 worktrees gojo did not create, and being run from inside the worktree; it keeps
-the local notes and only deletes a branch Git considers merged. `worktree
-prune` forgets worktrees whose folder vanished; `--merged` lists (and with
+the local notes and only deletes a branch Git considers merged. It also refuses
+the worktree of an open docs session, because `gojo docs finish <session>
+--cleanup` is what checks that the docs were sent; `--force` removes it with the
+docs that were not sent. `worktree prune` forgets worktrees whose folder vanished; `--merged` lists (and with
 `--apply` removes) clean worktrees whose commits all reached the branch
 `domain.json` declares for the repository, and says why it keeps each other one.
 Work pushed to its own branch is not merged, and older worktrees without a
