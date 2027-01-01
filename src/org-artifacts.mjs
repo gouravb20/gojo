@@ -15,7 +15,7 @@ import { activeProfileDir, cachedGitProfile, homeProfileDir, isGitProfile, profi
 import { rawDomain } from './domain/store.mjs';
 import { hooksFile, tryReadSettingsFile } from './hooks/infra.mjs';
 import {
-  clashes, clashText, clonedArtifacts, cloneGit, cloneProblem, createClone, diskFold, fetchClone, folderClaim, latestKnown, localChanges, originRef, plain, sameRepository,
+  clashes, clashText, clonedArtifacts, cloneGit, cloneProblem, createClone, diskFold, fetchClone, folderClaim, latestKnown, listed, localChanges, originRef, plain, sameRepository,
   branchRewritten, movedToTip, publishedCommit, sparseFolders, topFolders, treeHere, withCloneLock, workspaceKeys, assertDeclaredBranch,
 } from './org-artifacts-clone.mjs';
 import { finishInterrupted, interruptedText, moveTree, setSparseFolders, waitForGit } from './org-artifacts-move.mjs';
@@ -94,21 +94,32 @@ function machineFolders(ws, shared) {
 
 // ── the link ────────────────────────────────────────────────────────────────
 
-/** Remove a link gojo made that no longer leads to this workspace's folder. Only the link: never what it leads to. */
+/** Say which files in a folder this workspace leaves were never published. They stay where they are, and no publish takes them. */
+function unpublishedLeft(dir) {
+  const clone = dir && artifactsCloneAt(path.dirname(dir));
+  if (!clone) return;
+  const changes = localChanges(cloneGit(clone.clone, { offline: true }), { folder: path.basename(dir) });
+  if (changes.length) warn(`${count(changes.length, 'file')} in ${dir} ${changes.length === 1 ? 'was' : 'were'} never published, and this workspace does not use that folder any more. Move what you still need:${listed(changes)}`);
+}
+
+/**
+ * Remove a link gojo made that no longer leads to this workspace's folder. Only
+ * the link: never what it leads to. Returns where it led, or null when it stays.
+ */
 function dropStaleLink(ws, relative, recorded, dir = null) {
   let file;
-  try { file = path.join(softly(() => safeDomainPath(ws, path.dirname(relative), 'artifacts.path')), path.basename(relative)); } catch { return false; }
-  if (!lstat(file)?.isSymbolicLink()) return false;
+  try { file = path.join(softly(() => safeDomainPath(ws, path.dirname(relative), 'artifacts.path')), path.basename(relative)); } catch { return null; }
+  if (!lstat(file)?.isSymbolicLink()) return null;
   const text = fs.readlinkSync(file);
   let parent;
-  try { parent = fs.realpathSync(path.dirname(file)); } catch { return false; }
+  try { parent = fs.realpathSync(path.dirname(file)); } catch { return null; }
   // Gojo's own link: the one it recorded, one to a folder of an organization's artifacts
   // clone, or one to this workspace's folder while the clone is gone.
   const target = path.resolve(parent, text);
   const ours = (recorded && text === recorded) || (dir && target === realpathLoose(dir)) || artifactsCloneAt(path.dirname(target));
-  if (!ours) return false;
+  if (!ours) return null;
   fs.unlinkSync(file);
-  return true;
+  return target;
 }
 
 /**
@@ -126,7 +137,11 @@ export function repairArtifactsLink(ws) {
     const old = typeof record.link === 'string' ? record.link : null;
     const current = softly(() => isArtifactsLink(ws, raw));
     const dir = softly(() => organizationArtifacts(ws, raw))?.dir;
-    if (!current && dropStaleLink(ws, relative, old === relative ? record.target : null, dir)) note(`${relative}: removed the link to an artifacts folder this workspace no longer uses`);
+    const left = !current && dropStaleLink(ws, relative, old === relative ? record.target : null, dir);
+    if (left) {
+      note(`${relative}: removed the link to an artifacts folder this workspace no longer uses`);
+      if (left !== dir) unpublishedLeft(left);
+    }
     if (old && old !== relative && dropStaleLink(ws, old, record.target)) note(`${old}: removed the link to the artifacts folder (artifacts.path is ${relative} now)`);
   } catch { /* loading the domain reports what is wrong */ }
 }
@@ -134,7 +149,10 @@ export function repairArtifactsLink(ws) {
 /** Take gojo's link out of the way, for a workspace that gets an artifacts repository of its own. True when it was one. */
 export function unlinkArtifacts(ws, raw) {
   if (!softly(() => isArtifactsLink(ws, raw))) return false;
-  fs.unlinkSync(path.join(path.resolve(ws), String(raw.artifacts?.path || 'artifacts')));
+  const link = path.join(path.resolve(ws), String(raw.artifacts?.path || 'artifacts'));
+  const dir = realpathLoose(link);
+  fs.unlinkSync(link);
+  unpublishedLeft(dir);
   return true;
 }
 
@@ -509,6 +527,7 @@ export function describeArtifacts(ws, domain) {
   const git = cloneGit(shared.clone, { offline: true });
   const owners = artifactsCloneAt(shared.clone)?.folders || {};
   const present = sparseFolders(git);
+  const all = localChanges(git);
   const users = Object.hasOwn(owners, shared.folder) ? owners[shared.folder] : [];
   const keys = workspaceKeys(ws);
   return {
@@ -516,7 +535,8 @@ export function describeArtifacts(ws, domain) {
     link: linkState(ws, shared, domain),
     claim: folderClaim(git, latestKnown(git, shared), shared.folder, keys),
     onBranch: git.text(['symbolic-ref', '-q', 'HEAD']) === `refs/heads/${shared.ref}`,
-    changes: localChanges(git, { folder: shared.folder }),
+    changes: all.filter((file) => file.startsWith(`${shared.folder}/`)),
+    stranded: all.filter((file) => file.includes('/') && file.split('/')[0] !== shared.folder && !Object.hasOwn(owners, file.split('/')[0])),
     behind: commitsBehind(git, shared),
     waiting: waitingText(git, shared),
     left: clashText(git, 'HEAD', [shared.folder]),
@@ -565,6 +585,7 @@ export function artifactsDoctorRows(ws, domain) {
   else if (!facts.users.some((user) => samePlace(user, ws))) add('warn', `${shared.folder}/ is used by the workspace at ${facts.users[0]}; gojo sync here adds this one when both are clones of one repository`);
   if (!facts.hasOrigin) add('warn', 'this workspace has no origin, so it cannot claim its folder and gojo artifacts publish refuses; add the remote of the workspace repository');
   if (facts.changes.length && !facts.interrupted) add('warn', `${count(facts.changes.length, 'unpublished file')} in ${shared.folder}/; gojo artifacts publish shares them`);
+  if (facts.stranded.length && !facts.interrupted) add('warn', `${count(facts.stranded.length, 'file')} in the clone at ${shared.clone} cannot be published, because no workspace on this machine has the folder. Move what you still need:${listed(facts.stranded)}`);
   if (facts.left) add('warn', facts.left);
   if (facts.behind && !facts.interrupted) add(facts.waiting ? 'warn' : 'ok', `${count(facts.behind, 'new commit')} from teammates, not here yet: ${facts.waiting || 'gojo sync brings them in'}`);
   return rows;
