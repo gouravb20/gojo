@@ -118,16 +118,16 @@ together with yours.
 
 **An interrupted update.** When gojo is stopped while files arrive, the next `gojo
 sync`, publish or background update puts the files right first. A file you changed
-stays, and gojo names it. Until the repair, `gojo artifacts status` and `gojo
-doctor` say so, and nothing can be published. If Git itself was killed, its lock
-file may be left: gojo names the file for you to delete and never deletes it
-itself.
+stays, and gojo names it. Until then `gojo artifacts status` and `gojo doctor` say
+that an update was interrupted. When the repair fails, nothing is published. If Git
+itself was killed, its lock file may be left: gojo names the file for you to delete
+and never deletes it itself.
 
 **Files taken out of the history.** When somebody force-pushes the branch to remove
-a file, the next update removes it here too, and a publish doesn't bring it back. A
-file you changed yourself stays and is published as yours, so tell your teammates
-when you purge something. Copies on other machines are gone only after their next
-update.
+a file, the next update removes it here too, and a publish doesn't bring it back. If
+you changed that file, it stays, and publishing stops until you delete it or save it
+under another name. Unpublished changes hold updates back, and purged files stay on
+the machine until then. So tell your teammates when you purge something.
 
 **Two names for one file.** A repository can hold `page.html` and `PAGE.html`,
 pushed with Git or from Linux. On macOS these are one file. gojo then leaves both

@@ -253,8 +253,10 @@ Each write below carries one of these labels:
     customer data. A pushed file stays in the history.
   - To take a file out of the history, somebody has to rewrite the branch and
     force-push it. gojo then removes the unchanged file from each machine at its next
-    update and does not publish it again. A copy that somebody changed stays. Replace
-    a secret that was published; removing the file is not enough.
+    update and does not publish it again. Unpublished changes on a machine hold that
+    update back. A copy that somebody changed stays there, and `gojo artifacts
+    publish` refuses it until it is deleted or saved under another name. Replace a
+    secret that was published; removing the file is not enough.
   - The claim of a folder in `.gojo-artifacts.json` prevents mix-ups. It is not
     access control.
 - **Docs and scratch worktrees.** `gojo docs` works in a worktree of the workspace

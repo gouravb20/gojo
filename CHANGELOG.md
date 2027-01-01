@@ -149,6 +149,8 @@ Profiles and the gateway
     failed writes, not with a real power loss.
   - When an unpublished file holds teammates' files back, `gojo sync` doesn't say
     so. `gojo status` does. Publish first.
+  - A single file over 512 MiB can't be published or arrive in an update, although
+    `artifacts.maxFileMiB` accepts up to 1024.
   - After a pulled change of `artifacts.folder`, commands stop until you run `gojo
     sync`. Unpublished files stay in the old folder, and gojo doesn't mention them.
   - Two clones of one workspace on a machine share the folder, and the guard lets
