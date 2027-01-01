@@ -49,10 +49,11 @@ write in it. A command that you run inside the folder acts on the clone that was
 synced last. Two different workspaces can't have the same folder: gojo says so and
 asks for another `artifacts.folder`.
 
-When `artifacts.folder` changes, for example with a `git pull`, the link leads to
-the old folder until the next `gojo sync`. gojo says so, and `gojo artifacts
-publish` waits for that sync. The sync moves the link, not your files: it lists the
-ones in the old folder that were never published, so that you can move them.
+To change `artifacts.folder`, edit `domain.json`, run `gojo sync --update-lock` and
+commit both files. Teammates run `gojo sync` after they pull. Until that sync the link
+leads to the old folder: gojo says so, and `gojo artifacts publish` refuses. The sync
+makes a link to the new folder and doesn't move your files. It lists the ones in the old
+folder that were never published, so that you can move them.
 
 ### When a folder is already there
 
