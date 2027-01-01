@@ -126,7 +126,9 @@ stages; existing worktrees are never removed by sync.
 - with `--scratch`, a worktree of the product repository beside its task
   worktrees, on the branch `<session>-scratch`. It is never pushed.
 
-`gojo docs finish --cleanup` removes both.
+`gojo docs finish --cleanup` removes both. `gojo worktree remove` refuses the docs
+worktree of an open session, because only `gojo docs finish` knows what was sent.
+`--force` removes it anyway, with the docs that were not sent.
 
 ### Agent identity
 

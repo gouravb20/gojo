@@ -51,6 +51,12 @@ Only documentation belongs in the folder:
 
 Code belongs in its repository, and generated output in `artifacts/`.
 
+The guard applies the types and sizes when an agent writes. A file of another
+type that Git already tracks stays editable, and it may move within the folder
+under the same extension, but not into `repos/`. A new one is refused. A folder
+with more than 2,000 files is not copied in at once; the agent has to copy its
+folders one at a time.
+
 `context.reviewers` lists who `gojo docs finish --apply` asks to review a docs
 pull request:
 
@@ -81,6 +87,9 @@ It reports files of another type, files over a limit, symbolic links, docs of a
 repository that `domain.json` doesn't declare, links between the docs that lead
 nowhere, and an out-of-date `repos.md`. It exits 1 when it finds something, so
 CI can run it. `--json` gives the result to scripts.
+
+Files of another type that Git already tracks are no error. All of them together
+give one warning, and the exit code stays 0. Below `repos/` they are errors.
 
 `gojo docs finish --apply` checks the files a docs session changed before it
 commits them.
@@ -113,8 +122,9 @@ skill has the name of a bundled one, the bundled skill is used.
 A workspace without `context.source` keeps `docs/`. This page holds there too,
 with `docs/` in place of `context/` and these differences:
 
-- the rules for file types and sizes apply only below `docs/repos/`, and to
-  everything a docs session sends. Other files in `docs/` can stay;
+- the rules for file types and sizes, and the limit for copied folders, apply
+  only below `docs/repos/` and in a docs session. Elsewhere in `docs/` anything
+  can stay, and new files of any type can be added;
 - gojo creates no files in it, and `repos.md` appears only after the first
   `gojo context update`.
 
@@ -122,8 +132,13 @@ To move to `context/`, rename the folder and set the key in one reviewed commit:
 
     git mv docs context        # then set "context": { "source": "context" } in domain.json
     gojo context update
-    gojo context check         # in context/ the rules apply to every file
+    gojo context check         # one warning for the files of another type
     gojo sync --update-lock
+
+With any `context.source` other than `docs`, the rules apply to the whole folder.
+Files of other types that you bring along may stay, and stay editable. `gojo
+context check` names them in one warning. Below `context/repos/` it counts them as
+errors.
 
 ## The lock
 

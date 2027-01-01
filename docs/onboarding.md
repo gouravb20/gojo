@@ -114,7 +114,9 @@ gojo docs finish shop/api --cleanup
 ```
 
 The docs land in `context/repos/shop/api/` of the workspace, so the whole team
-and every agent reads the same ones. See [docs sessions](reference/docs.md).
+and every agent reads the same ones. The pull request goes to the team branch,
+the branch with the team's name, which must be on the workspace repository's
+`origin`. See [docs sessions](reference/docs.md).
 
 Reports and generated pages go to `artifacts/`. When the organization shares its
 artifacts, `gojo artifacts publish` sends yours to the team; see

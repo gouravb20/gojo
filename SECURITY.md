@@ -201,7 +201,8 @@ Each write below carries one of these labels:
   context folder of the session's worktree and refuses Git writes there; doc files
   written into the product code are refused with the path to use instead. In the
   shared context folder it allows only Markdown, Mermaid, SVG and PNG, within the
-  size limits (in a workspace that still uses `docs/`, only below `docs/repos/`).
+  size limits; files of other types that Git already tracks stay editable. In a
+  workspace whose `context.source` is `docs`, this holds only below `docs/repos/`.
   In the organization's artifacts clone it allows only the folder of
   the session's own workspace, and refuses writes to other folders, to the top of
   the clone and to `.git`, and Git writes. It checks the file tools and what it can
@@ -235,17 +236,29 @@ Each write below carries one of these labels:
   wider than the workspace itself: files there are one `gojo artifacts publish`
   away from everyone who can read the repository. `gojo sync --no-agents` does not
   add the entry, and gojo removes the one it added when the workspace stops using
-  the repository. The trust review does not list this repository.
+  the repository. `gojo trust --show` names the repository for information; it is not
+  part of what you trust, because gojo runs nothing from it.
   - Everyone who can read the repository can read every workspace's folder, and
     everything ever published in its history. Give a sensitive workspace a
     repository of its own (`gojo artifacts set`).
   - Its content comes from other people. gojo checks it out with
     `core.symlinks=false`, so a committed link becomes a small text file, serves it
-    sandboxed on the gateway, and never runs it.
+    sandboxed on the gateway, and never runs it. The folders can hold agent files.
+    `gojo artifacts publish` doesn't add or change a file in a `.claude` folder, but
+    somebody can push one with Git, and `CLAUDE.md` is published like any file.
+    Nobody reviews these, so treat what an agent reads there as text from a teammate.
   - `gojo artifacts publish` refuses what its secret scan finds, credential file
-    names, symbolic links, nested repositories and files over the limit. The scan
-    knows common patterns; it does not recognise every secret or any customer
-    data. A pushed file stays in the history.
+    names, symbolic links, nested repositories, files over the limit, new or changed
+    files in a `.claude` folder and files that a Git filter such as Git LFS replaces. The scan knows common patterns; it does
+    not read binary or UTF-16 files, and it does not recognise every secret or any
+    customer data. A pushed file stays in the history.
+  - To take a file out of the history, somebody has to rewrite the branch and
+    force-push it. gojo then removes the unchanged file from each machine at its next
+    update and does not publish it again. Unpublished changes on a machine hold that
+    update back. A copy that somebody changed stays there, and `gojo artifacts
+    publish` refuses it until it is deleted or saved under another name. Copies that
+    `gojo artifacts take` kept in `.git/gojo-kept/` of the clone stay too. Replace a
+    secret that was published; removing the file is not enough.
   - The claim of a folder in `.gojo-artifacts.json` prevents mix-ups. It is not
     access control.
 - **Docs and scratch worktrees.** `gojo docs` works in a worktree of the workspace
@@ -256,7 +269,9 @@ Each write below carries one of these labels:
   sandbox. gojo sets its branch up so that a plain `git push` fails, and the guard
   refuses an agent's `git push` there. Neither stops a script, or you, from pushing
   with an explicit remote. `--cleanup` deletes a scratch worktree with everything in
-  it, except when it holds docs that were not sent.
+  it, except when it holds docs that were not sent. `gojo docs finish --apply` also
+  refuses to push a commit that touched a file outside the context folder, even when
+  a later commit removed it.
 - **Git.** Main clones are read-only to agents; writes happen in task
   worktrees. `gojo publish` stages new changes from an allowlisted file set,
   keeps pre-existing tracked files in the published tree, and scans planned

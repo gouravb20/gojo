@@ -20,9 +20,16 @@ of changes is in the [CHANGELOG](../CHANGELOG.md).
   records are in `.gojo/state/`, where 0.41.0 doesn't look, so don't go back to
   the older gojo in the middle of a task.
 
+What doesn't work well yet is in the
+[known limits](../CHANGELOG.md#known-limits-in-0420).
+
 ## Every member: upgrade
 
-Upgrade the CLI first, then the plugin:
+This release also fixes a security problem in older versions, so upgrade even if you
+need nothing else from it. See Security in the [CHANGELOG](../CHANGELOG.md).
+
+Everybody who uses a workspace upgrades before anyone turns on something new in
+it. Upgrade the CLI first, then the plugin:
 
 ```bash
 brew upgrade gojo                       # or: npm install -g @gouravb20/gojo
@@ -41,8 +48,10 @@ If the gateway runs, `gojo mcp restart` once. The Docs view and the artifacts of
 all workspaces need the new gateway. Start new Claude Code sessions, because an
 open session keeps the hooks it started with.
 
-`gojo sync` may update `domain.schema.json` and `domain.lock.schema.json`. One
-person commits them for the team.
+`gojo sync` may update `domain.schema.json`, `domain.lock.schema.json` and
+`.gitignore`. One person commits them for the team. If you run `gojo doctor` before
+the first sync, it warns that `.gitignore` has no line `/.gojo/state/` yet. That is
+no failure, and the sync adds the line.
 
 ## Maintainers: turn things on for the team
 
@@ -81,6 +90,10 @@ On Windows the link isn't made in this release, so artifacts stay local there.
 
 ### Shared docs
 
+Docs sessions start from the team branch and send their pull requests to it. The
+team name is the name of that branch, so check that the workspace repository has a
+branch called like `teamName` in `domain.json` on its `origin`.
+
 1. Decide who reviews docs pull requests, and set it in `domain.json`:
 
    ```json
@@ -92,6 +105,20 @@ On Windows the link isn't made in this release, so artifacts stay local there.
 2. Run `gojo context update` once. It writes `repos.md`, the list of repositories.
    A `repos.md` that you wrote yourself is left alone.
 3. Run `gojo context check`, fix what it reports, and commit.
+
+Only documentation belongs in the shared folder: Markdown, Mermaid, SVG and PNG,
+up to 1 MiB per file and 8 MiB per repository. How far that goes depends on
+`context.source`:
+
+- **`docs`** (or no `source`): only below `docs/repos/` and in docs sessions. The
+  rest of `docs/` stays as free as it was.
+- **anything else**, such as `context`: the whole folder. The guard refuses new
+  files of other types. Files that Git already tracks stay editable and may move
+  within the folder, but not into its `repos/`. `gojo context check` names them in
+  one warning and still exits 0.
+
+Where the rule holds, the guard also refuses to copy in a folder with more than
+2,000 files.
 
 `gojo docs finish --apply` opens pull requests on GitHub and Azure DevOps, with `gh`
 or `az` signed in on the member's machine. On another Git host, members push the

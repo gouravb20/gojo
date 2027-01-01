@@ -82,6 +82,14 @@ two organizations both have a `shop`, choose another name:
 
     gojo clone git@git.example.com:acme/shop.git --name shop-review
 
+## Upper and lower case
+
+gojo uses the spelling that a folder has on disk. Where the disk ignores case, as
+on macOS by default, `acme` and `ACME` are one organization folder, also when two
+profiles spell the name differently. A workspace is found in whatever case you
+type it, in `cd`, `--workspace` or `GOJO_WORKSPACE`. Where case matters, as on
+most Linux disks, they are two folders.
+
 ## What can't be a workspace
 
 - An organization's folder. `gojo new`, `gojo init` and `gojo clone` refuse to

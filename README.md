@@ -137,7 +137,8 @@ The first command opens Claude in the read-only code of `shop/api`, with a docs
 folder of the workspace repository attached. Whatever documents the code, a
 person or a skill, writes there; the product repository is not touched.
 `finish` shows what would be sent, and `--apply` opens one pull request against
-the workspace repository. Details: [docs sessions](docs/reference/docs.md).
+the team branch of the workspace repository. That branch has the team's name and
+must be on `origin`. Details: [docs sessions](docs/reference/docs.md).
 
 ### 8. When something is wrong
 

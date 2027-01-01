@@ -44,9 +44,16 @@ one top-level folder in it, named after its team; `artifacts.folder` in
 You and your agents keep writing to `artifacts/`. `gojo artifacts path` prints
 the path.
 
-Two clones of the same workspace on one machine share the folder. Two different
-workspaces can't have the same one: gojo says so and asks for another
-`artifacts.folder`.
+Two clones of the same workspace on one machine share the folder, and both may
+write in it. A command that you run inside the folder acts on the clone that was
+synced last. Two different workspaces can't have the same folder: gojo says so and
+asks for another `artifacts.folder`.
+
+To change `artifacts.folder`, edit `domain.json`, run `gojo sync --update-lock` and
+commit both files. Teammates run `gojo sync` after they pull. Until that sync the link
+leads to the old folder: gojo says so, and `gojo artifacts publish` refuses. The sync
+makes a link to the new folder and doesn't move your files. It lists the ones in the old
+folder that were never published, so that you can move them.
 
 ### When a folder is already there
 
@@ -65,20 +72,59 @@ state of the branch, and pushes it. It never forces a push and never includes
 another workspace's folder. Without `-m` the message is `update N files`. When
 teammates changed the same folder, gojo merges file by file.
 
+The answer counts the files and names the ones that are deleted for everyone, up to
+ten of them:
+
+```text
+==> published shop/: 0 files added, 1 changed, 1 deleted; commit e39efc9e237f on main
+  deleted for everyone:
+  - shop/old.html
+```
+
 It publishes nothing, and leaves your files alone, when:
 
-- you and a teammate changed the same part of a file, or the same binary file.
-  gojo names the files and the command that takes the team's version;
+- you and a teammate changed the same part of a file, or the same binary file; see
+  [Conflicts](#conflicts);
 - the secret scan finds something, or a file has the name of a credential file;
 - a file is larger than `artifacts.maxFileMiB` in `domain.json` (25 by default,
-  1 to 1024);
+  1 to 500);
 - there is a symbolic link or another Git repository in the folder;
+- you added or changed a file in a `.claude` folder. Its settings, hooks and skills
+  would work on the computer of everyone who gets them;
+- `.gitattributes` gives a file a filter, as Git LFS does. Git would then store
+  something else than the file, and gojo couldn't check it;
+- two names differ only in upper and lower case or in how an accent is written, or
+  a name holds a line break or another control character;
 - your folder is empty and publishing would delete the team's files;
 - the workspace repository has no `origin`, or Git doesn't know your name and
   email.
 
-Publishing is a push to a shared repository. gojo's guard doesn't stop an agent
-that runs it; the skills tell the agent to ask you first.
+The answer also names files that were renamed in upper and lower case only, and
+files that were left out because Git ignores them.
+
+#### Conflicts
+
+For a file that you and a teammate both changed:
+
+    gojo artifacts take shop/report.html   # the team's version; yours is kept aside
+    # put your change into the file, then
+    gojo artifacts publish
+
+`take` prints where the copy of your file is: in `.git/gojo-kept/` of the shared
+clone. gojo never deletes these copies. `take` also accepts a folder, and it brings
+the team's files back when your folder is empty.
+
+When a teammate deleted a file that you changed, delete yours too or save it under
+another name, then publish again.
+
+#### When an agent publishes
+
+Publishing is a push to a shared repository, without a review. When an agent runs
+it, gojo's guard asks you first and names the folder and the repository. That needs
+the gojo hooks. Like the rest of the guard it reads the command line, so it doesn't
+see a publish inside a script.
+
+#### Who owns a folder
 
 The first publish claims the folder for your workspace repository, in
 `.gojo-artifacts.json` at the top of the artifacts repository. After that,
@@ -86,13 +132,44 @@ another workspace that asks for the same folder name is refused. A claim prevent
 mix-ups. It is not access control: whoever can push to the repository can change
 every folder with Git.
 
+The claim holds the address of the workspace repository. SSH and HTTPS addresses
+count as one. So do a host alias from `~/.ssh/config` and a Git `insteadOf`
+setting: for these, gojo writes the real address into the claim. A full host name
+is written as your `origin` has it. gojo doesn't write a host without a dot, because
+only your computer knows it. It then asks you to set the full address with `git
+remote set-url origin <url>`.
+
 ### Teammates' files
 
 `gojo sync` brings in what teammates published. So do a Claude Code session start
 (in the background, every 30 minutes at most) and `gojo autoupdate`. The clone
-only moves when it has no unpublished changes, in any folder. Until then
-`gojo status` says how many commits wait, and `gojo artifacts publish` brings them
-together with yours.
+only moves when it has no unpublished changes, in any folder, and no local file is in
+the way. Until then `gojo sync`, `gojo status`, `gojo artifacts status` and `gojo
+doctor` say how many commits wait, why, and what helps. Most often that is `gojo
+artifacts publish`, which brings them together with yours.
+
+**An interrupted update.** When gojo is stopped while files arrive, the next `gojo
+sync`, publish or background update puts the files right first. A file you changed
+stays, and gojo names it. Until then `gojo artifacts status` and `gojo doctor` say
+that an update was interrupted. When the repair fails, nothing is published. If Git
+itself was killed, its lock file may be left: gojo names the file for you to delete
+and never deletes it itself.
+
+**Files taken out of the history.** When somebody force-pushes the branch to remove
+a file, the next update removes it here too, and a publish doesn't bring it back. If
+you changed that file, it stays, and publishing stops until you delete it or save it
+under another name. Unpublished changes hold updates back, and purged files stay on
+the machine until then. So tell your teammates when you purge something.
+
+Rewrite the same branch for this. If the clean history goes to a new branch and the old
+one is removed, a clone that had the old history stops updating. Copy unpublished files
+out of it, move the clone away and run `gojo sync`.
+
+**Two names for one file.** A repository can hold `page.html` and `PAGE.html`,
+pushed with Git or from Linux. On macOS these are one file. gojo then leaves both
+out on that machine, doesn't publish them, and names the pair in `gojo sync`, `gojo
+artifacts status` and `gojo doctor`. Rename one of them in the repository, and both
+come back.
 
 To read another workspace's folder:
 
@@ -136,6 +213,6 @@ what happens to files you already have, are in
 The gateway serves the artifacts of every registered workspace read-only at
 `/artifacts/<workspace>/`, linked folders included. The organization's folders on
 this machine are also at `/profile/<organization>/artifacts/<folder>/`;
-`gojo artifacts status` prints both addresses. Pages are
+`gojo artifacts status` prints both, the second as `shared url:`. Pages are
 sandboxed, so an HTML artifact has to be self-contained. See
 [Artifacts on the same gateway](mcp.md#host-mcp-management).
