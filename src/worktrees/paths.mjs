@@ -123,7 +123,7 @@ export function createTaskWorktree(ws, domain, policy, topLevel, group, repo, ta
 export function removeTaskWorktree(source, dest, { force = false, providerMerged = null } = {}) {
   if (!fs.existsSync(path.join(source, '.git'))) fail(`worktree source is not a Git repository: ${source}`);
   const sourceGitDir = gitOutput(source, ['rev-parse', '--absolute-git-dir'], `could not resolve Git directory for ${source}`);
-  const listed = (gitText(source, ['worktree', 'list', '--porcelain']) || '').split('\n').filter((l) => l.startsWith('worktree ')).map((l) => realpathLoose(l.slice(9)));
+  const listed = gitOutput(source, ['worktree', 'list', '--porcelain'], `could not list the worktrees of ${source}`).split('\n').filter((l) => l.startsWith('worktree ')).map((l) => realpathLoose(l.slice(9)));
   if (!listed.includes(realpathLoose(dest))) fail(`${dest} is not a worktree of ${source}`);
   if (isWithin(realpathLoose(dest), realpathLoose(process.cwd()))) fail('the current directory is inside this worktree; leave it before removing it');
   const found = findWorktreeMarker(sourceGitDir, dest);

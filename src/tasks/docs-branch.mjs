@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { shellQuote } from '../agent.mjs';
 import { fail } from '../cli/output.mjs';
-import { gitText, maskTextUrls } from '../core/git.mjs';
+import { gitAnswer, gitText, maskTextUrls } from '../core/git.mjs';
 import { readSecrets } from '../core/secrets.mjs';
 import { isContextFile } from '../docs-rules.mjs';
 import { WORKSPACE_REF } from '../docs-sessions.mjs';
@@ -23,8 +23,11 @@ const lines = (cwd, args, label) => {
   if (r.status !== 0) fail(`${label}: ${maskTextUrls((r.stderr || r.error?.message || '').trim()).slice(-400)}`);
   return (r.stdout || '').split('\0').filter(Boolean);
 };
-const isAncestor = (cwd, older, newer) => git(cwd, ['merge-base', '--is-ancestor', older, newer]).status === 0;
-const hasCommit = (cwd, commit) => Boolean(commit) && git(cwd, ['cat-file', '-e', `${commit}^{commit}`]).status === 0;
+// What these say decides what is pushed or removed, so they ask with gitAnswer: a Git that failed has not said no.
+const commitOf = (cwd, rev) => (rev ? gitAnswer(cwd, ['rev-parse', '--verify', '-q', `${rev}^{commit}`]) : null);
+const hasCommit = (cwd, commit) => commitOf(cwd, commit) !== null;
+const isAncestor = (cwd, older, newer) => gitAnswer(cwd, ['merge-base', '--is-ancestor', older, newer]) !== null;
+const commitsOf = (cwd, args) => gitAnswer(cwd, ['rev-list', ...args, '--']).split('\n').filter(Boolean);
 const shown = (file) => JSON.stringify(file).slice(1, -1);
 const some = (list, max = 5) => `${list.slice(0, max).map(shown).join(', ')}${list.length > max ? ` and ${list.length - max} more` : ''}`;
 
@@ -38,10 +41,10 @@ const sentCommits = (home) => (recordedPush(home) ? [home.sentHead, home.finish?
 /** Whether this session's branch and `tip` share a commit the team branch does not have: then they are one branch. */
 function sharesWork(ws, record, tip) {
   if (!hasCommit(ws, tip)) return false;
-  const own = gitText(ws, ['rev-parse', '--verify', '-q', `refs/heads/${record.branch}`]) || homeOf(record).sentHead; // the branch may be deleted here
-  const common = own && gitText(ws, ['merge-base', own, tip]);
-  const team = gitText(ws, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${teamOf(record)}`]) || homeOf(record).baseCommit;
-  return Boolean(common) && !isAncestor(ws, common, team);
+  const own = commitOf(ws, `refs/heads/${record.branch}`) || commitOf(ws, homeOf(record).sentHead); // the branch may be deleted here
+  const common = own && gitAnswer(ws, ['merge-base', own, tip]);
+  const team = commitOf(ws, `refs/remotes/origin/${teamOf(record)}`) || commitOf(ws, homeOf(record).baseCommit);
+  return Boolean(common && team) && !isAncestor(ws, common, team);
 }
 
 /**
@@ -88,7 +91,7 @@ function nextBranch(ws, branch) {
   if (problem) fail(`could not look for a free branch name on origin: ${problem}`);
   for (let n = 2; n < 1000; n++) {
     const name = `${branch}-${n}`;
-    const here = gitText(ws, ['for-each-ref', '--count=1', '--format=%(refname)', `refs/heads/${name}`]);
+    const here = gitAnswer(ws, ['for-each-ref', '--count=1', '--format=%(refname)', `refs/heads/${name}`]);
     if (!here && ![...names].some((taken) => taken === name || taken.startsWith(`${name}/`))) return name;
   }
   return fail(`no free branch name like ${branch}`);
@@ -110,7 +113,7 @@ function followBranch(ws, record, name) {
 /** The branch a rename led to that was cut off before the record was written, or null: the recorded one is gone and the worktree is on another. */
 export function cutOffRename(ws, record) {
   const there = gitText(sessionWorktree(ws, record), ['branch', '--show-current']);
-  return there && there !== record.branch && !gitText(ws, ['rev-parse', '--verify', '-q', `refs/heads/${record.branch}`]) ? there : null;
+  return there && there !== record.branch && !commitOf(ws, `refs/heads/${record.branch}`) ? there : null;
 }
 
 export function settleRename(ws, record) {
@@ -122,7 +125,7 @@ export function settleRename(ws, record) {
 export function dropStartedBranch(ws, record) {
   git(ws, ['worktree', 'remove', '--force', sessionWorktree(ws, record)]); // forget the folder that is not there, and only that one
   const ref = `refs/heads/${record.branch}`;
-  if (!gitText(ws, ['rev-parse', '--verify', '-q', ref])) return true;
+  if (!commitOf(ws, ref)) return true;
   const start = homeOf(record).baseCommit;
   return hasCommit(ws, start) && isAncestor(ws, ref, start) && git(ws, ['branch', '-D', record.branch]).status === 0;
 }
@@ -142,7 +145,7 @@ export function lostDocs(ws, record, pr) {
   if (hasCommit(worktree, pr.headRefOid) && isAncestor(worktree, 'HEAD', pr.headRefOid)) return null;
   const merged = `pull request ${pr.id} was merged without this session's last commit`;
   const team = `refs/remotes/origin/${teamOf(record)}`;
-  const start = gitText(worktree, ['merge-base', team, 'HEAD']);
+  const start = commitOf(worktree, team) && gitAnswer(worktree, ['merge-base', team, 'HEAD']);
   if (!start) return `${merged}, and the docs could not be compared with ${teamOf(record)}`;
   const changed = (from, to) => lines(worktree, ['diff', '--no-ext-diff', '--name-only', '--no-renames', '-z', from, to, '--'], 'could not compare the docs with the team branch');
   const differs = new Set(changed('HEAD', team));
@@ -187,7 +190,7 @@ export const committedMarkers = (worktree, files) => files.filter((file) => /\.(
  */
 function undecidedConflicts(worktree, files, head) {
   if (!files.length) return [];
-  const blob = (rev, file) => gitText(worktree, ['rev-parse', '-q', '--verify', `${rev}:${file}`]) || undefined;
+  const blob = (rev, file) => gitAnswer(worktree, ['rev-parse', '-q', '--verify', `${rev}:${file}`]) || undefined;
   const stages = new Map(files.map((file) => [file, {}]));
   for (const line of lines(worktree, ['ls-files', '-u', '-z'], 'could not list the conflicts')) {
     const [, oid, stage, file] = /^\d+ ([0-9a-f]+) (\d)\t([\s\S]*)$/.exec(line) || [];
@@ -195,10 +198,11 @@ function undecidedConflicts(worktree, files, head) {
   }
   for (const [file, sides] of stages) if (!Object.keys(sides).length) Object.assign(sides, { 2: blob('HEAD', file), 3: blob(head, file) });
   return [...stages].filter(([file, { 2: ours, 3: theirs }]) => {
-    const there = gitText(worktree, ['hash-object', '--', file]);
-    if (!there || there !== (ours || theirs) || ours === theirs) return false;
+    if (!fs.existsSync(path.join(worktree, file))) return false; // deleted here: that is a decision
+    const there = gitAnswer(worktree, ['hash-object', '--', file]);
+    if (there !== (ours || theirs) || ours === theirs) return false;
     if (!ours || !theirs) return true;
-    return gitText(worktree, ['diff', '--no-ext-diff', '--numstat', ours, theirs])?.startsWith('-\t-') // Git takes it for binary
+    return gitAnswer(worktree, ['diff', '--no-ext-diff', '--numstat', ours, theirs])?.startsWith('-\t-') // Git takes it for binary
       || ['unset', 'binary'].includes(lines(worktree, ['check-attr', '-z', 'merge', '--', file], 'could not read the Git attributes')[2]);
   }).map(([file, { 2: ours, 3: theirs }]) => ({ file, ours: Boolean(ours), theirs: Boolean(theirs) }));
 }
@@ -212,17 +216,18 @@ function undecidedConflicts(worktree, files, head) {
  * somebody staged them; `undecided` comes from undecidedConflicts().
  */
 export function openMerge(worktree, branch) {
-  const head = gitText(worktree, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
+  const head = commitOf(worktree, 'MERGE_HEAD');
   if (!head) return null;
   const unmerged = lines(worktree, ['diff', '--name-only', '--diff-filter=U', '-z'], 'could not list the conflicts');
-  const start = gitText(worktree, ['merge-base', 'HEAD', head]);
+  const start = gitAnswer(worktree, ['merge-base', 'HEAD', head]);
   const changed = (rev) => (start ? lines(worktree, ['diff', '--no-ext-diff', '--name-only', '--no-renames', '-z', start, rev, '--'], 'could not read the merge') : []);
   const theirs = new Set(changed(head));
   const both = [...new Set([...unmerged, ...changed('HEAD').filter((file) => theirs.has(file))])];
   const marked = both.filter((file) => hasMarkers(worktree, file, ['HEAD', head]));
   const undecided = undecidedConflicts(worktree, both.filter((file) => !marked.includes(file)), head);
   const conflicts = [...new Set([...unmerged, ...undecided.map(({ file }) => file)])];
-  return { origin: isAncestor(worktree, head, `refs/remotes/origin/${branch}`), conflicts, marked, undecided };
+  const from = `refs/remotes/origin/${branch}`;
+  return { origin: hasCommit(worktree, from) && isAncestor(worktree, head, from), conflicts, marked, undecided };
 }
 
 /** Conflicted files without markers: resolved ones, and those that never had any. */
@@ -251,7 +256,7 @@ export function teamConflicts(worktree, record) {
 /** Merge origin/<branch> into the session, never the other way round and never by force. Returns the number of commits taken in. */
 export function mergeOrigin(worktree, branch, command) {
   const from = `refs/remotes/origin/${branch}`;
-  const count = Number(gitText(worktree, ['rev-list', '--count', `HEAD..${from}`]) || 0);
+  const count = commitsOf(worktree, [`HEAD..${from}`]).length;
   if (!count) return 0;
   // An ignored file is somebody's file too: Git would overwrite it without a word.
   const r = git(worktree, ['merge', '--ff', '--no-edit', '--no-overwrite-ignore', '-m', `Merge origin/${branch}`, from]);
@@ -282,7 +287,7 @@ export function originSaid(stderr) {
 
 /** What is on origin already, as revision arguments: judging it again protects nothing. */
 function sent(worktree, record, origin) {
-  const known = [gitText(worktree, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${teamOf(record)}`]) || homeOf(record).baseCommit];
+  const known = [commitOf(worktree, `refs/remotes/origin/${teamOf(record)}`) || homeOf(record).baseCommit];
   if (origin.pushed) known.push(origin.tip, homeOf(record).sentHead);
   return known.filter((commit) => hasCommit(worktree, commit));
 }
@@ -293,7 +298,7 @@ function sent(worktree, record, origin) {
  */
 export function strayCommits(worktree, record, origin, source) {
   const known = sent(worktree, record, origin);
-  const commits = (gitText(worktree, ['rev-list', '--reverse', 'HEAD', ...known.map((commit) => `^${commit}`), '--']) || '').split('\n').filter(Boolean);
+  const commits = commitsOf(worktree, ['--reverse', 'HEAD', ...known.map((commit) => `^${commit}`)]);
   const stray = [];
   for (const commit of commits) {
     // -c: of a merge, only the files that differ from both sides.
@@ -305,11 +310,13 @@ export function strayCommits(worktree, record, origin, source) {
   }
   if (!stray.length) return [];
   // With a merge in between, a reset would turn everything the merge brought into changes of this session.
-  const merges = (gitText(worktree, ['rev-list', '--merges', 'HEAD', ...known.map((commit) => `^${commit}`), '--']) || '').split('\n').filter(Boolean);
+  const merges = commitsOf(worktree, ['--merges', 'HEAD', ...known.map((commit) => `^${commit}`)]);
   // Where the two parted, not the tip of origin: from there a teammate's newer files would look deleted.
-  const start = gitText(worktree, ['merge-base', 'HEAD', origin.pushed && hasCommit(worktree, origin.tip) ? origin.tip : known[0]]);
+  const from = origin.pushed && hasCommit(worktree, origin.tip) ? origin.tip : known[0];
+  const start = from && gitAnswer(worktree, ['merge-base', 'HEAD', from]);
   return [...stray.slice(0, 5).map(({ commit, files }) => `commit ${commit.slice(0, 12)} touches ${some(files)}, which may not be sent; pushing it would publish that file even if a later commit removed it`),
     ...(stray.length > 5 ? [`${stray.length - 5} more commit(s) do the same`] : []),
     merges.length ? `no single step drops only those commits, because the session also holds a merge that is not on origin (${merges.slice(0, 3).map((commit) => commit.slice(0, 12)).join(', ')}): a person has to rebuild branch ${record.branch} without them`
-      : `to keep the docs and drop those commits, run yourself: git -C ${shellQuote(worktree)} reset --soft ${start?.slice(0, 12)}; --apply then commits the docs again`];
+      : start ? `to keep the docs and drop those commits, run yourself: git -C ${shellQuote(worktree)} reset --soft ${start.slice(0, 12)}; --apply then commits the docs again`
+        : `where branch ${record.branch} started is unknown: a person has to rebuild it without them`];
 }
