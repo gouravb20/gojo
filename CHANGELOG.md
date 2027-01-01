@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.42.0] - unreleased
+## [0.42.0] - 2027-01-02
 
 What a team has to do is in [Upgrading to 0.42](docs/upgrade-0.42.md).
 
