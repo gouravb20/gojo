@@ -161,9 +161,15 @@ Profiles and the gateway
   - `gojo sync` replaces a link of your own in the place of `artifacts/` when it
     leads to another folder of the organization's clone. It touches no file.
   - Of two names that are one file on macOS, both are left out there until somebody
-    renames one in the repository or on Linux. Until then `gojo artifacts take` works
-    for single files, not for the whole folder.
+    renames one in the repository or on Linux. Until then `gojo artifacts take` refuses
+    the whole folder; name the other files one by one.
+  - To purge a file, rewrite the same branch. When the clean history goes to a new
+    branch and the old one is removed, clones with the old history stop updating.
+    Renaming the branch from `x` to `x/y` stops them too.
 - **Artifacts, publishing:**
+  - After a teammate removed a folder whose name differs from yours only in upper and
+    lower case, the first publish can say that there is nothing to publish. Publish
+    again.
   - The secret scan doesn't read binary or UTF-16 files.
   - `CLAUDE.md` is published and received like any other file. A `.claude` folder
     that somebody pushed with Git is received too.

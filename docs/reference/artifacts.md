@@ -161,6 +161,10 @@ you changed that file, it stays, and publishing stops until you delete it or sav
 under another name. Unpublished changes hold updates back, and purged files stay on
 the machine until then. So tell your teammates when you purge something.
 
+Rewrite the same branch for this. If the clean history goes to a new branch and the old
+one is removed, a clone that had the old history stops updating. Copy unpublished files
+out of it, move the clone away and run `gojo sync`.
+
 **Two names for one file.** A repository can hold `page.html` and `PAGE.html`,
 pushed with Git or from Linux. On macOS these are one file. gojo then leaves both
 out on that machine, doesn't publish them, and names the pair in `gojo sync`, `gojo
