@@ -4,6 +4,7 @@ import { safeDomainPath } from '../core/paths.mjs';
 import { artifactsPath } from '../domain/organization.mjs';
 import { artifactsDoctorRows } from '../org-artifacts.mjs';
 import { gitText, maskGitUrl, repositoryDirty } from '../core/git.mjs';
+import { guardedGitText } from '../git-guard.mjs';
 import { adoptionLeftovers, isAdoptableFolder } from '../adopt.mjs';
 import { wikiNonMarkdownFiles } from '../services/adoption.mjs';
 import { declaredRepositories, loadDomain, SHARED_FOLDERS, slashTrim } from '../domain/load.mjs';
@@ -193,7 +194,7 @@ export function doctorClientProfiles(ws, warnRow) {
 
 /** Whether Git ignores the path of a plain ignore rule through another line (or .git/info/exclude). */
 const ignoredAnyway = (ws, rule) => !/[*?[!\\]/.test(rule)
-  && spawnSync('git', ['-C', ws, 'check-ignore', '-q', '--', rule.replace(/^\//, '')], { stdio: 'ignore' }).status === 0;
+  && guardedGitText(ws, ['check-ignore', '-q', '--', rule.replace(/^\//, '')]) !== null;
 
 /** Ignore lines that gojo 0.42.0 introduced: a workspace last synced by an older gojo cannot have them. */
 const NEW_IGNORES = new Set(['/.gojo/state/']);

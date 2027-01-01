@@ -11,6 +11,7 @@ import { inspectBranches, selectWorkspaceBranch } from '../branches.mjs';
 import { workspaceIdentity } from '../identity.mjs';
 import { settingsUsername } from '../core/settings.mjs';
 import { domainIgnoreRules, ensureIgnoreRules, localWorktreePath, removeIgnoreRules } from './layout.mjs';
+import { guardedGitText } from '../git-guard.mjs';
 import { gitmodulesNamesForPaths, undeclaredGitlinks } from '../superproject.mjs';
 import { writeJson } from '../core/files.mjs';
 import { commitOf, contentCommit, isLocalOnly, localHeadProblem, publishedBase } from '../gojo-branch.mjs';
@@ -485,7 +486,7 @@ export function undeclaredRepositoryGitlinks(ws, domain) {
     ...repositoryEntries(domain).map((item) => normalizeRepo(item).path),
     ...SHARED_FOLDERS.map((key) => domain[key].path),
   ];
-  return undeclaredGitlinks(gitText(ws, ['ls-files', '--stage']) || '', domain.repositories.root || 'repos', declared);
+  return undeclaredGitlinks(guardedGitText(ws, ['ls-files', '--stage']) || '', domain.repositories.root || 'repos', declared);
 }
 
 /**

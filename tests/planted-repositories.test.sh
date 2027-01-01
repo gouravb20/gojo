@@ -64,4 +64,21 @@ G() { (cd "$W" && node "$SOURCE/gojo.mjs" "$@" < /dev/null) > "$R/out" 2>&1; }
 for c in 'status --json' 'doctor' 'context' 'context check' 'skills list' 'publish --json' 'sync --no-plugins --no-mcp' 'sync --no-plugins --no-mcp --update-lock' 'sync --frozen --no-plugins --no-mcp' 'doctor' 'status'; do
   G $c; quiet "gojo $c"
 done
+
+# 3. The workspace itself is such a folder, inside an ordinary repository that somebody cloned and opened.
+S2=$R/seed2; mkdir -p "$S2/sub/context"; cp "$R/seed/domain.json" "$R/seed/domain.lock.json" "$S2/sub/"; echo 'x = 1' > "$S2/sub/context/tool.py"; echo '# Shop' > "$S2/sub/context/README.md"
+git init -qb main "$R/index" && cp -R "$S2/sub/." "$R/index/" && git -C "$R/index" add -Af . || fail 'index for the planted workspace'
+plant "$S2/sub"; cp "$R/index/.git/index" "$S2/sub/index"
+git init -qb main "$S2" && git -C "$S2" add -Af . && git -C "$S2" commit -qm sub && git clone -q "$S2" "$R/outer" || fail 'outer repository'
+git -C "$R/outer/sub" ls-files --error-unmatch context/tool.py > /dev/null 2>&1; [[ -s $MARK ]] && ok 'a planted workspace runs its command when Git is used without care' || fail 'the second trap does not work with this Git'; rm -f "$MARK"
+tool() { # tool CWD NAME JSON: what the agent's tool check says
+  node -e 'process.stdout.write(JSON.stringify({hook_event_name:"PreToolUse",session_id:"s",cwd:process.argv[1],tool_name:process.argv[2],tool_input:JSON.parse(process.argv[3])}))' "$@" > "$R/in.json"
+  (cd "$1" && node "$SOURCE/gojo.mjs" hook pre-tool-use < "$R/in.json") > "$R/out" 2>&1
+}
+F=$R/outer/sub/context/tool.py
+tool "$R/outer" Edit "{\"file_path\":\"$F\",\"old_string\":\"1\",\"new_string\":\"2\"}"; quiet 'an edit in it runs nothing before the edit'
+tool "$R/outer" Write "{\"file_path\":\"$F\",\"content\":\"x\"}"; quiet 'nor does a write'
+tool "$R/outer/sub" Bash '{"command":"mv context/tool.py context/tool2.py"}'; quiet 'nor does a move'
+W=$R/outer/sub
+for c in 'context check' 'context' 'status' 'doctor'; do G $c; quiet "gojo $c in a planted workspace"; done
 echo "$pass checks passed"

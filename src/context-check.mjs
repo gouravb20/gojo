@@ -1,10 +1,10 @@
 // Checks of a workspace's shared context folder (gojo context check, and
 // gojo docs finish --apply before it commits).
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { declaredContextRepos, documentationOnly, REPOS_FILE, reposFileState, walkContext } from './context-files.mjs';
 import { CONTEXT_REPO_BYTES, contextFileProblem, contextSource, isContextFile } from './docs-rules.mjs';
+import { guardedGitText } from './git-guard.mjs';
 import { docsWorktreeAt } from './workspace-owner.mjs';
 
 const MIB = 1024 * 1024;
@@ -40,8 +40,7 @@ function linkPath(target) {
 
 /** The files below `folder` that Git tracks in the checkout at `root`, as a test for a path relative to root. */
 function trackedFiles(root, folder) {
-  const r = spawnSync('git', ['-C', root, 'ls-files', '-z', '--cached', '--', `:(literal)${folder}`], { encoding: 'utf8', maxBuffer: 64 * MIB, stdio: ['ignore', 'pipe', 'ignore'] });
-  const files = new Set((r.status === 0 ? r.stdout : '').split('\0').map((f) => f.normalize()));
+  const files = new Set((guardedGitText(root, ['ls-files', '-z', '--cached', '--', `:(literal)${folder}`]) || '').split('\0').map((f) => f.normalize()));
   return (file) => files.has(file.normalize());
 }
 

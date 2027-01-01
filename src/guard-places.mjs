@@ -2,12 +2,12 @@
 // clone, a scratch copy, the shared context folder, the organization's artifacts. The file tools and the shell
 // check in agent.mjs both ask here. Plain file reads; Git runs only before a
 // refusal in the context folder, to ask whether it tracks the file already.
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { documentationOnly, isGeneratedReposFile, LEGACY_CONTEXT, REPOS_FILE, walkContext } from './context-files.mjs';
 import { docsSessionsFor, redirectText, scratchAt } from './docs-redirect.mjs';
 import { CONTEXT_EXTENSIONS, CONTEXT_FILE_BYTES, CONTEXT_REPO_BYTES, contextSource, isContextFile, isDocFile } from './docs-rules.mjs';
+import { guardedGitText } from './git-guard.mjs';
 import { real, within } from './real-path.mjs';
 import { artifactsCloneAt, artifactsOwner, docsWorktreeAt } from './workspace-owner.mjs';
 
@@ -73,8 +73,8 @@ export function artifactsGitDenial(dir, tokens, denied) {
   return owner && `${owner.clone} is the artifacts clone the organization's workspaces share: git ${tokens.join(' ')} is not allowed there (${denied}). After the user confirms, gojo artifacts publish commits and pushes the folder of your workspace alone.`;
 }
 
-/** Whether Git tracks `file` in the checkout at `root`. */
-const tracked = (root, file) => spawnSync('git', ['-C', root, 'ls-files', '--error-unmatch', '--', file], { stdio: 'ignore' }).status === 0;
+/** Whether Git tracks `file` in the checkout at `root`, a folder that a commit may have brought. */
+const tracked = (root, file) => guardedGitText(root, ['ls-files', '--error-unmatch', '--', file]) !== null;
 
 /**
  * Whether `from` (a file, a folder or a pattern like *.py) holds nothing but files
@@ -82,8 +82,7 @@ const tracked = (root, file) => spawnSync('git', ['-C', root, 'ls-files', '--err
  */
 function allTracked(root, from) {
   const spec = `:(${/[*?[]/.test(path.basename(from)) ? 'glob' : 'literal'})${posix(real(root), from)}`;
-  const r = spawnSync('git', ['-C', root, 'ls-files', '-z', '-t', '--cached', '--others', '--', spec], { encoding: 'utf8', maxBuffer: 64 * MIB, stdio: ['ignore', 'pipe', 'ignore'] });
-  const files = r.status === 0 ? r.stdout.split('\0').filter(Boolean) : [];
+  const files = (guardedGitText(root, ['ls-files', '-z', '-t', '--cached', '--others', '--', spec]) || '').split('\0').filter(Boolean);
   return files.some((f) => !f.startsWith('? ')) && files.every((f) => !f.startsWith('? ') || isContextFile(f));
 }
 
