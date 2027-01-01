@@ -10,7 +10,7 @@ import { maskGitUrl } from './core/git.mjs';
 import { assertNoSymlinkBelow, realpathLoose, safeDomainPath } from './core/paths.mjs';
 import { readGojoSettings } from './core/settings.mjs';
 import { samePlace } from './core/workspace.mjs';
-import { artifactsFolder, isArtifactsLink, organizationArtifacts, organizationArtifactsDir, organizationNameProblem, profileOrganization } from './domain/organization.mjs';
+import { artifactsFolder, isArtifactsLink, isFormerArtifactsLink, organizationArtifacts, organizationArtifactsDir, organizationNameProblem, profileOrganization } from './domain/organization.mjs';
 import { activeProfileDir, cachedGitProfile, homeProfileDir, isGitProfile, profileDeclaration, workspaceProfilesRoot } from './domain/profiles.mjs';
 import { rawDomain } from './domain/store.mjs';
 import { hooksFile, tryReadSettingsFile } from './hooks/infra.mjs';
@@ -138,10 +138,19 @@ export function unlinkArtifacts(ws, raw) {
   return true;
 }
 
-/** What is at the artifacts path: { state, text }. state: link | absent | empty | local | tracked | foreign. Read-only. */
+/** Text when the link is still the one of the last sync and domain.json or the environment says something else now, or null. */
+function formerLinkText(ws, shared, raw) {
+  if (!softly(() => isFormerArtifactsLink(ws, raw))) return null;
+  const rel = String(raw.artifacts?.path || 'artifacts');
+  return `${rel} still leads to ${realpathLoose(path.resolve(ws, rel))}, but ${shared?.dir ? `this workspace's folder is ${shared.dir} now` : 'this workspace does not use that folder any more'}; run gojo sync before you write there`;
+}
+
+/** What is at the artifacts path: { state, text }. state: link | former | absent | empty | local | tracked | foreign. Read-only. */
 export function linkState(ws, shared, raw) {
   const rel = path.relative(path.resolve(ws), shared.link).split(path.sep).join('/');
   if (softly(() => isArtifactsLink(ws, raw))) return { state: 'link', text: `${rel} -> ${shared.dir}` };
+  const former = formerLinkText(ws, shared, raw);
+  if (former) return { state: 'former', text: former };
   const stat = lstat(shared.link);
   // Submodule or ordinary files: the workspace repository has its own idea of this path.
   const tracked = cloneGit(ws, { offline: true }).text(['ls-files', '-z', '--', rel]);
@@ -430,6 +439,9 @@ export function commitsBehind(git, shared) {
 /** One line for gojo status and session start ("artifacts: 2 new commits from teammates ..."), or null. No network, no writes. */
 export function artifactsStatusLine(ws, domain) {
   try {
+    const raw = domain || softly(() => rawDomain(ws));
+    const former = formerLinkText(ws, softly(() => organizationArtifacts(ws, raw)), raw);
+    if (former) return `artifacts: ${former}`;
     const shared = readyArtifacts(ws, domain);
     if (!shared) return null;
     const git = cloneGit(shared.clone, { offline: true });
@@ -546,7 +558,7 @@ export function artifactsDoctorRows(ws, domain) {
   if (facts.interrupted) add('fail', facts.interrupted);
   if (facts.claim.state === 'other' || facts.claim.state === 'invalid') add('fail', facts.claim.text);
   if (facts.link.state === 'link') add('ok', facts.link.text);
-  else add(['absent', 'empty'].includes(facts.link.state) ? 'fail' : 'warn', facts.link.text); // the rest is the user's to move
+  else add(['absent', 'empty', 'former'].includes(facts.link.state) ? 'fail' : 'warn', facts.link.text); // the rest is the user's to move
   if (!facts.onBranch) add('fail', `the clone at ${shared.clone} is not on ${shared.ref}; run gojo sync`);
   if (!facts.present.includes(shared.folder)) add('fail', `${shared.folder}/ is not checked out in ${shared.clone}; run gojo sync`);
   if (!facts.users.length) add('warn', `gojo does not know yet that ${shared.folder}/ belongs to this workspace, so commands run inside it find no workspace; run gojo sync`);
