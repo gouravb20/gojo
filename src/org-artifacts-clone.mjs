@@ -36,7 +36,7 @@ const LISTED = 10;
 export const listed = (items) => `${items.slice(0, LISTED).map((item) => `\n  - ${plain(item)}`).join('')}${items.length > LISTED ? `\n  - ... and ${items.length - LISTED} more` : ''}`;
 
 /** `git status` lists what Finder leaves behind; a folder someone opened must not look changed. */
-const LOCAL_EXCLUDES = ['.DS_Store'];
+export const LOCAL_EXCLUDES = ['.DS_Store'];
 
 // ── running Git ─────────────────────────────────────────────────────────────
 

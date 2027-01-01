@@ -129,6 +129,22 @@ lines.html"
 UPD; [ "$(cat "$A/$NFD-1.html")" = theirs ] || fail 'accent did not arrive'; plumb next "100644 $(blob n)\tshop/next.html\n"; UPD   # not teammate: plain Git on macOS would add the accent a second time
 [ -f "$A/next.html" ] && ok 'a file that Linux named with a separate accent does not stop the updates' || { git -C "$C1" status --short; fail 'accent stops updates'; }
 echo edited > "$A/$NFD-1.html"; G m1 "$H1/shop" artifacts publish > "$R/n1.log" 2>&1; [ "$(at "$ART" "shop/$NFD-1.html")" = edited ] && [ -z "$(at "$ART" "shop/$NFC-1.html")" ] && ok 'nor is it published a second time' || { say_log "$R/n1.log"; git -C "$ART" ls-tree -r --name-only main; fail 'accent published twice'; }
+# A new spelling of a file that is there: Git does not see it where the disk ignores case.
+teammate "$ART" spelled 'echo s1 > shop/spelled.html; echo s2 > shop/both.html'; UPD; [ -f "$A/both.html" ] || fail 'spelling fixture'
+mv "$A/spelled.html" "$A/Spelled.html"; G m1 "$H1/shop" artifacts publish > "$R/sp1.log" 2>&1
+names() { git -C "$ART" ls-tree -r --name-only main shop | grep -i "^shop/$1" | tr '\n' ' '; }
+[ "$(names spelled)" = 'shop/Spelled.html ' ] && [ "$(ls "$A" | grep -i '^spelled')" = Spelled.html ] && [ "$(git -C "$C1" rev-parse HEAD)" = "$(tip "$ART")" ] && ok 'a rename in letter case only reaches the team' || { say_log "$R/sp1.log"; git -C "$ART" show --stat main; fail 'case rename'; }
+[ ! -d "$R/rewriteprobe" ] || fail 'probe name taken'; mkdir "$R/RewriteProbe"
+if [ -d "$R/rewriteprobe" ]; then
+  grep -q '0 files added, 0 changed, 0 deleted' "$R/sp1.log" && grep -q -- '- shop/spelled.html -> shop/Spelled.html' "$R/sp1.log" || { say_log "$R/sp1.log"; fail 'the rename is not named'; }
+  teammate "$ART" both 'echo s3 > shop/both.html'; mv "$A/both.html" "$A/Both.html"; G m1 "$H1/shop" artifacts publish > "$R/sp2.log" 2>&1
+  [ "$(names both.html)" = 'shop/Both.html ' ] && [ "$(at "$ART" shop/Both.html)$(cat "$A/Both.html")" = s3s3 ] && ok "and keeps what a teammate wrote into the file meanwhile" || { say_log "$R/sp2.log"; git -C "$ART" show --stat main; fail 'case rename and a change'; }
+else ok 'and keeps what a teammate wrote into the file meanwhile # skipped: this disk tells upper and lower case apart'; fi
+# What stays behind, and what never goes out.
+echo '*.log' > "$A/.gitignore"; echo l > "$A/run.log"; echo i > "$A/.DS_Store"; G m1 "$H1/shop" artifacts publish > "$R/ig.log" 2>&1
+grep -A1 'not published, because Git ignores this file' "$R/ig.log" | grep -q -- '- shop/run.log$' && ! grep -q DS_Store "$R/ig.log" && ok 'publish names the files that Git ignores' || { say_log "$R/ig.log"; fail 'ignored files not named'; }
+rm "$A/run.log" "$A/.gitignore"; mkdir -p "$A/demo/.claude"; echo '{}' > "$A/demo/.claude/settings.json"; refused 'a .claude folder is not published' '^  - shop/demo/.claude/settings.json'; rm -r "$A/demo"
+teammate "$ART" agentfiles 'mkdir shop/.claude; echo "{}" > shop/.claude/settings.json'; echo a > "$A/beside.html"; G m1 "$H1/shop" artifacts publish > "$R/ag.log" 2>&1; [ "$(at "$ART" shop/beside.html)" = a ] && ok 'one that is in the repository already does not stop the others' || { say_log "$R/ag.log"; fail '.claude in the repository'; }
 # A pair that is in the repository already.
 echo one > "$A/pair.html"; echo one > "$A/edited.html"; G m1 "$H1/shop" artifacts publish > /dev/null 2>&1 || fail 'pair fixture'
 mkdir "$R/CaseProbe2"
@@ -288,4 +304,4 @@ NODE_OPTIONS="--import=file://$R/nolink.mjs" UPD; [ "$(cat "$A/linkless.html")" 
 teammate "$ART" linkless2 'echo theirs > shop/taken.html'; echo "echo mine > '$A/taken.html'" > "$R/hook"
 NODE_OPTIONS="--import=file://$R/nolink.mjs" HOOK=$R/hook HOOK_AT=--numstat UPD; [ "$(cat "$A/taken.html")" = mine ] && ok 'and do not take the place of a local one there' || fail 'overwritten without hard links'
 
-finish org-artifacts-publish 77
+finish org-artifacts-publish 82

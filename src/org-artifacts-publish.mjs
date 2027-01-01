@@ -18,7 +18,7 @@ import { sleep } from './cli/output.mjs';
 import { maskGitUrl, maskTextUrls } from './core/git.mjs';
 import { realpathLoose } from './core/paths.mjs';
 import {
-  accentTwins, assertDeclaredBranch, branchRewritten, claimProblem, claimsWith, CLAIMS_FILE, clashes, clashText, cloneGit, fetchClone, folderClaim, listed as list, movedToTip, originRef, plain, publishedCommit, readClaims, recordPublished, sparseFolders,
+  accentTwins, assertDeclaredBranch, branchRewritten, claimProblem, claimsWith, CLAIMS_FILE, clashes, clashText, cloneGit, fetchClone, folderClaim, listed as list, LOCAL_EXCLUDES, movedToTip, originRef, plain, publishedCommit, readClaims, recordPublished, sparseFolders,
   treeHere, withCloneLock, withTemporaryIndex, workspaceKeys,
 } from './org-artifacts-clone.mjs';
 import { contentsOf, finishInterrupted, moveTree, replaceFiles, waitForGit } from './org-artifacts-move.mjs';
@@ -116,12 +116,40 @@ function snapshot(git, shared) {
   });
 }
 
+/**
+ * Files that were renamed here in letter case only: index name -> name on disk.
+ * Where the disk ignores case, Git does not see such a rename. Only the file's own
+ * name counts: a folder may have kept an old spelling for other reasons.
+ */
+function caseRenames(git, files) {
+  const renames = new Map();
+  if (git.text(['config', '--bool', 'core.ignorecase']) !== 'true') return renames;
+  const listings = new Map();
+  const listing = (dir) => {
+    if (!listings.has(dir)) { let names = []; try { names = fs.readdirSync(path.join(git.dir, dir)).map((name) => name.normalize('NFC')); } catch { /* gone */ } listings.set(dir, { all: new Set(names), lower: new Map(names.map((name) => [name.toLowerCase(), name])) }); }
+    return listings.get(dir);
+  };
+  for (const file of files) {
+    const [dir, name] = [path.posix.dirname(file), path.posix.basename(file).normalize('NFC')];
+    const { all, lower } = listing(dir);
+    const now = all.has(name) ? null : lower.get(name.toLowerCase());
+    if (now) renames.set(file, `${dir}/${now}`);
+  }
+  return renames;
+}
+
+/** Files of the folder that Git ignores, so nobody else gets them. What gojo itself keeps out (.DS_Store) is not worth a word. */
+const ignoredFiles = (git, folder) => (git.text(['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', folder]) || '').split('\0')
+  .filter((file) => file && !LOCAL_EXCLUDES.includes(path.posix.basename(file)));
+
 /** Everything this publish would add to the repository: names, kinds, sizes and secrets, checked in the objects that are sent. */
 function assertPublishable(git, added, maxFileMiB, checked) {
   const fresh = added.filter(([p, { oid }]) => !checked.has(`${oid} ${p}`));
   const of = (test) => fresh.filter(([, { mode }]) => test(mode)).map(([p]) => p);
   const links = of((mode) => mode === '120000');
   if (links.length) throw new UserError(`nothing was published: symbolic links are not shared; replace each with the file it leads to:${list(links)}`);
+  const settings = fresh.map(([p]) => p).filter((p) => p.split('/').some((name) => name.toLowerCase() === '.claude'));
+  if (settings.length) throw new UserError(`nothing was published: a .claude folder holds settings, hooks and skills that Claude Code would use on the computer of everyone who gets it, so it is not shared with the artifacts. Move it out:${list(settings)}`);
   const repositories = of((mode) => !FILE.test(mode) && mode !== '120000');
   if (repositories.length) throw new UserError(`nothing was published: a Git repository cannot be inside the artifacts; move it out, or delete its .git folder:${list(repositories)}`);
   if (!fresh.length) return;
@@ -303,7 +331,7 @@ function send(git, shared, commit, tip) {
 
 /**
  * Publish this workspace's folder. Returns { commit, added, changed, deleted,
- * claimed, incomplete, rewritten, folder, ref }: commit null when there was nothing to
+ * renamed (in letter case only), ignored, claimed, incomplete, rewritten, folder, ref }: commit null when there was nothing to
  * publish, incomplete says why the clone could not move to the newest commit,
  * rewritten when somebody force-pushed the branch since the last time, left a
  * text about files that cannot be here. Throws UserError; then nothing was published and every local file is as it was.
@@ -323,6 +351,8 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
     assertDeclaredBranch(git, shared);
     const staged = indexFolder(git, folder);
     const all = snapshot(git, shared);
+    const renames = caseRenames(git, all.keys());
+    const ignored = ignoredFiles(git, folder);
     const checked = new Set();
     let last = '';
     for (let attempt = 0; attempt <= RETRIES; attempt++) {
@@ -348,6 +378,9 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
       }
       const { merged, conflicts } = mergeFolder(git, from, ours, theirs);
       if (conflicts.length) throw conflictError(shared, conflicts, theirs);
+      // The merge went by the old names, so a teammate's change to such a file is in. A name that the team took meanwhile stays theirs.
+      const renamed = [...renames].filter(([from, to]) => merged.has(from) && !merged.has(to) && !left.has(from));
+      for (const [from, to] of renamed) { merged.set(to, merged.get(from)); merged.delete(from); }
       assertNames(merged, theirs);
       const changed = [...new Set([...merged.keys(), ...theirs.keys()])].filter((p) => !same(merged.get(p), theirs.get(p)));
       const claimed = claim.state === 'free' && merged.size > 0;
@@ -360,8 +393,9 @@ export function publishArtifacts(ws, domain, { message = '' } = {}) {
           if (!advance(git, shared, { head, base, published, ours: here, merged, target })) incomplete = (inTheWay(git, target).length && waitingText(git, shared)) || 'the new files could not be downloaded; gojo sync tries again';
         } catch (error) { incomplete = error.message; }
         keepFolders(clone);
-        const count = { added: changed.filter((p) => !theirs.has(p)).length, deleted: changed.filter((p) => !merged.has(p)) };
-        return { commit, ...count, changed: changed.length - count.added - count.deleted.length, claimed, incomplete, rewritten, left: clashText(git, tip || 'HEAD', [folder]), folder, ref: shared.ref };
+        const moved = new Set(renamed.filter(([from]) => theirs.has(from)).flat());
+        const count = { added: changed.filter((p) => !theirs.has(p) && !moved.has(p)).length, deleted: changed.filter((p) => !merged.has(p) && !moved.has(p)) };
+        return { commit, ...count, changed: changed.length - count.added - count.deleted.length - moved.size, renamed: renamed.filter(([from]) => moved.has(from)), ignored, claimed, incomplete, rewritten, left: clashText(git, tip || 'HEAD', [folder]), folder, ref: shared.ref };
       };
       if (!changed.length && !claimed) {
         setIndexFolder(git, folder, here);

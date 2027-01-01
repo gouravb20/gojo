@@ -147,6 +147,8 @@ async function artifactsPublish(ws, opts) {
   if (r.commit) say(`published ${r.folder}/: ${r.added} file${r.added === 1 ? '' : 's'} added, ${r.changed} changed, ${r.deleted.length} deleted; commit ${r.commit.slice(0, 12)} on ${r.ref}${r.claimed ? '; the folder is now claimed for this workspace' : ''}`);
   else say(`nothing to publish: ${r.folder}/ is the same as on ${r.ref}`);
   if (r.deleted.length) note(`deleted for everyone:${listed(r.deleted)}`);
+  if (r.renamed.length) note(`renamed, in upper and lower case only:${listed(r.renamed.map((names) => names.join(' -> ')))}`);
+  if (r.ignored.length) note(`not published, because Git ignores ${r.ignored.length === 1 ? 'this file (a .gitignore, or your own Git settings)' : `these ${r.ignored.length} files (a .gitignore, or your own Git settings)`}:${listed(r.ignored)}`);
   if (r.rewritten) note(`${r.ref} was rewritten in the repository (force-pushed); files that were taken out of it are not published again, and are removed here too`);
   if (r.left) note(r.left);
   if (r.incomplete) note(`teammates' newer files are not all here yet: ${r.incomplete}. Yours are safe`);
