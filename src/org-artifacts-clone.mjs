@@ -36,7 +36,10 @@ const LISTED = 10;
 export const listed = (items) => `${items.slice(0, LISTED).map((item) => `\n  - ${plain(item)}`).join('')}${items.length > LISTED ? `\n  - ... and ${items.length - LISTED} more` : ''}`;
 
 /** `git status` lists what Finder leaves behind; a folder someone opened must not look changed. */
-const LOCAL_EXCLUDES = ['.DS_Store'];
+export const LOCAL_EXCLUDES = ['.DS_Store'];
+
+/** A name as one word of a command that the user can paste into a shell. */
+export const shellWord = (text) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(text) ? text : `'${text.replace(/'/g, `'\\''`)}'`);
 
 // ── running Git ─────────────────────────────────────────────────────────────
 
@@ -55,9 +58,9 @@ export function cloneGit(dir, { prompt = false, offline = false } = {}) {
     if (offline) { env.GIT_NO_LAZY_FETCH = '1'; env.GIT_OPTIONAL_LOCKS = '0'; }
     return env;
   };
-  const run = (args, { index = null, input, timeout, encoding = 'utf8', offline: local = false } = {}) => spawnSync('git', [
+  const run = (args, { index = null, input, timeout, encoding = 'utf8', offline: local = false, maxBuffer = MAX_OUTPUT } = {}) => spawnSync('git', [
     '--literal-pathspecs', '-C', dir, '-c', 'core.quotePath=false', '-c', 'submodule.recurse=false', ...args,
-  ], { encoding, input: typeof input === 'string' ? Buffer.from(input) : input, timeout, maxBuffer: MAX_OUTPUT, env: { ...environment(), ...(index ? { GIT_INDEX_FILE: index } : {}), ...(local ? { GIT_NO_LAZY_FETCH: '1' } : {}) } });
+  ], { encoding, input: typeof input === 'string' ? Buffer.from(input) : input, timeout, maxBuffer, env: { ...environment(), ...(index ? { GIT_INDEX_FILE: index } : {}), ...(local ? { GIT_NO_LAZY_FETCH: '1' } : {}) } });
   const text = (args, options) => { const r = run(args, options); return r.status === 0 ? (r.stdout || '').trim() : null; };
   const must = (args, label, options) => {
     const r = run(args, options);
@@ -160,17 +163,26 @@ function withRealHost(url) {
 }
 
 const forEverybody = (key) => /^file:/.test(key) || new URL(key).hostname.includes('.');
+/** A host that may exist for everybody: git.example.com, but not the alias git.example.com-work. */
+const fullName = (key) => !/^file:/.test(key) && /\.([a-z]{2,}|xn--[a-z0-9-]+)$/.test(new URL(key).hostname);
 
 /**
  * Every address (repositoryKey) of the repository that `url` leads to from this
  * computer: a Git `insteadOf` setting or a host alias in ~/.ssh/config may be in
- * between. The first is the one to show to other people, if there is one for them.
+ * between. The first is the one to show to other people, if there is one for them:
+ * the address as it is written when its host is a full name, because ~/.ssh/config
+ * may send that to a host only this computer uses; for an alias the real host.
  */
 export function repositoryKeys(url, base) {
   if (!repositoryKey(url, base)) return [];
   const git = lookup(`url ${base} ${url}`, () => cloneGit(base).text(['ls-remote', '--get-url', url]) || url);
   const [own, other] = forEverybody(repositoryKey(url, base)) ? [url, git] : [git, url];
-  const keys = [withRealHost(own), own, withRealHost(other), other].map((address) => address && repositoryKey(address, base)).filter(Boolean);
+  const keys = [own, other].flatMap((address) => {
+    const key = repositoryKey(address, base);
+    const real = withRealHost(address);
+    const found = [real && repositoryKey(real, base), key];
+    return key && fullName(key) ? found.reverse() : found;
+  }).filter(Boolean);
   return [...new Set([...keys.filter(forEverybody), ...keys])];
 }
 
@@ -317,7 +329,7 @@ export function localChanges(git, { folder = null, ignored = false } = {}) {
 // ── names that are one file on this disk ────────────────────────────────────
 
 /** What this disk does not tell apart (Git tried it out when it made the clone). */
-function diskFold(git) {
+export function diskFold(git) {
   const on = (key) => git.text(['config', '--bool', key]) === 'true';
   const [letters, accents] = [on('core.ignorecase'), on('core.precomposeunicode')];
   return letters || accents ? (name) => { const n = accents ? name.normalize('NFC') : name; return letters ? n.toLowerCase() : n; } : null;

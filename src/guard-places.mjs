@@ -38,8 +38,8 @@ function rawDomainAt(root) {
 export function artifactsDenial(ws, cwd, target) {
   const owner = artifactsOwner(target);
   if (!owner) return null;
-  const mine = (owned) => typeof owned === 'string' && (ws ? real(owned) === real(ws) : !artifactsOwner(cwd));
-  if (mine(owner.ws)) return null;
+  const mine = (owners) => owners.length > 0 && (ws ? owners.some((owned) => real(owned) === real(ws)) : !artifactsOwner(cwd));
+  if (mine(owner.all)) return null;
   const { folders } = artifactsCloneAt(owner.clone);
   const own = ws && Object.keys(folders).find((folder) => mine(folders[folder]));
   const where = own ? `This session may write only in ${path.join(owner.clone, own)}${path.sep}`

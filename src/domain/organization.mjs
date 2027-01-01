@@ -10,6 +10,7 @@ import { isWithin, onDiskSpelling, realpathLoose, safeDomainPath } from '../core
 import { activeProfileDir } from './profiles.mjs';
 import { ORGANIZATION_ARTIFACTS, organizationNameProblem } from './organization-manifest.mjs';
 import { rawDomain } from './store.mjs';
+import { artifactsCloneAt } from '../workspace-owner.mjs';
 
 export { ORGANIZATION_ARTIFACTS, organizationNameProblem } from './organization-manifest.mjs';
 
@@ -83,13 +84,31 @@ export function isArtifactsLink(ws, raw = rawDomain(ws)) {
 }
 
 /**
+ * Whether the artifacts path is still the link of the last sync, although
+ * domain.json or the environment names another folder since (a git pull does
+ * that), or none. It counts as the artifacts folder until the next sync. What
+ * sync recorded is not enough, because a repository could bring such a file: the
+ * link must lead to a folder at the top of an artifacts clone on this machine.
+ */
+export function isFormerArtifactsLink(ws, raw = rawDomain(ws)) {
+  const value = String(raw?.artifacts?.path || 'artifacts');
+  const file = path.resolve(ws, value);
+  try {
+    const record = readJson(path.join(ws, '.gojo', 'state', 'artifacts.json'), null);
+    if (record?.link !== value || fs.readlinkSync(file) !== record.target || isArtifactsLink(ws, raw)) return false;
+    const dir = path.resolve(fs.realpathSync(path.dirname(file)), record.target);
+    const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+    return (!stat || stat.isDirectory()) && Boolean(artifactsCloneAt(path.dirname(dir)));
+  } catch { return false; }
+}
+
+/**
  * The workspace's artifacts path. Like every path in domain.json it may not
  * leave the workspace through a link, except through the one gojo made itself.
  */
 export function artifactsPath(ws, raw = rawDomain(ws)) {
   const value = String(raw?.artifacts?.path || 'artifacts');
-  if (isArtifactsLink(ws, raw)) return path.join(path.resolve(ws), value);
-  // A link that an older artifacts.folder made leads to the wrong folder until sync repairs it.
+  if (isArtifactsLink(ws, raw) || isFormerArtifactsLink(ws, raw)) return path.join(path.resolve(ws), value);
   const link = (() => { try { return fs.lstatSync(path.resolve(ws, value)).isSymbolicLink(); } catch { return false; } })();
   return safeDomainPath(ws, value, link ? 'artifacts.path (run gojo sync if gojo made this link)' : 'artifacts.path');
 }

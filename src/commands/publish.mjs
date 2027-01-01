@@ -6,9 +6,10 @@ import { declaredRepositories, loadDomain, SHARED_FOLDERS } from '../domain/load
 import { readDomainLock } from '../domain/store.mjs';
 import { domainAssetLocks } from '../domain/lock.mjs';
 import { activeProfileDir, activeProfileInfo } from '../domain/profiles.mjs';
-import { note, say, warn } from '../cli/output.mjs';
+import { fail, note, say, warn } from '../cli/output.mjs';
 import { gitText, maskDeepUrls } from '../core/git.mjs';
 import { safeDomainPath } from '../core/paths.mjs';
+import { formerLinkText } from '../org-artifacts.mjs';
 import { artifactsBranch } from '../domain/workspace-git.mjs';
 import { domainIgnoreRules } from '../domain/layout.mjs';
 export async function run(opts) {
@@ -36,6 +37,8 @@ export async function run(opts) {
     if (!entry.repo) continue;
     // Shared folders are published at the clone's current commit, never a lock
     // pin. The tasks clone sits on a user branch, so it pins the shared branch.
+    const former = key === 'artifacts' && formerLinkText(ws, null, domain);
+    if (former) fail(former);
     const dest = safeDomainPath(ws, entry.path, `${key}.path`);
     const branch = entry.ref || (fs.existsSync(path.join(dest, '.git'))
       ? (key === 'tasks' ? artifactsBranch(dest, null) : gitText(dest, ['symbolic-ref', '-q', '--short', 'HEAD']))

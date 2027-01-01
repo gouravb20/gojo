@@ -29,7 +29,7 @@ unset GOJO_WORKSPACE GOJO_PROFILE GOJO_AGENT GOJO_FOLLOW GOJO_AUTO_UPDATE_MINUTE
 mkdir -p "$R/bin"
 cat > "$R/bin/ssh" <<'SH'
 #!/bin/sh
-if [ "$1" = -G ]; then host=${2#*@}; case $host in git-work|git.example.com-work) host=git.example.com;; esac; echo "user git"; echo "hostname $host"; exit 0; fi
+if [ "$1" = -G ]; then host=${2#*@}; case $host in git-work|git.example.com-work) host=git.example.com;; moved.example.com) host=git-internal.example.net;; esac; echo "user git"; echo "hostname $host"; exit 0; fi
 echo "$*" >> "$R/ssh.log"; exit 255
 SH
 chmod +x "$R/bin/ssh"

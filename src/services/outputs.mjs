@@ -108,8 +108,9 @@ export async function cmdWikiOrArtifacts(kind, opts) {
   if (kind === 'artifacts' && sub === 'status') return artifactsStatus(ws);
   if (kind === 'artifacts' && sub === 'path') { process.stdout.write(`${artifactsPath(ws, loadDomain(ws))}\n`); return; } // the bare path, for scripts
   if (kind === 'artifacts' && sub === 'publish') return artifactsPublish(ws, opts);
+  if (kind === 'artifacts' && sub === 'take') return artifactsTake(ws, opts);
   if (kind === 'artifacts' && sub === 'browse') return artifactsBrowse(ws, opts);
-  fail(`unknown ${kind} subcommand: ${sub} (show|set|unset${kind === 'artifacts' ? '|url|open|up|down|status|path|publish|browse' : ''})`);
+  fail(`unknown ${kind} subcommand: ${sub} (show|set|unset${kind === 'artifacts' ? '|url|open|up|down|status|path|publish|take|browse' : ''})`);
 }
 
 /** What gojo artifacts show and status say about the organization's repository; [] when the workspace does not use one. */
@@ -126,7 +127,7 @@ async function organizationLines(ws, domain) {
   // Half-arrived files would be counted as unpublished ones.
   const n = facts.interrupted ? 0 : facts.changes.length;
   lines.push(facts.interrupted || (n ? `${n} unpublished file${n === 1 ? '' : 's'}; gojo artifacts publish shares ${n === 1 ? 'it' : 'them'} with everyone who can read the repository` : 'nothing to publish'));
-  if (facts.behind) lines.push(`${facts.behind} new commit${facts.behind === 1 ? '' : 's'} from teammates, not here yet; gojo ${n ? 'artifacts publish' : 'sync'} brings ${facts.behind === 1 ? 'it' : 'them'} in`);
+  if (facts.behind) lines.push(`${facts.behind} new commit${facts.behind === 1 ? '' : 's'} from teammates, not here yet${facts.interrupted ? '' : `: ${facts.waiting || 'gojo sync brings them in'}`}`);
   if (facts.left) lines.push(facts.left);
   if (facts.browsed.length) lines.push(`browsing: ${facts.browsed.join(', ')} (in ${shared.clone})`);
   return lines;
@@ -146,10 +147,30 @@ async function artifactsPublish(ws, opts) {
   if (r.commit) say(`published ${r.folder}/: ${r.added} file${r.added === 1 ? '' : 's'} added, ${r.changed} changed, ${r.deleted.length} deleted; commit ${r.commit.slice(0, 12)} on ${r.ref}${r.claimed ? '; the folder is now claimed for this workspace' : ''}`);
   else say(`nothing to publish: ${r.folder}/ is the same as on ${r.ref}`);
   if (r.deleted.length) note(`deleted for everyone:${listed(r.deleted)}`);
+  if (r.renamed.length) note(`renamed, in upper and lower case only:${listed(r.renamed.map((names) => names.join(' -> ')))}`);
+  if (r.ignored.length) note(`not published, because Git ignores ${r.ignored.length === 1 ? 'this file (a .gitignore, or your own Git settings)' : `these ${r.ignored.length} files (a .gitignore, or your own Git settings)`}:${listed(r.ignored)}`);
   if (r.rewritten) note(`${r.ref} was rewritten in the repository (force-pushed); files that were taken out of it are not published again, and are removed here too`);
   if (r.left) note(r.left);
-  if (r.incomplete) note('teammates\' newer files are not all here yet: a local file is in the way, or a download failed. Yours are safe; the next gojo artifacts publish brings the rest');
+  if (r.incomplete) note(`teammates' newer files are not all here yet: ${r.incomplete}. Yours are safe`);
   refreshArtifactsMap();
+}
+
+/** gojo artifacts take <file>...: the team's version of files that were changed on both sides. */
+async function artifactsTake(ws, opts) {
+  const names = opts.positionals.slice(1);
+  if (!names.length) fail('usage: gojo artifacts take <file>...');
+  const { takeArtifacts } = await import('../org-artifacts-publish.mjs');
+  const { plain } = await import('../org-artifacts-clone.mjs');
+  let files;
+  try { files = takeArtifacts(ws, loadDomain(ws), names); } catch (error) {
+    if (!(error instanceof UserError)) throw error;
+    return fail(error.message);
+  }
+  for (const file of files) {
+    say(`${plain(file.path)} is the team's version now`);
+    if (file.kept) note(`yours is kept at ${file.kept}`);
+  }
+  if (files.some((file) => file.kept)) note('put your change into the file, then gojo artifacts publish');
 }
 
 /** gojo artifacts browse <folder> [--remove]: another workspace's folder, next to this one's in the shared clone. */
@@ -166,7 +187,7 @@ async function artifactsBrowse(ws, opts) {
   say({
     present: `${folder}/ is already here: ${r.dir}`, added: `${folder}/ is at ${r.dir}; read it there, only its own workspace changes it`,
     removed: `${folder}/ is no longer checked out here; it stays in the repository`, 'not-browsed': `${folder}/ is not checked out here`,
-    waiting: `${folder}/ was added, but its files wait: ${r.reason}. gojo artifacts publish or gojo sync brings them in`,
+    waiting: `${folder}/ was added, but its files wait: ${r.reason || 'run gojo sync'}`,
   }[r.state]);
   refreshArtifactsMap();
 }
