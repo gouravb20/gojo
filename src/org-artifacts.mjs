@@ -65,9 +65,9 @@ function folderOf(other, ws, shared) {
 }
 
 /**
- * { <folder>: <workspace path> } for the registered workspaces of this
- * organization, and the workspace that already has this one's folder, if any.
- * Two clones of one workspace repository share their folder: the one synced last owns it.
+ * { <folder>: [<workspace path>, ...] } for the registered workspaces of this
+ * organization, and the workspace that already has this one's folder, if any. Two
+ * clones of one workspace repository share their folder: the one synced last is first.
  */
 function machineFolders(ws, shared) {
   const before = artifactsCloneAt(shared.clone)?.folders || {};
@@ -75,16 +75,20 @@ function machineFolders(ws, shared) {
   for (const entry of workspaceEntries(readGojoSettings())) {
     if (samePlace(entry.path, ws)) continue;
     let folder = folderOf(entry.path, ws, shared);
-    if (folder === undefined) folder = Object.keys(before).find((name) => typeof before[name] === 'string' && samePlace(before[name], entry.path));
+    if (folder === undefined) folder = Object.keys(before).find((name) => before[name].some((p) => samePlace(p, entry.path)));
     if (folder) claimed.set(folder, [...(claimed.get(folder) || []), entry.path]);
   }
+  const oneRepository = (a, b) => { const keys = workspaceKeys(a); return workspaceKeys(b).some((key) => keys.includes(key)); };
   const folders = {};
-  for (const [folder, paths] of claimed) folders[folder] = paths.find((p) => typeof before[folder] === 'string' && samePlace(p, before[folder])) || paths[0];
+  for (const [folder, paths] of claimed) {
+    const place = (p) => { const i = (before[folder] || []).findIndex((known) => samePlace(known, p)); return i < 0 ? Infinity : i; };
+    const [first, ...others] = paths.sort((a, b) => place(a) - place(b) || 0);
+    folders[folder] = [first, ...others.filter((other) => oneRepository(first, other))];
+  }
   const twin = Object.keys(folders).find((name) => name.toLowerCase() === shared.folder.toLowerCase());
-  const keys = workspaceKeys(ws);
   let conflict = null;
-  if (twin && (twin !== shared.folder || !workspaceKeys(folders[twin]).some((key) => keys.includes(key)))) conflict = folders[twin];
-  if (!conflict) folders[shared.folder] = path.resolve(ws);
+  if (twin && (twin !== shared.folder || !oneRepository(ws, folders[twin][0]))) [conflict] = folders[twin];
+  if (!conflict) folders[shared.folder] = [path.resolve(ws), ...(folders[shared.folder] || [])];
   return { folders, conflict };
 }
 
@@ -339,8 +343,8 @@ function prepareClone(ws, shared, domain) {
     return { linked: true, updated, text: link.text };
   }
   // Wanting a folder is not owning it: one that another repository claimed belongs to no workspace here.
-  for (const [folder, owner] of Object.entries(folders)) {
-    if (folderClaim(git, rev, folder, workspaceKeys(owner)).state === 'other') delete folders[folder];
+  for (const [folder, owners] of Object.entries(folders)) {
+    if (folderClaim(git, rev, folder, workspaceKeys(owners[0])).state === 'other') delete folders[folder];
   }
   const present = sparseFolders(git);
   if (Object.keys(folders).some((name) => !present.includes(name))) setSparseFolders(git, [...present, ...Object.keys(folders)]);
@@ -350,7 +354,8 @@ function prepareClone(ws, shared, domain) {
   writeArtifactsOwners(shared.clone, folders);
   if (conflict) return { linked: false, updated, text: `the folder ${shared.folder} is already used by the workspace at ${conflict}; set another artifacts.folder in domain.json` };
   if (claim.state === 'other') return { linked: false, updated, text: claim.text };
-  if (typeof before[shared.folder] === 'string' && !samePlace(before[shared.folder], ws)) note(`${shared.folder}/ was used from ${before[shared.folder]}, another clone of this workspace; commands run in the folder now act on this one`);
+  const last = before[shared.folder]?.[0];
+  if (last && !samePlace(last, ws)) note(`${shared.folder}/ is used from ${last} too, another clone of this workspace; commands run in the folder now act on this one`);
   keepFolders(shared.clone);
   // A file (or a link, checked out as a file) with the folder's name is not ours to replace.
   if (!lstat(shared.dir)?.isDirectory()) return { linked: false, updated, text: `${shared.folder} in the artifacts repository is not a folder; choose another name with artifacts.folder in domain.json` };
@@ -426,8 +431,8 @@ export function browseArtifacts(ws, domain, folder, { remove = false } = {}) {
     const present = sparseFolders(git);
     const dir = path.join(shared.clone, folder);
     if (remove) {
-      const owner = artifactsCloneAt(shared.clone)?.folders?.[folder];
-      if (folder === shared.folder || typeof owner === 'string') throw new UserError(`${folder}/ is the folder of ${folder === shared.folder ? 'this workspace' : `the workspace at ${owner}`}; it stays`);
+      const owner = artifactsCloneAt(shared.clone)?.folders[folder]?.[0];
+      if (folder === shared.folder || owner) throw new UserError(`${folder}/ is the folder of ${folder === shared.folder ? 'this workspace' : `the workspace at ${owner}`}; it stays`);
       if (!present.includes(folder)) return { folder, dir, state: 'not-browsed' };
       // Ignored files count: removing the folder would delete them too.
       const changes = localChanges(git, { folder, ignored: true });
@@ -457,10 +462,10 @@ export function describeArtifacts(ws, domain) {
   const git = cloneGit(shared.clone, { offline: true });
   const owners = artifactsCloneAt(shared.clone)?.folders || {};
   const present = sparseFolders(git);
-  const owner = Object.hasOwn(owners, shared.folder) ? owners[shared.folder] : null;
+  const users = Object.hasOwn(owners, shared.folder) ? owners[shared.folder] : [];
   const keys = workspaceKeys(ws);
   return {
-    shared, problem: null, interrupted: interruptedText(shared.clone), present, owner, hasOrigin: keys.length > 0,
+    shared, problem: null, interrupted: interruptedText(shared.clone), present, users, hasOrigin: keys.length > 0,
     link: linkState(ws, shared, domain),
     claim: folderClaim(git, latestKnown(git, shared), shared.folder, keys),
     onBranch: git.text(['symbolic-ref', '-q', 'HEAD']) === `refs/heads/${shared.ref}`,
@@ -508,8 +513,8 @@ export function artifactsDoctorRows(ws, domain) {
   else add(['absent', 'empty'].includes(facts.link.state) ? 'fail' : 'warn', facts.link.text); // the rest is the user's to move
   if (!facts.onBranch) add('fail', `the clone at ${shared.clone} is not on ${shared.ref}; run gojo sync`);
   if (!facts.present.includes(shared.folder)) add('fail', `${shared.folder}/ is not checked out in ${shared.clone}; run gojo sync`);
-  if (!facts.owner) add('warn', `gojo does not know yet that ${shared.folder}/ belongs to this workspace, so commands run inside it find no workspace; run gojo sync`);
-  else if (!samePlace(facts.owner, ws)) add('warn', `${shared.folder}/ is used by the workspace at ${facts.owner}; gojo sync here takes it over when both are clones of one repository`);
+  if (!facts.users.length) add('warn', `gojo does not know yet that ${shared.folder}/ belongs to this workspace, so commands run inside it find no workspace; run gojo sync`);
+  else if (!facts.users.some((user) => samePlace(user, ws))) add('warn', `${shared.folder}/ is used by the workspace at ${facts.users[0]}; gojo sync here adds this one when both are clones of one repository`);
   if (!facts.hasOrigin) add('warn', 'this workspace has no origin, so it cannot claim its folder and gojo artifacts publish refuses; add the remote of the workspace repository');
   if (facts.changes.length && !facts.interrupted) add('warn', `${count(facts.changes.length, 'unpublished file')} in ${shared.folder}/; gojo artifacts publish shares them`);
   if (facts.left) add('warn', facts.left);

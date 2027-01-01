@@ -115,7 +115,7 @@ if [ -d "$R/caseprobe" ]; then
   sync m1 "$H1/caps" > "$R/cs1.log" 2>&1 || { say_log "$R/cs1.log"; fail 'sync of the ACME workspace'; }
   owners() { json "$C1/.git/gojo-workspaces.json" '.folders'; }
   one=$(owners); sync m1 "$H1/shop" > "$R/cs2.log" 2>&1; two=$(owners)
-  for list in "$one" "$two"; do [[ $list == *"\"shop\":\"$H1/shop\""* && $list == *"\"caps\":\"$H1/caps\""* ]] || { echo "$one"; echo "$two"; fail 'a workspace was dropped from the clone'; }; done
+  for list in "$one" "$two"; do [[ $list == *"\"shop\":[\"$H1/shop\"]"* && $list == *"\"caps\":[\"$H1/caps\"]"* ]] || { echo "$one"; echo "$two"; fail 'a workspace was dropped from the clone'; }; done
   [ "$(cd "$H1/caps/artifacts" && pwd -P)" = "$C1/caps" ] && ok 'profiles that say acme and ACME share one clone, and no workspace is dropped from it' || { say_log "$R/cs1.log"; fail 'ACME link'; }
   ORG=ACME profile "$H1/shop" "file://$R/another.git" acme-caps
   G m1 "$H1/shop" doctor --offline > "$R/cs3.log" 2>&1; grep -q 'declare different artifacts repositories.*acme-caps' "$R/cs3.log" && ok 'doctor compares their repositories too' || { say_log "$R/cs3.log"; fail 'doctor ACME'; }
@@ -158,4 +158,10 @@ mkdir -p "$H1/shop/context" "$H1/shop/.gojo/state"; echo ctx > "$H1/shop/context
 edit "$H1/shop/domain.json" 'd.context={source:"context"}'
 G m1 "$H1/shop" publish > "$R/g1.log" 2>&1; grep -q 'context/a.md' "$R/g1.log" && ! grep -qE '\.gojo/state|report\.html' "$R/g1.log" && ok 'gojo publish takes the context folder, not local state and not what the link leads to' || { say_log "$R/g1.log"; fail 'gojo publish'; }
 
-finish org-artifacts-workspaces 48
+# ── two clones of one workspace repository on one machine ───────────────────
+workspace m1 "$H1/twin" "$SHOP_HTTPS" "$URL" '{"folder":"shop"}'; sync m1 "$H1/twin" > "$R/tw1.log" 2>&1 || { say_log "$R/tw1.log"; fail 'sync of the second clone'; }
+writes() { node -e 'console.log(JSON.stringify({hook_event_name:"PreToolUse",tool_name:"Write",tool_input:{file_path:process.argv[2],content:"x"},session_id:"s",cwd:process.argv[1]}))' "$1" "$2" | (cd "$1" && on m1 node "$SOURCE/gojo.mjs" hook pre-tool-use) 2>&1; }
+[ -z "$(writes "$H1/twin" "$H1/twin/artifacts/r.html")" ] && [ -z "$(writes "$H1/shop" "$A/r.html")" ] && writes "$H1/twin" "$C1/legacy-two/r.html" | grep -q '"deny"' && ok 'an agent in either clone may write in the folder they share, and nowhere else there' || { writes "$H1/shop" "$A/r.html"; fail 'twins and the guard'; }
+sync m1 "$H1/shop" > "$R/tw2.log" 2>&1; (cd "$A" && on m1 node "$SOURCE/gojo.mjs" artifacts path) > "$R/tw3.log" 2>&1; grep -qx "$A" "$R/tw3.log" && [ -z "$(writes "$H1/twin" "$H1/twin/artifacts/r.html")" ] && ok 'a command inside the folder acts on the clone that was synced last' || { say_log "$R/tw3.log"; fail 'twins: command'; }
+
+finish org-artifacts-workspaces 50

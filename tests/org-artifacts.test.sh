@@ -15,7 +15,7 @@ sync m1 "$H1/shop" > "$R/s1.log" 2>&1 || { say_log "$R/s1.log"; fail 'first sync
 [ "$(json "$S" .permissions.additionalDirectories)" = "[\"/somewhere/else\",\"$C1/shop\"]" ] && [ "$(json "$S" .env.KEEP)" = 1 ] && [ "$(json "$S" .permissions.allow)" = '["Bash(ls:*)"]' ] && ok "the folder's real path is one of Claude's working folders; other settings are kept" || { cat "$S"; fail 'additionalDirectories'; }
 sync m1 "$H1/shop" > "$R/s2.log" 2>&1 || { say_log "$R/s2.log"; fail 'second sync'; }
 [ "$(json "$S" .permissions.additionalDirectories.length)" = 2 ] && ok 'a second sync adds nothing' || { cat "$S"; fail 'entry added twice'; }
-[ "$(json "$C1/.git/gojo-workspaces.json" .folders.shop)" = "$H1/shop" ] && ok 'the clone knows which workspace a folder belongs to' || { cat "$C1/.git/gojo-workspaces.json"; fail 'owners file'; }
+[ "$(json "$C1/.git/gojo-workspaces.json" .folders.shop)" = "[\"$H1/shop\"]" ] && ok 'the clone knows which workspace a folder belongs to' || { cat "$C1/.git/gojo-workspaces.json"; fail 'owners file'; }
 [ -z "$(git -C "$H1/shop" status --porcelain -- artifacts)" ] && grep -qx '/artifacts' "$H1/shop/.gitignore" && ok 'the workspace repository ignores the link' || fail 'link not ignored'
 [ "$(G m1 "$H1/shop" artifacts path)" = "$A" ] && ok 'artifacts path prints the path in the workspace' || fail 'path'
 (cd "$A" && on m1 node "$SOURCE/gojo.mjs" artifacts path) > "$R/path.log" 2>&1; grep -qx "$A" "$R/path.log" && ok 'a command run inside the folder acts on its workspace' || { say_log "$R/path.log"; fail 'resolution from inside'; }
