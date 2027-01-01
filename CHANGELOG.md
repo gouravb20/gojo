@@ -39,12 +39,13 @@ Organizations and artifacts
   [artifacts](docs/reference/artifacts.md).
 - `gojo artifacts publish [-m MESSAGE]` pushes the workspace's folder, and only
   that, to the organization's repository. It refuses secrets, large files, links,
-  Git LFS files, names that are one file on macOS and Windows, and conflicts. It
-  never forces a push, and names every file it deletes for the team. A file that
-  somebody purged from the repository's history isn't published again. `gojo
-  artifacts path` prints the folder,
-  and `gojo artifacts browse <folder>` checks out another workspace's folder to
-  read.
+  Git LFS files, `.claude` folders, names that are one file on macOS and Windows, and
+  conflicts. It never forces a push, and says what it deletes for the team and which
+  files it leaves out. A file that somebody purged from the repository's history
+  isn't published again.
+- `gojo artifacts take <file>...` puts the team's version of a file in place after a
+  conflict and keeps a copy of yours. `gojo artifacts path` prints the folder, and
+  `gojo artifacts browse <folder>` checks out another workspace's folder to read.
 - `artifacts.folder` and `artifacts.maxFileMiB` in `domain.json`. gojo 0.41.0
   rejects a `domain.json` that has them, so upgrade the whole team first.
 - The gateway also serves an organization's artifacts at
@@ -153,26 +154,23 @@ Profiles and the gateway
   changed a file, a person resolves it with Git.
 - **Artifacts, updates:**
   - The repair after an interrupted update is tested with stopped processes and
-    failed writes, not with a real power loss.
-  - When an unpublished file holds teammates' files back, `gojo sync` doesn't say
-    so. `gojo status` does. Publish first.
-  - A single file over 512 MiB can't be published or arrive in an update, although
-    `artifacts.maxFileMiB` accepts up to 1024.
-  - After a pulled change of `artifacts.folder`, commands stop until you run `gojo
-    sync`. Unpublished files stay in the old folder, and gojo doesn't mention them.
-  - Two clones of one workspace on a machine share the folder, and the guard lets
-    agents write there only from the clone that was synced last.
-- **Artifacts, publishing:**
-  - Publishing reads each file by itself, so hundreds of files take some seconds.
-  - A rename that changes only upper and lower case isn't published from macOS.
-  - Files that Git ignores are left out without a message.
-  - The secret scan doesn't read binary or UTF-16 files.
-  - Agent files such as `CLAUDE.md` or `.claude/` in the folder are published like
-    any other file.
-  - For a conflict, gojo suggests a `git checkout` that the guard refuses to an
-    agent. Run it yourself.
+    failed writes, not with a real power loss. A lock file that Git left behind is
+    yours to delete; gojo names it.
+  - Between a pull that changes `artifacts.folder` and the next `gojo sync`, the
+    gateway doesn't serve that workspace's artifacts.
   - `gojo sync` replaces a link of your own in the place of `artifacts/` when it
-    leads to another folder of the organization's clone.
+    leads to another folder of the organization's clone. It touches no file.
+  - Of two names that are one file on macOS, both are left out there until somebody
+    renames one in the repository or on Linux. Until then `gojo artifacts take` works
+    for single files, not for the whole folder.
+- **Artifacts, publishing:**
+  - The secret scan doesn't read binary or UTF-16 files.
+  - `CLAUDE.md` is published and received like any other file. A `.claude` folder
+    that somebody pushed with Git is received too.
+  - On macOS, a rename that changes only upper and lower case is published for files,
+    not for folders.
+  - gojo never deletes the copies that `gojo artifacts take` keeps. After a `take`,
+    the file can count as unpublished until the next publish.
 
 ## [0.41.0] - 2026-12-25
 

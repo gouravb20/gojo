@@ -44,9 +44,15 @@ one top-level folder in it, named after its team; `artifacts.folder` in
 You and your agents keep writing to `artifacts/`. `gojo artifacts path` prints
 the path.
 
-Two clones of the same workspace on one machine share the folder. Two different
-workspaces can't have the same one: gojo says so and asks for another
-`artifacts.folder`.
+Two clones of the same workspace on one machine share the folder, and both may
+write in it. A command that you run inside the folder acts on the clone that was
+synced last. Two different workspaces can't have the same folder: gojo says so and
+asks for another `artifacts.folder`.
+
+When `artifacts.folder` changes, for example with a `git pull`, the link leads to
+the old folder until the next `gojo sync`. gojo says so, and `gojo artifacts
+publish` waits for that sync. The sync moves the link, not your files: it lists the
+ones in the old folder that were never published, so that you can move them.
 
 ### When a folder is already there
 
@@ -65,7 +71,8 @@ state of the branch, and pushes it. It never forces a push and never includes
 another workspace's folder. Without `-m` the message is `update N files`. When
 teammates changed the same folder, gojo merges file by file.
 
-The answer counts the files and names each one that is deleted for everyone:
+The answer counts the files and names the ones that are deleted for everyone, up to
+ten of them:
 
 ```text
 ==> published shop/: 0 files added, 1 changed, 1 deleted; commit e39efc9e237f on main
@@ -75,12 +82,14 @@ The answer counts the files and names each one that is deleted for everyone:
 
 It publishes nothing, and leaves your files alone, when:
 
-- you and a teammate changed the same part of a file, or the same binary file.
-  gojo names the files and the command that takes the team's version;
+- you and a teammate changed the same part of a file, or the same binary file; see
+  [Conflicts](#conflicts);
 - the secret scan finds something, or a file has the name of a credential file;
 - a file is larger than `artifacts.maxFileMiB` in `domain.json` (25 by default,
-  1 to 1024);
+  1 to 500);
 - there is a symbolic link or another Git repository in the folder;
+- you added or changed a file in a `.claude` folder. Its settings, hooks and skills
+  would work on the computer of everyone who gets them;
 - `.gitattributes` gives a file a filter, as Git LFS does. Git would then store
   something else than the file, and gojo couldn't check it;
 - two names differ only in upper and lower case or in how an accent is written, or
@@ -89,12 +98,32 @@ It publishes nothing, and leaves your files alone, when:
 - the workspace repository has no `origin`, or Git doesn't know your name and
   email.
 
-Files that Git ignores are not published, and gojo doesn't say so.
+The answer also names files that were renamed in upper and lower case only, and
+files that were left out because Git ignores them.
+
+#### Conflicts
+
+For a file that you and a teammate both changed:
+
+    gojo artifacts take shop/report.html   # the team's version; yours is kept aside
+    # put your change into the file, then
+    gojo artifacts publish
+
+`take` prints where the copy of your file is: in `.git/gojo-kept/` of the shared
+clone. gojo never deletes these copies. `take` also accepts a folder, and it brings
+the team's files back when your folder is empty.
+
+When a teammate deleted a file that you changed, delete yours too or save it under
+another name, then publish again.
+
+#### When an agent publishes
 
 Publishing is a push to a shared repository, without a review. When an agent runs
 it, gojo's guard asks you first and names the folder and the repository. That needs
 the gojo hooks. Like the rest of the guard it reads the command line, so it doesn't
 see a publish inside a script.
+
+#### Who owns a folder
 
 The first publish claims the folder for your workspace repository, in
 `.gojo-artifacts.json` at the top of the artifacts repository. After that,
@@ -104,17 +133,19 @@ every folder with Git.
 
 The claim holds the address of the workspace repository. SSH and HTTPS addresses
 count as one. So do a host alias from `~/.ssh/config` and a Git `insteadOf`
-setting. gojo doesn't write a host without a dot into the claim, because only your
-computer knows it. It then asks you to set the full address with `git remote
-set-url origin <url>`.
+setting: for these, gojo writes the real address into the claim. A full host name
+is written as your `origin` has it. gojo doesn't write a host without a dot, because
+only your computer knows it. It then asks you to set the full address with `git
+remote set-url origin <url>`.
 
 ### Teammates' files
 
 `gojo sync` brings in what teammates published. So do a Claude Code session start
 (in the background, every 30 minutes at most) and `gojo autoupdate`. The clone
-only moves when it has no unpublished changes, in any folder. Until then
-`gojo status` says how many commits wait, and `gojo artifacts publish` brings them
-together with yours.
+only moves when it has no unpublished changes, in any folder, and no local file is in
+the way. Until then `gojo sync`, `gojo status`, `gojo artifacts status` and `gojo
+doctor` say how many commits wait, why, and what helps. Most often that is `gojo
+artifacts publish`, which brings them together with yours.
 
 **An interrupted update.** When gojo is stopped while files arrive, the next `gojo
 sync`, publish or background update puts the files right first. A file you changed
