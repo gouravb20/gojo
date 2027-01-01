@@ -20,7 +20,7 @@ import { hooksState } from '../hooks/infra.mjs';
 import { DOCS_KIND } from '../docs-sessions.mjs';
 import { openDocsSession, printSession } from './docs-session.mjs';
 import { resolveRef } from './refs.mjs';
-import { TASK_ID_RE, readTaskRecord, taskSlug, workItemOf, writeTaskRecord } from './record.mjs';
+import { TASK_ID_RE, assertOwnRecordFile, readTaskRecord, taskSlug, workItemOf, writeTaskRecord } from './record.mjs';
 import { UserError } from '../errors.mjs';
 import { cleanTitle, lookupWorkItemTitle } from './title.mjs';
 import { fail, note, say, softly, warn } from '../cli/output.mjs';
@@ -55,6 +55,7 @@ export function startTask(opts) {
   const domain = loadDomain(ws);
   const policy = loadWorktreePolicy(ws, activeProfileDir(ws));
   const slug = taskSlug(id);
+  assertOwnRecordFile(ws, slug); // before anything is created: the record is written last
   const branch = opts.branch || slug;
   const branchProblem = gitRefProblem(branch);
   if (branchProblem) fail(`branch '${branch}' ${branchProblem}`);

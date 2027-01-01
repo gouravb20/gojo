@@ -20,9 +20,10 @@ import { refreshArtifactsMap } from '../mcp/artifacts.mjs';
 import { shellQuote } from '../new-setup.mjs';
 import { loadWorktreePolicy } from '../worktrees/policy.mjs';
 import { docsWorktreePath, removeTaskWorktree, worktreeSource } from '../worktrees/paths.mjs';
-import { createScratchWorktree, removeScratchWorktree, restoreScratchWorktree, scratchTaken } from '../worktrees/scratch.mjs';
-import { adoptDocsWorktree, createDocsWorktree, docsNameTaken, fetchTeamBranch, restoreDocsWorktree } from '../worktrees/workspace-repository.mjs';
-import { listTaskRecords, readTaskRecord, taskSlug, workItemOf, writeTaskRecord } from './record.mjs';
+import { adoptScratchWorktree, createScratchWorktree, removeScratchWorktree, restoreScratchWorktree, scratchTaken } from '../worktrees/scratch.mjs';
+import { adoptDocsWorktree, createDocsWorktree, docsNameTaken, fetchTeamBranch, originBranches, restoreDocsWorktree } from '../worktrees/workspace-repository.mjs';
+import { lookAtOrigin, recordedPush, settleRename } from './docs-branch.mjs';
+import { listTaskRecords, readTaskRecord, taskRecordFile, taskSlug, withTaskApplyLock, workItemOf, writeTaskRecord } from './record.mjs';
 import { resolveRef } from './refs.mjs';
 import { cleanTitle, lookupWorkItemTitle } from './title.mjs';
 
@@ -36,7 +37,8 @@ Write them with \`gojo docs ${ref}\`; the code itself stays in its own repositor
 `;
 
 export const homeOf = (record) => record.repos.find((r) => r.ref === WORKSPACE_REF) || null;
-export const isDocsSession = (record) => record?.kind === DOCS_KIND && Boolean(homeOf(record)) && Array.isArray(record.docsRepos);
+export const isDocsSession = (record) => record?.kind === DOCS_KIND && typeof homeOf(record)?.path === 'string' && Array.isArray(record.docsRepos)
+  && record.docsRepos.every((r) => ['ref', 'docs', 'code'].every((key) => typeof r?.[key] === 'string'));
 export const isOpenSession = (record) => isDocsSession(record) && record.status !== 'merged' && !homeOf(record).cleanedAt;
 export const sessionRefs = (record) => record.docsRepos.map((r) => r.ref);
 export const sessionWorktree = (ws, record) => path.resolve(ws, homeOf(record).path);
@@ -62,7 +64,8 @@ function freeName(ws, domain, refs, taken) {
   const base = sessionName(refs);
   for (let n = 1; n < 1000; n++) {
     const name = n === 1 ? base : `${base}-${n}`;
-    if (!existingTaskRecordFile(ws, name) && !taken(name)) return name;
+    // A record that is in Git is not read, but its place is taken all the same.
+    if (!existingTaskRecordFile(ws, name) && !fs.existsSync(taskRecordFile(ws, name)) && !taken(name)) return name;
   }
   return fail(`no free session name like ${base}; pass --name`);
 }
@@ -109,7 +112,7 @@ function openScratch(ws, domain, policy, record, repo) {
     if (fs.existsSync(dest)) return false;
     if (restoreScratchWorktree(ws, domain, repo.ref, { ...where, dest, base: repo.scratchBase, baseRef: repo.scratchRef || '' })) return false;
   }
-  const made = createScratchWorktree(ws, domain, policy, repo.ref, where);
+  const made = adoptScratchWorktree(ws, domain, policy, repo.ref, where) || createScratchWorktree(ws, domain, policy, repo.ref, where);
   Object.assign(repo, { code: relativeTo(ws, made.dest), scratchBase: made.commit, scratchRef: made.baseRef });
   return true;
 }
@@ -119,7 +122,9 @@ function create(ws, domain, { id: wanted, refs, branch: wantedBranch, title, scr
   for (const ref of refs) codeFolder(ws, domain, ref);
   const policy = loadWorktreePolicy(ws, activeProfileDir(ws));
   const team = fetchTeamBranch(ws, domain);
-  const nameTaken = (name, branch = name) => docsNameTaken(ws, domain, name, branch)
+  const onOrigin = originBranches(ws, wantedBranch || taskSlug(wanted || sessionName(refs)));
+  if (onOrigin.problem) fail(`could not ask origin which branches the workspace repository has: ${onOrigin.problem}`);
+  const nameTaken = (name, branch = name) => docsNameTaken(ws, domain, name, branch, onOrigin.names)
     || (scratch && refs.map((ref) => scratchTaken(ws, domain, policy, ref, name)).find(Boolean)) || null;
   const id = wanted || freeName(ws, domain, refs, nameTaken);
   const slug = taskSlug(id);
@@ -129,33 +134,48 @@ function create(ws, domain, { id: wanted, refs, branch: wantedBranch, title, scr
   const taken = wanted && nameTaken(slug, branch);
   if (taken) fail(`${taken}; use another name`);
 
-  const made = createDocsWorktree(ws, domain, policy, { name: slug, branch, team, taskId: id });
-  let record = null;
+  const now = new Date().toISOString();
+  const workItem = workItemOf(domain, id);
+  // Recorded before anything is made: a start that is killed half-way is found, and completed, by the next one.
+  const record = {
+    schema: 1, kind: DOCS_KIND, id, slug, branch,
+    title: title || lookupWorkItemTitle(workItem) || `Docs for ${refs.join(', ')}`.slice(0, 200), workItem,
+    status: 'active', starting: true, scratch,
+    repos: [{ ref: WORKSPACE_REF, path: path.relative(ws, docsWorktreePath(ws, domain, slug)), base: team, baseRef: `origin/${team}`, baseCommit: gitText(ws, ['rev-parse', '--verify', `refs/remotes/origin/${team}`]) }],
+    docsRepos: refs.map((ref) => ({ ref, docs: repositoryDocs(domain, ref), code: relativeTo(ws, codeFolder(ws, domain, ref)) })),
+    mergeOrder: [WORKSPACE_REF], created: now, updated: now,
+  };
+  writeTaskRecord(ws, record);
+  let made = null;
   try {
-    const own = sessionDomain(domain, made.destination);
-    const now = new Date().toISOString();
-    const workItem = workItemOf(domain, id);
-    record = {
-      schema: 1, kind: DOCS_KIND, id, slug, branch,
-      title: title || lookupWorkItemTitle(workItem) || `Docs for ${refs.join(', ')}`.slice(0, 200), workItem,
-      status: 'active', scratch,
-      repos: [{ ref: WORKSPACE_REF, path: path.relative(ws, made.destination), base: made.base, baseRef: made.baseRef, baseCommit: made.baseCommit }],
-      docsRepos: refs.map((ref) => ({ ref, docs: repositoryDocs(own, ref), code: relativeTo(ws, codeFolder(ws, domain, ref)) })),
-      mergeOrder: [WORKSPACE_REF], created: now, updated: now,
-    };
+    made = createDocsWorktree(ws, domain, policy, { name: slug, branch, team, taskId: id });
     if (scratch) for (const repo of record.docsRepos) openScratch(ws, domain, policy, record, repo);
-    writeTaskRecord(ws, record);
-    return record;
+    return completeStart(ws, domain, record, made);
   } catch (e) {
-    for (const repo of record?.docsRepos.filter((r) => r.scratchBase) || []) {
+    for (const repo of record.docsRepos.filter((r) => r.scratchBase)) {
       try { softly(() => removeScratchWorktree(ws, domain, repo.ref, { dest: path.resolve(ws, repo.code), name: slug })); }
       catch (rollback) { warn(`could not roll back ${repo.code}: ${rollback.message}`); }
     }
-    try { removeTaskWorktree(ws, made.destination, { providerMerged: { head: made.commit, branch } }); }
+    try { if (made) removeTaskWorktree(ws, made.destination, { providerMerged: { head: made.commit, branch } }); }
     catch (rollback) { warn(`could not roll back ${made.destination}: ${rollback.message}`); }
+    fs.rmSync(taskRecordFile(ws, slug), { force: true });
     throw e;
   }
 }
+
+/** The last step of a start: what only the new worktree can tell, and the record says the session is ready. */
+function completeStart(ws, domain, record, made = null) {
+  if (made) Object.assign(homeOf(record), { base: made.base, baseRef: made.baseRef, baseCommit: made.baseCommit });
+  const own = sessionDomain(domain, sessionWorktree(ws, record));
+  for (const repo of record.docsRepos) repo.docs = repositoryDocs(own, repo.ref);
+  delete record.starting;
+  record.updated = new Date().toISOString();
+  writeTaskRecord(ws, record);
+  return record;
+}
+
+/** One lock for the lookup, the name and the record of a start: two runs cannot start the same session. */
+export const withStartLock = (ws, fn) => withFileLock(path.join(taskRecordsDir(ws), 'docs-start'), fn, { timeoutMs: 300000 });
 
 /** Resume: the worktree is there, or is put back from the session's branch, or is started again when the branch is gone too. */
 function resume(ws, domain, record) {
@@ -165,20 +185,23 @@ function resume(ws, domain, record) {
   if (fs.existsSync(worktree)) {
     const top = gitText(worktree, ['rev-parse', '--show-toplevel']);
     if (!top || realpathLoose(top) !== realpathLoose(worktree)) fail(`${worktree} is not a Git worktree; move it away and run this again`);
+    settleRename(ws, record);
     const there = gitText(worktree, ['branch', '--show-current']);
     if (there !== record.branch) fail(`${worktree} is on branch ${there || '(detached)'}, not ${record.branch}; switch it back first`);
     adoptDocsWorktree(ws, { dest: worktree, name: record.slug, branch: record.branch, id: record.id, home });
-    return record;
+    return record.starting ? completeStart(ws, domain, record) : record;
   }
   if (path.resolve(worktree) !== docsWorktreePath(ws, domain, record.slug)) fail(`the worktree of docs session ${record.id} is missing: ${worktree}`);
   if (!restoreDocsWorktree(ws, domain, record)) {
     const policy = loadWorktreePolicy(ws, activeProfileDir(ws));
-    const made = createDocsWorktree(ws, domain, policy, { name: record.slug, branch: record.branch, team: fetchTeamBranch(ws, domain), taskId: record.id });
-    Object.assign(home, { base: made.base, baseRef: made.baseRef, baseCommit: made.baseCommit });
-    record.updated = new Date().toISOString();
-    writeTaskRecord(ws, record);
+    const team = fetchTeamBranch(ws, domain);
+    const origin = recordedPush(home) ? lookAtOrigin(ws, record) : null;
+    if (origin?.state === 'unknown') fail(origin.reason);
+    if (origin?.foreign) warn(`branch ${record.branch} on origin is somebody else's now, so this session starts again from ${team}; what it sent before is in its own pull request`);
+    const pushed = Boolean(origin?.tip && origin.pushed);
+    return completeStart(ws, domain, record, createDocsWorktree(ws, domain, policy, { name: record.slug, branch: record.branch, team, taskId: record.id, pushed }));
   }
-  return record;
+  return record.starting ? completeStart(ws, domain, record) : record;
 }
 
 function resumeScratch(ws, domain, record) {
@@ -192,6 +215,19 @@ function resumeScratch(ws, domain, record) {
 }
 
 /**
+ * Resume under the lock gojo docs finish holds, from the record as it is then:
+ * whichever runs second sees what the first one wrote. Null when the session
+ * was finished in the meantime.
+ */
+const reopen = (ws, domain, id, scratch) => withTaskApplyLock(ws, id, () => {
+  const record = readTaskRecord(ws, id);
+  if (!isOpenSession(record)) return null;
+  resume(ws, domain, record);
+  if (scratch || record.scratch) resumeScratch(ws, domain, record);
+  return record;
+}, { timeoutMs: 300000 });
+
+/**
  * Start or resume a docs session. Without `id` the open session for the same
  * repositories is resumed and a new one is named after them. One lock covers
  * the lookup, the name and the record, so two runs cannot start the same one.
@@ -200,15 +236,16 @@ function resumeScratch(ws, domain, record) {
 export function openDocsSession(ws, { id = null, refs: names = [], branch = null, title = '', scratch = false }) {
   const domain = loadDomain(ws);
   const refs = [...new Set(names.map((name) => resolveRef(domain, name)))];
-  const result = withFileLock(path.join(taskRecordsDir(ws), 'docs-start'), () => softly(() => {
+  const result = withStartLock(ws, () => softly(() => {
     const known = id ? readTaskRecord(ws, id) : openSessionFor(ws, refs);
     if (id && known) checkExisting(known, { id, refs, branch });
-    const record = known ? resume(ws, domain, known) : create(ws, domain, { id, refs, branch, title: cleanTitle(title), scratch });
-    if (known && (scratch || record.scratch)) resumeScratch(ws, domain, record);
+    const resumed = known && reopen(ws, domain, known.id, scratch);
+    if (id && known && !resumed) checkExisting(readTaskRecord(ws, id), { id, refs, branch }); // finished while this waited
+    const record = resumed || create(ws, domain, { id, refs, branch, title: cleanTitle(title), scratch });
     const worktree = sessionWorktree(ws, record);
     for (const { ref, docs } of record.docsRepos) ensureDocsFolder(worktree, docs, ref);
-    return { record, resumed: Boolean(known) };
-  }), { timeoutMs: 120000 });
+    return { record, resumed: Boolean(resumed) };
+  }));
   refreshArtifactsMap();
   return result;
 }

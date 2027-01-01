@@ -9,6 +9,14 @@ const samePath = (a, b) => {
   const right = path.resolve(b);
   return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
 };
+/** Rows keep the path they were registered with; an older gojo stored it as typed, maybe in another letter case. */
+const sameFolder = (a, b) => samePath(a, b)
+  || (path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() && realOrResolved(a) === realOrResolved(b));
+/** The index of the row for `dir`, exact spelling first (an old registry can have both), or -1. */
+const rowOf = (entries, dir) => {
+  const exact = entries.findIndex((entry) => samePath(entry.path, dir));
+  return exact >= 0 ? exact : entries.findIndex((entry) => sameFolder(entry.path, dir));
+};
 const validName = (name) => SIMPLE_NAME.test(name) && !name.startsWith('.');
 
 export function validateWorkspaceRegistry(value) {
@@ -37,7 +45,7 @@ export function validateWorkspaceRegistry(value) {
 // without rewriting the file until the user changes the registry.
 export function workspaceEntries(settings) {
   const entries = (settings.workspaces || []).map((entry) => ({ ...entry }));
-  if (settings.workspace && !entries.some((entry) => samePath(entry.path, settings.workspace))) {
+  if (settings.workspace && rowOf(entries, settings.workspace) < 0) {
     let name = path.basename(settings.workspace);
     let suffix = 2;
     while (entries.some((entry) => entry.name === name)) name = `${path.basename(settings.workspace)}-${suffix++}`;
@@ -51,8 +59,7 @@ export function findWorkspace(settings, selector) {
   const byName = entries.find((entry) => entry.name === selector);
   if (byName) return byName;
   if (typeof selector === 'string' && selector) {
-    const resolved = path.resolve(selector);
-    return entries.find((entry) => samePath(entry.path, resolved));
+    return entries[rowOf(entries, selector)];
   }
   return undefined;
 }
@@ -60,9 +67,8 @@ export function findWorkspace(settings, selector) {
 export function registerWorkspace(settings, { name, directory, teamName }, { activate = true } = {}) {
   const resolved = path.resolve(directory);
   const entries = workspaceEntries(settings);
-  // A row may spell the same folder in another letter case: it is this workspace, and takes the new spelling.
-  const byPath = entries.findIndex((entry) => samePath(entry.path, resolved)
-    || (entry.path.toLowerCase() === resolved.toLowerCase() && realOrResolved(entry.path) === realOrResolved(resolved)));
+  // A row that spells the same folder in another letter case is this workspace, and takes the new spelling.
+  const byPath = rowOf(entries, resolved);
   // Registering a path again without a name keeps the one it has.
   name ||= byPath >= 0 ? entries[byPath].name : path.basename(resolved);
   if (!validName(name)) throw new UserError('workspace name must be one simple path segment');
@@ -89,7 +95,8 @@ export function activateWorkspace(settings, selector) {
 export function removeWorkspace(settings, selector) {
   const entry = findWorkspace(settings, selector);
   if (!entry) throw new UserError(`unknown workspace '${selector}'; run gojo workspaces list`);
-  if (settings.workspace && samePath(settings.workspace, entry.path)) {
+  const entries = workspaceEntries(settings);
+  if (settings.workspace && samePath(entries[rowOf(entries, settings.workspace)].path, entry.path)) {
     throw new UserError(`workspace '${entry.name}' is active; switch to another workspace before forgetting it`);
   }
   return { ...settings, workspaces: workspaceEntries(settings).filter((candidate) => !samePath(candidate.path, entry.path)) };

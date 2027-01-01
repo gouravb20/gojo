@@ -101,7 +101,7 @@ export function forgetMissing(dest, name = path.basename(dest)) {
 export function finishRegistration(dest, before, opts) {
   const activate = opts.makeDefault || !before.workspace || !fs.existsSync(domainFile(before.workspace));
   if (activate) { setDefaultWorkspace(dest, { name: opts.name, teamName: rawDomain(dest)?.teamName }); return; }
-  const kept = workspaceEntries(before).find((entry) => path.resolve(entry.path) === path.resolve(before.workspace));
+  const kept = workspaceEntries(before).find((entry) => samePlace(entry.path, before.workspace));
   note(`default stays ${kept?.name || path.basename(before.workspace)}; run gojo workspaces use ${registryName(dest, opts.name, readGojoSettings())} (or pass --default)`);
 }
 

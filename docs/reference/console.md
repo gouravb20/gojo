@@ -127,7 +127,14 @@ another document stays in the view, a web address opens in a new tab, and a
 link that leads elsewhere is not a link. Images from other sites are not
 loaded: the view shows a link instead. Mermaid diagrams, also those in
 Markdown, are drawn in the browser from files that ship with gojo; one that
-cannot be drawn shows the reason and its source. The view needs no network.
+cannot be drawn shows the reason and its source. An image that would keep the
+browser busy for long is not drawn either: the view shows the reason and a link
+that downloads the file. The view needs no network.
+
+A folder below a name that starts with a dot (`.gojo`, `.claude`) is never
+shown, whatever `domain.json` names. Neither is a file whose name is not UTF-8.
+When a workspace has more files or folders than the limits below, the view says
+that it does not list them all.
 
 ## What the console can change
 
@@ -572,7 +579,7 @@ Base path `/_console/api/v1`. JSON in and out, `Cache-Control: no-store`.
 
 | `GET /docs` | | `{schema, workspaces: [{name}]}`; the workspaces that have a docs folder now |
 | `GET /docs/<workspace>` | | `{schema, workspace: {name}, truncated, context: {path, files: [{path, size}]}, wiki: {path, files}, drafts: [{session, files: [{path, size, state}]}]}`; the first `path` is the folder relative to the workspace, a file's is relative to that folder; `state` is `new`, `changed` or `deleted` (then there is no such draft to read) |
-| `GET /docs/<workspace>/context/<path>`, `.../wiki/<path>`, `.../draft/<session>/<path>` | | the file: `text/plain` for Markdown and Mermaid, `image/svg+xml` or `image/png`; `404 not_found` for anything not servable, `413 too_large` above the limit |
+| `GET /docs/<workspace>/context/<path>`, `.../wiki/<path>`, `.../draft/<session>/<path>` | | the file: `text/plain` for Markdown and Mermaid, `image/svg+xml` or `image/png`; `404 not_found` for anything not servable, `413 too_large` above the limit, `422 not_drawn` for an image that takes too long to draw, with the reason. With `?download` any of these files comes as an attachment |
 
 `enabled_pref` is `enabled` or `disabled` after `gojo artifacts up` or
 `gojo artifacts down`, and null when nothing was chosen on this machine.
@@ -617,6 +624,7 @@ Errors are `{"error": {"code": "<code>", "message": "<text>"}}`:
 | `not_found` | 404 | unknown path, workspace, job or document; the console is turned off or its files failed verification |
 | `bad_request` | 400 | invalid name, client or body |
 | `too_large` | 413 | request body over 64 KiB, or a document over its limit |
+| `not_drawn` | 422 | an image of the docs over a drawing limit; the message is the reason |
 | `rate_limited` | 429 | over 30 writes a minute in one session |
 | `busy` | 409 | another change is running (a client switch, client sync or variable change waited 10 seconds), or a Refresh is already queued or running for any workspace |
 | `busy` | 503 | two reading gojo processes already run for the console, or 20 jobs are running |
@@ -718,7 +726,8 @@ headers above minus `Cross-Origin-Resource-Policy`.
 |---|---|
 | Request body | 64 KiB |
 | Response | 1 MiB (not the docs) |
-| Docs | 1 MiB for a text, 8 MiB for an image; 3000 files and 16 folder levels listed per workspace |
+| Docs | 1 MiB for a text, 8 MiB for an image; 3000 files and 16 folder levels listed per workspace, 3000 folders and 50,000 entries looked at |
+| Docs images that are drawn | an SVG up to 2 MiB with 100,000 shapes, and 20,000 more that its references (`<use>`, patterns, masks) add; each use of a mask or a filter counts 100. No SVG with a circular reference, a style sheet from elsewhere, another document inside, or an animation that changes references. A PNG up to 50 million pixels |
 | Writes | 30 a minute per session |
 | gojo processes for reading | 2 (overview, workspace, doctor); a third request gets `503 busy` |
 | Changes | one at a time across all workspaces (client switch, client sync, Refresh); a client change waits up to 10 s and a queued Refresh up to 60 s, then `busy` |
@@ -744,7 +753,9 @@ forgets them.
 | Session fixation, guessing codes | a new session id only after a valid code; 128-bit codes; after 10 failures in a minute, failed attempts get `429`; a valid code always signs in |
 | An artifact attacks the console | every file, listing and error under `/artifacts`, of any type (XML too), is sandboxed in an opaque origin; its requests are cross-site, so they carry no session cookie, and their `Origin: null` is refused; the cookie is `HttpOnly` |
 | A document or diagram attacks the console | Markdown becomes page elements, never HTML; only `http`, `https` and `mailto` links and images from the docs; Markdown and Mermaid run in Web Workers that may send no request and are ended after 15 seconds; a diagram is shown as an image, where scripts and links do nothing; an SVG file is served sandboxed without scripts |
-| The Docs view shows other files | names are looked up in the list gojo writes, never used as paths; files are opened one folder at a time without following links; documentation types only, no dotfiles, size limits; an open session's worktree must be inside the workspace |
+| The Docs view shows other files | names are looked up in the list gojo writes, never used as paths; files are opened one folder at a time without following links; documentation types only, no dotfiles, size limits; an open session's folder must be inside the workspace and a worktree of its own repository |
+| A pulled file runs a command | a task record that is in Git is ignored, whoever added it; Git reads a session's worktree without hooks, `core.fsmonitor` or fetching missing objects, and never takes a plain folder for a repository |
+| A docs image freezes the browser | the gateway counts what an image would draw and refuses one over the limits |
 | A refused request smuggles a second one | a response sent before the request body was read closes the connection, so the body is never parsed as a request that skipped the `Origin` and `Host` checks |
 | Secrets in answers | answers are built field by field from allowlists; no environment or header value, command, upstream URL, `user_config` or bundle hash; the gateway replaces its token and every route credential value with `<redacted>`; the gojo side replaces every value in the credential store and the token, removes terminal escapes and masks URL userinfo and query values |
 | The bridge environment is visible to other users | the spec (environment, proxy settings) is in an owner-only 0600 file passed as `--console-bridge-file`, never on the engine's command line; the engine refuses a link, a foreign owner or any group or other permission |

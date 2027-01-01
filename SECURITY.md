@@ -209,8 +209,10 @@ Each write below carries one of these labels:
   a target built from a variable, an alias, the body of a here-document, or
   anything run through a PowerShell tool. It is a heuristic against mistakes, not
   access control.
-- **Commands that push.** The guard has no rule for `gojo finish --apply`,
-  `gojo docs finish --apply`, `gojo artifacts publish` or `gojo publish --push`.
+- **Commands that push.** The guard asks you before an agent runs
+  `gojo artifacts publish`, because that shares files with the organization without
+  a review. Like the other checks it reads the command line only. It has no rule for
+  `gojo finish --apply`, `gojo docs finish --apply` or `gojo publish --push`.
   gojo's skills tell an agent to ask first, which is an instruction and not a
   control. Whether an agent can run them without a question is decided by Claude
   Code's own permission rules, so do not allow them there if you want to be asked.

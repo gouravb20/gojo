@@ -99,6 +99,17 @@ function pullRequests(provider, branch, cwd, saved, run) {
   }
 }
 
+/**
+ * What the Git host says about pull requests from the recorded branch, for a
+ * docs session: { saved, pullRequests }, or { problem } when it could not be asked.
+ */
+export function branchPullRequests(ws, record, ref, { run = spawnSync } = {}) {
+  const provider = providerOf(gitOriginUrl(ws), ref);
+  const saved = normalizePr(provider, record.repos.find((item) => item.ref === ref).pr);
+  const { status, pullRequests: found, warning } = pullRequests(provider, record.branch, ws, saved, run);
+  return ['found', 'none'].includes(status) ? { saved, pullRequests: found, problem: null } : { saved, pullRequests: [], problem: warning || 'this Git host cannot be asked' };
+}
+
 /** Resolve a record path without confining it to the workspace: external roots are supported. */
 function recordedPath(ws, saved, id) {
   if (typeof saved.path !== 'string' || !saved.path || path.isAbsolute(saved.path) || saved.path.includes('\0')) fail(`task ${id}: invalid recorded worktree path`);
@@ -171,7 +182,8 @@ function inspectRepository(ws, domain, record, ref, docs) {
     if (row.aheadBase === null) row.problems.push('the task record has no usable base commit or base branch; cannot tell whether there is work to ship');
     else row.warnings.push(`the task record has no base commit; counted against origin/${base}`);
   }
-  const originTip = gitText(destination, ['rev-parse', '--verify', `refs/remotes/origin/${record.branch}`]);
+  // A docs session's branch may not be on origin although one of that name is: then it is somebody else's.
+  const originTip = docs && !docs.pushed ? null : gitText(destination, ['rev-parse', '--verify', `refs/remotes/origin/${record.branch}`]);
   row.originBranchExists = Boolean(originTip);
   if (originTip) {
     const pair = gitText(destination, ['rev-list', '--left-right', '--count', `origin/${record.branch}...HEAD`]);
@@ -224,13 +236,34 @@ function matchingPrs(row) {
   });
 }
 
+/**
+ * Whether the merged pull request of a docs session holds HEAD although its last
+ * commit is another one: a teammate added commits before the merge. Asked only
+ * when HEAD is what this session sent last, before the merge. A push after the
+ * merge is in no pull request, and leaves HEAD as the tip of the branch on origin.
+ * `lostDocs` then looks for proof: a teammate may also have rewritten the branch,
+ * and nothing but this clone may hold the docs that were dropped.
+ */
+function mergeCovers(row, saved, pr, { sentHead, lostDocs }) {
+  if (pr.state !== 'merged' || !pr.headRefOid || !sentHead || sentHead !== row.head || pr.headRefOid === row.head) return false;
+  if (row.originBranchExists && row.aheadOrigin === 0 && row.behindOrigin === 0) return false;
+  const [pushed, merged] = [Date.parse(saved.finish?.pushedAt), Date.parse(pr.mergedAt)];
+  if (!(merged >= pushed)) return false;
+  const lost = lostDocs(pr);
+  if (lost) row.warnings.push(lost);
+  return !lost;
+}
+
 function planActions(row) {
   if (!row.trusted) return;
   // Docs that --apply commits first count as unpushed work.
   const unpushed = row.unpushed || row.toCommit;
   if (row.toCommit) row.actions.push({ type: 'commit', detail: `commit ${row.toCommit} changed file(s)` });
   else if (row.dirty) row.actions.push({ type: 'commit', detail: 'review and commit the worktree changes' });
-  if (row.behindOrigin) {
+  if (row.behindOrigin && row.docs) {
+    row.actions.push({ type: 'merge', detail: `merge ${row.behindOrigin} commit(s) from origin/${row.branch}` });
+    if (unpushed) row.actions.push({ type: 'push', command: `git -C ${shellQuote(row.path)} push -u origin ${shellQuote(row.branch)}` });
+  } else if (row.behindOrigin) {
     row.problems.push(`origin/${row.branch} is ${row.behindOrigin} commit(s) ahead; reconcile before pushing`);
     row.actions.push({ type: 'reconcile', detail: `review/fast-forward origin/${row.branch}; local and remote histories must not diverge` });
   } else if (unpushed) row.actions.push({ type: 'push', command: `git -C ${shellQuote(row.path)} push -u origin ${shellQuote(row.branch)}` });
@@ -249,10 +282,12 @@ function planActions(row) {
   row.mergedPr = !row.toCommit && selected?.state === 'merged' && selected.headRefOid && row.head && selected.headRefOid === row.head
     ? { provider: row.provider.kind, id: selected.id, url: selected.url, head: row.head }
     : null;
-  if (row.mergedPr) row.actions = row.actions.filter((action) => action.type !== 'push');
+  if (row.mergedPr) row.actions = row.actions.filter((action) => !['push', 'merge'].includes(action.type));
   const open = selected?.state === 'open' ? selected : null;
   const merged = selected?.state === 'merged' ? selected : null;
   const closed = selected?.state === 'closed' ? selected : null;
+  // Somebody decided against these docs: nothing is sent again until there is something new.
+  if (row.docs && closed?.headRefOid && closed.headRefOid === row.head && !row.toCommit) row.actions = row.actions.filter((action) => action.type !== 'push');
   const changed = (pr) => Boolean(pr && row.toCommit) || Boolean(pr?.headRefOid && row.head && pr.headRefOid !== row.head);
   const hasWork = Boolean(row.aheadBase || unpushed || changed(open) || changed(merged) || changed(closed));
   const newestTerminal = candidates.find((pr) => pr.state !== 'open');
@@ -270,13 +305,13 @@ function planActions(row) {
   if (hasWork && !baseBranch(row.baseRef)) row.problems.push('the task record has no usable base branch; restore baseRef before finishing');
   if (open) {
     row.actions.push({ type: unpushed ? 'update-pr' : 'review-pr', url: open.url, detail: unpushed ? 'push to update the existing PR' : 'no new commits to publish' });
-    if (!unpushed && changed(open)) row.problems.push('the open PR tip differs from local HEAD; reconcile before finishing');
+    if (!unpushed && changed(open) && !(row.docs && row.behindOrigin)) row.problems.push('the open PR tip differs from local HEAD; reconcile before finishing');
   } else if (merged && !changed(merged) && (merged.headRefOid || !row.aheadBase)) {
     row.status = 'merged';
     if (!row.problems.length) row.actions.push({ type: 'cleanup', url: merged.url, detail: 'the PR is merged; remove this worktree with gojo finish --cleanup' });
   } else if (closed && !changed(closed)) {
     row.actions.push({ type: 'review-pr', url: closed.url, detail: 'the existing PR is closed; review it before creating another' });
-  } else if (hasWork && !row.behindOrigin) {
+  } else if (hasWork && (!row.behindOrigin || row.docs)) {
     if (row.provider.kind === 'other') row.actions.push({ type: 'manual-pr', detail: 'open the PR with this Git host' });
     else if (['none', 'found'].includes(row.prStatus) && row.tool.available) row.actions.push({ type: 'create-pr', provider: row.provider.kind });
   }
@@ -290,7 +325,10 @@ function planActions(row) {
 /**
  * Build the complete dry-run document. Throws only for an invalid task/request.
  * `docs` describes a docs session's files (finish-docs-session.mjs): how many
- * --apply would commit, and the summary its pull request shows.
+ * --apply would commit, the summary its pull request shows, whether the branch
+ * on origin is the one it `pushed`, which pull requests of that name are its own
+ * (`ownsPr`), the commit it sent last (`sentHead`), and what a merged pull
+ * request that ends at another commit is missing of it (`lostDocs`).
  */
 export function buildFinishPlan(opts, { run = spawnSync, docs = null } = {}) {
   const ws = opts.workspacePath || workspaceDir();
@@ -333,8 +371,14 @@ export function buildFinishPlan(opts, { run = spawnSync, docs = null } = {}) {
     if (row.trusted) {
       const savedPr = saved.pr ? normalizePr(row.provider, saved.pr) : null;
       const result = pullRequests(row.provider, record.branch, row.path, savedPr, run);
+      // The name of a docs branch may have been used before, or again, by somebody else: their pull requests are not this session's.
+      if (docs) {
+        result.pullRequests = result.pullRequests.filter((pr) => pr.id === savedPr?.id || docs.ownsPr(pr));
+        if (result.status === 'found' && !result.pullRequests.length) result.status = 'none';
+      }
       for (const pr of result.pullRequests) {
         if (savedPr && pr.id === savedPr.id) {
+          if (docs && mergeCovers(row, saved, pr, docs)) pr.headRefOid = row.head;
           if (pr.body === null) pr.body = savedPr.body || (typeof saved.prBody === 'string' ? saved.prBody : null);
           if (pr.draft === null) pr.draft = savedPr.draft;
           if (!pr.createdAt) pr.createdAt = savedPr.createdAt;

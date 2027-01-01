@@ -126,6 +126,7 @@ mkdir -p "$WA/artifacts/reports"; echo '<h1>Week</h1>' > "$WA/artifacts/reports/
 [[ $(git -C "$R/remote/artifacts.git" show main:shop/reports/week.html) == '<h1>Week</h1>' ]] && ok 'publish puts the report in the folder of the workspace' || fail 'published file' "$R/publish"
 (cd "$WB" && G ben sync --no-plugins --no-mcp --update-lock) > "$R/sync" 2>&1 || fail 'sync' "$R/sync"
 [[ -f $WB/artifacts/reports/week.html ]] && ok 'sync brings it to the other machine' || fail 'shared report' "$R/sync"
+(cd "$WB" && G ben context) > "$R/layers" 2>&1 && grep -q "$WB/artifacts.*(1 file)" "$R/layers" && ok 'gojo context counts the files behind the link' || fail 'context layers' "$R/layers"
 
 # 5. Everything still healthy --------------------------------------------------
 (cd "$WA" && G ann status) > "$R/status" 2>&1 && (cd "$WB" && G ben context check) > "$R/check" 2>&1 && ok 'status and context check pass at the end' || { cat "$R/status"; fail 'final checks' "$R/check"; }

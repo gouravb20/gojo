@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { HERE, stateDir } from './core/env.mjs';
-import { safeDomainPath } from './core/paths.mjs';
+import { onDiskSpelling, safeDomainPath } from './core/paths.mjs';
 import { normalizeRepo } from './domain/load.mjs';
 import { clonedArtifacts } from './org-artifacts-clone.mjs';
 import { fetchOriginAsync, preflightMainClone, updateMainClone } from './repo-update.mjs';
@@ -40,7 +40,7 @@ export const isFollowed = (domain, repoPath) => {
 
 // ── state: the last run, and a lock so two runs never overlap ───────────────
 
-const followDir = (ws) => path.join(stateDir(), 'follow', crypto.createHash('sha256').update(path.resolve(ws)).digest('hex').slice(0, 16));
+const followDir = (ws) => path.join(stateDir(), 'follow', crypto.createHash('sha256').update(onDiskSpelling(ws)).digest('hex').slice(0, 16));
 const stateFile = (ws) => path.join(followDir(ws), 'state.json');
 
 export function readFollowState(ws) {

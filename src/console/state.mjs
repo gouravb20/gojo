@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { CREDENTIAL_NAME_RE, credentialNameStatus, routeEnvRows } from '../core/credential-names.mjs';
 import { readGojoSettings } from '../core/settings.mjs';
-import { gitText } from '../core/git.mjs';
+import { guardedGitText } from '../git-guard.mjs';
 import { tryReadIncompleteSetup } from '../new-setup.mjs';
 import { listTaskRecords } from '../tasks/record.mjs';
 import { invocation } from '../cli/output.mjs';
@@ -257,7 +257,7 @@ function workspaceWithoutProfile(entry) {
     schema: SCHEMA,
     workspace: {
       name: entry.name, path: ws, team: entry.teamName || (validName(raw.teamName) ? raw.teamName : null),
-      branch: gitText(ws, ['branch', '--show-current']) || null, profile: validName(name) ? name : null },
+      branch: guardedGitText(ws, ['branch', '--show-current'])?.trim() || null, profile: validName(name) ? name : null },
     setup: { complete: !tryReadIncompleteSetup(ws) },
     lock: {
       present: Boolean(readDomainLock(ws, false)), ok: false,

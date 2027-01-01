@@ -91,8 +91,8 @@ function allTracked(root, from) {
  * Why a write in the context folder of `root` (a workspace or a docs worktree)
  * is refused, or null. What Git already tracks was there before the rule: it stays
  * editable, and it may move within the folder under the same extension, except
- * into the docs about repositories. `session`: root is a docs worktree; there the
- * new path would not pass gojo docs finish, so moves get no exception.
+ * into the docs about repositories. `session`: root is a docs worktree; there
+ * neither would pass gojo docs finish, so both are refused.
  */
 function contextReason(root, raw, place, session = false) {
   const reason = placeReason(root, raw, place, session);
@@ -123,7 +123,10 @@ function placeReason(root, raw, { target, kind, bytes, from }, session) {
   }
   if (path.basename(target) === '.gitkeep' || !documentationOnly(raw, rel, { session })) return null;
   if (!isContextFile(target)) {
-    if (fs.existsSync(target) && tracked(root, target)) return null;
+    if (fs.existsSync(target) && tracked(root, target)) {
+      // gojo docs finish sends documentation only, so it would refuse the change.
+      return session ? `${source}/${rel} is not documentation (${CONTEXT_EXTENSIONS.join(', ')}). A file of another type that Git already tracks is changed in the workspace itself (${docsWorktreeAt(root)?.ws}), not in a docs session.` : null;
+    }
     return `${source}/ holds only documentation (${CONTEXT_EXTENSIONS.join(', ')}), and ${rel} is not. ${elsewhere}.`;
   }
   if (bytes === null || bytes === undefined) return null;
