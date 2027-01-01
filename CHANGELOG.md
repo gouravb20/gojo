@@ -18,6 +18,13 @@ What a team has to do is in [Upgrading to 0.42](docs/upgrade-0.42.md).
   clone need the new path, or a directory of their own:
   `gojo clone <git-url> <dir>`.
 
+### Security
+- In 0.41.0 and earlier, `gojo status`, `gojo doctor` and the start of a Claude Code
+  session with gojo's hooks could run a command that came with a workspace
+  repository, before you trusted that workspace. gojo now lists the files of the
+  shared folders without running anything they bring. Upgrade before you open a
+  workspace repository that you don't trust.
+
 ### Added
 
 Organizations and artifacts

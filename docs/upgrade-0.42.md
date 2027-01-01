@@ -25,6 +25,9 @@ What doesn't work well yet is in the
 
 ## Every member: upgrade
 
+This release also fixes a security problem in older versions, so upgrade even if you
+need nothing else from it. See Security in the [CHANGELOG](../CHANGELOG.md).
+
 Everybody who uses a workspace upgrades before anyone turns on something new in
 it. Upgrade the CLI first, then the plugin:
 
