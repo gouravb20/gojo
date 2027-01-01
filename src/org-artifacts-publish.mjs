@@ -20,7 +20,7 @@ import {
   accentTwins, assertDeclaredBranch, branchRewritten, claimProblem, claimsWith, CLAIMS_FILE, clashes, clashText, cloneGit, fetchClone, folderClaim, listed as list, movedToTip, originRef, plain, publishedCommit, readClaims, recordPublished, sparseFolders,
   treeHere, withCloneLock, withTemporaryIndex, workspaceKeys,
 } from './org-artifacts-clone.mjs';
-import { finishInterrupted, moveTree } from './org-artifacts-move.mjs';
+import { contentsOf, finishInterrupted, moveTree } from './org-artifacts-move.mjs';
 import { keepFolders, linkState, requireArtifacts } from './org-artifacts.mjs';
 import { credentialFileReason, secretFindings } from './superproject.mjs';
 
@@ -128,10 +128,9 @@ function assertPublishable(git, added, maxFileMiB, checked) {
   const large = fresh.filter((_, i) => sizes[i] > maxFileMiB * 1024 * 1024).map(([p]) => p);
   if (large.length) throw tooLarge(large, maxFileMiB);
   const findings = [];
-  for (const [p, { oid }] of fresh) {
+  for (const [{ path: p }, content] of contentsOf(git, fresh.map(([p, { oid }]) => ({ path: p, oid })), { raw: true })) {
     const name = credentialFileReason(p);
-    if (name) { findings.push(`${p}: ${name}`); continue; }
-    findings.push(...secretFindings(p, git.must(['cat-file', 'blob', oid], `could not read ${plain(p)}`, { encoding: 'buffer' })));
+    findings.push(...(name ? [`${p}: ${name}`] : secretFindings(p, content)));
   }
   if (findings.length) throw new UserError(`nothing was published: the secret scan found ${findings.length === 1 ? 'a problem' : `${findings.length} problems`}. Remove the secret (and replace it where it is used, if it is real):${list(findings)}`);
   for (const [p, { oid }] of fresh) checked.add(`${oid} ${p}`);

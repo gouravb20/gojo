@@ -77,8 +77,13 @@ export function interruptedText(clone) {
 
 // ── reading and writing single files ────────────────────────────────────────
 
-/** Each entry ({ path, oid }) with its content as it belongs on disk (line endings, filters), a limited amount at a time. */
-function* contentsOf(git, entries) {
+/**
+ * Each entry ({ path, oid }) with its content, in as few Git processes as fit in
+ * memory: as it belongs on disk (line endings, filters), or `raw` as it is stored.
+ */
+export function* contentsOf(git, entries, { raw = false } = {}) {
+  const filters = raw ? [] : ['--filters'];
+  const large = { encoding: 'buffer', maxBuffer: Infinity, timeout: FETCH_TIMEOUT_MS }; // one file may be larger than a batch
   const failed = 'could not read files of the artifacts repository';
   if (!entries.length) return;
   const sizes = git.must(['cat-file', '--batch-check=%(objectsize)'], failed, { input: entries.map(({ oid }) => `${oid}\n`).join(''), timeout: FETCH_TIMEOUT_MS }).trim().split('\n').map(Number);
@@ -88,10 +93,10 @@ function* contentsOf(git, entries) {
     const batch = entries.slice(start, end);
     start = end;
     if (batch.some(({ path: file }) => file.includes('\n'))) { // such a name does not fit in the list for --batch
-      for (const entry of batch) yield [entry, git.must(['cat-file', '--filters', `--path=${entry.path}`, entry.oid], failed, { encoding: 'buffer' })];
+      for (const entry of batch) yield [entry, git.must(['cat-file', ...(raw ? ['blob'] : ['--filters', `--path=${entry.path}`]), entry.oid], failed, large)];
       continue;
     }
-    const out = git.must(['cat-file', '--batch', '--filters'], failed, { input: batch.map(({ oid, path: file }) => `${oid} ${file}\n`).join(''), encoding: 'buffer', timeout: FETCH_TIMEOUT_MS });
+    const out = git.must(['cat-file', '--batch', ...filters], failed, { input: batch.map(({ oid, path: file }) => (raw ? `${oid}\n` : `${oid} ${file}\n`)).join(''), ...large });
     let offset = 0;
     for (const entry of batch) {
       const line = out.indexOf(10, offset);

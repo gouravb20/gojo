@@ -55,9 +55,9 @@ export function cloneGit(dir, { prompt = false, offline = false } = {}) {
     if (offline) { env.GIT_NO_LAZY_FETCH = '1'; env.GIT_OPTIONAL_LOCKS = '0'; }
     return env;
   };
-  const run = (args, { index = null, input, timeout, encoding = 'utf8', offline: local = false } = {}) => spawnSync('git', [
+  const run = (args, { index = null, input, timeout, encoding = 'utf8', offline: local = false, maxBuffer = MAX_OUTPUT } = {}) => spawnSync('git', [
     '--literal-pathspecs', '-C', dir, '-c', 'core.quotePath=false', '-c', 'submodule.recurse=false', ...args,
-  ], { encoding, input: typeof input === 'string' ? Buffer.from(input) : input, timeout, maxBuffer: MAX_OUTPUT, env: { ...environment(), ...(index ? { GIT_INDEX_FILE: index } : {}), ...(local ? { GIT_NO_LAZY_FETCH: '1' } : {}) } });
+  ], { encoding, input: typeof input === 'string' ? Buffer.from(input) : input, timeout, maxBuffer, env: { ...environment(), ...(index ? { GIT_INDEX_FILE: index } : {}), ...(local ? { GIT_NO_LAZY_FETCH: '1' } : {}) } });
   const text = (args, options) => { const r = run(args, options); return r.status === 0 ? (r.stdout || '').trim() : null; };
   const must = (args, label, options) => {
     const r = run(args, options);

@@ -111,6 +111,11 @@ console.log(git(["commit-tree", t, "-p", "main", "-m", "crafted"]));' "$ART") &&
 G m1 "$H1/shop" autoupdate run; [ "$(git -C "$C1" rev-parse origin/main)" = "$crafted" ] && [ "$(git -C "$C1" rev-parse HEAD)" = "$before" ] && [ ! -e "$H1/evil.html" ] && [ ! -e "$C1/evil.html" ] && [ ! -e "$H1/../evil.html" ] && ok 'nor a name with .. in it' || { git -C "$C1" log --oneline -2; fail 'crafted name'; }
 git -C "$ART" update-ref refs/heads/main "$good"; G m1 "$H1/shop" autoupdate run; [ "$(git -C "$C1" status --porcelain)" = '' ] || fail 'state after the crafted commit'
 
+# More than fits in memory at once: five new files of 110 MiB (one content, so there is little to copy).
+big=$(head -c 115343360 /dev/zero | git -C "$ART" hash-object -w --stdin); (export GIT_INDEX_FILE=$R/big.index; cd "$ART" && git read-tree main && for i in 1 2 3 4 5; do printf '100644 %s\tshop/big%s.bin\n' "$big" $i; done | git update-index --index-info && git update-ref refs/heads/main "$(git commit-tree "$(git write-tree)" -p main -m big)")
+G m1 "$H1/shop" autoupdate run; [ "$(cat "$A"/big*.bin | wc -c | tr -d ' ')" = 576716800 ] && [ "$(git -C "$C1" rev-parse HEAD)" = "$(tip "$ART")" ] && ok 'an update with more than 512 MiB of new files arrives' || { ls -l "$A" | grep big; fail 'large update'; }
+teammate "$ART" small 'git rm -q shop/big*.bin'; G m1 "$H1/shop" autoupdate run; [ ! -e "$A/big1.bin" ] || fail 'large files removed'
+
 # The lock: a background run does not wait for a publish. Never a prompt.
 teammate "$ART" five 'echo five > shop/five.html'
 on m1 node --input-type=module -e "
@@ -143,4 +148,4 @@ token=$(find "$R/m1/state" -type f -name token | head -1)
 [ -s "$R/opened.log" ] && grep -Fq "the same folder is at $OWN/shop/" "$R/g3.log" && [ "$(curl -s --max-time 10 -H "Authorization: Bearer $(cat "$token")" "$OWN/shop/two.html")" = two ] && ok 'artifacts open names it too, and the gateway serves the folder there' || { say_log "$R/g3.log"; fail 'open address'; }
 G m1 "$H1/shop" artifacts down > /dev/null 2>&1
 
-finish org-artifacts 41
+finish org-artifacts 42

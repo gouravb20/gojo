@@ -170,6 +170,7 @@ git -C "$A/nested" add f; git -C "$A/nested" commit -qm x; refused 'and so is on
 edit "$H1/shop/domain.json" 'd.artifacts={maxFileMiB:1}'
 head -c 1100000 /dev/zero > "$A/big.bin"; refused 'a file over artifacts.maxFileMiB is refused' 'larger than 1 MiB'; grep -q shop/big.bin "$R/x.log" || fail 'the large file is not named'
 git -C "$C1" add shop/big.bin; refused 'also when it is staged' 'larger than 1 MiB'; git -C "$C1" rm -q --cached shop/big.bin; rm "$A/big.bin"
+edit "$H1/shop/domain.json" 'd.artifacts={maxFileMiB:501}'; refused 'the limit cannot be larger than what the secret scan can read' 'from 1 to 500'; edit "$H1/shop/domain.json" 'd.artifacts={maxFileMiB:1}'
 mv "$C1/shop" "$R/kept"; mkdir "$C1/shop"; refused 'an empty folder does not delete what the team has' 'would delete'
 rmdir "$C1/shop"; mv "$R/kept" "$C1/shop"; [ "$(git -C "$C1" status --porcelain)" = '?? shop/fine.html' ] || { git -C "$C1" status --porcelain; fail 'state after refusals'; }
 # A filter (as Git LFS is) shows the checks something else than the file.
@@ -269,4 +270,4 @@ NODE_OPTIONS="--import=file://$R/nolink.mjs" UPD; [ "$(cat "$A/linkless.html")" 
 teammate "$ART" linkless2 'echo theirs > shop/taken.html'; echo "echo mine > '$A/taken.html'" > "$R/hook"
 NODE_OPTIONS="--import=file://$R/nolink.mjs" HOOK=$R/hook HOOK_AT=--numstat UPD; [ "$(cat "$A/taken.html")" = mine ] && ok 'and do not take the place of a local one there' || fail 'overwritten without hard links'
 
-finish org-artifacts-publish 69
+finish org-artifacts-publish 70
