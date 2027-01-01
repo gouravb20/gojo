@@ -258,8 +258,10 @@ def test_entries():
 def test_folders():   # and the upper folders come first
     for i in range(20): make(f"wide/d{i:02}/e/x.md")
     make("wide/z/top.md"); engine.DOCS_MAX_FOLDERS = 22
-    found, cut = listed("wide"); engine.DOCS_MAX_FOLDERS = 3000
-    assert (found, cut) == (["z/top.md"], True), (found, cut)
+    opened, real = [], engine._artifact_open
+    engine._artifact_open = lambda *a: opened.append(a) or real(*a)
+    found, cut = listed("wide"); engine.DOCS_MAX_FOLDERS, engine._artifact_open = 3000, real
+    assert (found, cut, len(opened)) == (["z/top.md"], True, 22), (found, cut, len(opened))
     assert listed("wide", room=5)[1] and len(listed("wide", room=5)[0]) == 5
 SVG = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">%s</svg>'
 def nest(levels, times, ref, tag="g"):

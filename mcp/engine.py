@@ -3273,11 +3273,14 @@ class _DocsWalk:
     def __init__(self):
         self.folders, self.entries, self.cut = DOCS_MAX_FOLDERS, DOCS_MAX_ENTRIES, False
 
+    def over(self) -> bool:
+        """Whether a limit is reached, so that the next folder is not even opened."""
+        over = self.folders <= 0 or self.entries <= 0
+        self.cut = self.cut or over
+        return over
+
     def names(self, fd: int, path: str) -> list[str]:
         """A folder's entries without dotfiles, sorted, as far as the limits go."""
-        if self.folders <= 0 or self.entries <= 0:
-            self.cut = True
-            return []
         self.folders -= 1
         try:
             found = sorted(os.listdir(fd) if os.listdir in os.supports_fd else os.listdir(path), key=str.lower)
@@ -3304,7 +3307,7 @@ def _docs_files(root: str, room: int, walk: _DocsWalk, below: str = "") -> list[
     if not root or start is None or _docs_root_problem(root):
         return []
     found, waiting = [], collections.deque([start])
-    while waiting and len(found) <= room:
+    while waiting and len(found) <= room and not walk.over():
         parts = waiting.popleft()
         opened = _artifact_open(parts, root, False)
         if opened is None:
