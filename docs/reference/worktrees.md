@@ -133,7 +133,7 @@ worktree of an open session, because only `gojo docs finish` knows what was sent
 ### Agent identity
 
 Every worktree has an agent name, `<repo>/<task>` (for example
-`amazon-ebay-amazon-data-sharing-beam/kyc-source-tables`). The ownership marker
+`api/add-refunds`). The ownership marker
 records the group, repository, task, branch and a credential-free remote, so
 tools group worktrees by the real repository even when the folder is named
 after a branch. `gojo worktree whoami` prints the identity of the current
