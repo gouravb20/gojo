@@ -448,6 +448,45 @@ git -C "$W" update-index --no-split-index; git -C "$W" rm -q --cached .gojo/stat
 t 'a record in Git is no session, whatever the index looks like and also behind a link; the same record outside Git is one' "$R/guards2.json" python3 -I -c '
 import json,sys
 assert [json.load(open(f))["sessions"] for f in sys.argv[1:]]==[["guard-docs"],[],[],["guard-docs"],[],[]]' "$R"/guards.json "$R"/guards{2,3,4,5,6}.json
+# names that only the disk takes for ours (macOS: a long s is an s), in a folder that came with the pull or was here already
+cat > "$R/names.mjs" <<'EOF'
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+const [bundle, root] = process.argv.slice(2);
+const { untrackedFiles } = await import(`${bundle}/src/git-guard.mjs`);
+fs.mkdirSync(`${root}/probe/state`, { recursive: true });
+if (!fs.existsSync(`${root}/probe/\u017ftate`)) { console.log('skipped: this disk tells a long s from an s'); process.exit(0); }
+let bad = 0;
+const check = (name, planted, { before = [], own = [], link = false } = {}) => {
+  const ws = `${root}/${name}`;
+  const git = (...args) => execFileSync('git', ['-C', ws, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  for (const dir of ['', ...before]) fs.mkdirSync(path.join(ws, dir), { recursive: true });
+  git('init', '-q');
+  let source = planted;
+  if (link) {
+    source = 'elsewhere/tasks/x.json';
+    for (const dir of ['elsewhere/tasks', '.gojo']) fs.mkdirSync(path.join(ws, dir), { recursive: true });
+    fs.symlinkSync('../elsewhere', path.join(ws, planted));
+  } else fs.mkdirSync(path.dirname(path.join(ws, planted)), { recursive: true });
+  fs.writeFileSync(path.join(ws, source), '{}');
+  // the name in the index is the one that was committed, whatever the folder here is called
+  const oid = git('hash-object', '-w', '--', source).trim();
+  git('update-index', '--add', '--cacheinfo', `${link ? '120000' : '100644'},${oid},${planted}`);
+  const x = `${ws}/.gojo/state/tasks/x.json`;
+  if (!fs.existsSync(x)) throw new Error(`${name}: not reachable`);
+  for (const f of own) fs.writeFileSync(path.join(ws, f), '{}');
+  const got = untrackedFiles(ws, [x, ...own.map((f) => path.join(ws, f))]).map((f) => path.relative(ws, f));
+  if (JSON.stringify(got) !== JSON.stringify(own)) { bad++; console.log(name, got); }
+};
+check('folders', '.gojo/\u017ftate/ta\u017fks/x.json');
+check('one-folder', '.gojo/state/ta\u017fks/x.json', { own: ['.gojo/state/tasks/own.json'] });
+check('here-already', '.gojo/\u017ftate/tasks/x.json', { before: ['.gojo/state/tasks'], own: ['.gojo/state/tasks/own.json'] });
+check('link', '.gojo/\u017ftate', { link: true });
+console.log(bad ? 'bad' : 'good');
+EOF
+node "$R/names.mjs" "$B" "$R/names" > "$R/names.txt" 2>&1
+t "a record in Git under a name that only the disk takes for ours is not ours; the machine's own beside it is" "$R/names.txt" grep -Eq '^(good|skipped: .*)$' "$R/names.txt"
 git -C "$W" worktree remove --force "$W/.worktrees/docs/guard-docs"; rm "$W/.gojo/state/tasks/guard-docs.json"; G workspaces use shop > /dev/null 2>&1
 
 # gojo docs view (openDocsView): signs the browser in, prints no code or token

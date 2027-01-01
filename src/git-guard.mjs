@@ -84,7 +84,9 @@ export function commitsWithoutGit(dir, refs) {
 const plain = (p) => p.normalize('NFC').toLowerCase(); // as a file system that ignores case sees it
 
 // The folders of local state, or a link in the place of one. The index holds each path as plain bytes.
-const LOCAL_STATE_RE = /\.gojo(?:\0|\/state(?:\0|\/tasks[\0/])|\/context(?:\0|\/tasks[\0/]))/i;
+// A path with other bytes than ASCII may be one of them as well: a disk that ignores case also takes
+// some other letters for ASCII ones (macOS opens "state" for a folder named with a long s).
+const LOCAL_STATE_RE = /\.gojo(?:\0|\/state(?:\0|\/tasks[\0/])|\/context(?:\0|\/tasks[\0/])|\/[^\0]*[\x80-\xff])/i;
 
 /** Whether the index in `gitDir` certainly lists nothing of LOCAL_STATE_RE. The hooks ask on every call, so no process. */
 function indexIsClean(gitDir) {
@@ -97,17 +99,28 @@ function indexIsClean(gitDir) {
   } catch (e) { return e.code === 'ENOENT'; } // nothing was ever added
 }
 
-/** What the workspace's Git tracks below .gojo/: a Set of plain() paths, or null when Git cannot say. */
+/** Which file this is, whatever name led to it; a link counts as itself. Null when there is none. */
+const identity = (file) => { try { const s = fs.lstatSync(file, { bigint: true }); return `${s.dev}:${s.ino}`; } catch { return null; } };
+
+/**
+ * What the workspace's Git tracks below .gojo/: { names, files }, or null when Git cannot
+ * say. names are plain() paths; files holds the identity of those whose names are not ASCII,
+ * because only the disk knows which other names it takes for the same.
+ */
 function trackedBelowGojo(ws) {
+  const none = { names: new Set(), files: new Set() };
   let top = path.resolve(ws);
   while (!fs.existsSync(path.join(top, '.git'))) {
-    if (path.dirname(top) === top) return new Set(); // not in Git at all
+    if (path.dirname(top) === top) return none; // not in Git at all
     top = path.dirname(top);
   }
   const gitDir = gitDirAt(top);
-  if (gitDir && indexIsClean(gitDir)) return new Set();
+  if (gitDir && indexIsClean(gitDir)) return none;
   const out = guardedGitText(ws, ['ls-files', '-z', '--', ':(icase).gojo']);
-  return out === null ? null : new Set(out.split('\0').filter(Boolean).map(plain));
+  if (out === null) return null;
+  const listed = out.split('\0').filter(Boolean);
+  const files = listed.filter((name) => /[^\x00-\x7f]/.test(name)).map((name) => identity(path.join(ws, name))).filter(Boolean);
+  return { names: new Set(listed.map(plain)), files: new Set(files) };
 }
 
 /**
@@ -119,9 +132,12 @@ export function untrackedFiles(ws, files) {
   if (!files.length) return files;
   const tracked = trackedBelowGojo(ws);
   if (!tracked) return [];
-  if (!tracked.size) return files;
+  if (!tracked.names.size) return files;
   return files.filter((file) => {
-    const parts = plain(path.relative(ws, file).split(path.sep).join('/')).split('/');
-    return !parts.some((_, i) => tracked.has(parts.slice(0, i + 1).join('/')));
+    const parts = path.relative(ws, file).split(path.sep);
+    return !parts.some((_, i) => {
+      const upTo = parts.slice(0, i + 1);
+      return tracked.names.has(plain(upTo.join('/'))) || (tracked.files.size > 0 && tracked.files.has(identity(path.join(ws, ...upTo))));
+    });
   });
 }
